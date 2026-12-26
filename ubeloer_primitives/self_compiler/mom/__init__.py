@@ -40,6 +40,10 @@ from .adapter import (
     lower_bytecode_to_microops, MomError, MomErrorKind,
 )
 from .interpreter import MicroopInterpreter
+from .elf_lifter import (
+    ElfLiftError, ElfSection, ElfSymbol, ElfReloc, ElfObject,
+    parse_elf64, lift_function_bytes, lift_elf64_to_mom,
+)
 
 # =============================================================================
 # FOOTER

@@ -430,7 +430,7 @@ class MicroopInterpreter:
             result = self._read_gpr(l) & self._read_gpr(r)
             self._flags_zero = (result == 0)
             self._flags_sign = (result < 0)
-            self._flags_less = False
+            self._flags_less = (result < 0)
             return None
 
         # What: Unconditional branch.
@@ -544,7 +544,9 @@ class MicroopInterpreter:
         return 0.0
 
     def _read_mem(self, addr: int) -> int:
-        """What: Read 8 bytes from heap memory."""
+        """What: Read 8 bytes from stack or heap memory."""
+        if 0 <= addr and addr + 8 <= len(self._stack):
+            return self._read_stack(addr)
         for base, buf in self._heap.items():
             if base <= addr < base + len(buf):
                 offset = addr - base
@@ -557,7 +559,10 @@ class MicroopInterpreter:
         return 0
 
     def _write_mem(self, addr: int, val: int) -> None:
-        """What: Write 8 bytes to heap memory."""
+        """What: Write 8 bytes to stack or heap memory."""
+        if 0 <= addr and addr + 8 <= len(self._stack):
+            self._write_stack(addr, val)
+            return
         packed = struct.pack("<q", val)
         for base, buf in self._heap.items():
             if base <= addr < base + len(buf):
@@ -581,11 +586,14 @@ class MicroopInterpreter:
             self._stack[addr:addr + 8] = packed
 
     def _binary_gpr(self, ops, func) -> None:
-        """What: Execute a binary GPR operation."""
+        """What: Execute a binary GPR operation (reg-reg or reg-imm)."""
         dst = self._resolve_reg(ops[0])
-        src = self._resolve_reg(ops[1])
         a = self._read_gpr(dst)
-        b = self._read_gpr(src)
+        if ops[1].tag == "imm":
+            b = ops[1].value
+        else:
+            src = self._resolve_reg(ops[1])
+            b = self._read_gpr(src)
         self._write_gpr(dst, func(a, b))
         return None
 

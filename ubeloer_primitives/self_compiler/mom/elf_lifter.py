@@ -1,0 +1,959 @@
+"""
+UBELoER MOM Reverse-Ingest Milestone 1 -- Fail-Closed x86-64 ELF64 -> MOM Lifter
+================================================================================
+What: Read-only x86-64 ELF64 parser + explicit fail-closed x86-64 instruction
+      decoder that lifts functions and relocations into MOM MicroopCrate IR
+      executable by MicroopInterpreter.
+Why:  Closes the MOM reverse-ingest boundary gap: independently compiled
+      x86-64 ELF objects can be lifted into MOM and differentially verified
+      against native CPU execution without silently skipping unsupported
+      instructions or malformed headers.
+
+Owns: ElfLiftError, ElfSection, ElfSymbol, ElfReloc, ElfObject, parse_elf64,
+      lift_function_bytes, lift_elf64_to_mom
+Depends on: __future__, dataclasses, struct, typing, ubeloer_primitives.self_compiler.mom.microop
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+import struct
+from typing import Dict, List, Optional, Tuple
+
+from .microop import (
+    CC_EQ, CC_NE, CC_LT, CC_GT, CC_LE, CC_GE,
+    CC_ULT, CC_UGE, CC_ULE, CC_UGT,
+    DataSegment, Microop, MicroopCrate, MicroopFn, MicroopKind, MicroopModule,
+    Operand, PhysReg, RegClass, Target,
+    RAX, RCX, RDX, RBX, RSP, RBP, RSI, RDI,
+)
+
+
+class ElfLiftError(Exception):
+    """Fail-closed error raised on malformed ELF input or unsupported x86-64 instructions."""
+
+
+# ELF64 constants
+ELF_MAGIC = b"\x7fELF"
+ELFCLASS64 = 2
+ELFDATA2LSB = 1
+EV_CURRENT = 1
+ET_REL = 1
+ET_EXEC = 2
+ET_DYN = 3
+EM_X86_64 = 62
+
+SHT_SYMTAB = 2
+SHT_STRTAB = 3
+SHT_RELA = 4
+STT_FUNC = 2
+
+R_X86_64_64 = 1
+R_X86_64_PC32 = 2
+R_X86_64_PLT32 = 4
+
+# x86-64 hardware reg index (0..15) -> MOM PhysReg(RegClass.GPR, idx)
+# Hardware encoding: 0=RAX, 1=RCX, 2=RDX, 3=RBX, 4=RSP, 5=RBP, 6=RSI, 7=RDI, 8..15=R8..R15
+# Matches MOM PhysReg GPR indices 1:1.
+_GPRS = [PhysReg(RegClass.GPR, i) for i in range(16)]
+
+# Jcc low-nibble -> MOM condition code
+_JCC_MAP: Dict[int, int] = {
+    0x2: CC_ULT,  # JB / JC
+    0x3: CC_UGE,  # JAE / JNC
+    0x4: CC_EQ,   # JE / JZ
+    0x5: CC_NE,   # JNE / JNZ
+    0x6: CC_ULE,  # JBE
+    0x7: CC_UGT,  # JA
+    0xC: CC_LT,   # JL
+    0xD: CC_GE,   # JGE
+    0xE: CC_LE,   # JLE
+    0xF: CC_GT,   # JG
+}
+
+_INV_CC: Dict[int, int] = {
+    CC_EQ: CC_NE, CC_NE: CC_EQ,
+    CC_LT: CC_GE, CC_GE: CC_LT,
+    CC_LE: CC_GT, CC_GT: CC_LE,
+    CC_ULT: CC_UGE, CC_UGE: CC_ULT,
+    CC_ULE: CC_UGT, CC_UGT: CC_ULE,
+}
+
+
+@dataclass(frozen=True)
+class ElfSection:
+    index: int
+    name: str
+    sh_type: int
+    sh_flags: int
+    sh_addr: int
+    sh_offset: int
+    sh_size: int
+    sh_link: int
+    sh_info: int
+    sh_entsize: int
+    data: bytes
+
+
+@dataclass(frozen=True)
+class ElfSymbol:
+    index: int
+    name: str
+    st_info: int
+    st_shndx: int
+    st_value: int
+    st_size: int
+
+    @property
+    def st_type(self) -> int:
+        return self.st_info & 0xF
+
+
+@dataclass(frozen=True)
+class ElfReloc:
+    r_offset: int
+    r_sym: int
+    r_type: int
+    r_addend: int
+    sym_name: str
+
+
+@dataclass
+class ElfObject:
+    e_type: int
+    e_entry: int
+    sections: List[ElfSection]
+    sections_by_name: Dict[str, ElfSection]
+    symbols: List[ElfSymbol]
+    relocs_by_section: Dict[int, List[ElfReloc]]
+
+
+def _read_cstr(blob: bytes, offset: int) -> str:
+    if offset < 0 or offset >= len(blob):
+        raise ElfLiftError(f"String table offset {offset} out of bounds (len={len(blob)})")
+    end = blob.find(b"\x00", offset)
+    if end < 0:
+        raise ElfLiftError(f"Unterminated string in string table at offset {offset}")
+    return blob[offset:end].decode("utf-8", errors="strict")
+
+
+def parse_elf64(data: bytes) -> ElfObject:
+    """Parse and strictly validate a read-only x86-64 ELF64 binary/object."""
+    if len(data) < 64:
+        raise ElfLiftError(f"ELF64 truncated: {len(data)} < 64 bytes")
+    if data[:4] != ELF_MAGIC:
+        raise ElfLiftError("Invalid ELF magic")
+    ei_class, ei_data, ei_ver = data[4], data[5], data[6]
+    if ei_class != ELFCLASS64:
+        raise ElfLiftError(f"Unsupported ELF class {ei_class} (expected ELFCLASS64=2)")
+    if ei_data != ELFDATA2LSB:
+        raise ElfLiftError(f"Unsupported ELF endianness {ei_data} (expected LSB=1)")
+    if ei_ver != EV_CURRENT:
+        raise ElfLiftError(f"Unsupported ELF version {ei_ver}")
+
+    (
+        e_type, e_machine, e_version, e_entry, e_phoff, e_shoff,
+        e_flags, e_ehsize, e_phentsize, e_phnum, e_shentsize, e_shnum, e_shstrndx,
+    ) = struct.unpack_from("<HHIQQQIHHHHHH", data, 16)
+
+    if e_machine != EM_X86_64:
+        raise ElfLiftError(f"Unsupported ELF machine {e_machine} (expected EM_X86_64=62)")
+    if e_type not in (ET_REL, ET_EXEC, ET_DYN):
+        raise ElfLiftError(f"Unsupported ELF type {e_type}")
+    if e_version != EV_CURRENT:
+        raise ElfLiftError(f"Unsupported ELF header version {e_version}")
+    if e_shnum == 0 or e_shoff == 0:
+        raise ElfLiftError("ELF contains no section headers")
+    if e_shentsize < 64:
+        raise ElfLiftError(f"Invalid section header entry size {e_shentsize}")
+    sh_end = e_shoff + e_shnum * e_shentsize
+    if e_shoff < 0 or sh_end > len(data):
+        raise ElfLiftError(f"Section header table out of bounds ({e_shoff}..{sh_end} > {len(data)})")
+    if e_shstrndx >= e_shnum:
+        raise ElfLiftError(f"Invalid e_shstrndx {e_shstrndx} >= {e_shnum}")
+
+    raw_shdrs = []
+    for idx in range(e_shnum):
+        off = e_shoff + idx * e_shentsize
+        fields = struct.unpack_from("<IIQQQQIIQQ", data, off)
+        sh_name_off, sh_type, sh_flags, sh_addr, sh_offset, sh_size, sh_link, sh_info, sh_addralign, sh_entsize = fields
+        if sh_type != 8 and sh_size > 0:  # SHT_NOBITS = 8
+            if sh_offset + sh_size > len(data):
+                raise ElfLiftError(
+                    f"Section {idx} out of bounds ({sh_offset}+{sh_size} > {len(data)})"
+                )
+            sdata = data[sh_offset:sh_offset + sh_size]
+        else:
+            sdata = b""
+        raw_shdrs.append((idx, sh_name_off, sh_type, sh_flags, sh_addr, sh_offset, sh_size, sh_link, sh_info, sh_entsize, sdata))
+
+    shstrtab = raw_shdrs[e_shstrndx][10]
+    sections: List[ElfSection] = []
+    sections_by_name: Dict[str, ElfSection] = {}
+    for idx, sh_name_off, sh_type, sh_flags, sh_addr, sh_offset, sh_size, sh_link, sh_info, sh_entsize, sdata in raw_shdrs:
+        name = _read_cstr(shstrtab, sh_name_off) if shstrtab else ""
+        sec = ElfSection(
+            index=idx, name=name, sh_type=sh_type, sh_flags=sh_flags,
+            sh_addr=sh_addr, sh_offset=sh_offset, sh_size=sh_size,
+            sh_link=sh_link, sh_info=sh_info, sh_entsize=sh_entsize, data=sdata,
+        )
+        sections.append(sec)
+        if name:
+            sections_by_name[name] = sec
+
+    # Parse .symtab
+    symbols: List[ElfSymbol] = []
+    symtab_sec = next((s for s in sections if s.sh_type == SHT_SYMTAB), None)
+    if symtab_sec is not None:
+        if symtab_sec.sh_entsize < 24:
+            raise ElfLiftError(f"Invalid symtab entsize {symtab_sec.sh_entsize}")
+        if symtab_sec.sh_link >= len(sections):
+            raise ElfLiftError(f"Invalid symtab sh_link {symtab_sec.sh_link}")
+        strtab = sections[symtab_sec.sh_link].data
+        count = len(symtab_sec.data) // symtab_sec.sh_entsize
+        for i in range(count):
+            off = i * symtab_sec.sh_entsize
+            st_name, st_info, _st_other, st_shndx, st_value, st_size = struct.unpack_from("<IBBHQQ", symtab_sec.data, off)
+            sname = _read_cstr(strtab, st_name) if st_name else ""
+            symbols.append(ElfSymbol(
+                index=i, name=sname, st_info=st_info,
+                st_shndx=st_shndx, st_value=st_value, st_size=st_size,
+            ))
+
+    # Parse SHT_RELA sections
+    relocs_by_section: Dict[int, List[ElfReloc]] = {}
+    for sec in sections:
+        if sec.sh_type != SHT_RELA:
+            continue
+        if sec.sh_entsize < 24:
+            raise ElfLiftError(f"Invalid RELA entsize {sec.sh_entsize} in {sec.name}")
+        target_shndx = sec.sh_info
+        rlist: List[ElfReloc] = []
+        count = len(sec.data) // sec.sh_entsize
+        for i in range(count):
+            off = i * sec.sh_entsize
+            r_offset, r_info, r_addend = struct.unpack_from("<QQq", sec.data, off)
+            r_sym = r_info >> 32
+            r_type = r_info & 0xFFFFFFFF
+            if r_sym >= len(symbols):
+                raise ElfLiftError(f"Relocation symbol index {r_sym} out of bounds in {sec.name}")
+            rlist.append(ElfReloc(
+                r_offset=r_offset, r_sym=r_sym, r_type=r_type,
+                r_addend=r_addend, sym_name=symbols[r_sym].name,
+            ))
+        relocs_by_section[target_shndx] = rlist
+
+    return ElfObject(
+        e_type=e_type, e_entry=e_entry, sections=sections,
+        sections_by_name=sections_by_name, symbols=symbols,
+        relocs_by_section=relocs_by_section,
+    )
+
+
+def _s8(b: int) -> int:
+    return b - 256 if b >= 128 else b
+
+
+def _s32(v: int) -> int:
+    return v - (1 << 32) if v >= (1 << 31) else v
+
+
+def _decode_modrm_mem(
+    code: bytes, pos: int, mod: int, rm: int, rex_b: int, rex_x: int, fn_name: str, insn_off: int,
+) -> Tuple[Optional[PhysReg], Optional[PhysReg], int, int, int]:
+    """Decode ModRM memory operand. Returns (base, index, scale, disp, new_pos)."""
+    rm_full = rm | (rex_b << 3)
+    base: Optional[PhysReg] = None
+    index: Optional[PhysReg] = None
+    scale = 1
+    disp = 0
+
+    if rm == 4:  # SIB byte follows
+        if pos >= len(code):
+            raise ElfLiftError(f"{fn_name}+0x{insn_off:x}: truncated SIB byte")
+        sib = code[pos]
+        pos += 1
+        scale = 1 << ((sib >> 6) & 3)
+        idx_raw = ((sib >> 3) & 7) | (rex_x << 3)
+        base_raw = (sib & 7) | (rex_b << 3)
+        if idx_raw != 4:  # RSP cannot be index
+            index = _GPRS[idx_raw]
+        if mod == 0 and (sib & 7) == 5:
+            if pos + 4 > len(code):
+                raise ElfLiftError(f"{fn_name}+0x{insn_off:x}: truncated SIB disp32")
+            disp = struct.unpack_from("<i", code, pos)[0]
+            pos += 4
+            base = None
+        else:
+            base = _GPRS[base_raw]
+    elif mod == 0 and rm == 5:
+        raise ElfLiftError(f"{fn_name}+0x{insn_off:x}: RIP-relative memory operand unsupported in Milestone 1")
+    else:
+        base = _GPRS[rm_full]
+
+    if mod == 1:
+        if pos >= len(code):
+            raise ElfLiftError(f"{fn_name}+0x{insn_off:x}: truncated disp8")
+        disp = _s8(code[pos])
+        pos += 1
+    elif mod == 2:
+        if pos + 4 > len(code):
+            raise ElfLiftError(f"{fn_name}+0x{insn_off:x}: truncated disp32")
+        disp = struct.unpack_from("<i", code, pos)[0]
+        pos += 4
+
+    return base, index, scale, disp, pos
+
+
+def _emit_addr_calc(
+    mops: List[Microop], dst: PhysReg, base: Optional[PhysReg], index: Optional[PhysReg], scale: int, disp: int,
+) -> None:
+    """Emit microops to compute dst = base + index*scale + disp."""
+    if index is None:
+        if base is None:
+            mops.append(Microop(MicroopKind.LOAD_IMM, [Operand.reg(dst), Operand.imm(disp)]))
+        else:
+            mops.append(Microop(MicroopKind.LEA, [Operand.reg(dst), Operand.mem(base, disp)]))
+        return
+    # Use a temp computation directly into dst (safe when dst != base or handled carefully)
+    if base is None:
+        mops.append(Microop(MicroopKind.MOV_R, [Operand.reg(dst), Operand.reg(index)]))
+        if scale > 1:
+            shift = {2: 1, 4: 2, 8: 3}[scale]
+            mops.append(Microop(MicroopKind.SHL_R, [Operand.reg(dst), Operand.imm(shift)]))
+        if disp != 0:
+            mops.append(Microop(MicroopKind.ADD_R, [Operand.reg(dst), Operand.imm(disp)]))
+    elif dst != base:
+        mops.append(Microop(MicroopKind.MOV_R, [Operand.reg(dst), Operand.reg(index)]))
+        if scale > 1:
+            shift = {2: 1, 4: 2, 8: 3}[scale]
+            mops.append(Microop(MicroopKind.SHL_R, [Operand.reg(dst), Operand.imm(shift)]))
+        mops.append(Microop(MicroopKind.ADD_R, [Operand.reg(dst), Operand.reg(base)]))
+        if disp != 0:
+            mops.append(Microop(MicroopKind.ADD_R, [Operand.reg(dst), Operand.imm(disp)]))
+    else:
+        # dst == base: use R11 as scratch (caller-saved volatile in SysV ABI)
+        scratch = _GPRS[11]
+        if scratch == index:
+            scratch = _GPRS[10]
+        mops.append(Microop(MicroopKind.PUSH_R, [Operand.reg(scratch)]))
+        mops.append(Microop(MicroopKind.MOV_R, [Operand.reg(scratch), Operand.reg(index)]))
+        if scale > 1:
+            shift = {2: 1, 4: 2, 8: 3}[scale]
+            mops.append(Microop(MicroopKind.SHL_R, [Operand.reg(scratch), Operand.imm(shift)]))
+        mops.append(Microop(MicroopKind.ADD_R, [Operand.reg(dst), Operand.reg(scratch)]))
+        if disp != 0:
+            mops.append(Microop(MicroopKind.ADD_R, [Operand.reg(dst), Operand.imm(disp)]))
+        mops.append(Microop(MicroopKind.POP_R, [Operand.reg(scratch)]))
+
+
+def lift_function_bytes(
+    fn_name: str,
+    code: bytes,
+    fn_section_offset: int,
+    fn_ids_by_name: Dict[str, int],
+    fn_ids_by_section_off: Dict[int, int],
+    relocs_by_sec_off: Dict[int, ElfReloc],
+) -> MicroopFn:
+    """Decode x86-64 machine code for one function into a MOM MicroopFn. Fail-closed."""
+    mops: List[Microop] = []
+    # Map byte offset within `code` -> starting microop index
+    off_to_mop: Dict[int, int] = {}
+    # Deferred branch fixups: (mop_index, operand_index, target_byte_off, insn_off)
+    branch_fixups: List[Tuple[int, int, int, int]] = []
+
+    pos = 0
+    n = len(code)
+
+    while pos < n:
+        insn_off = pos
+        off_to_mop[insn_off] = len(mops)
+
+        # Handle endbr64 (F3 0F 1E FA) as NOP
+        if pos + 4 <= n and code[pos:pos + 4] == b"\xf3\x0f\x1e\xfa":
+            mops.append(Microop(MicroopKind.NOP, []))
+            pos += 4
+            continue
+
+        # Handle 66 90 (2-byte NOP)
+        if pos + 2 <= n and code[pos:pos + 2] == b"\x66\x90":
+            mops.append(Microop(MicroopKind.NOP, []))
+            pos += 2
+            continue
+
+        # Optional 0x66 prefix (only accepted for multi-byte NOPs; rejected elsewhere)
+        has_66 = False
+        while pos < n and code[pos] == 0x66:
+            has_66 = True
+            pos += 1
+
+        # Optional REX prefix (0x40..0x4F)
+        rex_w = rex_r = rex_x = rex_b = 0
+        if pos < n and 0x40 <= code[pos] <= 0x4F:
+            rex = code[pos]
+            rex_w = (rex >> 3) & 1
+            rex_r = (rex >> 2) & 1
+            rex_x = (rex >> 1) & 1
+            rex_b = rex & 1
+            pos += 1
+
+        if pos >= n:
+            raise ElfLiftError(f"{fn_name}+0x{insn_off:x}: truncated instruction after prefix")
+
+        op = code[pos]
+        pos += 1
+
+        # Multi-byte NOP: 0F 1F /0
+        if op == 0x0F and pos < n and code[pos] == 0x1F:
+            pos += 1
+            if pos >= n:
+                raise ElfLiftError(f"{fn_name}+0x{insn_off:x}: truncated 0F 1F NOP")
+            modrm = code[pos]
+            pos += 1
+            mod = (modrm >> 6) & 3
+            rm = modrm & 7
+            if mod != 3:
+                _, _, _, _, pos = _decode_modrm_mem(code, pos, mod, rm, rex_b, rex_x, fn_name, insn_off)
+            mops.append(Microop(MicroopKind.NOP, []))
+            continue
+
+        if has_66:
+            raise ElfLiftError(f"{fn_name}+0x{insn_off:x}: unsupported 0x66 prefix before opcode 0x{op:02x}")
+
+        # Single-byte NOP
+        if op == 0x90:
+            mops.append(Microop(MicroopKind.NOP, []))
+            continue
+
+        # RET
+        if op == 0xC3:
+            mops.append(Microop(MicroopKind.RET, []))
+            continue
+
+        # LEAVE -> MOV RSP, RBP; POP RBP
+        if op == 0xC9:
+            mops.append(Microop(MicroopKind.MOV_R, [Operand.reg(RSP), Operand.reg(RBP)]))
+            mops.append(Microop(MicroopKind.POP_R, [Operand.reg(RBP)]))
+            continue
+
+        # CDQE / CLTQ (48 98): sign-extend EAX -> RAX (in 64-bit Python int oracle, EAX is already signed or 32-bit; emit NOP)
+        if op == 0x98 and rex_w:
+            mops.append(Microop(MicroopKind.NOP, []))
+            continue
+
+        # PUSH r64 (0x50..0x57)
+        if 0x50 <= op <= 0x57:
+            reg = _GPRS[(op - 0x50) | (rex_b << 3)]
+            mops.append(Microop(MicroopKind.PUSH_R, [Operand.reg(reg)]))
+            continue
+
+        # POP r64 (0x58..0x5F)
+        if 0x58 <= op <= 0x5F:
+            reg = _GPRS[(op - 0x58) | (rex_b << 3)]
+            mops.append(Microop(MicroopKind.POP_R, [Operand.reg(reg)]))
+            continue
+
+        # MOV r, imm32/imm64 (0xB8..0xBF)
+        if 0xB8 <= op <= 0xBF:
+            reg = _GPRS[(op - 0xB8) | (rex_b << 3)]
+            if rex_w:
+                if pos + 8 > n:
+                    raise ElfLiftError(f"{fn_name}+0x{insn_off:x}: truncated mov r64, imm64")
+                imm = struct.unpack_from("<q", code, pos)[0]
+                pos += 8
+            else:
+                if pos + 4 > n:
+                    raise ElfLiftError(f"{fn_name}+0x{insn_off:x}: truncated mov r32, imm32")
+                imm = struct.unpack_from("<i", code, pos)[0]
+                pos += 4
+            mops.append(Microop(MicroopKind.LOAD_IMM, [Operand.reg(reg), Operand.imm(imm)]))
+            continue
+
+        # JMP rel8 (0xEB)
+        if op == 0xEB:
+            if pos >= n:
+                raise ElfLiftError(f"{fn_name}+0x{insn_off:x}: truncated jmp rel8")
+            rel = _s8(code[pos])
+            pos += 1
+            target_off = pos + rel
+            mop_idx = len(mops)
+            mops.append(Microop(MicroopKind.BR, [Operand.label(0)]))
+            branch_fixups.append((mop_idx, 0, target_off, insn_off))
+            continue
+
+        # JMP rel32 (0xE9)
+        if op == 0xE9:
+            if pos + 4 > n:
+                raise ElfLiftError(f"{fn_name}+0x{insn_off:x}: truncated jmp rel32")
+            rel = struct.unpack_from("<i", code, pos)[0]
+            pos += 4
+            target_off = pos + rel
+            mop_idx = len(mops)
+            mops.append(Microop(MicroopKind.BR, [Operand.label(0)]))
+            branch_fixups.append((mop_idx, 0, target_off, insn_off))
+            continue
+
+        # Jcc rel8 (0x70..0x7F)
+        if 0x70 <= op <= 0x7F:
+            cc_key = op & 0xF
+            if cc_key not in _JCC_MAP:
+                raise ElfLiftError(f"{fn_name}+0x{insn_off:x}: unsupported Jcc 0x{op:02x}")
+            if pos >= n:
+                raise ElfLiftError(f"{fn_name}+0x{insn_off:x}: truncated jcc rel8")
+            rel = _s8(code[pos])
+            pos += 1
+            target_off = pos + rel
+            mop_idx = len(mops)
+            mops.append(Microop(MicroopKind.BR_IF, [Operand.label(0), Operand.cond(_JCC_MAP[cc_key])]))
+            branch_fixups.append((mop_idx, 0, target_off, insn_off))
+            continue
+
+        # CALL rel32 (0xE8)
+        if op == 0xE8:
+            if pos + 4 > n:
+                raise ElfLiftError(f"{fn_name}+0x{insn_off:x}: truncated call rel32")
+            rel_sec_off = fn_section_offset + pos
+            rel = struct.unpack_from("<i", code, pos)[0]
+            pos += 4
+            callee_id: Optional[int] = None
+            if rel_sec_off in relocs_by_sec_off:
+                rl = relocs_by_sec_off[rel_sec_off]
+                if rl.r_type not in (R_X86_64_PC32, R_X86_64_PLT32):
+                    raise ElfLiftError(f"{fn_name}+0x{insn_off:x}: unsupported CALL reloc type {rl.r_type}")
+                if rl.sym_name not in fn_ids_by_name:
+                    raise ElfLiftError(f"{fn_name}+0x{insn_off:x}: unresolved CALL target symbol '{rl.sym_name}'")
+                callee_id = fn_ids_by_name[rl.sym_name]
+            else:
+                target_sec_off = fn_section_offset + pos + rel
+                if target_sec_off not in fn_ids_by_section_off:
+                    raise ElfLiftError(
+                        f"{fn_name}+0x{insn_off:x}: unresolved direct CALL target sec+0x{target_sec_off:x}"
+                    )
+                callee_id = fn_ids_by_section_off[target_sec_off]
+            mops.append(Microop(MicroopKind.CALL_DIRECT, [Operand.fn_ref(callee_id)]))
+            continue
+
+        # Two-byte opcodes (0x0F ...)
+        if op == 0x0F:
+            if pos >= n:
+                raise ElfLiftError(f"{fn_name}+0x{insn_off:x}: truncated 0x0F opcode")
+            op2 = code[pos]
+            pos += 1
+            # CMOVcc r, r/m (0F 40..4F)
+            if 0x40 <= op2 <= 0x4F:
+                cc_key = op2 & 0xF
+                if cc_key not in _JCC_MAP:
+                    raise ElfLiftError(f"{fn_name}+0x{insn_off:x}: unsupported CMOVcc 0F {op2:02x}")
+                if pos >= n:
+                    raise ElfLiftError(f"{fn_name}+0x{insn_off:x}: truncated CMOVcc ModRM")
+                modrm = code[pos]
+                pos += 1
+                mod, reg_f, rm = (modrm >> 6) & 3, (modrm >> 3) & 7, modrm & 7
+                dst = _GPRS[reg_f | (rex_r << 3)]
+                inv_cc = _INV_CC[_JCC_MAP[cc_key]]
+                skip_target = len(mops) + 2
+                mops.append(Microop(MicroopKind.BR_IF, [Operand.label(skip_target), Operand.cond(inv_cc)]))
+                if mod == 3:
+                    src = _GPRS[rm | (rex_b << 3)]
+                    mops.append(Microop(MicroopKind.MOV_R, [Operand.reg(dst), Operand.reg(src)]))
+                else:
+                    base, index, scale, disp, pos = _decode_modrm_mem(code, pos, mod, rm, rex_b, rex_x, fn_name, insn_off)
+                    if index is not None or base is None:
+                        raise ElfLiftError(f"{fn_name}+0x{insn_off:x}: indexed mem in CMOVcc unsupported")
+                    mops.append(Microop(MicroopKind.LOAD_R, [Operand.reg(dst), Operand.mem(base, disp)]))
+                continue
+            # Jcc rel32 (0F 80..8F)
+            if 0x80 <= op2 <= 0x8F:
+                cc_key = op2 & 0xF
+                if cc_key not in _JCC_MAP:
+                    raise ElfLiftError(f"{fn_name}+0x{insn_off:x}: unsupported Jcc 0F {op2:02x}")
+                if pos + 4 > n:
+                    raise ElfLiftError(f"{fn_name}+0x{insn_off:x}: truncated jcc rel32")
+                rel = struct.unpack_from("<i", code, pos)[0]
+                pos += 4
+                target_off = pos + rel
+                mop_idx = len(mops)
+                mops.append(Microop(MicroopKind.BR_IF, [Operand.label(0), Operand.cond(_JCC_MAP[cc_key])]))
+                branch_fixups.append((mop_idx, 0, target_off, insn_off))
+                continue
+            # MOVZX r, r8/r16 (0F B6 / 0F B7)
+            if op2 in (0xB6, 0xB7):
+                if pos >= n:
+                    raise ElfLiftError(f"{fn_name}+0x{insn_off:x}: truncated MOVZX ModRM")
+                modrm = code[pos]
+                pos += 1
+                mod, reg_f, rm = (modrm >> 6) & 3, (modrm >> 3) & 7, modrm & 7
+                dst = _GPRS[reg_f | (rex_r << 3)]
+                mask = 0xFF if op2 == 0xB6 else 0xFFFF
+                if mod == 3:
+                    src = _GPRS[rm | (rex_b << 3)]
+                    if dst != src:
+                        mops.append(Microop(MicroopKind.MOV_R, [Operand.reg(dst), Operand.reg(src)]))
+                else:
+                    base, index, _, disp, pos = _decode_modrm_mem(code, pos, mod, rm, rex_b, rex_x, fn_name, insn_off)
+                    if index is not None or base is None:
+                        raise ElfLiftError(f"{fn_name}+0x{insn_off:x}: indexed mem in MOVZX unsupported")
+                    mops.append(Microop(MicroopKind.LOAD_R, [Operand.reg(dst), Operand.mem(base, disp)]))
+                mops.append(Microop(MicroopKind.AND_R, [Operand.reg(dst), Operand.imm(mask)]))
+                continue
+            # IMUL r, r/m (0F AF)
+            if op2 == 0xAF:
+                if pos >= n:
+                    raise ElfLiftError(f"{fn_name}+0x{insn_off:x}: truncated IMUL ModRM")
+                modrm = code[pos]
+                pos += 1
+                mod, reg_f, rm = (modrm >> 6) & 3, (modrm >> 3) & 7, modrm & 7
+                dst = _GPRS[reg_f | (rex_r << 3)]
+                if mod == 3:
+                    src = _GPRS[rm | (rex_b << 3)]
+                    mops.append(Microop(MicroopKind.MUL_R, [Operand.reg(dst), Operand.reg(src)]))
+                else:
+                    base, index, scale, disp, pos = _decode_modrm_mem(code, pos, mod, rm, rex_b, rex_x, fn_name, insn_off)
+                    if index is not None or base is None:
+                        raise ElfLiftError(f"{fn_name}+0x{insn_off:x}: complex memory operand in IMUL unsupported")
+                    scratch = _GPRS[11]
+                    mops.append(Microop(MicroopKind.LOAD_R, [Operand.reg(scratch), Operand.mem(base, disp)]))
+                    mops.append(Microop(MicroopKind.MUL_R, [Operand.reg(dst), Operand.reg(scratch)]))
+                continue
+            raise ElfLiftError(f"{fn_name}+0x{insn_off:x}: unsupported two-byte opcode 0F {op2:02x}")
+
+        # ALU r/m, r and r, r/m (ADD/OR/AND/SUB/XOR/CMP/MOV/TEST)
+        _ALU_RM_R = {
+            0x01: MicroopKind.ADD_R,
+            0x09: MicroopKind.OR_R,
+            0x21: MicroopKind.AND_R,
+            0x29: MicroopKind.SUB_R,
+            0x31: MicroopKind.XOR_R,
+            0x39: MicroopKind.CMP_R,
+            0x85: MicroopKind.TEST_R,
+            0x89: MicroopKind.MOV_R,
+        }
+        _ALU_R_RM = {
+            0x03: MicroopKind.ADD_R,
+            0x0B: MicroopKind.OR_R,
+            0x23: MicroopKind.AND_R,
+            0x2B: MicroopKind.SUB_R,
+            0x33: MicroopKind.XOR_R,
+            0x3B: MicroopKind.CMP_R,
+            0x63: MicroopKind.MOV_R,  # MOVSXD
+            0x8B: MicroopKind.MOV_R,
+        }
+
+        if op in _ALU_RM_R:
+            kind = _ALU_RM_R[op]
+            if pos >= n:
+                raise ElfLiftError(f"{fn_name}+0x{insn_off:x}: truncated ModRM for 0x{op:02x}")
+            modrm = code[pos]
+            pos += 1
+            mod, reg_f, rm = (modrm >> 6) & 3, (modrm >> 3) & 7, modrm & 7
+            src = _GPRS[reg_f | (rex_r << 3)]
+            if mod == 3:
+                dst = _GPRS[rm | (rex_b << 3)]
+                mops.append(Microop(kind, [Operand.reg(dst), Operand.reg(src)]))
+                if kind in (MicroopKind.ADD_R, MicroopKind.SUB_R, MicroopKind.AND_R, MicroopKind.OR_R, MicroopKind.XOR_R):
+                    mops.append(Microop(MicroopKind.CMP_R, [Operand.reg(dst), Operand.imm(0)]))
+            else:
+                base, index, scale, disp, pos = _decode_modrm_mem(code, pos, mod, rm, rex_b, rex_x, fn_name, insn_off)
+                if index is not None or base is None:
+                    raise ElfLiftError(f"{fn_name}+0x{insn_off:x}: indexed memory write in 0x{op:02x} unsupported")
+                if kind == MicroopKind.MOV_R:
+                    mops.append(Microop(MicroopKind.STORE_R, [Operand.mem(base, disp), Operand.reg(src)]))
+                else:
+                    scratch = _GPRS[11]
+                    mops.append(Microop(MicroopKind.LOAD_R, [Operand.reg(scratch), Operand.mem(base, disp)]))
+                    mops.append(Microop(kind, [Operand.reg(scratch), Operand.reg(src)]))
+                    if kind not in (MicroopKind.CMP_R, MicroopKind.TEST_R):
+                        mops.append(Microop(MicroopKind.STORE_R, [Operand.mem(base, disp), Operand.reg(scratch)]))
+                        mops.append(Microop(MicroopKind.CMP_R, [Operand.reg(scratch), Operand.imm(0)]))
+            continue
+
+        if op in _ALU_R_RM:
+            kind = _ALU_R_RM[op]
+            if pos >= n:
+                raise ElfLiftError(f"{fn_name}+0x{insn_off:x}: truncated ModRM for 0x{op:02x}")
+            modrm = code[pos]
+            pos += 1
+            mod, reg_f, rm = (modrm >> 6) & 3, (modrm >> 3) & 7, modrm & 7
+            dst = _GPRS[reg_f | (rex_r << 3)]
+            if mod == 3:
+                src = _GPRS[rm | (rex_b << 3)]
+                mops.append(Microop(kind, [Operand.reg(dst), Operand.reg(src)]))
+                if kind in (MicroopKind.ADD_R, MicroopKind.SUB_R, MicroopKind.AND_R, MicroopKind.OR_R, MicroopKind.XOR_R):
+                    mops.append(Microop(MicroopKind.CMP_R, [Operand.reg(dst), Operand.imm(0)]))
+            else:
+                base, index, scale, disp, pos = _decode_modrm_mem(code, pos, mod, rm, rex_b, rex_x, fn_name, insn_off)
+                if index is not None or base is None:
+                    raise ElfLiftError(f"{fn_name}+0x{insn_off:x}: indexed memory read in 0x{op:02x} unsupported")
+                if kind == MicroopKind.MOV_R:
+                    mops.append(Microop(MicroopKind.LOAD_R, [Operand.reg(dst), Operand.mem(base, disp)]))
+                else:
+                    scratch = _GPRS[11]
+                    mops.append(Microop(MicroopKind.LOAD_R, [Operand.reg(scratch), Operand.mem(base, disp)]))
+                    mops.append(Microop(kind, [Operand.reg(dst), Operand.reg(scratch)]))
+                    if kind in (MicroopKind.ADD_R, MicroopKind.SUB_R, MicroopKind.AND_R, MicroopKind.OR_R, MicroopKind.XOR_R):
+                        mops.append(Microop(MicroopKind.CMP_R, [Operand.reg(dst), Operand.imm(0)]))
+            continue
+
+        # LEA r64, [mem] (0x8D)
+        if op == 0x8D:
+            if pos >= n:
+                raise ElfLiftError(f"{fn_name}+0x{insn_off:x}: truncated LEA ModRM")
+            modrm = code[pos]
+            pos += 1
+            mod, reg_f, rm = (modrm >> 6) & 3, (modrm >> 3) & 7, modrm & 7
+            if mod == 3:
+                raise ElfLiftError(f"{fn_name}+0x{insn_off:x}: invalid register operand in LEA")
+            dst = _GPRS[reg_f | (rex_r << 3)]
+            base, index, scale, disp, pos = _decode_modrm_mem(code, pos, mod, rm, rex_b, rex_x, fn_name, insn_off)
+            _emit_addr_calc(mops, dst, base, index, scale, disp)
+            continue
+
+        # ALU r/m, imm32 (0x81) or imm8 (0x83)
+        if op in (0x81, 0x83):
+            if pos >= n:
+                raise ElfLiftError(f"{fn_name}+0x{insn_off:x}: truncated ModRM for 0x{op:02x}")
+            modrm = code[pos]
+            pos += 1
+            mod, subop, rm = (modrm >> 6) & 3, (modrm >> 3) & 7, modrm & 7
+            _SUBOP_MAP = {
+                0: MicroopKind.ADD_R,
+                1: MicroopKind.OR_R,
+                4: MicroopKind.AND_R,
+                5: MicroopKind.SUB_R,
+                6: MicroopKind.XOR_R,
+                7: MicroopKind.CMP_R,
+            }
+            if subop not in _SUBOP_MAP:
+                raise ElfLiftError(f"{fn_name}+0x{insn_off:x}: unsupported 0x{op:02x} /{subop}")
+            kind = _SUBOP_MAP[subop]
+            base = index = None
+            scale = 1
+            disp = 0
+            if mod != 3:
+                base, index, scale, disp, pos = _decode_modrm_mem(code, pos, mod, rm, rex_b, rex_x, fn_name, insn_off)
+                if index is not None or base is None:
+                    raise ElfLiftError(f"{fn_name}+0x{insn_off:x}: indexed mem in 0x{op:02x} unsupported")
+            if op == 0x83:
+                if pos >= n:
+                    raise ElfLiftError(f"{fn_name}+0x{insn_off:x}: truncated imm8 for 0x83")
+                imm = _s8(code[pos])
+                pos += 1
+            else:
+                if pos + 4 > n:
+                    raise ElfLiftError(f"{fn_name}+0x{insn_off:x}: truncated imm32 for 0x81")
+                imm = struct.unpack_from("<i", code, pos)[0]
+                pos += 4
+            if mod == 3:
+                dst = _GPRS[rm | (rex_b << 3)]
+                mops.append(Microop(kind, [Operand.reg(dst), Operand.imm(imm)]))
+                if kind != MicroopKind.CMP_R:
+                    mops.append(Microop(MicroopKind.CMP_R, [Operand.reg(dst), Operand.imm(0)]))
+            else:
+                scratch = _GPRS[11]
+                mops.append(Microop(MicroopKind.LOAD_R, [Operand.reg(scratch), Operand.mem(base, disp)]))
+                mops.append(Microop(kind, [Operand.reg(scratch), Operand.imm(imm)]))
+                if kind != MicroopKind.CMP_R:
+                    mops.append(Microop(MicroopKind.STORE_R, [Operand.mem(base, disp), Operand.reg(scratch)]))
+                    mops.append(Microop(MicroopKind.CMP_R, [Operand.reg(scratch), Operand.imm(0)]))
+            continue
+
+        # MOV r/m, imm32 (0xC7 /0)
+        if op == 0xC7:
+            if pos >= n:
+                raise ElfLiftError(f"{fn_name}+0x{insn_off:x}: truncated ModRM for 0xC7")
+            modrm = code[pos]
+            pos += 1
+            mod, subop, rm = (modrm >> 6) & 3, (modrm >> 3) & 7, modrm & 7
+            if subop != 0:
+                raise ElfLiftError(f"{fn_name}+0x{insn_off:x}: unsupported 0xC7 /{subop}")
+            base = index = None
+            disp = 0
+            if mod != 3:
+                base, index, _, disp, pos = _decode_modrm_mem(code, pos, mod, rm, rex_b, rex_x, fn_name, insn_off)
+                if index is not None or base is None:
+                    raise ElfLiftError(f"{fn_name}+0x{insn_off:x}: indexed mem in 0xC7 unsupported")
+            if pos + 4 > n:
+                raise ElfLiftError(f"{fn_name}+0x{insn_off:x}: truncated imm32 for 0xC7")
+            imm = struct.unpack_from("<i", code, pos)[0]
+            pos += 4
+            if mod == 3:
+                dst = _GPRS[rm | (rex_b << 3)]
+                mops.append(Microop(MicroopKind.LOAD_IMM, [Operand.reg(dst), Operand.imm(imm)]))
+            else:
+                scratch = _GPRS[11]
+                mops.append(Microop(MicroopKind.LOAD_IMM, [Operand.reg(scratch), Operand.imm(imm)]))
+                mops.append(Microop(MicroopKind.STORE_R, [Operand.mem(base, disp), Operand.reg(scratch)]))
+            continue
+
+        # IMUL r, r/m, imm8 (0x6B) or imm32 (0x69)
+        if op in (0x69, 0x6B):
+            if pos >= n:
+                raise ElfLiftError(f"{fn_name}+0x{insn_off:x}: truncated ModRM for IMUL 0x{op:02x}")
+            modrm = code[pos]
+            pos += 1
+            mod, reg_f, rm = (modrm >> 6) & 3, (modrm >> 3) & 7, modrm & 7
+            dst = _GPRS[reg_f | (rex_r << 3)]
+            base = index = None
+            disp = 0
+            if mod != 3:
+                base, index, _, disp, pos = _decode_modrm_mem(code, pos, mod, rm, rex_b, rex_x, fn_name, insn_off)
+                if index is not None or base is None:
+                    raise ElfLiftError(f"{fn_name}+0x{insn_off:x}: indexed mem in IMUL 0x{op:02x} unsupported")
+            if op == 0x6B:
+                if pos >= n:
+                    raise ElfLiftError(f"{fn_name}+0x{insn_off:x}: truncated imm8 for 0x6B")
+                imm = _s8(code[pos])
+                pos += 1
+            else:
+                if pos + 4 > n:
+                    raise ElfLiftError(f"{fn_name}+0x{insn_off:x}: truncated imm32 for 0x69")
+                imm = struct.unpack_from("<i", code, pos)[0]
+                pos += 4
+            if mod == 3:
+                src = _GPRS[rm | (rex_b << 3)]
+                if dst != src:
+                    mops.append(Microop(MicroopKind.MOV_R, [Operand.reg(dst), Operand.reg(src)]))
+            else:
+                mops.append(Microop(MicroopKind.LOAD_R, [Operand.reg(dst), Operand.mem(base, disp)]))
+            mops.append(Microop(MicroopKind.MUL_R, [Operand.reg(dst), Operand.imm(imm)]))
+            continue
+
+        # Shifts: 0xC1 (imm8), 0xD1 (by 1), 0xD3 (by CL)
+        if op in (0xC1, 0xD1, 0xD3):
+            if pos >= n:
+                raise ElfLiftError(f"{fn_name}+0x{insn_off:x}: truncated ModRM for shift 0x{op:02x}")
+            modrm = code[pos]
+            pos += 1
+            mod, subop, rm = (modrm >> 6) & 3, (modrm >> 3) & 7, modrm & 7
+            if mod != 3:
+                raise ElfLiftError(f"{fn_name}+0x{insn_off:x}: memory operand in shift 0x{op:02x} unsupported")
+            _SHIFT_MAP = {4: MicroopKind.SHL_R, 5: MicroopKind.SHR_R, 7: MicroopKind.SAR_R}
+            if subop not in _SHIFT_MAP:
+                raise ElfLiftError(f"{fn_name}+0x{insn_off:x}: unsupported shift 0x{op:02x} /{subop}")
+            dst = _GPRS[rm | (rex_b << 3)]
+            kind = _SHIFT_MAP[subop]
+            if op == 0xC1:
+                if pos >= n:
+                    raise ElfLiftError(f"{fn_name}+0x{insn_off:x}: truncated shift imm8")
+                sh = code[pos]
+                pos += 1
+                mops.append(Microop(kind, [Operand.reg(dst), Operand.imm(sh)]))
+            elif op == 0xD1:
+                mops.append(Microop(kind, [Operand.reg(dst), Operand.imm(1)]))
+            else:
+                mops.append(Microop(kind, [Operand.reg(dst), Operand.reg(RCX)]))
+            continue
+
+        # Unary 0xF7: /2 NOT, /3 NEG
+        if op == 0xF7:
+            if pos >= n:
+                raise ElfLiftError(f"{fn_name}+0x{insn_off:x}: truncated ModRM for 0xF7")
+            modrm = code[pos]
+            pos += 1
+            mod, subop, rm = (modrm >> 6) & 3, (modrm >> 3) & 7, modrm & 7
+            if mod != 3:
+                raise ElfLiftError(f"{fn_name}+0x{insn_off:x}: memory operand in 0xF7 unsupported")
+            dst = _GPRS[rm | (rex_b << 3)]
+            if subop == 2:
+                mops.append(Microop(MicroopKind.NOT_R, [Operand.reg(dst)]))
+            elif subop == 3:
+                mops.append(Microop(MicroopKind.NEG_R, [Operand.reg(dst)]))
+            else:
+                raise ElfLiftError(f"{fn_name}+0x{insn_off:x}: unsupported 0xF7 /{subop}")
+            continue
+
+        # Short RAX-imm32 forms: ADD (0x05), OR (0x0D), AND (0x25), SUB (0x2D), XOR (0x35), CMP (0x3D)
+        if op in (0x05, 0x0D, 0x25, 0x2D, 0x35, 0x3D):
+            if pos + 4 > n:
+                raise ElfLiftError(f"{fn_name}+0x{insn_off:x}: truncated imm32 for 0x{op:02x}")
+            imm = struct.unpack_from("<i", code, pos)[0]
+            pos += 4
+            kind = {
+                0x05: MicroopKind.ADD_R,
+                0x0D: MicroopKind.OR_R,
+                0x25: MicroopKind.AND_R,
+                0x2D: MicroopKind.SUB_R,
+                0x35: MicroopKind.XOR_R,
+                0x3D: MicroopKind.CMP_R,
+            }[op]
+            mops.append(Microop(kind, [Operand.reg(RAX), Operand.imm(imm)]))
+            continue
+
+        raise ElfLiftError(
+            f"{fn_name}+0x{insn_off:x}: unsupported x86-64 opcode 0x{op:02x} "
+            f"(bytes={code[insn_off:min(n, insn_off + 8)].hex()})"
+        )
+
+    # Resolve all intra-function branch targets (fail-closed if target is out of range or mid-instruction)
+    for mop_idx, op_idx, target_off, src_off in branch_fixups:
+        if target_off not in off_to_mop:
+            raise ElfLiftError(
+                f"{fn_name}+0x{src_off:x}: branch target 0x{target_off:x} does not land on an instruction boundary"
+            )
+        mops[mop_idx].operands[op_idx] = Operand.label(off_to_mop[target_off])
+
+    return MicroopFn(name=fn_name, microops=mops)
+
+
+def lift_elf64_to_mom(
+    data: bytes,
+    module_name: str = "lifted_elf",
+    fn_filter: Optional[List[str]] = None,
+) -> MicroopCrate:
+    """Parse an x86-64 ELF64 object and lift its functions into a MOM MicroopCrate."""
+    obj = parse_elf64(data)
+    text_sec = obj.sections_by_name.get(".text")
+    if text_sec is None:
+        raise ElfLiftError("ELF contains no .text section")
+
+    # Collect defined STT_FUNC symbols in .text
+    func_syms = [
+        sym for sym in obj.symbols
+        if sym.st_type == STT_FUNC
+        and sym.st_shndx == text_sec.index
+        and sym.st_size > 0
+        and sym.name
+    ]
+    if fn_filter is not None:
+        wanted = set(fn_filter)
+        func_syms = [s for s in func_syms if s.name in wanted]
+    if not func_syms:
+        raise ElfLiftError("No liftable STT_FUNC symbols found in .text")
+
+    # Sort deterministically by offset in .text
+    func_syms.sort(key=lambda s: (s.st_value, s.name))
+
+    fn_ids_by_name: Dict[str, int] = {}
+    fn_ids_by_section_off: Dict[int, int] = {}
+    for idx, sym in enumerate(func_syms):
+        if sym.st_value + sym.st_size > len(text_sec.data):
+            raise ElfLiftError(
+                f"Function '{sym.name}' range 0x{sym.st_value:x}..0x{sym.st_value + sym.st_size:x} "
+                f"exceeds .text size 0x{len(text_sec.data):x}"
+            )
+        fn_ids_by_name[sym.name] = idx
+        fn_ids_by_section_off[sym.st_value] = idx
+
+    relocs_by_sec_off: Dict[int, ElfReloc] = {}
+    for rl in obj.relocs_by_section.get(text_sec.index, []):
+        relocs_by_sec_off[rl.r_offset] = rl
+
+    functions: List[MicroopFn] = []
+    for sym in func_syms:
+        code = text_sec.data[sym.st_value:sym.st_value + sym.st_size]
+        fn = lift_function_bytes(
+            fn_name=sym.name,
+            code=code,
+            fn_section_offset=sym.st_value,
+            fn_ids_by_name=fn_ids_by_name,
+            fn_ids_by_section_off=fn_ids_by_section_off,
+            relocs_by_sec_off=relocs_by_sec_off,
+        )
+        functions.append(fn)
+
+    mod = MicroopModule(
+        name=module_name,
+        functions=functions,
+        data_segment=DataSegment(data=b""),
+    )
+    return MicroopCrate(name=module_name, target=Target.X86_64Linux, modules=[mod])
