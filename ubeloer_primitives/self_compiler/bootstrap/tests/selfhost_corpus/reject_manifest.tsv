@@ -142,3 +142,9 @@ move-own_tuple	reject	move-own	E0382: use of moved String after tuple constructi
 move-own_array	reject	move-own	E0382: use of moved String after array literal move
 borrow-alias_mut_method	reject	borrow-alias	E0502: mutating method call on Vec while shared borrow is still live
 borrow-alias_user_mut_self	reject	borrow-alias	E0502: user &mut self method call while shared borrow is still live
+move-own_deref_ref_let	reject	move-own	E0507: cannot move out of shared reference &String in let binding
+move-own_deref_mut_vec	reject	move-own	E0507: cannot move out of mutable reference &mut Vec in let binding
+move-own_deref_ref_ret	reject	move-own	E0507: cannot move out of shared reference &String in function return
+move-own_loop_while	reject	move-own	E0382: use of moved value in previous iteration of while loop
+move-own_loop_for	reject	move-own	E0382: use of moved value in previous iteration of for loop
+move-own_for_vec	reject	move-own	E0382: use of moved Vec after consuming for-loop iteration

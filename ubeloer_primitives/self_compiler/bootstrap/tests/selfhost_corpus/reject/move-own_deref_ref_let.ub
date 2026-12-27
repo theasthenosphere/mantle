@@ -1,0 +1,2 @@
+// E0507: cannot move out of a shared reference `&String`.
+fn main() -> i32 { let s = String::from("hi"); let r = &s; let t = *r; t.len() as i32 }

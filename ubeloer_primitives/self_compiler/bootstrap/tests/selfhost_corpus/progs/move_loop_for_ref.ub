@@ -1,0 +1,33 @@
+// Positive ownership test: loop move + reinit, loop move + break,
+// non-consuming `for x in &v` reuse, and Copy deref `*r`.
+fn take(s: String) -> i32 {
+    let mut n: i32 = 0;
+    let mut i: usize = 0;
+    while i < s.len() { n = n + 1; i = i + 1; }
+    n
+}
+fn main() -> i32 {
+    let x: i32 = 7;
+    let rx = &x;
+    let a = *rx;
+    let mut s = String::from("12345");
+    let mut i: i32 = 0;
+    let mut b: i32 = 0;
+    while i < 3 {
+        b = b + take(s);
+        s = String::from("12345");
+        i = i + 1;
+    }
+    let s2 = String::from("12345");
+    let mut c: i32 = 0;
+    let mut j: i32 = 0;
+    while j < 3 {
+        if j == 1 { c = take(s2); break; }
+        j = j + 1;
+    }
+    let v = vec![4i64, 5, 3];
+    let mut d: i64 = 0;
+    for el in &v { d = d + *el; }
+    let e = v.len() as i32;
+    a + b + c + (d as i32) + e
+}

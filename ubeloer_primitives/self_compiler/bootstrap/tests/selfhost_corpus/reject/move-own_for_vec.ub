@@ -1,0 +1,2 @@
+// E0382: use of moved Vec after consuming for-loop iteration.
+fn main() -> i32 { let v = vec![1i64, 2, 3]; let mut s: i64 = 0; for x in v { s = s + x; } (s as i32) + (v.len() as i32) }

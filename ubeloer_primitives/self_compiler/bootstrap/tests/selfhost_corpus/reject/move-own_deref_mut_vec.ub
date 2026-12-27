@@ -1,0 +1,2 @@
+// E0507: cannot move out of a mutable reference `&mut Vec`.
+fn main() -> i32 { let mut v = vec![1i64, 2]; let r = &mut v; let t = *r; t.len() as i32 }

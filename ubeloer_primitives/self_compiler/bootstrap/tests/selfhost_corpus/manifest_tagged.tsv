@@ -3215,3 +3215,4 @@ match_vec_fmt_index	42	types-traits	regression-twin	Y	Unannotated Option/Result 
 nll_borrow_seq	42	memory	regression-twin		Epoch-based NLL accepts sequential &mut borrows, assign-after-last-use, and &self.field/&param.field returns
 move_reinit_branch	42	memory	regression-twin		Move semantics allow reinit after move, mutually exclusive if/else moves, diverging early-return move, and NLL move after last borrow use
 nll_branch_method	42	memory	regression-twin		Disjoint if/else borrow epochs, NLL mutating method after last borrow use, two-phase v.push(r.len()), and struct-move reinit
+move_loop_for_ref	42	memory	regression-twin		Loop move with reinit, loop move with break, non-consuming for-in-&Vec reuse, and Copy deref *r
