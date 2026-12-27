@@ -1,4 +1,6 @@
-# Language and release contract
+# Mantle language and release contract
+
+Mantle is the language, Sigil is its syntax, and Anvil is its compiler.
 
 The machine-readable release contract is in [release-contract.json](release-contract.json).
 The inventory gate checks the selected seed checksum, executable mode and ELF

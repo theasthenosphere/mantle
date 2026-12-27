@@ -1,8 +1,19 @@
-# UBELoER
+# Mantle
 
-UBELoER is a self-hosting language compiler that emits native x86-64 ELF programs.
+**Mantle** is a self-hosting programming language that emits native x86-64 ELF
+programs. Its syntax is called **Sigil**, and its compiler is **Anvil**.
+This repository contains the Mantle language implementation and Anvil compiler.
+The historical project and repository name is UBELoER.
 The compiler supports an OS target. Operating systems and their SDKs are separate projects.
 GEODE is maintained separately.
+
+## Names and compatibility
+
+Mantle is the language, Sigil is its syntax, and Anvil is its compiler.
+Existing `.ub` source files, internal UBELoER module paths, and the
+`ubeloer_compile.py` and `ubeloer_build.py` command names remain supported for
+compatibility. New projects can use the `.sigil` source extension and the
+`anvil_compile.py` and `anvil_build.py` command names.
 
 ## Bootstrap
 
@@ -21,7 +32,7 @@ On Linux x86-64, use the checksum-pinned compiler wrapper from the repository
 root. Set the output path to a writable location in your workspace.
 
 ```sh
-python3 tools/ubeloer_compile.py path/to/program.ub -o path/to/program
+python3 tools/anvil_compile.py path/to/program.sigil -o path/to/program
 ```
 
 The wrapper checks the seed checksum, enforces the native source-size limit,
@@ -32,7 +43,7 @@ separately trusted compiler. This wrapper does not sandbox source or output.
 For build tools and editors, request a JSON result.
 
 ```sh
-python3 tools/ubeloer_compile.py path/to/program.ub -o path/to/program --diagnostics-format json
+python3 tools/anvil_compile.py path/to/program.sigil -o path/to/program --diagnostics-format json
 ```
 
 The wrapper writes one JSON object to stdout with `schema_version` 1,
@@ -53,11 +64,11 @@ Create a `build.toml` next to the trusted entry source.
 
 ```toml
 schema_version = 1
-entry = "main.ub"
-inputs = ["main.ub"]
+entry = "main.sigil"
+inputs = ["main.sigil"]
 ```
 
-Run `python3 tools/ubeloer_build.py path/to/build.toml -o path/to/new-release`.
+Run `python3 tools/anvil_build.py path/to/build.toml -o path/to/new-release`.
 The new directory contains `program` and a versioned `build.json` with
 input, compiler and artifact hashes. List all inputs used to create the entry
 source. Existing output directories are preserved. See the

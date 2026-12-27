@@ -1,6 +1,6 @@
-# UBELoER Source-Level Capability Modules
+# Mantle Source-Level Capability Modules
 
-UBELoER replaces opaque external libraries (such as libc or LLVM bitcode) with
+Mantle replaces opaque external libraries (such as libc or LLVM bitcode) with
 **source-level capability modules** resolved natively by the compiler via `mod <name>;`
 (`<dir>/<name>.ub` or `<dir>/<name>/mod.ub`).
 
@@ -16,7 +16,7 @@ UBELoER replaces opaque external libraries (such as libc or LLVM bitcode) with
      (filesystem, console, processes, network) so capabilities are auditable
      from imports alone.
 3. **No external C linking**: Everything compiles to native x86-64/ELF through
-   UBELoER's self-hosted backend.
+   Anvil's self-hosted backend.
 
 ## Capability annotations (classification — not yet a hard gate)
 
