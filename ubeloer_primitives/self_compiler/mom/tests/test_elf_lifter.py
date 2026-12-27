@@ -184,9 +184,9 @@ def _run_differential_for_opt(opt_flag: str) -> int:
 
 def test_differential_native_vs_mom() -> None:
     total = 0
-    for opt in ("-O0", "-O1"):
+    for opt in ("-O0", "-O1", "-O2"):
         total += _run_differential_for_opt(opt)
-    print(f"differential_native_vs_mom: PASS ({total} checks across -O0 and -O1)")
+    print(f"differential_native_vs_mom: PASS ({total} checks across -O0, -O1, -O2)")
 
 
 def test_adversarial_fail_closed() -> None:

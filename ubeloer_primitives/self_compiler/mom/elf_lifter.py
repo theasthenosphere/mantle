@@ -844,7 +844,24 @@ def lift_function_bytes(
                 mops.append(Microop(kind, [Operand.reg(dst), Operand.reg(RCX)]))
             continue
 
-        # Unary 0xF7: /2 NOT, /3 NEG
+        # Group 3 byte (0xF6): /0 TEST r/m8, imm8
+        if op == 0xF6:
+            if pos >= n:
+                raise ElfLiftError(f"{fn_name}+0x{insn_off:x}: truncated ModRM for 0xF6")
+            modrm = code[pos]
+            pos += 1
+            mod, subop, rm = (modrm >> 6) & 3, (modrm >> 3) & 7, modrm & 7
+            if mod != 3 or subop not in (0, 1):
+                raise ElfLiftError(f"{fn_name}+0x{insn_off:x}: unsupported 0xF6 mod={mod} /{subop}")
+            if pos >= n:
+                raise ElfLiftError(f"{fn_name}+0x{insn_off:x}: truncated imm8 for 0xF6 /{subop}")
+            imm8 = code[pos]
+            pos += 1
+            dst = _GPRS[rm | (rex_b << 3)]
+            mops.append(Microop(MicroopKind.TEST_R, [Operand.reg(dst), Operand.imm(imm8)]))
+            continue
+
+        # Unary / Test 0xF7: /0 TEST r/m, imm32, /2 NOT, /3 NEG
         if op == 0xF7:
             if pos >= n:
                 raise ElfLiftError(f"{fn_name}+0x{insn_off:x}: truncated ModRM for 0xF7")
@@ -854,7 +871,13 @@ def lift_function_bytes(
             if mod != 3:
                 raise ElfLiftError(f"{fn_name}+0x{insn_off:x}: memory operand in 0xF7 unsupported")
             dst = _GPRS[rm | (rex_b << 3)]
-            if subop == 2:
+            if subop in (0, 1):
+                if pos + 4 > n:
+                    raise ElfLiftError(f"{fn_name}+0x{insn_off:x}: truncated imm32 for 0xF7 /{subop}")
+                imm32 = struct.unpack_from("<i", code, pos)[0]
+                pos += 4
+                mops.append(Microop(MicroopKind.TEST_R, [Operand.reg(dst), Operand.imm(imm32)]))
+            elif subop == 2:
                 mops.append(Microop(MicroopKind.NOT_R, [Operand.reg(dst)]))
             elif subop == 3:
                 mops.append(Microop(MicroopKind.NEG_R, [Operand.reg(dst)]))

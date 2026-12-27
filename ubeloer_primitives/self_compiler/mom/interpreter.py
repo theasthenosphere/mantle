@@ -426,8 +426,13 @@ class MicroopInterpreter:
         # What: Test (bitwise AND, set flags).
         if k == MicroopKind.TEST_R:
             l = self._resolve_reg(ops[0])
-            r = self._resolve_reg(ops[1])
-            result = self._read_gpr(l) & self._read_gpr(r)
+            a = self._read_gpr(l)
+            if len(ops) > 1 and ops[1].tag == "imm":
+                b = ops[1].value
+            else:
+                r = self._resolve_reg(ops[1])
+                b = self._read_gpr(r)
+            result = a & b
             self._flags_zero = (result == 0)
             self._flags_sign = (result < 0)
             self._flags_less = (result < 0)

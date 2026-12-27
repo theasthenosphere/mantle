@@ -537,6 +537,202 @@ match native_chain::chain_apply_block_ed25519(&mut b_c, &mut n_c, 77u64, 0u64, 1
     None => false,
 }}
 """))
+    # GGUF Q8_0 block quantization, dequantization, and integer-inner-loop matmul oracle
+    def py_q8_0_quantize(vals):
+        assert len(vals) % 32 == 0
+        out = bytearray()
+        for b in range(0, len(vals), 32):
+            blk = vals[b:b+32]
+            amax = max(abs(v) for v in blk)
+            d_bits = struct.unpack("<H", struct.pack("<e", amax / 127.0))[0]
+            d = struct.unpack("<e", struct.pack("<H", d_bits))[0]
+            inv = (1.0 / d) if d != 0.0 else 0.0
+            out += struct.pack("<H", d_bits)
+            for v in blk:
+                s = v * inv
+                q = int(s + 0.5) if s >= 0.0 else -int(-s + 0.5)
+                q = max(-127, min(127, q))
+                out.append(q & 0xFF)
+        return bytes(out)
+
+    def py_q8_0_dequantize(blob):
+        res = []
+        for off in range(0, len(blob), 34):
+            d = struct.unpack("<e", blob[off:off+2])[0]
+            for k in range(32):
+                b = blob[off + 2 + k]
+                q = b - 256 if b >= 128 else b
+                res.append(d * q)
+        return res
+
+    def py_q8_0_dot(a, b):
+        total = 0.0
+        for off in range(0, len(a), 34):
+            da = struct.unpack("<e", a[off:off+2])[0]
+            db = struct.unpack("<e", b[off:off+2])[0]
+            isum = 0
+            for k in range(32):
+                qa = a[off + 2 + k]
+                qa = qa - 256 if qa >= 128 else qa
+                qb = b[off + 2 + k]
+                qb = qb - 256 if qb >= 128 else qb
+                isum += qa * qb
+            total += (da * db) * isum
+        return total
+
+    q_rng = random.Random(20261226)
+    q_n, q_d = 64, 4
+    q_x = [q_rng.uniform(-2.0, 2.0) for _ in range(q_n)]
+    q_w_rows = [[q_rng.uniform(-1.5, 1.5) for _ in range(q_n)] for _ in range(q_d)]
+    q_x_bytes = py_q8_0_quantize(q_x)
+    q_w_bytes = b"".join(py_q8_0_quantize(row) for row in q_w_rows)
+    q_x_deq = py_q8_0_dequantize(q_x_bytes)
+    row_bytes = (q_n // 32) * 34
+    q_y_int = [py_q8_0_dot(q_w_bytes[r*row_bytes:(r+1)*row_bytes], q_x_bytes) for r in range(q_d)]
+    q_y_mix = [
+        sum(w_v * x_v for w_v, x_v in zip(py_q8_0_dequantize(q_w_bytes[r*row_bytes:(r+1)*row_bytes]), q_x))
+        for r in range(q_d)
+    ]
+    q_y_f64 = [sum(w_v * x_v for w_v, x_v in zip(row, q_x)) for row in q_w_rows]
+    # Sanity check oracle itself: Q8_0 matmul should be within 0.25 of exact f64 matmul
+    for yi, yf in zip(q_y_int, q_y_f64):
+        assert abs(yi - yf) < 0.25, f"Q8_0 oracle drift {yi} vs {yf}"
+
+    # f16 bit-exact test vectors (normal, negative, zero, subnormal, max)
+    f16_samples = [0.0, -0.0, 1.0, -2.5, 0.0000152587890625, 65504.0, 0.333251953125]
+    f16_checks = []
+    for val in f16_samples:
+        bits = struct.unpack("<H", struct.pack("<e", val))[0]
+        f16_checks.append(
+            f"match native_inference::infer_f64_to_f16_bits({val:.16f}) {{ Some(b) => {{ if b != {bits}u32 {{ return false; }} }}, None => {{ return false; }} }}"
+        )
+        f16_checks.append(
+            f"match native_inference::infer_f16_bits_to_f64({bits}u32) {{ Some(v) => {{ if v < {val - 1e-12:.16f} || v > {val + 1e-12:.16f} {{ return false; }} }}, None => {{ return false; }} }}"
+        )
+    cases.append(("q8_0_block_quant_matmul", f"""
+{chr(10).join(f16_checks)}
+// Reject NaN/Inf/overflow in f16 helpers
+match native_inference::infer_f16_bits_to_f64(31744u32) {{ Some(_) => {{ return false; }}, None => {{}} }}
+match native_inference::infer_f16_bits_to_f64(32256u32) {{ Some(_) => {{ return false; }}, None => {{}} }}
+match native_inference::infer_f64_to_f16_bits(70000.0) {{ Some(_) => {{ return false; }}, None => {{}} }}
+{vec("qx", [f"{v:.12f}" for v in q_x])}
+{bvec("exp_qx_q8", q_x_bytes)}
+{bvec("qw_q8", q_w_bytes)}
+let got_qx_q8: Vec<u8> = match native_inference::infer_q8_0_quantize(&qx) {{ Some(v) => v, None => {{ return false; }} }};
+if got_qx_q8.len() != exp_qx_q8.len() {{ return false; }}
+let mut qi: usize = 0;
+while qi < exp_qx_q8.len() {{ if got_qx_q8[qi] != exp_qx_q8[qi] {{ return false; }} qi = qi + 1; }}
+let got_deq: Vec<f64> = match native_inference::infer_q8_0_dequantize(&got_qx_q8) {{ Some(v) => v, None => {{ return false; }} }};
+if got_deq.len() != {q_n} {{ return false; }}
+{close("got_deq", q_x_deq, tol=1e-9)}
+let got_y_int: Vec<f64> = match native_inference::infer_q8_0_matmul(&qx, &qw_q8, {q_n}, {q_d}) {{ Some(v) => v, None => {{ return false; }} }};
+if got_y_int.len() != {q_d} {{ return false; }}
+{close("got_y_int", q_y_int, tol=1e-9)}
+let got_y_mix: Vec<f64> = match native_inference::infer_q8_0_matmul_f64(&qx, &qw_q8, {q_n}, {q_d}) {{ Some(v) => v, None => {{ return false; }} }};
+if got_y_mix.len() != {q_d} {{ return false; }}
+{close("got_y_mix", q_y_mix, tol=1e-9)}
+// Adversarial fail-closed: inject +Inf f16 scale (0x7C00) into block 0
+let mut bad_w: Vec<u8> = Vec::new();
+let mut bi: usize = 0;
+while bi < qw_q8.len() {{ bad_w.push(qw_q8[bi]); bi = bi + 1; }}
+bad_w[0] = 0u8;
+bad_w[1] = 124u8;
+match native_inference::infer_q8_0_matmul(&qx, &bad_w, {q_n}, {q_d}) {{ Some(_) => {{ return false; }}, None => {{}} }}
+match native_inference::infer_q8_0_dequantize(&bad_w) {{ Some(_) => {{ return false; }}, None => {{}} }}
+// Adversarial fail-closed: non-multiple-of-32 input
+let mut bad_x: Vec<f64> = Vec::new();
+bad_x.push(1.0);
+match native_inference::infer_q8_0_quantize(&bad_x) {{ Some(_) => false, None => true }}
+"""))
+    # End-to-end 2-layer GQA Llama-2 Q8_0 quantized forward vs f64 forward parity
+    ldim, lhid, llay, lhead, lkvh, lvoc, lseq = 32, 64, 2, 4, 2, 8, 4
+    lkv = (ldim * lkvh) // lhead
+    l_base = (
+        lvoc * ldim
+        + llay * ldim
+        + llay * ldim * ldim
+        + llay * ldim * lkv
+        + llay * ldim * lkv
+        + llay * ldim * ldim
+        + llay * ldim
+        + llay * ldim * lhid
+        + llay * lhid * ldim
+        + llay * ldim * lhid
+        + ldim
+    )
+    o_rms1 = lvoc * ldim
+    o_rms2 = o_rms1 + llay * ldim + llay * (2 * ldim * ldim + 2 * ldim * lkv)
+    l_cfg = [ldim, lhid, llay, lhead, lkvh, lvoc, lseq, 1]
+    l_linear_floats = llay * (2 * ldim * ldim + 2 * ldim * lkv + 3 * ldim * lhid) + lvoc * ldim
+    l_expected_q8_bytes = (l_linear_floats // 32) * 34
+    cases.append(("llama2_q8_0_forward_parity", f"""
+{vec("cfg", l_cfg, "usize")}
+let mut weights: Vec<f64> = Vec::new();
+let mut st: u64 = 133742u64;
+let mut wi: usize = 0;
+while wi < {l_base} {{
+    st = st * 6364136223846793005u64 + 1442695040888963407u64;
+    let u: i64 = ((st >> 40) & 65535u64) as i64;
+    let v: f64 = ((u - 32768) as f64) / 131072.0;
+    weights.push(v);
+    wi = wi + 1;
+}}
+// Keep RMSNorm weights positive near 1.0
+let mut ri: usize = 0;
+while ri < {llay * ldim} {{
+    weights[{o_rms1} + ri] = 1.0 + weights[{o_rms1} + ri] * 0.5;
+    weights[{o_rms2} + ri] = 1.0 + weights[{o_rms2} + ri] * 0.5;
+    ri = ri + 1;
+}}
+ri = 0;
+while ri < {ldim} {{
+    weights[{l_base - ldim} + ri] = 1.0 + weights[{l_base - ldim} + ri] * 0.5;
+    ri = ri + 1;
+}}
+let q8w: Vec<u8> = match native_inference::infer_llama2_quantize_q8_0(&cfg, &weights) {{
+    Some(v) => v,
+    None => {{ return false; }},
+}};
+if q8w.len() != {l_expected_q8_bytes} {{ return false; }}
+let cache_n: usize = {llay * lseq * lkv};
+let mut kf: Vec<f64> = Vec::new();
+let mut vf: Vec<f64> = Vec::new();
+let mut kq: Vec<f64> = Vec::new();
+let mut vq: Vec<f64> = Vec::new();
+let mut ci: usize = 0;
+while ci < cache_n {{
+    kf.push(0.0); vf.push(0.0); kq.push(0.0); vq.push(0.0);
+    ci = ci + 1;
+}}
+let mut toks: Vec<usize> = Vec::new();
+toks.push(1); toks.push(5); toks.push(2);
+let mut p: usize = 0;
+while p < 3 {{
+    let lf: Vec<f64> = match native_inference::infer_llama2_forward(toks[p], p, &cfg, &weights, &mut kf, &mut vf) {{
+        Some(v) => v, None => {{ return false; }},
+    }};
+    let lq: Vec<f64> = match native_inference::infer_llama2_forward_q8_0(toks[p], p, &cfg, &weights, &q8w, &mut kq, &mut vq) {{
+        Some(v) => v, None => {{ return false; }},
+    }};
+    if lf.len() != {lvoc} || lq.len() != {lvoc} {{ return false; }}
+    let af: usize = match native_inference::infer_argmax(&lf) {{ Some(i) => i, None => {{ return false; }} }};
+    let aq: usize = match native_inference::infer_argmax(&lq) {{ Some(i) => i, None => {{ return false; }} }};
+    if af != aq {{ return false; }}
+    let mut j: usize = 0;
+    while j < {lvoc} {{
+        let diff: f64 = lf[j] - lq[j];
+        if diff < -0.1 || diff > 0.1 {{ return false; }}
+        j = j + 1;
+    }}
+    p = p + 1;
+}}
+// Adversarial fail-closed: truncated q8_weights rejected
+let mut short_q8: Vec<u8> = Vec::new();
+short_q8.push(0u8);
+match native_inference::infer_llama2_forward_q8_0(1, 0, &cfg, &weights, &short_q8, &mut kq, &mut vq) {{
+    Some(_) => false, None => true,
+}}
+"""))
     names = [name for name, _ in cases]
     source = "\n".join(f"fn {name}() -> bool {{\n{body}\n}}" for name, body in cases)
     source += "\nfn main() -> i32 {\n"

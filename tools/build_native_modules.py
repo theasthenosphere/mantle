@@ -8,7 +8,8 @@ import re
 ROOT = Path(__file__).resolve().parents[1]
 MODULES = {
     "native_inference": ["ubeloer_primitives/native_inference/inference.ub",
-                         "ubeloer_primitives/native_inference/llama2.ub"],
+                         "ubeloer_primitives/native_inference/llama2.ub",
+                         "ubeloer_primitives/native_inference/q8_0.ub"],
     "native_ledger": ["ubeloer_primitives/native_ledger/sha256.ub",
                       "ubeloer_primitives/native_ledger/ledger.ub"],
     "native_blocks": ["ubeloer_primitives/native_blocks/header.ub"],

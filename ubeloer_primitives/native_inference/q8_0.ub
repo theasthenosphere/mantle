@@ -1,0 +1,576 @@
+// Standard GGUF / llama.cpp Q8_0 block quantization and integer-inner-loop matmul.
+// Block layout (34 bytes per 32 elements):
+//   bytes [0..2]: IEEE-754 binary16 (f16) little-endian scale d
+//   bytes [2..34]: 32 signed two's-complement i8 quantized weights qs[0..32]
+// Dequantized value: x[k] = d * (qs[k] as f64)
+
+fn q8_0_u16_le(blob: &Vec<u8>, off: usize) -> u32 {
+    let b0: u32 = blob[off] as u32;
+    let b1: u32 = blob[off + 1] as u32;
+    b0 | (b1 << 8)
+}
+
+fn q8_0_i8(b: u8) -> i64 {
+    let v: i64 = b as i64;
+    if v >= 128 { v - 256 } else { v }
+}
+
+// Exact IEEE-754 binary16 -> f64 conversion.
+// Fail-closed: returns None for NaN or Infinity (exp == 31).
+pub fn infer_f16_bits_to_f64(bits: u32) -> Option<f64> {
+    let h: u32 = bits & 65535u32;
+    let sign: u32 = (h >> 15) & 1u32;
+    let exp_raw: u32 = (h >> 10) & 31u32;
+    let frac: u32 = h & 1023u32;
+    if exp_raw == 31u32 {
+        return None;
+    }
+    if exp_raw == 0u32 && frac == 0u32 {
+        if sign != 0u32 { return Some(-0.0); }
+        return Some(0.0);
+    }
+    let mut val: f64 = 0.0;
+    let mut shift: i32 = 0;
+    if exp_raw == 0u32 {
+        // Subnormal: frac * 2^(-24)
+        val = frac as f64;
+        shift = -24;
+    } else {
+        // Normal: (1024 + frac) * 2^(exp_raw - 15 - 10)
+        val = (1024u32 + frac) as f64;
+        shift = (exp_raw as i32) - 25;
+    }
+    while shift > 0 {
+        val = val * 2.0;
+        shift = shift - 1;
+    }
+    while shift < 0 {
+        val = val * 0.5;
+        shift = shift + 1;
+    }
+    if sign != 0u32 { val = -val; }
+    Some(val)
+}
+
+// Encode a finite f64 into IEEE-754 binary16 bits (round-to-nearest-even).
+// Fail-closed: returns None for NaN, Inf, or overflow beyond f16 max (65504.0).
+pub fn infer_f64_to_f16_bits(x: f64) -> Option<u32> {
+    // NaN check: x != x
+    if x != x {
+        return None;
+    }
+    let mut sign: u32 = 0u32;
+    let mut ax: f64 = x;
+    if ax < 0.0 {
+        sign = 32768u32;
+        ax = -ax;
+    }
+    if ax > 65504.0 {
+        return None;
+    }
+    if ax == 0.0 {
+        if (1.0 / x) < 0.0 {
+            return Some(32768u32);
+        }
+        return Some(0u32);
+    }
+    // Smallest normal f16 is 2^(-14) = 0.00006103515625
+    if ax < 0.00006103515625 {
+        // Subnormal: round(ax * 2^24)
+        let scaled: f64 = ax * 16777216.0;
+        let lo: u32 = scaled as u32;
+        let rem: f64 = scaled - (lo as f64);
+        let mut mant: u32 = lo;
+        if rem > 0.5 || (rem == 0.5 && (lo & 1u32) != 0u32) {
+            mant = mant + 1u32;
+        }
+        if mant >= 1024u32 {
+            return Some(sign | 1024u32); // promotes to smallest normal (exp=1, frac=0)
+        }
+        return Some(sign | mant);
+    }
+    // Normalize ax into [1.0, 2.0)
+    let mut exp: i32 = 0;
+    let mut m: f64 = ax;
+    while m >= 2.0 {
+        m = m * 0.5;
+        exp = exp + 1;
+    }
+    while m < 1.0 {
+        m = m * 2.0;
+        exp = exp - 1;
+    }
+    let scaled: f64 = (m - 1.0) * 1024.0;
+    let lo: u32 = scaled as u32;
+    let rem: f64 = scaled - (lo as f64);
+    let mut frac: u32 = lo;
+    if rem > 0.5 || (rem == 0.5 && (lo & 1u32) != 0u32) {
+        frac = frac + 1u32;
+    }
+    let mut e_biased: i32 = exp + 15;
+    if frac >= 1024u32 {
+        frac = 0u32;
+        e_biased = e_biased + 1;
+    }
+    if e_biased >= 31 {
+        return None;
+    }
+    Some(sign | ((e_biased as u32) << 10) | frac)
+}
+
+fn q8_0_round_clamp_i8(v: f64) -> u8 {
+    let mut q: i32 = 0;
+    if v >= 0.0 {
+        q = (v + 0.5) as i32;
+    } else {
+        q = -((-v + 0.5) as i32);
+    }
+    if q > 127 { q = 127; }
+    if q < -127 { q = -127; }
+    if q < 0 { (q + 256) as u8 } else { q as u8 }
+}
+
+// Quantize f64 vector (length must be a non-zero multiple of 32) into GGUF Q8_0 blocks.
+pub fn infer_q8_0_quantize(src: &Vec<f64>) -> Option<Vec<u8>> {
+    let n: usize = src.len();
+    if n == 0 || n % 32 != 0 {
+        return None;
+    }
+    let nb: usize = n / 32;
+    let mut out: Vec<u8> = Vec::new();
+    let mut b: usize = 0;
+    while b < nb {
+        let base: usize = b * 32;
+        let mut amax: f64 = 0.0;
+        let mut k: usize = 0;
+        while k < 32 {
+            let v: f64 = src[base + k];
+            if v != v { return None; } // reject NaN
+            let av: f64 = if v < 0.0 { -v } else { v };
+            if av > amax { amax = av; }
+            k = k + 1;
+        }
+        let d_raw: f64 = amax / 127.0;
+        let d_bits: u32 = match infer_f64_to_f16_bits(d_raw) {
+            Some(bits) => bits,
+            None => { return None; },
+        };
+        let d: f64 = match infer_f16_bits_to_f64(d_bits) {
+            Some(v) => v,
+            None => { return None; },
+        };
+        let id: f64 = if d != 0.0 { 1.0 / d } else { 0.0 };
+        out.push((d_bits & 255u32) as u8);
+        out.push(((d_bits >> 8) & 255u32) as u8);
+        k = 0;
+        while k < 32 {
+            out.push(q8_0_round_clamp_i8(src[base + k] * id));
+            k = k + 1;
+        }
+        b = b + 1;
+    }
+    Some(out)
+}
+
+// Dequantize GGUF Q8_0 blocks into f64 vector.
+pub fn infer_q8_0_dequantize(blocks: &Vec<u8>) -> Option<Vec<f64>> {
+    let len: usize = blocks.len();
+    if len == 0 || len % 34 != 0 {
+        return None;
+    }
+    let nb: usize = len / 34;
+    let mut out: Vec<f64> = Vec::new();
+    let mut b: usize = 0;
+    while b < nb {
+        let off: usize = b * 34;
+        let d: f64 = match infer_f16_bits_to_f64(q8_0_u16_le(blocks, off)) {
+            Some(v) => v,
+            None => { return None; },
+        };
+        let mut k: usize = 0;
+        while k < 32 {
+            out.push(d * (q8_0_i8(blocks[off + 2 + k]) as f64));
+            k = k + 1;
+        }
+        b = b + 1;
+    }
+    Some(out)
+}
+
+// Integer-inner-loop Q8_0 x Q8_0 dot product (exact ggml_vec_dot_q8_0_q8_0 algorithm).
+// Computes 4-way unrolled integer MAC per 32-element block, then a single f64 scale multiply.
+pub fn infer_q8_0_vec_dot(a: &Vec<u8>, a_off: usize, b: &Vec<u8>, b_off: usize, n_blocks: usize) -> Option<f64> {
+    if n_blocks == 0 {
+        return None;
+    }
+    let bytes: usize = n_blocks * 34;
+    if a_off + bytes > a.len() || b_off + bytes > b.len() {
+        return None;
+    }
+    let mut sum: f64 = 0.0;
+    let mut blk: usize = 0;
+    while blk < n_blocks {
+        let ao: usize = a_off + blk * 34;
+        let bo: usize = b_off + blk * 34;
+        let da: f64 = match infer_f16_bits_to_f64(q8_0_u16_le(a, ao)) {
+            Some(v) => v,
+            None => { return None; },
+        };
+        let db: f64 = match infer_f16_bits_to_f64(q8_0_u16_le(b, bo)) {
+            Some(v) => v,
+            None => { return None; },
+        };
+        let mut isum: i64 = 0;
+        let mut k: usize = 0;
+        while k < 32 {
+            let p0: i64 = q8_0_i8(a[ao + 2 + k]) * q8_0_i8(b[bo + 2 + k]);
+            let p1: i64 = q8_0_i8(a[ao + 3 + k]) * q8_0_i8(b[bo + 3 + k]);
+            let p2: i64 = q8_0_i8(a[ao + 4 + k]) * q8_0_i8(b[bo + 4 + k]);
+            let p3: i64 = q8_0_i8(a[ao + 5 + k]) * q8_0_i8(b[bo + 5 + k]);
+            isum = isum + p0 + p1 + p2 + p3;
+            k = k + 4;
+        }
+        sum = sum + (da * db) * (isum as f64);
+        blk = blk + 1;
+    }
+    Some(sum)
+}
+
+// Quantized matrix-vector multiply: y[0..d] = W_q8[d, n] * x[n].
+// Quantizes activation vector x once into Q8_0, then runs integer-inner-loop dot products.
+pub fn infer_q8_0_matmul(x: &Vec<f64>, w_q8: &Vec<u8>, n: usize, d: usize) -> Option<Vec<f64>> {
+    if n == 0 || n % 32 != 0 || d == 0 || x.len() != n {
+        return None;
+    }
+    let nb: usize = n / 32;
+    let row_bytes: usize = nb * 34;
+    if d > 16777216 / row_bytes || w_q8.len() != d * row_bytes {
+        return None;
+    }
+    let x_q8: Vec<u8> = match infer_q8_0_quantize(x) {
+        Some(q) => q,
+        None => { return None; },
+    };
+    let mut out: Vec<f64> = Vec::new();
+    let mut r: usize = 0;
+    while r < d {
+        match infer_q8_0_vec_dot(w_q8, r * row_bytes, &x_q8, 0, nb) {
+            Some(dot) => { out.push(dot); },
+            None => { return None; },
+        }
+        r = r + 1;
+    }
+    Some(out)
+}
+
+// Mixed-precision Q8_0 matrix-vector multiply: y[0..d] = dequant(W_q8[d, n]) * x_f64[n].
+// Useful for high-precision activation dot products and differential verification.
+pub fn infer_q8_0_matmul_f64(x: &Vec<f64>, w_q8: &Vec<u8>, n: usize, d: usize) -> Option<Vec<f64>> {
+    if n == 0 || n % 32 != 0 || d == 0 || x.len() != n {
+        return None;
+    }
+    let nb: usize = n / 32;
+    let row_bytes: usize = nb * 34;
+    if d > 16777216 / row_bytes || w_q8.len() != d * row_bytes {
+        return None;
+    }
+    let mut out: Vec<f64> = Vec::new();
+    let mut r: usize = 0;
+    while r < d {
+        let row_off: usize = r * row_bytes;
+        let mut sum: f64 = 0.0;
+        let mut blk: usize = 0;
+        while blk < nb {
+            let bo: usize = row_off + blk * 34;
+            let dw: f64 = match infer_f16_bits_to_f64(q8_0_u16_le(w_q8, bo)) {
+                Some(v) => v,
+                None => { return None; },
+            };
+            let xb: usize = blk * 32;
+            let mut bsum: f64 = 0.0;
+            let mut k: usize = 0;
+            while k < 32 {
+                bsum = bsum + (q8_0_i8(w_q8[bo + 2 + k]) as f64) * x[xb + k];
+                k = k + 1;
+            }
+            sum = sum + dw * bsum;
+            blk = blk + 1;
+        }
+        out.push(sum);
+        r = r + 1;
+    }
+    Some(out)
+}
+
+// Quantized matrix-vector multiply from a byte offset inside a packed Q8_0 weight buffer.
+pub fn infer_q8_0_matmul_slice(x: &Vec<f64>, w_q8: &Vec<u8>, w_byte_off: usize,
+                               n: usize, d: usize) -> Option<Vec<f64>> {
+    if n == 0 || n % 32 != 0 || d == 0 || x.len() != n {
+        return None;
+    }
+    let nb: usize = n / 32;
+    let row_bytes: usize = nb * 34;
+    if d > 16777216 / row_bytes || w_byte_off + d * row_bytes > w_q8.len() {
+        return None;
+    }
+    let x_q8: Vec<u8> = match infer_q8_0_quantize(x) {
+        Some(q) => q,
+        None => { return None; },
+    };
+    let mut out: Vec<f64> = Vec::new();
+    let mut r: usize = 0;
+    while r < d {
+        match infer_q8_0_vec_dot(w_q8, w_byte_off + r * row_bytes, &x_q8, 0, nb) {
+            Some(dot) => { out.push(dot); },
+            None => { return None; },
+        }
+        r = r + 1;
+    }
+    Some(out)
+}
+
+fn q8_0_quantize_append(weights: &Vec<f64>, start: usize, count: usize, out: &mut Vec<u8>) -> bool {
+    if count == 0 || count % 32 != 0 || start + count > weights.len() {
+        return false;
+    }
+    let mut slice: Vec<f64> = Vec::new();
+    let mut i: usize = 0;
+    while i < count {
+        slice.push(weights[start + i]);
+        i = i + 1;
+    }
+    match infer_q8_0_quantize(&slice) {
+        Some(q) => {
+            let mut j: usize = 0;
+            while j < q.len() {
+                out.push(q[j]);
+                j = j + 1;
+            }
+            true
+        },
+        None => false,
+    }
+}
+
+// Quantize all Llama-2 linear projection matrices (wq, wk, wv, wo, w1, w2, w3, wcls)
+// into a single contiguous GGUF Q8_0 byte buffer.
+// Requires dim % 32 == 0 and hidden % 32 == 0.
+pub fn infer_llama2_quantize_q8_0(cfg: &Vec<usize>, weights: &Vec<f64>) -> Option<Vec<u8>> {
+    if cfg.len() != 8 { return None; }
+    let dim: usize = cfg[0];
+    let hidden: usize = cfg[1];
+    let layers: usize = cfg[2];
+    let heads: usize = cfg[3];
+    let kv_heads: usize = cfg[4];
+    let vocab: usize = cfg[5];
+    let shared: usize = cfg[7];
+    if dim == 0 || dim % 32 != 0 || hidden == 0 || hidden % 32 != 0 ||
+       layers == 0 || heads == 0 || kv_heads == 0 || vocab == 0 {
+        return None;
+    }
+    let kv_dim: usize = (dim * kv_heads) / heads;
+
+    let off_tok: usize = 0;
+    let off_rms_att: usize = off_tok + vocab * dim;
+    let off_wq: usize = off_rms_att + layers * dim;
+    let off_wk: usize = off_wq + layers * dim * dim;
+    let off_wv: usize = off_wk + layers * dim * kv_dim;
+    let off_wo: usize = off_wv + layers * dim * kv_dim;
+    let off_rms_ffn: usize = off_wo + layers * dim * dim;
+    let off_w1: usize = off_rms_ffn + layers * dim;
+    let off_w2: usize = off_w1 + layers * dim * hidden;
+    let off_w3: usize = off_w2 + layers * hidden * dim;
+    let off_rms_final: usize = off_w3 + layers * dim * hidden;
+    let off_wcls: usize = if shared == 0 { off_rms_final + dim } else { off_tok };
+
+    let mut q8: Vec<u8> = Vec::new();
+    if !q8_0_quantize_append(weights, off_wq, layers * dim * dim, &mut q8) { return None; }
+    if !q8_0_quantize_append(weights, off_wk, layers * dim * kv_dim, &mut q8) { return None; }
+    if !q8_0_quantize_append(weights, off_wv, layers * dim * kv_dim, &mut q8) { return None; }
+    if !q8_0_quantize_append(weights, off_wo, layers * dim * dim, &mut q8) { return None; }
+    if !q8_0_quantize_append(weights, off_w1, layers * dim * hidden, &mut q8) { return None; }
+    if !q8_0_quantize_append(weights, off_w2, layers * hidden * dim, &mut q8) { return None; }
+    if !q8_0_quantize_append(weights, off_w3, layers * dim * hidden, &mut q8) { return None; }
+    if !q8_0_quantize_append(weights, off_wcls, vocab * dim, &mut q8) { return None; }
+    Some(q8)
+}
+
+// Single-token Llama-2 forward pass using Q8_0 integer-inner-loop matmul for all linear layers.
+// RMSNorm scales and token embedding lookup use `weights` (f64), while all 8 matmul projections
+// per layer + output head run on `q8_weights` (GGUF Q8_0).
+pub fn infer_llama2_forward_q8_0(token: usize, pos: usize, cfg: &Vec<usize>,
+                                 weights: &Vec<f64>, q8_weights: &Vec<u8>,
+                                 key_cache: &mut Vec<f64>, val_cache: &mut Vec<f64>) -> Option<Vec<f64>> {
+    if cfg.len() != 8 { return None; }
+    let dim: usize = cfg[0];
+    let hidden: usize = cfg[1];
+    let layers: usize = cfg[2];
+    let heads: usize = cfg[3];
+    let kv_heads: usize = cfg[4];
+    let vocab: usize = cfg[5];
+    let seq_len: usize = cfg[6];
+    if token >= vocab || pos >= seq_len || dim % 32 != 0 || hidden % 32 != 0 {
+        return None;
+    }
+
+    let head_size: usize = dim / heads;
+    let kv_dim: usize = (dim * kv_heads) / heads;
+    let kv_mul: usize = heads / kv_heads;
+    let cache_need: usize = layers * seq_len * kv_dim;
+    if key_cache.len() != cache_need || val_cache.len() != cache_need { return None; }
+
+    // f64 offsets for embeddings and RMSNorm weights
+    let off_tok: usize = 0;
+    let off_rms_att: usize = off_tok + vocab * dim;
+    let off_wq_f: usize = off_rms_att + layers * dim;
+    let off_wk_f: usize = off_wq_f + layers * dim * dim;
+    let off_wv_f: usize = off_wk_f + layers * dim * kv_dim;
+    let off_wo_f: usize = off_wv_f + layers * dim * kv_dim;
+    let off_rms_ffn: usize = off_wo_f + layers * dim * dim;
+    let off_w1_f: usize = off_rms_ffn + layers * dim;
+    let off_w2_f: usize = off_w1_f + layers * dim * hidden;
+    let off_w3_f: usize = off_w2_f + layers * hidden * dim;
+    let off_rms_final: usize = off_w3_f + layers * dim * hidden;
+
+    // Q8_0 byte offsets for linear projection matrices
+    let dim_row_b: usize = (dim / 32) * 34;
+    let hid_row_b: usize = (hidden / 32) * 34;
+    let q_wq: usize = 0;
+    let q_wk: usize = q_wq + layers * dim * dim_row_b;
+    let q_wv: usize = q_wk + layers * kv_dim * dim_row_b;
+    let q_wo: usize = q_wv + layers * kv_dim * dim_row_b;
+    let q_w1: usize = q_wo + layers * dim * dim_row_b;
+    let q_w2: usize = q_w1 + layers * hidden * dim_row_b;
+    let q_w3: usize = q_w2 + layers * dim * hid_row_b;
+    let q_wcls: usize = q_w3 + layers * hidden * dim_row_b;
+    let q_total: usize = q_wcls + vocab * dim_row_b;
+    if q8_weights.len() != q_total {
+        return None;
+    }
+
+    let mut x: Vec<f64> = Vec::new();
+    let mut ci: usize = 0;
+    while ci < dim {
+        x.push(weights[off_tok + token * dim + ci]);
+        ci = ci + 1;
+    }
+
+    let eps: f64 = 0.00001;
+    let inv_sqrt_hs: f64 = 1.0 / (head_size as f64).sqrt();
+
+    let mut l: usize = 0;
+    while l < layers {
+        let xb = match infer_rmsnorm(&x, weights, off_rms_att + l * dim, eps) {
+            Some(v) => v,
+            None => { return None; },
+        };
+        let mut q = match infer_q8_0_matmul_slice(&xb, q8_weights, q_wq + l * dim * dim_row_b, dim, dim) {
+            Some(v) => v,
+            None => { return None; },
+        };
+        let mut k = match infer_q8_0_matmul_slice(&xb, q8_weights, q_wk + l * kv_dim * dim_row_b, dim, kv_dim) {
+            Some(v) => v,
+            None => { return None; },
+        };
+        let v = match infer_q8_0_matmul_slice(&xb, q8_weights, q_wv + l * kv_dim * dim_row_b, dim, kv_dim) {
+            Some(v) => v,
+            None => { return None; },
+        };
+
+        if !infer_rope_apply(&mut q, &mut k, dim, kv_dim, head_size, pos) {
+            return None;
+        }
+
+        let loff: usize = l * seq_len * kv_dim;
+        let pos_off: usize = loff + pos * kv_dim;
+        let mut kvi: usize = 0;
+        while kvi < kv_dim {
+            key_cache[pos_off + kvi] = k[kvi];
+            val_cache[pos_off + kvi] = v[kvi];
+            kvi = kvi + 1;
+        }
+
+        let mut att_out: Vec<f64> = Vec::new();
+        let mut h: usize = 0;
+        while h < heads {
+            let q_off: usize = h * head_size;
+            let kv_head: usize = h / kv_mul;
+            let kv_h_off: usize = kv_head * head_size;
+            let mut scores: Vec<f64> = Vec::new();
+            let mut t: usize = 0;
+            while t <= pos {
+                let k_base: usize = loff + t * kv_dim + kv_h_off;
+                let mut dot: f64 = 0.0;
+                let mut d: usize = 0;
+                while d < head_size {
+                    dot = dot + q[q_off + d] * key_cache[k_base + d];
+                    d = d + 1;
+                }
+                scores.push(dot * inv_sqrt_hs);
+                t = t + 1;
+            }
+            let probs = match infer_softmax(&scores) {
+                Some(p) => p,
+                None => { return None; },
+            };
+            let mut d2: usize = 0;
+            while d2 < head_size {
+                let mut acc: f64 = 0.0;
+                let mut t2: usize = 0;
+                while t2 <= pos {
+                    let v_base: usize = loff + t2 * kv_dim + kv_h_off;
+                    acc = acc + probs[t2] * val_cache[v_base + d2];
+                    t2 = t2 + 1;
+                }
+                att_out.push(acc);
+                d2 = d2 + 1;
+            }
+            h = h + 1;
+        }
+
+        let xb2 = match infer_q8_0_matmul_slice(&att_out, q8_weights, q_wo + l * dim * dim_row_b, dim, dim) {
+            Some(v) => v,
+            None => { return None; },
+        };
+        let mut ri: usize = 0;
+        while ri < dim {
+            x[ri] = x[ri] + xb2[ri];
+            ri = ri + 1;
+        }
+
+        let xb_ffn = match infer_rmsnorm(&x, weights, off_rms_ffn + l * dim, eps) {
+            Some(v) => v,
+            None => { return None; },
+        };
+        let mut hb = match infer_q8_0_matmul_slice(&xb_ffn, q8_weights, q_w1 + l * hidden * dim_row_b, dim, hidden) {
+            Some(v) => v,
+            None => { return None; },
+        };
+        let hb2 = match infer_q8_0_matmul_slice(&xb_ffn, q8_weights, q_w3 + l * hidden * dim_row_b, dim, hidden) {
+            Some(v) => v,
+            None => { return None; },
+        };
+        let mut hi: usize = 0;
+        while hi < hidden {
+            hb[hi] = infer_silu(hb[hi]) * hb2[hi];
+            hi = hi + 1;
+        }
+        let xb_ffn2 = match infer_q8_0_matmul_slice(&hb, q8_weights, q_w2 + l * dim * hid_row_b, hidden, dim) {
+            Some(v) => v,
+            None => { return None; },
+        };
+        let mut ri2: usize = 0;
+        while ri2 < dim {
+            x[ri2] = x[ri2] + xb_ffn2[ri2];
+            ri2 = ri2 + 1;
+        }
+        l = l + 1;
+    }
+
+    let x_final = match infer_rmsnorm(&x, weights, off_rms_final, eps) {
+        Some(v) => v,
+        None => { return None; },
+    };
+    infer_q8_0_matmul_slice(&x_final, q8_weights, q_wcls, dim, vocab)
+}
+
