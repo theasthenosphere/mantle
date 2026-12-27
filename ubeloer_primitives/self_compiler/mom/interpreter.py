@@ -84,7 +84,8 @@ class MicroopInterpreter:
         # What: Condition flags: (zero, sign, overflow, carry).
         self._flags_zero: bool = False
         self._flags_sign: bool = False
-        self._flags_less: bool = False  # What: Signed less-than.
+        self._flags_less: bool = False   # What: Signed less-than (SF != OF).
+        self._flags_below: bool = False  # What: Unsigned below / carry (CF).
         # What: Parity/unordered flag (UCOMISD PF). True when a float compare had
         #       a NaN operand. NaN bug -- needed for CC_P/CC_NP and the PF-aware
         #       float-compare lowering.
@@ -148,6 +149,7 @@ class MicroopInterpreter:
         self._flags_zero = False
         self._flags_sign = False
         self._flags_less = False
+        self._flags_below = False
         self._flags_unord = False
         self._stack = bytearray(self.STACK_SIZE)
         self._data_segments.clear()
@@ -249,7 +251,8 @@ class MicroopInterpreter:
             if len(ops) > 1 and ops[1].tag == "mem":
                 base_reg, offset = ops[1].value
                 addr = self._read_gpr(base_reg) + offset
-                val = self._read_mem(addr)
+                width_bytes = ops[2].value if len(ops) >= 3 and ops[2].tag == "imm" else 8
+                val = self._read_mem32(addr) if width_bytes == 4 else self._read_mem(addr)
                 self._write_gpr(dst, val)
             return None
 
@@ -441,11 +444,13 @@ class MicroopInterpreter:
                 self._flags_unord = True
                 self._flags_zero = True
                 self._flags_less = True
+                self._flags_below = True
                 self._flags_sign = True
             else:
                 self._flags_unord = False
                 self._flags_zero = (a == b)
                 self._flags_less = (a < b)
+                self._flags_below = (a < b)
                 self._flags_sign = (a < b)
             return None
 
@@ -479,10 +484,24 @@ class MicroopInterpreter:
                 b = self._read_gpr(r)
             else:
                 return None
+            if len(ops) >= 3 and ops[2].tag == "imm":
+                width = ops[2].value
+                mask = (1 << width) - 1
+                sign_bit = 1 << (width - 1)
+                ua = a & mask
+                ub = b & mask
+                sa = ua - (1 << width) if ua >= sign_bit else ua
+                sb = ub - (1 << width) if ub >= sign_bit else ub
+                self._flags_zero = (ua == ub)
+                self._flags_sign = (((ua - ub) & sign_bit) != 0)
+                self._flags_less = (sa < sb)
+                self._flags_below = (ua < ub)
+                return None
             diff = a - b
             self._flags_zero = (diff == 0)
             self._flags_sign = (diff < 0)
             self._flags_less = (a < b)
+            self._flags_below = ((a & 0xFFFFFFFFFFFFFFFF) < (b & 0xFFFFFFFFFFFFFFFF))
             return None
 
         # What: Test (bitwise AND, set flags).
@@ -494,10 +513,21 @@ class MicroopInterpreter:
             else:
                 r = self._resolve_reg(ops[1])
                 b = self._read_gpr(r)
+            if len(ops) >= 3 and ops[2].tag == "imm":
+                width = ops[2].value
+                mask = (1 << width) - 1
+                sign_bit = 1 << (width - 1)
+                result = (a & b) & mask
+                self._flags_zero = (result == 0)
+                self._flags_sign = ((result & sign_bit) != 0)
+                self._flags_less = self._flags_sign
+                self._flags_below = False
+                return None
             result = a & b
             self._flags_zero = (result == 0)
             self._flags_sign = (result < 0)
             self._flags_less = (result < 0)
+            self._flags_below = False
             return None
 
         # What: Unconditional branch.
@@ -625,6 +655,20 @@ class MicroopInterpreter:
                 return struct.unpack("<q", partial)[0]
         return 0
 
+    def _read_mem32(self, addr: int) -> int:
+        """What: Read 4 bytes (unsigned 32-bit load) from stack or heap memory."""
+        if 0 <= addr and addr + 4 <= len(self._stack):
+            return struct.unpack("<I", self._stack[addr:addr + 4])[0]
+        for base, buf in self._heap.items():
+            if base <= addr < base + len(buf):
+                offset = addr - base
+                if offset + 4 <= len(buf):
+                    return struct.unpack("<I", buf[offset:offset + 4])[0]
+                partial = buf[offset:]
+                partial = partial + b"\x00" * (4 - len(partial))
+                return struct.unpack("<I", partial)[0]
+        return 0
+
     def _write_mem(self, addr: int, val: int) -> None:
         """What: Write 8 bytes to stack or heap memory."""
         if 0 <= addr and addr + 8 <= len(self._stack):
@@ -710,13 +754,13 @@ class MicroopInterpreter:
         #       real f64 values, so unsigned below/above map onto those flags. CC_UGT=8,
         #       CC_ULT=9, CC_UGE=10, CC_ULE=11.
         elif cc == 8:
-            return not self._flags_zero and not self._flags_less   # CC_UGT
+            return not self._flags_zero and not self._flags_below  # CC_UGT
         elif cc == 9:
-            return self._flags_less                                # CC_ULT
+            return self._flags_below                               # CC_ULT
         elif cc == 10:
-            return not self._flags_less                            # CC_UGE
+            return not self._flags_below                           # CC_UGE
         elif cc == 11:
-            return self._flags_zero or self._flags_less            # CC_ULE
+            return self._flags_zero or self._flags_below           # CC_ULE
         # What: Parity/unordered CCs (NaN bug). CC_P=12 fires on unordered
         #       (PF=1), CC_NP=13 on ordered (PF=0).
         elif cc == 12:

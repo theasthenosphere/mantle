@@ -536,10 +536,133 @@ int64_t sdiv32_widen(int32_t a, int32_t b) {
     print("32bit_width_and_movsxd_parity: PASS (-O0/-O1/-O2, wrap32/mov32/sx32/alu32/sdiv32_widen)")
 
 
+def test_32bit_mem_cmp_and_unsigned_flags() -> None:
+    """Verify 32-bit memory LOAD_R isolation (no neighbor bleed) and signed vs unsigned CMP flags."""
+    import ctypes
+    from pathlib import Path
+
+    asm_src = r"""
+.text
+.globl cmp32_mem_jb
+.type cmp32_mem_jb,@function
+cmp32_mem_jb:
+    cmp (%rdi), %esi
+    jb .Ljb_yes
+    mov $0, %eax
+    ret
+.Ljb_yes:
+    mov $1, %eax
+    ret
+.size cmp32_mem_jb,.-cmp32_mem_jb
+
+.globl cmp32_mem_jl
+.type cmp32_mem_jl,@function
+cmp32_mem_jl:
+    cmp (%rdi), %esi
+    jl .Ljl_yes
+    mov $0, %eax
+    ret
+.Ljl_yes:
+    mov $1, %eax
+    ret
+.size cmp32_mem_jl,.-cmp32_mem_jl
+.section .note.GNU-stack,"",@progbits
+"""
+    c_scan = r"""
+#include <stdint.h>
+void scan_excl_u32(uint32_t *dst, const uint32_t *src, uint32_t batch, uint32_t len) {
+    for (uint32_t i = 0; i < batch; i++, src += len, dst += len) {
+        dst[0] = 0;
+        for (uint32_t j = 1; j < len; j++) {
+            dst[j] = src[j - 1] + dst[j - 1];
+        }
+    }
+}
+"""
+    with tempfile.TemporaryDirectory(prefix="mom_cmp32mem_") as td:
+        root = Path(td)
+        s_path = root / "cmp32.S"
+        o_path = root / "cmp32.o"
+        so_path = root / "cmp32.so"
+        s_path.write_text(asm_src)
+        subprocess.run(["gcc", "-c", str(s_path), "-o", str(o_path)], check=True)
+        subprocess.run(["gcc", "-shared", "-fPIC", str(s_path), "-o", str(so_path)], check=True)
+        crate = lift_elf64_to_mom(o_path.read_bytes(), module_name="cmp32")
+        lib = ctypes.CDLL(str(so_path))
+
+        class _MemInterp(MicroopInterpreter):
+            def __init__(self, first: int, neighbor: int) -> None:
+                super().__init__()
+                self._payload = struct.pack("<II", first, neighbor)
+
+            def _reset(self) -> None:
+                super()._reset()
+                self._stack[4096:4104] = self._payload
+
+        for fn_name in ("cmp32_mem_jb", "cmp32_mem_jl"):
+            fn = getattr(lib, fn_name)
+            fn.argtypes = [ctypes.POINTER(ctypes.c_uint32), ctypes.c_uint32]
+            fn.restype = ctypes.c_uint32
+            for first in (1, 4, 0x7FFFFFFF, 0x80000000, 0xFFFFFFFF):
+                for neighbor in (0, 1, 0xFFFFFFFF):
+                    for operand in (0, 1, 4, 0x7FFFFFFF, 0x80000000, 0xFFFFFFFF):
+                        exp = fn((ctypes.c_uint32 * 2)(first, neighbor), operand)
+                        got = _MemInterp(first, neighbor).run(crate, fn_name, [4096, operand])
+                        assert got == exp, f"{fn_name}(first={first}, nb={neighbor}, op={operand}): {got} != {exp}"
+
+        # Real -O0 batched exclusive u32 prefix-scan buffer parity + guard bytes
+        c_path = root / "scan.c"
+        so_scan = root / "scan.so"
+        o_scan = root / "scan_O0.o"
+        c_path.write_text(c_scan)
+        subprocess.run(["gcc", "-O2", "-shared", "-fPIC", str(c_path), "-o", str(so_scan)], check=True)
+        subprocess.run(
+            ["gcc", "-O0", "-fno-pic", "-fno-asynchronous-unwind-tables", "-fno-stack-protector", "-c", str(c_path), "-o", str(o_scan)],
+            check=True,
+        )
+        scan_crate = lift_elf64_to_mom(o_scan.read_bytes(), module_name="scan_O0")
+        scan_fn = ctypes.CDLL(str(so_scan)).scan_excl_u32
+        scan_fn.argtypes = [ctypes.POINTER(ctypes.c_uint32), ctypes.POINTER(ctypes.c_uint32), ctypes.c_uint32, ctypes.c_uint32]
+        scan_fn.restype = None
+
+        SRC, DEST, G = 0x1000, 0x3000, 16
+
+        class _ScanInterp(MicroopInterpreter):
+            MAX_STEPS = 20000
+
+            def __init__(self, src_bytes: bytes) -> None:
+                super().__init__()
+                self._src = src_bytes
+
+            def _reset(self) -> None:
+                super()._reset()
+                self._stack[SRC - G:SRC + len(self._src) + G] = b"\x93" * G + self._src + b"\x93" * G
+                self._stack[DEST - G:DEST + len(self._src) + G] = b"\xa7" * (len(self._src) + 2 * G)
+
+        for n in (4, 8, 16):
+            for b in (1, 2, 3):
+                k = n * b
+                vals = [((i * 2654435761 + 12345) & 0xFFFFFFFF) for i in range(k)]
+                srcb = struct.pack(f"<{k}I", *vals)
+                inp = (ctypes.c_uint32 * k)(*vals)
+                out = (ctypes.c_uint32 * k)()
+                scan_fn(out, inp, b, n)
+                expected = struct.pack(f"<{k}I", *out)
+                interp = _ScanInterp(srcb)
+                interp.run(scan_crate, "scan_excl_u32", [DEST, SRC, b, n])
+                assert bytes(interp._stack[DEST:DEST + len(srcb)]) == expected
+                assert interp._stack[DEST - G:DEST] == b"\xa7" * G
+                assert interp._stack[DEST + len(srcb):DEST + len(srcb) + G] == b"\xa7" * G
+                assert interp._stack[SRC - G:SRC + len(srcb) + G] == b"\x93" * G + srcb + b"\x93" * G
+
+    print("32bit_mem_cmp_and_unsigned_flags: PASS (180 cmp32_mem jb/jl + 9 -O0 scan_excl_u32 buffers)")
+
+
 if __name__ == "__main__":
     test_differential_native_vs_mom()
     test_adversarial_fail_closed()
     test_cqo_idiv_udiv_parity()
     test_wide_div_idiv_and_de_traps()
     test_32bit_width_and_movsxd_parity()
+    test_32bit_mem_cmp_and_unsigned_flags()
     print("ALL MOM ELF LIFTER TESTS PASSED!")
