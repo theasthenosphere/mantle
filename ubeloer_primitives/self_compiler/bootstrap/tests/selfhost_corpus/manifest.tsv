@@ -3215,3 +3215,4 @@ math_hyper_inv	42
 regex_alt_group	42
 struct_copy_clone_mem	42
 match_vec_fmt_index	42
+nll_borrow_seq	42

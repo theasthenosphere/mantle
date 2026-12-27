@@ -122,3 +122,13 @@ closlittrap	reject	closures	capturing closure LITERAL passed as fn-arg is reject
 recursive_repr	reject	layout	By-value recursive declared structs have no finite layout
 
 recursive_array_repr	reject	layout	Recursive declared struct arrays have no finite layout
+borrow-alias_mut_reused	reject	borrow-alias	E0499: first &mut borrow reused after a second &mut borrow of the same root
+borrow-alias_call_two_mut	reject	borrow-alias	E0499: two simultaneous &mut borrows of the same local in one call
+borrow-alias_sh_then_mut	reject	borrow-alias	E0502: mutable borrow while shared borrow is still live
+borrow-alias_mut_then_sh	reject	borrow-alias	E0502: shared borrow while mutable borrow is still live
+borrow-alias_call_sh_mut	reject	borrow-alias	E0502: simultaneous shared and mutable borrow of the same local in one call
+borrow-alias_assign_borrowed	reject	borrow-alias	E0506: direct assignment to a borrowed local while borrow is still live
+borrow-lifetime_ret_local	reject	borrow-lifetime	E0515: returning reference to local stack variable
+borrow-lifetime_ret_local_var	reject	borrow-lifetime	E0515: returning reference variable bound to local stack variable
+borrow-lifetime_ret_local_field	reject	borrow-lifetime	E0515: returning reference to field of local struct
+borrow-lifetime_scope_escape	reject	borrow-lifetime	E0597: reference to inner-block local escapes to outer-scope binding

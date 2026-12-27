@@ -1,0 +1,2 @@
+// E0499: first &mut borrow reused after a second &mut borrow of the same root.
+fn main() -> i32 { let mut x: i32 = 1; let r = &mut x; *r = 2; let s = &mut x; *s = 3; *r }

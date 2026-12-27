@@ -1,0 +1,2 @@
+// E0506: direct assignment to a local variable while a borrow is still live.
+fn main() -> i32 { let mut x: i32 = 1; let r = &x; x = 10; *r }

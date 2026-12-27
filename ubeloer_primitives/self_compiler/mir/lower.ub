@@ -1588,9 +1588,18 @@ pub {struct: FnLowerer}
   @i128_hi_locals :: Vec<LocalId> :
   @uninit_local_ids :: Vec<LocalId> :
   @uninit_cleared_ids :: Vec<LocalId> :
-  @mutborrow_roots :: Vec<LocalId> :
-  @mutborrow_locals :: Vec<LocalId> :
-  @mutborrow_consumed :: Vec<LocalId> :
+  @borrow_roots :: Vec<LocalId> :
+  @borrow_locals :: Vec<LocalId> :
+  @borrow_is_mut :: Vec<bool> :
+  @borrow_mut_ep :: Vec<usize> :
+  @borrow_sh_ep :: Vec<usize> :
+  @borrow_mut_ep_ids :: Vec<LocalId> :
+  @borrow_mut_ep_vals :: Vec<usize> :
+  @borrow_mut_ep_kinds :: Vec<usize> :
+  @borrow_sh_ep_ids :: Vec<LocalId> :
+  @borrow_sh_ep_vals :: Vec<usize> :
+  @local_ref_locals :: Vec<LocalId> :
+  @self_is_ref :: bool :
   @rebind_mode :: bool :
   @moved_locals :: Vec<LocalId> :
   @loop_scope_marks :: Vec<usize> :
@@ -1601,7 +1610,7 @@ pub {struct: FnLowerer}
       @type_ctx :: TypeContext :
     {/params}
     @ret :: FnLowerer :
-    ~result (new FnLowerer body (new MirBody locals (fcall Vec::new) basic_blocks (fcall Vec::new) arg_count 0 return_local 0) current_block 0 type_ctx type_ctx loop_stack (fcall Vec::new) current_loop_label (fcall String::new) loop_result_stack (fcall Vec::new) name_to_local (fcall HashMap::new) local_names (fcall Vec::new) local_name_ids (fcall Vec::new) self_type_name (fcall String::new) as_bytes_locals (fcall Vec::new) scalar_get_float_locals (fcall Vec::new) inferred_vec_local_ids (fcall Vec::new) inferred_vec_elem_tys (fcall Vec::new) closure_queue (fcall Vec::new) current_fn_name (fcall String::new) slice_u8_locals (fcall Vec::new) slice_qword_locals (fcall Vec::new) slice_qword_local_lens (fcall Vec::new) bytepacked_vec_locals (fcall Vec::new) cap_var_locals (fcall Vec::new) cap_var_names (fcall Vec::new) cap_var_ncaps (fcall Vec::new) i128_lo_locals (fcall Vec::new) i128_hi_locals (fcall Vec::new) uninit_local_ids (fcall Vec::new) uninit_cleared_ids (fcall Vec::new) mutborrow_roots (fcall Vec::new) mutborrow_locals (fcall Vec::new) mutborrow_consumed (fcall Vec::new) rebind_mode false moved_locals (fcall Vec::new) loop_scope_marks (fcall Vec::new))
+    ~result (new FnLowerer body (new MirBody locals (fcall Vec::new) basic_blocks (fcall Vec::new) arg_count 0 return_local 0) current_block 0 type_ctx type_ctx loop_stack (fcall Vec::new) current_loop_label (fcall String::new) loop_result_stack (fcall Vec::new) name_to_local (fcall HashMap::new) local_names (fcall Vec::new) local_name_ids (fcall Vec::new) self_type_name (fcall String::new) as_bytes_locals (fcall Vec::new) scalar_get_float_locals (fcall Vec::new) inferred_vec_local_ids (fcall Vec::new) inferred_vec_elem_tys (fcall Vec::new) closure_queue (fcall Vec::new) current_fn_name (fcall String::new) slice_u8_locals (fcall Vec::new) slice_qword_locals (fcall Vec::new) slice_qword_local_lens (fcall Vec::new) bytepacked_vec_locals (fcall Vec::new) cap_var_locals (fcall Vec::new) cap_var_names (fcall Vec::new) cap_var_ncaps (fcall Vec::new) i128_lo_locals (fcall Vec::new) i128_hi_locals (fcall Vec::new) uninit_local_ids (fcall Vec::new) uninit_cleared_ids (fcall Vec::new) borrow_roots (fcall Vec::new) borrow_locals (fcall Vec::new) borrow_is_mut (fcall Vec::new) borrow_mut_ep (fcall Vec::new) borrow_sh_ep (fcall Vec::new) borrow_mut_ep_ids (fcall Vec::new) borrow_mut_ep_vals (fcall Vec::new) borrow_mut_ep_kinds (fcall Vec::new) borrow_sh_ep_ids (fcall Vec::new) borrow_sh_ep_vals (fcall Vec::new) local_ref_locals (fcall Vec::new) self_is_ref false rebind_mode false moved_locals (fcall Vec::new) loop_scope_marks (fcall Vec::new))
   {/fn: new}
   pub {fn: set_self_type_name}
     {params}
@@ -1618,6 +1627,19 @@ pub {struct: FnLowerer}
     {/params}
     @ret :: MirBody :
     !set (field self current_fn_name) : (if (not (call (field self self_type_name) is_empty)) (fcall mir_join_qualified (ref (field self self_type_name)) (ref (field item_fn name))) (call (field item_fn name) clone))
+    {flow: stmt}
+      !kind : if
+      !cond : (gt (call (field item_fn params) len) 0)
+      {then}
+        {flow: stmt}
+          !kind : if
+          !cond : (or (field (index (field item_fn params) 0) is_ref_self) (field (index (field item_fn params) 0) is_ref_mut_self))
+          {then}
+            !set (field self self_is_ref) : true
+          {/then}
+        {/flow: stmt}
+      {/then}
+    {/flow: stmt}
     @(param_pairs ret_ty) (fcall infer_fn item_fn (refmut (field self type_ctx)))
     !do : (call self new_local (call ret_ty clone) Mutability::Immut (fcall Some (fcall String::from "_return")))
     // §A type (row type_ret_int_for_string): reject a fn whose declared return type and
@@ -1706,6 +1728,14 @@ pub {struct: FnLowerer}
                     !do : (fcall exit_group 73)
                   {/then}
                 {/flow: stmt}
+              {/then}
+            {/flow: stmt}
+            {flow: stmt}
+              !kind : if
+              !cond : (and (call (field rp projection) is_empty) (call self is_local_ref (field rp local)))
+              {then}
+                !do : (mac eprintln "ubeloer: error[E0515]: cannot return reference to local variable")
+                !do : (fcall exit_group 83)
               {/then}
             {/flow: stmt}
             !do : (call self push_stmt (field self current_block) (fcall Statement::Assign (new Place local 0 projection (fcall Vec::new)) (fcall Rvalue::Use (fcall Operand::Copy rp))))
@@ -2244,77 +2274,95 @@ pub {struct: FnLowerer}
       {/then}
     {/flow: stmt}
   {/fn: uninit_clear}
-  // borrow-alias row two_mutref (E0499): consume-on-first-use NLL-lite. A `let r = &mut x`
-  // records (root=x, borrow=r) in the parallel mutborrow_roots/mutborrow_locals; the first READ
-  // of a borrow-local marks it consumed (push to mutborrow_consumed). A root is "actively
-  // borrowed" iff it has a recorded &mut whose borrow-local is not yet consumed — a SECOND
-  // &mut of an actively-borrowed root is two simultaneous mutable borrows -> reject. The
-  // compiler's `f(&mut p); g(&mut p)` desugars to `let t=&mut p; f(t)` per call, so each temp is
-  // consumed at its call before the next borrow -> accepted.
-  {fn: mutborrow_is_consumed}
-    {params}
-      @self :: refself :
-      @lid :: usize :
-    {/params}
-    @ret :: bool :
-    @i :: usize : 0
-    {flow: stmt}
-      !kind : while
-      !cond : (lt i (call (field self mutborrow_consumed) len))
-      {body}
-        {flow: stmt}
-          !kind : if
-          !cond : (eq (index (field self mutborrow_consumed) i) lid)
-          {then}
-            !return : true
-          {/then}
-        {/flow: stmt}
-        !set i : (add i 1)
-      {/body}
-    {/flow: stmt}
-    ~result false
-  {/fn: mutborrow_is_consumed}
-  {fn: mutborrow_root_active}
+  // Epoch-based NLL borrow exclusivity (E0499/E0502/E0506/E0597) + dangling-ref (E0515).
+  {fn: borrow_get_mut_ep}
     {params}
       @self :: refself :
       @root :: usize :
     {/params}
-    @ret :: bool :
+    @ret :: usize :
     @i :: usize : 0
     {flow: stmt}
       !kind : while
-      !cond : (lt i (call (field self mutborrow_roots) len))
+      !cond : (lt i (call (field self borrow_mut_ep_ids) len))
       {body}
         {flow: stmt}
           !kind : if
-          !cond : (and (eq (index (field self mutborrow_roots) i) root) (not (call self mutborrow_is_consumed (index (field self mutborrow_locals) i))))
+          !cond : (eq (index (field self borrow_mut_ep_ids) i) root)
           {then}
-            !return : true
+            !return : (index (field self borrow_mut_ep_vals) i)
           {/then}
         {/flow: stmt}
         !set i : (add i 1)
       {/body}
     {/flow: stmt}
-    ~result false
-  {/fn: mutborrow_root_active}
-  // Mark a local consumed IF it is a tracked &mut borrow-local (keeps mutborrow_consumed small
-  // and never records non-borrow locals). Called on every value-position local read.
-  {fn: mutborrow_consume}
+    ~result 0
+  {/fn: borrow_get_mut_ep}
+  {fn: borrow_get_mut_kind}
     {params}
-      @self :: refmutself :
-      @lid :: usize :
+      @self :: refself :
+      @root :: usize :
     {/params}
-    @is_borrow :: bool : false
+    @ret :: usize :
     @i :: usize : 0
     {flow: stmt}
       !kind : while
-      !cond : (lt i (call (field self mutborrow_locals) len))
+      !cond : (lt i (call (field self borrow_mut_ep_ids) len))
       {body}
         {flow: stmt}
           !kind : if
-          !cond : (eq (index (field self mutborrow_locals) i) lid)
+          !cond : (eq (index (field self borrow_mut_ep_ids) i) root)
           {then}
-            !set is_borrow : true
+            !return : (index (field self borrow_mut_ep_kinds) i)
+          {/then}
+        {/flow: stmt}
+        !set i : (add i 1)
+      {/body}
+    {/flow: stmt}
+    ~result 0
+  {/fn: borrow_get_mut_kind}
+  {fn: borrow_get_sh_ep}
+    {params}
+      @self :: refself :
+      @root :: usize :
+    {/params}
+    @ret :: usize :
+    @i :: usize : 0
+    {flow: stmt}
+      !kind : while
+      !cond : (lt i (call (field self borrow_sh_ep_ids) len))
+      {body}
+        {flow: stmt}
+          !kind : if
+          !cond : (eq (index (field self borrow_sh_ep_ids) i) root)
+          {then}
+            !return : (index (field self borrow_sh_ep_vals) i)
+          {/then}
+        {/flow: stmt}
+        !set i : (add i 1)
+      {/body}
+    {/flow: stmt}
+    ~result 0
+  {/fn: borrow_get_sh_ep}
+  {fn: borrow_bump_mut}
+    {params}
+      @self :: refmutself :
+      @root :: usize :
+      @kind :: usize :
+    {/params}
+    @i :: usize : 0
+    @found :: bool : false
+    {flow: stmt}
+      !kind : while
+      !cond : (and (not found) (lt i (call (field self borrow_mut_ep_ids) len)))
+      {body}
+        {flow: stmt}
+          !kind : if
+          !cond : (eq (index (field self borrow_mut_ep_ids) i) root)
+          {then}
+            !set (index (field self borrow_mut_ep_vals) i) : (add (index (field self borrow_mut_ep_vals) i) 1)
+            !set (index (field self borrow_mut_ep_kinds) i) : kind
+            !set found : true
           {/then}
         {/flow: stmt}
         !set i : (add i 1)
@@ -2322,12 +2370,385 @@ pub {struct: FnLowerer}
     {/flow: stmt}
     {flow: stmt}
       !kind : if
-      !cond : is_borrow
+      !cond : (not found)
       {then}
-        !do : (call (field self mutborrow_consumed) push lid)
+        !do : (call (field self borrow_mut_ep_ids) push root)
+        !do : (call (field self borrow_mut_ep_vals) push 1)
+        !do : (call (field self borrow_mut_ep_kinds) push kind)
       {/then}
     {/flow: stmt}
-  {/fn: mutborrow_consume}
+  {/fn: borrow_bump_mut}
+  {fn: borrow_bump_sh}
+    {params}
+      @self :: refmutself :
+      @root :: usize :
+    {/params}
+    @i :: usize : 0
+    @found :: bool : false
+    {flow: stmt}
+      !kind : while
+      !cond : (and (not found) (lt i (call (field self borrow_sh_ep_ids) len)))
+      {body}
+        {flow: stmt}
+          !kind : if
+          !cond : (eq (index (field self borrow_sh_ep_ids) i) root)
+          {then}
+            !set (index (field self borrow_sh_ep_vals) i) : (add (index (field self borrow_sh_ep_vals) i) 1)
+            !set found : true
+          {/then}
+        {/flow: stmt}
+        !set i : (add i 1)
+      {/body}
+    {/flow: stmt}
+    {flow: stmt}
+      !kind : if
+      !cond : (not found)
+      {then}
+        !do : (call (field self borrow_sh_ep_ids) push root)
+        !do : (call (field self borrow_sh_ep_vals) push 1)
+      {/then}
+    {/flow: stmt}
+  {/fn: borrow_bump_sh}
+  {fn: borrow_record}
+    {params}
+      @self :: refmutself :
+      @root :: usize :
+      @blid :: usize :
+      @is_mut :: bool :
+    {/params}
+    @cur_m :: usize : (call self borrow_get_mut_ep root)
+    @cur_s :: usize : (call self borrow_get_sh_ep root)
+    !do : (call (field self borrow_roots) push root)
+    !do : (call (field self borrow_locals) push blid)
+    !do : (call (field self borrow_is_mut) push is_mut)
+    !do : (call (field self borrow_mut_ep) push cur_m)
+    !do : (call (field self borrow_sh_ep) push cur_s)
+  {/fn: borrow_record}
+  {fn: borrow_clear_local}
+    {params}
+      @self :: refmutself :
+      @blid :: usize :
+    {/params}
+    @i :: usize : 0
+    @found :: bool : false
+    {flow: stmt}
+      !kind : while
+      !cond : (and (not found) (lt i (call (field self borrow_locals) len)))
+      {body}
+        {flow: stmt}
+          !kind : if
+          !cond : (eq (index (field self borrow_locals) i) blid)
+          {then}
+            !set found : true
+          {/then}
+        {/flow: stmt}
+        !set i : (add i 1)
+      {/body}
+    {/flow: stmt}
+    {flow: stmt}
+      !kind : if
+      !cond : found
+      {then}
+        !do : (call (field self borrow_roots) push 999999999)
+        !do : (call (field self borrow_locals) push blid)
+        !do : (call (field self borrow_is_mut) push false)
+        !do : (call (field self borrow_mut_ep) push 0)
+        !do : (call (field self borrow_sh_ep) push 0)
+      {/then}
+    {/flow: stmt}
+  {/fn: borrow_clear_local}
+  {fn: borrow_check_use}
+    {params}
+      @self :: refself :
+      @lid :: usize :
+    {/params}
+    @n :: usize : (call (field self borrow_locals) len)
+    @i :: usize : n
+    @done :: bool : false
+    {flow: stmt}
+      !kind : while
+      !cond : (and (not done) (gt i 0))
+      {body}
+        !set i : (sub i 1)
+        {flow: stmt}
+          !kind : if
+          !cond : (eq (index (field self borrow_locals) i) lid)
+          {then}
+            !set done : true
+            @root :: usize : (index (field self borrow_roots) i)
+            {flow: stmt}
+              !kind : if
+              !cond : (ne root 999999999)
+              {then}
+                @is_mut :: bool : (index (field self borrow_is_mut) i)
+                @snap_m :: usize : (index (field self borrow_mut_ep) i)
+                @snap_s :: usize : (index (field self borrow_sh_ep) i)
+                @cur_m :: usize : (call self borrow_get_mut_ep root)
+                @cur_s :: usize : (call self borrow_get_sh_ep root)
+                {flow: stmt}
+                  !kind : if
+                  !cond : (ne cur_m snap_m)
+                  {then}
+                    @mk :: usize : (call self borrow_get_mut_kind root)
+                    {flow: stmt}
+                      !kind : if
+                      !cond : (eq mk 3)
+                      {then}
+                        !do : (mac eprintln "ubeloer: error[E0597]: borrowed value does not live long enough")
+                        !do : (fcall exit_group 86)
+                      {/then}
+                    {/flow: stmt}
+                    {flow: stmt}
+                      !kind : if
+                      !cond : (eq mk 2)
+                      {then}
+                        !do : (mac eprintln "ubeloer: error[E0506]: cannot assign to borrowed variable")
+                        !do : (fcall exit_group 84)
+                      {/then}
+                    {/flow: stmt}
+                    {flow: stmt}
+                      !kind : if
+                      !cond : is_mut
+                      {then}
+                        !do : (mac eprintln "ubeloer: error[E0499]: cannot borrow as mutable more than once at a time")
+                        !do : (fcall exit_group 82)
+                      {/then}
+                      {else}
+                        !do : (mac eprintln "ubeloer: error[E0502]: cannot borrow as mutable because it is also borrowed as immutable")
+                        !do : (fcall exit_group 85)
+                      {/else}
+                    {/flow: stmt}
+                  {/then}
+                {/flow: stmt}
+                {flow: stmt}
+                  !kind : if
+                  !cond : (and is_mut (ne cur_s snap_s))
+                  {then}
+                    !do : (mac eprintln "ubeloer: error[E0502]: cannot borrow as immutable because it is also borrowed as mutable")
+                    !do : (fcall exit_group 85)
+                  {/then}
+                {/flow: stmt}
+              {/then}
+            {/flow: stmt}
+          {/then}
+        {/flow: stmt}
+      {/body}
+    {/flow: stmt}
+  {/fn: borrow_check_use}
+  {fn: is_local_ref}
+    {params}
+      @self :: refself :
+      @lid :: usize :
+    {/params}
+    @ret :: bool :
+    @i :: usize : 0
+    {flow: stmt}
+      !kind : while
+      !cond : (lt i (call (field self local_ref_locals) len))
+      {body}
+        {flow: stmt}
+          !kind : if
+          !cond : (eq (index (field self local_ref_locals) i) lid)
+          {then}
+            !return : true
+          {/then}
+        {/flow: stmt}
+        !set i : (add i 1)
+      {/body}
+    {/flow: stmt}
+    ~result false
+  {/fn: is_local_ref}
+  {fn: mark_local_ref}
+    {params}
+      @self :: refmutself :
+      @lid :: usize :
+    {/params}
+    {flow: stmt}
+      !kind : if
+      !cond : (not (call self is_local_ref lid))
+      {then}
+        !do : (call (field self local_ref_locals) push lid)
+      {/then}
+    {/flow: stmt}
+  {/fn: mark_local_ref}
+  {fn: clear_local_ref}
+    {params}
+      @self :: refmutself :
+      @lid :: usize :
+    {/params}
+    @i :: usize : 0
+    {flow: stmt}
+      !kind : while
+      !cond : (lt i (call (field self local_ref_locals) len))
+      {body}
+        {flow: stmt}
+          !kind : if
+          !cond : (eq (index (field self local_ref_locals) i) lid)
+          {then}
+            !set (index (field self local_ref_locals) i) : 999999999
+          {/then}
+        {/flow: stmt}
+        !set i : (add i 1)
+      {/body}
+    {/flow: stmt}
+  {/fn: clear_local_ref}
+  {fn: local_is_ref_or_ptr}
+    {params}
+      @self :: refself :
+      @lid :: usize :
+    {/params}
+    @ret :: bool :
+    {flow: stmt}
+      !kind : if
+      !cond : (and (field self self_is_ref) (eq lid 1))
+      {then}
+        !return : true
+      {/then}
+    {/flow: stmt}
+    {flow: stmt}
+      !kind : if
+      !cond : (ge lid (call (field (field self body) locals) len))
+      {then}
+        !return : false
+      {/then}
+    {/flow: stmt}
+    @lty :: Ty : (call self local_ty_at lid)
+    @rty :: Ty : (call (field self type_ctx) resolve (ref lty))
+    ~result (match (ref rty) (arm Ty::Ref(_, _, _) true) (arm Ty::RawPtr(_, _) true) (arm _ false))
+  {/fn: local_is_ref_or_ptr}
+  {fn: expr_bare_local}
+    {params}
+      @self :: refself :
+      @expr :: &ast::Expr :
+    {/params}
+    @ret :: i64 :
+    @eff :: &ast::Expr : (match expr (arm ast::Expr::Paren(pp) (ref (deref (deref pp)))) (arm _ expr))
+    {flow: stmt}
+      !kind : iflet
+      !pat : ast::Expr::Path(rp)
+      !scrut : eff
+      {then}
+        {flow: stmt}
+          !kind : if
+          !cond : (eq (call (field rp segments) len) 1)
+          {then}
+            !return : (call self lookup_local (call (field (index (field rp segments) 0) ident) as_str))
+          {/then}
+        {/flow: stmt}
+      {/then}
+    {/flow: stmt}
+    ~result (neg 1)
+  {/fn: expr_bare_local}
+  {fn: expr_local_root}
+    {params}
+      @self :: refself :
+      @expr :: &ast::Expr :
+    {/params}
+    @ret :: i64 :
+    @eff :: &ast::Expr : (match expr (arm ast::Expr::Paren(pp) (ref (deref (deref pp)))) (arm _ expr))
+    {flow: stmt}
+      !kind : iflet
+      !pat : ast::Expr::Path(rp)
+      !scrut : eff
+      {then}
+        {flow: stmt}
+          !kind : if
+          !cond : (eq (call (field rp segments) len) 1)
+          {then}
+            !return : (call self lookup_local (call (field (index (field rp segments) 0) ident) as_str))
+          {/then}
+        {/flow: stmt}
+      {/then}
+    {/flow: stmt}
+    {flow: stmt}
+      !kind : iflet
+      !pat : ast::Expr::Field(fb, _)
+      !scrut : eff
+      {then}
+        !return : (call self expr_local_root (ref (deref (deref fb))))
+      {/then}
+    {/flow: stmt}
+    {flow: stmt}
+      !kind : iflet
+      !pat : ast::Expr::Index(ib, _)
+      !scrut : eff
+      {then}
+        !return : (call self expr_local_root (ref (deref (deref ib))))
+      {/then}
+    {/flow: stmt}
+    ~result (neg 1)
+  {/fn: expr_local_root}
+  {fn: check_call_arg_borrows}
+    {params}
+      @self :: refself :
+      @args :: &Vec<ast::Expr> :
+    {/params}
+    @n :: usize : (call args len)
+    @i :: usize : 0
+    {flow: stmt}
+      !kind : while
+      !cond : (and (ge n 2) (lt i n))
+      {body}
+        @ai :: &ast::Expr : (ref (index args i))
+        @ei :: &ast::Expr : (match ai (arm ast::Expr::Paren(p) (ref (deref (deref p)))) (arm _ ai))
+        {flow: stmt}
+          !kind : iflet
+          !pat : ast::Expr::Ref(in_i, mut_i)
+          !scrut : ei
+          {then}
+            @ri :: i64 : (call self expr_bare_local (ref (deref (deref in_i))))
+            {flow: stmt}
+              !kind : if
+              !cond : (ge ri 0)
+              {then}
+                @j :: usize : (add i 1)
+                {flow: stmt}
+                  !kind : while
+                  !cond : (lt j n)
+                  {body}
+                    @aj :: &ast::Expr : (ref (index args j))
+                    @ej :: &ast::Expr : (match aj (arm ast::Expr::Paren(p) (ref (deref (deref p)))) (arm _ aj))
+                    {flow: stmt}
+                      !kind : iflet
+                      !pat : ast::Expr::Ref(in_j, mut_j)
+                      !scrut : ej
+                      {then}
+                        @rj :: i64 : (call self expr_bare_local (ref (deref (deref in_j))))
+                        {flow: stmt}
+                          !kind : if
+                          !cond : (eq rj ri)
+                          {then}
+                            {flow: stmt}
+                              !kind : if
+                              !cond : (and (deref mut_i) (deref mut_j))
+                              {then}
+                                !do : (mac eprintln "ubeloer: error[E0499]: cannot borrow as mutable more than once at a time")
+                                !do : (fcall exit_group 82)
+                              {/then}
+                            {/flow: stmt}
+                            {flow: stmt}
+                              !kind : if
+                              !cond : (or (deref mut_i) (deref mut_j))
+                              {then}
+                                !do : (mac eprintln "ubeloer: error[E0502]: cannot borrow as mutable because it is also borrowed as immutable")
+                                !do : (fcall exit_group 85)
+                              {/then}
+                            {/flow: stmt}
+                          {/then}
+                        {/flow: stmt}
+                      {/then}
+                    {/flow: stmt}
+                    !set j : (add j 1)
+                  {/body}
+                {/flow: stmt}
+              {/then}
+            {/flow: stmt}
+          {/then}
+        {/flow: stmt}
+        !set i : (add i 1)
+      {/body}
+    {/flow: stmt}
+  {/fn: check_call_arg_borrows}
   {fn: cap_find_closure}
     {params}
       @self :: refself :
@@ -3039,14 +3460,12 @@ pub {struct: FnLowerer}
               !kind : if
               !cond : (ge lid_local 0)
               {then}
-                // borrow-alias two_mutref HOOK B: reading a &mut borrow-local consumes it
-                // (first-use). Perf-gated on a non-empty borrow set, so functions with no
-                // &mut-let borrow pay nothing.
+                // NLL borrow exclusivity check on every value-position local read.
                 {flow: stmt}
                   !kind : if
-                  !cond : (not (call (field self mutborrow_locals) is_empty))
+                  !cond : (not (call (field self borrow_locals) is_empty))
                   {then}
-                    !do : (call self mutborrow_consume (cast lid_local usize))
+                    !do : (call self borrow_check_use (cast lid_local usize))
                   {/then}
                 {/flow: stmt}
                 !return : (new Place local (cast lid_local usize) projection (fcall Vec::new))
@@ -6547,6 +6966,7 @@ pub {struct: FnLowerer}
       @args :: &Vec<ast::Expr> :
     {/params}
     @ret :: Place :
+    !do : (call self check_call_arg_borrows args)
     // size_of::<T>() / align_of::<T>() / offset_of::<T>("field"): compile-time
     // layout constants of the concrete type argument. There is no runtime
     // symbol for these, so fold the ABI layout into an integer temp here.
@@ -27234,6 +27654,22 @@ pub {struct: FnLowerer}
             {/flow: stmt}
           {/then}
         {/flow: stmt}
+        {flow: stmt}
+          !kind : if
+          !cond : (not (call (field self borrow_locals) is_empty))
+          {then}
+            @__bi :: usize : __scope_mark
+            @__bn :: usize : (call (field self local_name_ids) len)
+            {flow: stmt}
+              !kind : while
+              !cond : (lt __bi __bn)
+              {body}
+                !do : (call self borrow_bump_mut (index (field self local_name_ids) __bi) 3)
+                !set __bi : (add __bi 1)
+              {/body}
+            {/flow: stmt}
+          {/then}
+        {/flow: stmt}
         !do : (call (field self type_ctx) pop_scope)
         !do : (call self scope_drop_to __scope_mark)
         !return : __tail_place
@@ -27241,6 +27677,22 @@ pub {struct: FnLowerer}
     {/flow: stmt}
     @tmp (call self new_temp Ty::Unit)
     !do : (call self push_stmt (field self current_block) (fcall Statement::Assign (new Place local tmp projection (fcall Vec::new)) (fcall Rvalue::Use (fcall Operand::Constant (fcall Const::ZeroSized Ty::Unit)))))
+    {flow: stmt}
+      !kind : if
+      !cond : (not (call (field self borrow_locals) is_empty))
+      {then}
+        @__bi2 :: usize : __scope_mark
+        @__bn2 :: usize : (call (field self local_name_ids) len)
+        {flow: stmt}
+          !kind : while
+          !cond : (lt __bi2 __bn2)
+          {body}
+            !do : (call self borrow_bump_mut (index (field self local_name_ids) __bi2) 3)
+            !set __bi2 : (add __bi2 1)
+          {/body}
+        {/flow: stmt}
+      {/then}
+    {/flow: stmt}
     !do : (call (field self type_ctx) pop_scope)
     !do : (call self scope_drop_to __scope_mark)
     ~result (fcall Some (new Place local tmp projection (fcall Vec::new)))
@@ -37518,6 +37970,14 @@ pub {struct: FnLowerer}
                 {/flow: stmt}
               {/then}
             {/flow: stmt}
+            {flow: stmt}
+              !kind : if
+              !cond : (and (call (field rp projection) is_empty) (call self is_local_ref (field rp local)))
+              {then}
+                !do : (mac eprintln "ubeloer: error[E0515]: cannot return reference to local variable")
+                !do : (fcall exit_group 83)
+              {/then}
+            {/flow: stmt}
             !do : (call self push_stmt (field self current_block) (fcall Statement::Assign (new Place local 0 projection (fcall Vec::new)) (fcall Rvalue::Use (fcall Operand::Copy rp))))
             {flow: stmt}
               !kind : if
@@ -37702,6 +38162,31 @@ pub {struct: FnLowerer}
     @ref_ty (fcall Ty::Ref (new Region name (fcall String::from "'_")) (fcall Box::new inner_ty) (call mutability clone))
     @tmp (call self new_temp ref_ty)
     !do : (call self push_stmt (field self current_block) (fcall Statement::Assign (new Place local tmp projection (fcall Vec::new)) (fcall Rvalue::Ref (new Region name (fcall String::from "'_")) mutability ip)))
+    @__ref_root :: i64 : (call self expr_local_root inner)
+    {flow: stmt}
+      !kind : if
+      !cond : (and (ge __ref_root 0) (not (call self local_is_ref_or_ptr (cast __ref_root usize))))
+      {then}
+        !do : (call self mark_local_ref tmp)
+      {/then}
+    {/flow: stmt}
+    @__ref_bare :: i64 : (call self expr_bare_local inner)
+    {flow: stmt}
+      !kind : if
+      !cond : (ge __ref_bare 0)
+      {then}
+        {flow: stmt}
+          !kind : if
+          !cond : is_mut
+          {then}
+            !do : (call self borrow_bump_mut (cast __ref_bare usize) 1)
+          {/then}
+          {else}
+            !do : (call self borrow_bump_sh (cast __ref_bare usize))
+          {/else}
+        {/flow: stmt}
+      {/then}
+    {/flow: stmt}
     ~result (new Place local tmp projection (fcall Vec::new))
   {/fn: lower_ref}
   {fn: lower_deref}
@@ -39283,6 +39768,55 @@ pub {struct: FnLowerer}
             {/flow: stmt}
           {/then}
         {/flow: stmt}
+        @__asn_lroot :: i64 : (call self expr_local_root lhs)
+        {flow: stmt}
+          !kind : if
+          !cond : (and (ge __asn_lroot 0) (not (call self local_is_ref_or_ptr (cast __asn_lroot usize))))
+          {then}
+            !do : (call self borrow_bump_mut (cast __asn_lroot usize) 2)
+          {/then}
+        {/flow: stmt}
+        {flow: stmt}
+          !kind : if
+          !cond : (call (field lp_val projection) is_empty)
+          {then}
+            {flow: stmt}
+              !kind : if
+              !cond : (and (call (field rp_val projection) is_empty) (call self is_local_ref (field rp_val local)))
+              {then}
+                !do : (call self mark_local_ref (field lp_val local))
+              {/then}
+              {else}
+                !do : (call self clear_local_ref (field lp_val local))
+              {/else}
+            {/flow: stmt}
+            @__asn_reff :: &ast::Expr : (match rhs (arm ast::Expr::Paren(ap) (ref (deref (deref ap)))) (arm _ rhs))
+            @__asn_bound :: bool : false
+            {flow: stmt}
+              !kind : iflet
+              !pat : ast::Expr::Ref(ar_in, ar_mut)
+              !scrut : __asn_reff
+              {then}
+                @__asn_rroot :: i64 : (call self expr_bare_local (ref (deref (deref ar_in))))
+                {flow: stmt}
+                  !kind : if
+                  !cond : (ge __asn_rroot 0)
+                  {then}
+                    !do : (call self borrow_record (cast __asn_rroot usize) (field lp_val local) (deref ar_mut))
+                    !set __asn_bound : true
+                  {/then}
+                {/flow: stmt}
+              {/then}
+            {/flow: stmt}
+            {flow: stmt}
+              !kind : if
+              !cond : (not __asn_bound)
+              {then}
+                !do : (call self borrow_clear_local (field lp_val local))
+              {/then}
+            {/flow: stmt}
+          {/then}
+        {/flow: stmt}
         !do : (call self push_stmt (field self current_block) (fcall Statement::Assign lp_val (fcall Rvalue::Use (fcall Operand::Copy rp_val))))
       {/then}
     {/flow: stmt}
@@ -40527,6 +41061,7 @@ pub {struct: FnLowerer}
               {/flow: result}
             {/then}
           {/flow: stmt}
+          @__let_lref_src :: i64 : (match (ref init_place) (arm Some(ip_lr) (match (call (field ip_lr projection) is_empty) (arm true (cast (field ip_lr local) i64)) (arm false (neg 1)))) (arm None (neg 1)))
           !do : (call self lower_let_pattern pat (call resolved_ty clone) init_place)
           // init row init_use_uninit: a let x: T; with NO initializer declares a binding that
           // is uninitialized until assigned. Record its local id here, right after the binding
@@ -40554,70 +41089,41 @@ pub {struct: FnLowerer}
               {/flow: stmt}
             {/then}
           {/flow: stmt}
-          // borrow-alias two_mutref HOOK A: `let <bind> = &mut <bare-local root>`. If root already
-          // has an ACTIVE (recorded, unconsumed) &mut borrow, that is two simultaneous mutable
-          // borrows of the same variable (E0499) -> exit_group 82. Else record (root, borrow-local)
-          // so a later second borrow can see it and a first use can consume it. Only bare-local
-          // roots are tracked; `&mut e.f` / `&mut v[i]` roots are not (Path-operand only).
+          // NLL borrow & dangling-ref propagation for `let <bind> = <init>`.
           {flow: stmt}
             !kind : iflet
-            !pat : Some(mb2_init)
-            !scrut : (call init as_deref)
+            !pat : ast::Pattern::Ident(mb2_bname, _, _, _)
+            !scrut : pat
             {then}
-              @mb2_eff :: &ast::Expr : (match mb2_init (arm ast::Expr::Paren(mb2_pp) (ref (deref (deref mb2_pp)))) (arm _ mb2_init))
+              @mb2_blid :: i64 : (call self lookup_local (call mb2_bname as_str))
               {flow: stmt}
-                !kind : iflet
-                !pat : ast::Expr::Ref(mb2_inner, mb2_is_mut)
-                !scrut : mb2_eff
+                !kind : if
+                !cond : (ge mb2_blid 0)
                 {then}
                   {flow: stmt}
                     !kind : if
-                    !cond : (deref mb2_is_mut)
+                    !cond : (and (ge __let_lref_src 0) (call self is_local_ref (cast __let_lref_src usize)))
                     {then}
-                      @mb2_op :: &ast::Expr : (ref (deref (deref mb2_inner)))
-                      @mb2_ieff :: &ast::Expr : (match mb2_op (arm ast::Expr::Paren(mb2_ip) (ref (deref (deref mb2_ip)))) (arm _ mb2_op))
+                      !do : (call self mark_local_ref (cast mb2_blid usize))
+                    {/then}
+                  {/flow: stmt}
+                  {flow: stmt}
+                    !kind : iflet
+                    !pat : Some(mb2_init)
+                    !scrut : (call init as_deref)
+                    {then}
+                      @mb2_eff :: &ast::Expr : (match mb2_init (arm ast::Expr::Paren(mb2_pp) (ref (deref (deref mb2_pp)))) (arm _ mb2_init))
                       {flow: stmt}
                         !kind : iflet
-                        !pat : ast::Expr::Path(mb2_rpath)
-                        !scrut : mb2_ieff
+                        !pat : ast::Expr::Ref(mb2_inner, mb2_is_mut)
+                        !scrut : mb2_eff
                         {then}
+                          @mb2_root :: i64 : (call self expr_bare_local (ref (deref (deref mb2_inner))))
                           {flow: stmt}
                             !kind : if
-                            !cond : (eq (call (field mb2_rpath segments) len) 1)
+                            !cond : (ge mb2_root 0)
                             {then}
-                              @mb2_root :: i64 : (call self lookup_local (call (field (index (field mb2_rpath segments) 0) ident) as_str))
-                              {flow: stmt}
-                                !kind : if
-                                !cond : (ge mb2_root 0)
-                                {then}
-                                  {flow: stmt}
-                                    !kind : if
-                                    !cond : (call self mutborrow_root_active (cast mb2_root usize))
-                                    {then}
-                                      !do : (mac eprintln "ubeloer: error[E0499]: cannot borrow as mutable more than once at a time")
-                                      !do : (fcall exit_group 82)
-                                    {/then}
-                                    {else}
-                                      {flow: stmt}
-                                        !kind : iflet
-                                        !pat : ast::Pattern::Ident(mb2_bname, _, _, _)
-                                        !scrut : pat
-                                        {then}
-                                          @mb2_blid :: i64 : (call self lookup_local (call mb2_bname as_str))
-                                          {flow: stmt}
-                                            !kind : if
-                                            !cond : (ge mb2_blid 0)
-                                            {then}
-                                              !do : (call (field self mutborrow_roots) push (cast mb2_root usize))
-                                              !do : (call (field self mutborrow_locals) push (cast mb2_blid usize))
-                                            {/then}
-                                          {/flow: stmt}
-                                        {/then}
-                                      {/flow: stmt}
-                                    {/else}
-                                  {/flow: stmt}
-                                {/then}
-                              {/flow: stmt}
+                              !do : (call self borrow_record (cast mb2_root usize) (cast mb2_blid usize) (deref mb2_is_mut))
                             {/then}
                           {/flow: stmt}
                         {/then}

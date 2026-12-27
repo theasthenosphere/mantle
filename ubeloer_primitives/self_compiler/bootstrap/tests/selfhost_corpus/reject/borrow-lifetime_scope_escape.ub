@@ -1,0 +1,2 @@
+// E0597: reference to inner-block local escapes to outer-scope binding.
+fn main() -> i32 { let a: i32 = 1; let mut r = &a; { let x: i32 = 5; r = &x; } *r }

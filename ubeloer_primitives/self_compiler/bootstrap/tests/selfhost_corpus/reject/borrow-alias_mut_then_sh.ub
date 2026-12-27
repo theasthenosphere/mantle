@@ -1,0 +1,2 @@
+// E0502: shared borrow while a mutable borrow is still live.
+fn main() -> i32 { let mut x: i32 = 1; let m = &mut x; let r = &x; *m = 2; *r }

@@ -1,0 +1,22 @@
+// Positive NLL borrow & reference-return test:
+// sequential &mut borrows, assign-after-last-use, &self.field and &param.field returns.
+struct Holder { val: i32 }
+impl Holder {
+    fn get(&self) -> &i32 { &self.val }
+}
+fn passthru(h: &Holder) -> &i32 { &h.val }
+
+fn main() -> i32 {
+    let mut x: i32 = 10;
+    let r = &mut x;
+    *r = 15;
+    let s = &mut x;
+    *s = 20;
+    let sh = &x;
+    let v = *sh;
+    x = 2;
+    let h = Holder { val: 10 };
+    let a = *h.get();
+    let b = *passthru(&h);
+    v + x + a + b
+}
