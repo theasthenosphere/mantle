@@ -1824,21 +1824,21 @@ pub {fn: unify}
 {fn: array_size_lit_count}
   {params}
     @size_expr :: &ast::Expr :
+    @ctx :: &TypeContext :
   {/params}
   @ret :: usize :
   {flow: stmt}
     !kind : iflet
-    !pat : ast::Expr::Lit(lit)
-    !scrut : size_expr
+    !pat : Some(v)
+    !scrut : (fcall eval_const_expr_scalar size_expr ctx)
     {then}
-      {flow: result}
-        !kind : iflet
-        !pat : ast::LitKind::Int(v, _)
-        !scrut : lit
+      {flow: stmt}
+        !kind : if
+        !cond : (ge v 0)
         {then}
-          !return : (cast (deref v) usize)
+          !return : (cast v usize)
         {/then}
-      {/flow: result}
+      {/flow: stmt}
     {/then}
   {/flow: stmt}
   ~result 0
@@ -3286,7 +3286,7 @@ pub {fn: ast_type_to_mir_ty}
       !pat : ast::Type::Array(elem, size_expr)
       {body}
         @elem_ty (fcall ast_type_to_mir_ty elem ctx)
-        @array_count (fcall array_size_lit_count size_expr)
+        @array_count (fcall array_size_lit_count size_expr ctx)
         ~result (fcall Ty::Array (fcall Box::new elem_ty) array_count)
       {/body}
     {/arm}
@@ -3420,7 +3420,7 @@ pub {fn: infer_expr}
       !return : (tuple Ty::Unit None)
     {/then}
   {/flow: stmt}
-  @result_ty :: Ty : (match expr (arm ast::Expr::Lit(lit) (fcall infer_lit lit ctx expected_ty)) (arm ast::Expr::Path(path) (fcall infer_path path ctx)) (arm ast::Expr::Binary(op, lhs, rhs) (fcall infer_binary op lhs rhs ctx)) (arm ast::Expr::Unary(op, inner) (fcall infer_unary op inner ctx)) (arm ast::Expr::Call(func, args) (fcall infer_call func args ctx)) (arm ast::Expr::MethodCall(receiver, method, args) (fcall infer_method_call receiver method args ctx)) (arm ast::Expr::Field(inner, field_name) (fcall infer_field inner field_name ctx)) (arm ast::Expr::Index(base, index) (fcall infer_index base index ctx)) (arm ast::Expr::Tuple(elems) {body} {flow: result} !kind : if !cond : (call elems is_empty) {then} ~result Ty::Unit {/then} {else} @elem_tys :: Vec<Ty> : (fcall Vec::new) {flow: stmt} !kind : for !pat : e !iter : (call elems iter) {body} !do : (call elem_tys push (field (fcall infer_expr e ctx None) 0)) {/body} {/flow: stmt} ~result (fcall Ty::Tuple elem_tys) {/else} {/flow: result} {/body}) (arm ast::Expr::Array(elems) {body} {flow: result} !kind : if !cond : (call elems is_empty) {then} ~result (fcall Ty::Array (fcall Box::new (call ctx fresh_infer)) 0) {/then} {else} @first_ty (field (fcall infer_expr (ref (index elems 0)) ctx None) 0) @ei :: usize : 1 {flow: stmt} !kind : while !cond : (lt ei (call elems len)) {body} @(et _) (fcall infer_expr (ref (index elems ei)) ctx None) !do : (fcall unify (ref first_ty) (ref et) ctx None) !set ei : (add ei 1) {/body} {/flow: stmt} ~result (fcall Ty::Array (fcall Box::new first_ty) (call elems len)) {/else} {/flow: result} {/body}) (arm ast::Expr::Repeat(elem, count) {body} @(elem_ty _) (fcall infer_expr elem ctx None) @rep_count (fcall array_size_lit_count count) ~result (fcall Ty::Array (fcall Box::new elem_ty) rep_count) {/body}) (arm ast::Expr::Struct(path, fields, base) (fcall infer_struct_expr path fields (call base as_deref) ctx)) (arm ast::Expr::Block(stmts, tail) (fcall infer_block stmts (call tail as_deref) ctx)) (arm ast::Expr::If(cond, then_branch, else_branch) (fcall infer_if cond then_branch (call else_branch as_deref) ctx)) (arm ast::Expr::While(cond, body, _label) {body} @(cond_ty _) (fcall infer_expr cond ctx None) !do : (fcall unify (ref cond_ty) (ref Ty::Bool) ctx None) !do : (fcall infer_expr body ctx None) ~result Ty::Unit {/body}) (arm ast::Expr::For(pat, iter_expr, body, _label) {body} @(_iter_ty _) (fcall infer_expr iter_expr ctx None) !do : (call ctx push_scope) !do : (fcall infer_pattern pat (ref (call ctx fresh_infer)) ctx) !do : (fcall infer_expr body ctx None) !do : (call ctx pop_scope) ~result Ty::Unit {/body}) (arm ast::Expr::Loop(body, _label) {body} !do : (fcall infer_expr body ctx None) ~result (call ctx fresh_infer) {/body}) (arm ast::Expr::Match(scrutinee, arms) (fcall infer_match scrutinee arms ctx)) (arm ast::Expr::Break(value, _label) {body} {flow: stmt} !kind : iflet !pat : Some(val_expr) !scrut : (call value as_deref) {then} !do : (fcall infer_expr val_expr ctx None) {/then} {/flow: stmt} ~result Ty::Never {/body}) (arm ast::Expr::Continue(_label) Ty::Never) (arm ast::Expr::Return(value) {body} {flow: stmt} !kind : iflet !pat : Some(val_expr) !scrut : (call value as_deref) {then} @(ret_ty _) (fcall infer_expr val_expr ctx None) {flow: result} !kind : iflet !pat : Some(refbind fn_ret) !scrut : (field ctx return_ty) {then} !do : (fcall unify (ref ret_ty) fn_ret ctx None) {/then} {/flow: result} {/then} {/flow: stmt} ~result Ty::Never {/body}) (arm ast::Expr::Ref(inner, is_mut) {body} @(inner_ty _) (fcall infer_expr inner ctx None) {flow: stmt} !kind : if !cond : (deref is_mut) {then} !do : (fcall ti_check_projection_root ctx inner) {/then} {/flow: stmt} {flow: mutability} !kind : if !cond : (deref is_mut) {then} ~result Mutability::Mut {/then} {else} ~result Mutability::Immut {/else} {/flow: mutability} ~result (fcall Ty::Ref (new Region name (fcall String::from "'_")) (fcall Box::new inner_ty) mutability) {/body}) (arm ast::Expr::Deref(inner) {body} @(inner_ty _) (fcall infer_expr inner ctx None) @resolved (call ctx resolve (ref inner_ty)) {flow: result} !kind : match !scrut : (ref resolved) {arm} !pat : Ty::Ref(_, target, _) ~body : (deref (call target clone)) {/arm} {arm} !pat : _ ~body : (call ctx record_error (mac format "cannot dereference type `{:?}`" resolved) None None) {/arm} {/flow: result} {/body}) (arm ast::Expr::As(inner, target_ty) {body} !do : (fcall infer_expr inner ctx None) ~result (fcall ast_type_to_mir_ty target_ty ctx) {/body}) (arm ast::Expr::Closure(params, ret_ty, body, _is_move, _is_async) (fcall infer_closure params (call ret_ty as_deref) body ctx)) (arm ast::Expr::Try(inner) {body} @(inner_ty _) (fcall infer_expr inner ctx None) @resolved (call ctx resolve (ref inner_ty)) {flow: result} !kind : match !scrut : (ref resolved) {arm} !pat : Ty::Path(name, gargs) {body} {flow: result} !kind : if !cond : (and (and (or (call name starts_with "Result") (call name starts_with "Option")) (eq (call name len) 6)) (ge (call (field gargs args) len) 1)) {then} ~result (call ctx resolve (ref (index (field gargs args) 0))) {/then} {else} ~result (call ctx fresh_infer) {/else} {/flow: result} {/body} {/arm} {arm} !pat : _ ~body : (call ctx fresh_infer) {/arm} {/flow: result} {/body}) (arm ast::Expr::Await(inner) {body} !do : (fcall infer_expr inner ctx None) ~result (call ctx fresh_infer) {/body}) (arm ast::Expr::Assign(lhs, rhs) (fcall infer_assign lhs rhs ctx)) (arm ast::Expr::AssignOp(_op, lhs, rhs) {body} @(lhs_ty _) (fcall infer_expr lhs ctx None) @(rhs_ty _) (fcall infer_expr rhs ctx None) !do : (fcall unify (ref lhs_ty) (ref rhs_ty) ctx None) ~result Ty::Unit {/body}) (arm ast::Expr::Paren(inner) (field (fcall infer_expr inner ctx None) 0)) (arm ast::Expr::Range(lo, hi, _inclusive) {body} {flow: stmt} !kind : iflet !pat : Some(lo_expr) !scrut : lo {then} !do : (fcall infer_expr lo_expr ctx None) {/then} {/flow: stmt} {flow: stmt} !kind : iflet !pat : Some(hi_expr) !scrut : hi {then} !do : (fcall infer_expr hi_expr ctx None) {/then} {/flow: stmt} ~result (fcall Ty::Path (fcall String::from "Range") (new GenericArgs args (fcall Vec::new))) {/body}) (arm ast::Expr::AsyncBlock(body, _is_move) {body} !do : (fcall infer_expr body ctx None) ~result (fcall Ty::Path (fcall String::from "Future") (new GenericArgs args (fcall Vec::new))) {/body}) (arm _ (call ctx fresh_infer)))
+  @result_ty :: Ty : (match expr (arm ast::Expr::Lit(lit) (fcall infer_lit lit ctx expected_ty)) (arm ast::Expr::Path(path) (fcall infer_path path ctx)) (arm ast::Expr::Binary(op, lhs, rhs) (fcall infer_binary op lhs rhs ctx)) (arm ast::Expr::Unary(op, inner) (fcall infer_unary op inner ctx)) (arm ast::Expr::Call(func, args) (fcall infer_call func args ctx)) (arm ast::Expr::MethodCall(receiver, method, args) (fcall infer_method_call receiver method args ctx)) (arm ast::Expr::Field(inner, field_name) (fcall infer_field inner field_name ctx)) (arm ast::Expr::Index(base, index) (fcall infer_index base index ctx)) (arm ast::Expr::Tuple(elems) {body} {flow: result} !kind : if !cond : (call elems is_empty) {then} ~result Ty::Unit {/then} {else} @elem_tys :: Vec<Ty> : (fcall Vec::new) {flow: stmt} !kind : for !pat : e !iter : (call elems iter) {body} !do : (call elem_tys push (field (fcall infer_expr e ctx None) 0)) {/body} {/flow: stmt} ~result (fcall Ty::Tuple elem_tys) {/else} {/flow: result} {/body}) (arm ast::Expr::Array(elems) {body} {flow: result} !kind : if !cond : (call elems is_empty) {then} ~result (fcall Ty::Array (fcall Box::new (call ctx fresh_infer)) 0) {/then} {else} @first_ty (field (fcall infer_expr (ref (index elems 0)) ctx None) 0) @ei :: usize : 1 {flow: stmt} !kind : while !cond : (lt ei (call elems len)) {body} @(et _) (fcall infer_expr (ref (index elems ei)) ctx None) !do : (fcall unify (ref first_ty) (ref et) ctx None) !set ei : (add ei 1) {/body} {/flow: stmt} ~result (fcall Ty::Array (fcall Box::new first_ty) (call elems len)) {/else} {/flow: result} {/body}) (arm ast::Expr::Repeat(elem, count) {body} @(elem_ty _) (fcall infer_expr elem ctx None) @rep_count (fcall array_size_lit_count count ctx) ~result (fcall Ty::Array (fcall Box::new elem_ty) rep_count) {/body}) (arm ast::Expr::Struct(path, fields, base) (fcall infer_struct_expr path fields (call base as_deref) ctx)) (arm ast::Expr::Block(stmts, tail) (fcall infer_block stmts (call tail as_deref) ctx)) (arm ast::Expr::If(cond, then_branch, else_branch) (fcall infer_if cond then_branch (call else_branch as_deref) ctx)) (arm ast::Expr::While(cond, body, _label) {body} @(cond_ty _) (fcall infer_expr cond ctx None) !do : (fcall unify (ref cond_ty) (ref Ty::Bool) ctx None) !do : (fcall infer_expr body ctx None) ~result Ty::Unit {/body}) (arm ast::Expr::For(pat, iter_expr, body, _label) {body} @(_iter_ty _) (fcall infer_expr iter_expr ctx None) !do : (call ctx push_scope) !do : (fcall infer_pattern pat (ref (call ctx fresh_infer)) ctx) !do : (fcall infer_expr body ctx None) !do : (call ctx pop_scope) ~result Ty::Unit {/body}) (arm ast::Expr::Loop(body, _label) {body} !do : (fcall infer_expr body ctx None) ~result (call ctx fresh_infer) {/body}) (arm ast::Expr::Match(scrutinee, arms) (fcall infer_match scrutinee arms ctx)) (arm ast::Expr::Break(value, _label) {body} {flow: stmt} !kind : iflet !pat : Some(val_expr) !scrut : (call value as_deref) {then} !do : (fcall infer_expr val_expr ctx None) {/then} {/flow: stmt} ~result Ty::Never {/body}) (arm ast::Expr::Continue(_label) Ty::Never) (arm ast::Expr::Return(value) {body} {flow: stmt} !kind : iflet !pat : Some(val_expr) !scrut : (call value as_deref) {then} @(ret_ty _) (fcall infer_expr val_expr ctx None) {flow: result} !kind : iflet !pat : Some(refbind fn_ret) !scrut : (field ctx return_ty) {then} !do : (fcall unify (ref ret_ty) fn_ret ctx None) {/then} {/flow: result} {/then} {/flow: stmt} ~result Ty::Never {/body}) (arm ast::Expr::Ref(inner, is_mut) {body} @(inner_ty _) (fcall infer_expr inner ctx None) {flow: stmt} !kind : if !cond : (deref is_mut) {then} !do : (fcall ti_check_projection_root ctx inner) {/then} {/flow: stmt} {flow: mutability} !kind : if !cond : (deref is_mut) {then} ~result Mutability::Mut {/then} {else} ~result Mutability::Immut {/else} {/flow: mutability} ~result (fcall Ty::Ref (new Region name (fcall String::from "'_")) (fcall Box::new inner_ty) mutability) {/body}) (arm ast::Expr::Deref(inner) {body} @(inner_ty _) (fcall infer_expr inner ctx None) @resolved (call ctx resolve (ref inner_ty)) {flow: result} !kind : match !scrut : (ref resolved) {arm} !pat : Ty::Ref(_, target, _) ~body : (deref (call target clone)) {/arm} {arm} !pat : _ ~body : (call ctx record_error (mac format "cannot dereference type `{:?}`" resolved) None None) {/arm} {/flow: result} {/body}) (arm ast::Expr::As(inner, target_ty) {body} !do : (fcall infer_expr inner ctx None) ~result (fcall ast_type_to_mir_ty target_ty ctx) {/body}) (arm ast::Expr::Closure(params, ret_ty, body, _is_move, _is_async) (fcall infer_closure params (call ret_ty as_deref) body ctx)) (arm ast::Expr::Try(inner) {body} @(inner_ty _) (fcall infer_expr inner ctx None) @resolved (call ctx resolve (ref inner_ty)) {flow: result} !kind : match !scrut : (ref resolved) {arm} !pat : Ty::Path(name, gargs) {body} {flow: result} !kind : if !cond : (and (and (or (call name starts_with "Result") (call name starts_with "Option")) (eq (call name len) 6)) (ge (call (field gargs args) len) 1)) {then} ~result (call ctx resolve (ref (index (field gargs args) 0))) {/then} {else} ~result (call ctx fresh_infer) {/else} {/flow: result} {/body} {/arm} {arm} !pat : _ ~body : (call ctx fresh_infer) {/arm} {/flow: result} {/body}) (arm ast::Expr::Await(inner) {body} !do : (fcall infer_expr inner ctx None) ~result (call ctx fresh_infer) {/body}) (arm ast::Expr::Assign(lhs, rhs) (fcall infer_assign lhs rhs ctx)) (arm ast::Expr::AssignOp(_op, lhs, rhs) {body} @(lhs_ty _) (fcall infer_expr lhs ctx None) @(rhs_ty _) (fcall infer_expr rhs ctx None) !do : (fcall unify (ref lhs_ty) (ref rhs_ty) ctx None) ~result Ty::Unit {/body}) (arm ast::Expr::Paren(inner) (field (fcall infer_expr inner ctx None) 0)) (arm ast::Expr::Range(lo, hi, _inclusive) {body} {flow: stmt} !kind : iflet !pat : Some(lo_expr) !scrut : lo {then} !do : (fcall infer_expr lo_expr ctx None) {/then} {/flow: stmt} {flow: stmt} !kind : iflet !pat : Some(hi_expr) !scrut : hi {then} !do : (fcall infer_expr hi_expr ctx None) {/then} {/flow: stmt} ~result (fcall Ty::Path (fcall String::from "Range") (new GenericArgs args (fcall Vec::new))) {/body}) (arm ast::Expr::AsyncBlock(body, _is_move) {body} !do : (fcall infer_expr body ctx None) ~result (fcall Ty::Path (fcall String::from "Future") (new GenericArgs args (fcall Vec::new))) {/body}) (arm _ (call ctx fresh_infer)))
   {flow: stmt}
     !kind : iflet
     !pat : Some(expected)
@@ -4643,9 +4643,9 @@ pub {fn: ti_lookup_field_ty}
           {/flow: stmt}
           {flow: stmt}
             !kind : if
-            !cond : (or (eq qualified "HashSet::new") (eq qualified "HashSet::with_capacity"))
+            !cond : (or (or (eq qualified "HashSet::new") (eq qualified "HashSet::with_capacity")) (or (eq qualified "BTreeSet::new") (eq qualified "BTreeSet::with_capacity")))
             {then}
-              !return : (fcall Ty::Path (fcall String::from "HashSet") (new GenericArgs args (fcall Vec::new)))
+              !return : (fcall Ty::Path (fcall String::from (if (or (eq qualified "BTreeSet::new") (eq qualified "BTreeSet::with_capacity")) "BTreeSet" "HashSet")) (new GenericArgs args (fcall Vec::new)))
             {/then}
           {/flow: stmt}
           {flow: stmt}
@@ -4708,6 +4708,15 @@ pub {fn: ti_lookup_field_ty}
                 !cond : (and (fcall ti_str_eq (call cv_last as_str) "from_u32") (fcall ti_str_eq (call cv_head as_str) "char"))
                 {then}
                   !return : (fcall Ty::Path (fcall String::from "Option") (new GenericArgs args (mac vec Ty::Char)))
+                {/then}
+              {/flow: stmt}
+              {flow: stmt}
+                !kind : if
+                !cond : (and (fcall ti_str_eq (call cv_last as_str) "from_utf8") (fcall ti_str_eq (call cv_head as_str) "String"))
+                {then}
+                  @u8_vec_ty (fcall Ty::Path (fcall String::from "Vec") (new GenericArgs args (mac vec (fcall Ty::UInt UIntTy::U8))))
+                  @str_ty (fcall Ty::Path (fcall String::from "String") (new GenericArgs args (fcall Vec::new)))
+                  !return : (fcall Ty::Path (fcall String::from "Result") (new GenericArgs args (mac vec str_ty u8_vec_ty)))
                 {/then}
               {/flow: stmt}
               {flow: result}
@@ -5144,9 +5153,28 @@ pub {fn: builtin_container_ret_ty}
               {/body}
             {/arm}
             {arm}
-              !pat : "take" | "clone"
+              !pat : "take" | "replace" | "xor" | "or" | "clone" | "inspect"
               {body}
                 !return : (fcall Some (fcall Ty::Path (fcall String::from "Option") (new GenericArgs args (mac vec (call inner_ty clone)))))
+              {/body}
+            {/arm}
+            {arm}
+              !pat : "copied" | "cloned"
+              {body}
+                @cp_inner (match (ref inner_ty) (arm Ty::Ref(_, rt, _) (deref (call rt clone))) (arm _ (call inner_ty clone)))
+                !return : (fcall Some (fcall Ty::Path (fcall String::from "Option") (new GenericArgs args (mac vec cp_inner))))
+              {/body}
+            {/arm}
+            {arm}
+              !pat : "is_some_and" | "is_none_or"
+              {body}
+                !return : (fcall Some Ty::Bool)
+              {/body}
+            {/arm}
+            {arm}
+              !pat : "flatten"
+              {body}
+                !return : (fcall Some (call inner_ty clone))
               {/body}
             {/arm}
             {arm}
@@ -5308,8 +5336,24 @@ pub {fn: builtin_container_ret_ty}
                 ~body : (return Ty::Bool)
               {/arm}
               {arm}
-                !pat : "push" | "clear" | "insert" | "remove" | "extend" | "resize" | "push_back" | "push_front"
+                !pat : "push" | "clear" | "insert" | "remove" | "extend" | "resize" | "resize_with" | "push_back" | "push_front" | "dedup_by" | "dedup_by_key" | "fill" | "fill_with" | "sort_by_key" | "rotate_left" | "rotate_right" | "append"
                 ~body : (return Ty::Unit)
+              {/arm}
+              {arm}
+                !pat : "swap_remove"
+                {body}
+                  {flow: sr_el}
+                    !kind : if
+                    !cond : (ge (call (field recv_args args) len) 1)
+                    {then}
+                      ~result (call (index (field recv_args args) 0) clone)
+                    {/then}
+                    {else}
+                      ~result (call ctx fresh_infer)
+                    {/else}
+                  {/flow: sr_el}
+                  !return : sr_el
+                {/body}
               {/arm}
               {arm}
                 !pat : "contains"
@@ -5322,6 +5366,10 @@ pub {fn: builtin_container_ret_ty}
               {arm}
                 !pat : "binary_search"
                 ~body : (return (fcall Ty::Path (fcall String::from "Result") (new GenericArgs args (mac vec (fcall Ty::UInt UIntTy::Usize) (fcall Ty::UInt UIntTy::Usize)))))
+              {/arm}
+              {arm}
+                !pat : "join"
+                ~body : (return (fcall Ty::Path (fcall String::from "String") (new GenericArgs args (fcall Vec::new))))
               {/arm}
               {arm}
                 !pat : _
@@ -5410,7 +5458,7 @@ pub {fn: builtin_container_ret_ty}
         {/flow: stmt}
         {flow: stmt}
           !kind : if
-          !cond : (eq name "HashSet")
+          !cond : (or (eq name "HashSet") (eq name "BTreeSet"))
           {then}
             {flow: result}
               !kind : match
@@ -5471,9 +5519,39 @@ pub {fn: builtin_container_ret_ty}
                 {/body}
               {/arm}
               {arm}
-                !pat : "take" | "clone"
+                !pat : "take" | "replace" | "xor" | "or" | "clone" | "inspect"
                 {body}
                   !return : (fcall Ty::Path (fcall String::from "Option") (new GenericArgs args (mac vec (call inner_ty clone))))
+                {/body}
+              {/arm}
+              {arm}
+                !pat : "copied" | "cloned"
+                {body}
+                  @cp_inner (match (ref inner_ty) (arm Ty::Ref(_, rt, _) (deref (call rt clone))) (arm _ (call inner_ty clone)))
+                  !return : (fcall Ty::Path (fcall String::from "Option") (new GenericArgs args (mac vec cp_inner)))
+                {/body}
+              {/arm}
+              {arm}
+                !pat : "is_some_and" | "is_none_or"
+                ~body : (return Ty::Bool)
+              {/arm}
+              {arm}
+                !pat : "flatten"
+                ~body : (return (call inner_ty clone))
+              {/arm}
+              {arm}
+                !pat : "transpose"
+                {body}
+                  @ot_ok :: Ty : (match (ref inner_ty) (arm Ty::Path(_, rg) (if (ge (call (field rg args) len) 1) (call (index (field rg args) 0) clone) (call ctx fresh_infer))) (arm _ (call ctx fresh_infer)))
+                  @ot_er :: Ty : (match (ref inner_ty) (arm Ty::Path(_, rg) (if (ge (call (field rg args) len) 2) (call (index (field rg args) 1) clone) (call ctx fresh_infer))) (arm _ (call ctx fresh_infer)))
+                  !return : (fcall Ty::Path (fcall String::from "Result") (new GenericArgs args (mac vec (fcall Ty::Path (fcall String::from "Option") (new GenericArgs args (mac vec ot_ok))) ot_er)))
+                {/body}
+              {/arm}
+              {arm}
+                !pat : "zip"
+                {body}
+                  @z_rhs :: Ty : (if (ge (call _arg_tys len) 1) (match (call ctx resolve (ref (index _arg_tys 0))) (arm Ty::Path(_, zg) (if (ge (call (field zg args) len) 1) (call (index (field zg args) 0) clone) (call ctx fresh_infer))) (arm _ (call ctx fresh_infer))) (call ctx fresh_infer))
+                  !return : (fcall Ty::Path (fcall String::from "Option") (new GenericArgs args (mac vec (fcall Ty::Tuple (mac vec (call inner_ty clone) z_rhs)))))
                 {/body}
               {/arm}
               {arm}
@@ -5524,8 +5602,12 @@ pub {fn: builtin_container_ret_ty}
                 ~body : (return (call err_ty clone))
               {/arm}
               {arm}
-                !pat : "is_ok" | "is_err"
+                !pat : "is_ok" | "is_err" | "is_ok_and" | "is_err_and"
                 ~body : (return Ty::Bool)
+              {/arm}
+              {arm}
+                !pat : "inspect" | "inspect_err"
+                ~body : (return (fcall Ty::Path (fcall String::from "Result") (new GenericArgs args (mac vec (call ok_ty clone) (call err_ty clone)))))
               {/arm}
               {arm}
                 !pat : "ok"
@@ -5534,6 +5616,13 @@ pub {fn: builtin_container_ret_ty}
               {arm}
                 !pat : "err"
                 ~body : (return (fcall Ty::Path (fcall String::from "Option") (new GenericArgs args (mac vec (call err_ty clone)))))
+              {/arm}
+              {arm}
+                !pat : "transpose"
+                {body}
+                  @rt_in :: Ty : (match (ref ok_ty) (arm Ty::Path(_, og) (if (ge (call (field og args) len) 1) (call (index (field og args) 0) clone) (call ctx fresh_infer))) (arm _ (call ctx fresh_infer)))
+                  !return : (fcall Ty::Path (fcall String::from "Option") (new GenericArgs args (mac vec (fcall Ty::Path (fcall String::from "Result") (new GenericArgs args (mac vec rt_in (call err_ty clone)))))))
+                {/body}
               {/arm}
               {arm}
                 !pat : _
@@ -5555,36 +5644,63 @@ pub {fn: builtin_container_ret_ty}
                 ~body : (return (fcall Ty::UInt UIntTy::Usize))
               {/arm}
               {arm}
-                !pat : "is_empty" | "contains" | "starts_with" | "ends_with"
+                !pat : "is_empty" | "contains" | "starts_with" | "ends_with" | "eq_ignore_ascii_case" | "is_ascii" | "is_char_boundary"
                 ~body : (return Ty::Bool)
               {/arm}
               {arm}
-                !pat : "push_str"
+                !pat : "push_str" | "clear" | "truncate" | "retain" | "insert_str" | "insert"
                 ~body : (return Ty::Unit)
+              {/arm}
+              {arm}
+                !pat : "remove"
+                ~body : (return Ty::Char)
+              {/arm}
+              {arm}
+                !pat : "pop"
+                ~body : (return (fcall Ty::Path (fcall String::from "Option") (new GenericArgs args (mac vec Ty::Char))))
               {/arm}
               {arm}
                 !pat : "repeat"
                 ~body : (return (fcall Ty::Path (fcall String::from "String") (new GenericArgs args (fcall Vec::new))))
               {/arm}
               {arm}
-                !pat : "trim" | "to_string" | "replace" | "trim_start" | "trim_end" | "to_uppercase" | "to_lowercase"
+                !pat : "trim" | "to_string" | "replace" | "replacen" | "trim_start" | "trim_end" | "to_uppercase" | "to_lowercase"
                 ~body : (return (fcall Ty::Path (fcall String::from "String") (new GenericArgs args (fcall Vec::new))))
               {/arm}
               {arm}
-                !pat : "find"
+                !pat : "find" | "rfind"
                 ~body : (return (fcall Ty::Path (fcall String::from "Option") (new GenericArgs args (mac vec (fcall Ty::UInt UIntTy::Usize)))))
+              {/arm}
+              {arm}
+                !pat : "split_once" | "rsplit_once"
+                {body}
+                  @str_r (fcall Ty::Ref (new Region name (fcall String::from "'_")) (fcall Box::new Ty::Str) Mutability::Immut)
+                  @pair_ty (fcall Ty::Tuple (mac vec (call str_r clone) str_r))
+                  !return : (fcall Ty::Path (fcall String::from "Option") (new GenericArgs args (mac vec pair_ty)))
+                {/body}
+              {/arm}
+              {arm}
+                !pat : "strip_prefix" | "strip_suffix"
+                {body}
+                  @str_r (fcall Ty::Ref (new Region name (fcall String::from "'_")) (fcall Box::new Ty::Str) Mutability::Immut)
+                  !return : (fcall Ty::Path (fcall String::from "Option") (new GenericArgs args (mac vec str_r)))
+                {/body}
               {/arm}
               {arm}
                 !pat : "chars"
                 ~body : (return (fcall Ty::Slice (fcall Box::new Ty::Char)))
               {/arm}
               {arm}
-                !pat : "as_str"
+                !pat : "as_str" | "trim_start_matches" | "trim_end_matches" | "trim_matches"
                 ~body : (return (fcall Ty::Ref (new Region name (fcall String::from "'_")) (fcall Box::new Ty::Str) Mutability::Immut))
               {/arm}
               {arm}
                 !pat : "as_bytes"
                 ~body : (return (fcall Ty::Slice (fcall Box::new (fcall Ty::UInt UIntTy::U8))))
+              {/arm}
+              {arm}
+                !pat : "into_bytes"
+                ~body : (return (fcall Ty::Path (fcall String::from "Vec") (new GenericArgs args (mac vec (fcall Ty::UInt UIntTy::U8)))))
               {/arm}
               {arm}
                 !pat : _
@@ -5623,7 +5739,7 @@ pub {fn: builtin_container_ret_ty}
     {/arm}
     {arm}
       !pat : Ty::Ref(_, inner, _)
-      ~body : (mac matches (call (call ctx resolve inner) as_ref) Ty::Str)
+      ~body : (match (call (call ctx resolve inner) as_ref) (arm Ty::Str true) (arm Ty::Ref(_, inner2, _) (mac matches (call (call ctx resolve inner2) as_ref) Ty::Str)) (arm _ false))
     {/arm}
     {arm}
       !pat : _
@@ -5671,14 +5787,45 @@ pub {fn: builtin_container_ret_ty}
       {/flow: stmt}
       {flow: stmt}
         !kind : if
-        !cond : (or (or (or (or (or (or (fcall ti_str_eq method "trim") (fcall ti_str_eq method "to_string")) (fcall ti_str_eq method "replace")) (fcall ti_str_eq method "trim_start")) (fcall ti_str_eq method "trim_end")) (fcall ti_str_eq method "to_uppercase")) (fcall ti_str_eq method "to_lowercase"))
+        !cond : (or (or (or (or (or (or (or (fcall ti_str_eq method "trim") (fcall ti_str_eq method "to_string")) (fcall ti_str_eq method "replace")) (fcall ti_str_eq method "replacen")) (fcall ti_str_eq method "trim_start")) (fcall ti_str_eq method "trim_end")) (fcall ti_str_eq method "to_uppercase")) (fcall ti_str_eq method "to_lowercase"))
         {then}
           !return : (fcall Ty::Path (fcall String::from "String") (new GenericArgs args (fcall Vec::new)))
         {/then}
       {/flow: stmt}
+      {flow: stmt}
+        !kind : if
+        !cond : (or (fcall ti_str_eq method "strip_prefix") (fcall ti_str_eq method "strip_suffix"))
+        {then}
+          @str_r (fcall Ty::Ref (new Region name (fcall String::from "'_")) (fcall Box::new Ty::Str) Mutability::Immut)
+          !return : (fcall Ty::Path (fcall String::from "Option") (new GenericArgs args (mac vec str_r)))
+        {/then}
+      {/flow: stmt}
+      {flow: stmt}
+        !kind : if
+        !cond : (or (fcall ti_str_eq method "split_once") (fcall ti_str_eq method "rsplit_once"))
+        {then}
+          @str_r (fcall Ty::Ref (new Region name (fcall String::from "'_")) (fcall Box::new Ty::Str) Mutability::Immut)
+          @pair_ty (fcall Ty::Tuple (mac vec (call str_r clone) str_r))
+          !return : (fcall Ty::Path (fcall String::from "Option") (new GenericArgs args (mac vec pair_ty)))
+        {/then}
+      {/flow: stmt}
+      {flow: stmt}
+        !kind : if
+        !cond : (or (or (fcall ti_str_eq method "trim_start_matches") (fcall ti_str_eq method "trim_end_matches")) (fcall ti_str_eq method "trim_matches"))
+        {then}
+          !return : (fcall Ty::Ref (new Region name (fcall String::from "'_")) (fcall Box::new Ty::Str) Mutability::Immut)
+        {/then}
+      {/flow: stmt}
+      {flow: stmt}
+        !kind : if
+        !cond : (or (or (or (fcall ti_str_eq method "contains") (fcall ti_str_eq method "starts_with")) (or (fcall ti_str_eq method "ends_with") (fcall ti_str_eq method "eq_ignore_ascii_case"))) (or (fcall ti_str_eq method "is_ascii") (fcall ti_str_eq method "is_char_boundary")))
+        {then}
+          !return : Ty::Bool
+        {/then}
+      {/flow: stmt}
       {flow: result}
         !kind : if
-        !cond : (fcall ti_str_eq method "find")
+        !cond : (or (fcall ti_str_eq method "find") (fcall ti_str_eq method "rfind"))
         {then}
           !return : (fcall Ty::Path (fcall String::from "Option") (new GenericArgs args (mac vec (fcall Ty::UInt UIntTy::Usize))))
         {/then}
@@ -5828,6 +5975,298 @@ pub {fn: builtin_container_ret_ty}
           !pat : Ty::Slice(elem)
           {body}
             !return : (fcall Ty::Path (fcall String::from "Vec") (new GenericArgs args (mac vec (deref (call elem clone)))))
+          {/body}
+        {/arm}
+        {arm}
+          !pat : _
+          {body}
+          {/body}
+        {/arm}
+      {/flow: result}
+    {/then}
+  {/flow: stmt}
+  {flow: stmt}
+    !kind : if
+    !cond : (fcall ti_str_eq method "for_each")
+    {then}
+      !return : Ty::Unit
+    {/then}
+  {/flow: stmt}
+  {flow: stmt}
+    !kind : if
+    !cond : (or (fcall ti_str_eq method "is_sorted") (fcall ti_str_eq method "is_sorted_by_key"))
+    {then}
+      !return : Ty::Bool
+    {/then}
+  {/flow: stmt}
+  {flow: stmt}
+    !kind : if
+    !cond : (or (fcall ti_str_eq method "position") (fcall ti_str_eq method "rposition"))
+    {then}
+      !return : (fcall Ty::Path (fcall String::from "Option") (new GenericArgs args (mac vec (fcall Ty::UInt UIntTy::Usize))))
+    {/then}
+  {/flow: stmt}
+  {flow: stmt}
+    !kind : if
+    !cond : (or (or (fcall ti_str_eq method "nth") (fcall ti_str_eq method "find")) (or (or (fcall ti_str_eq method "min_by_key") (fcall ti_str_eq method "max_by_key")) (or (fcall ti_str_eq method "last") (fcall ti_str_eq method "reduce"))))
+    {then}
+      {flow: it_base}
+        !kind : match
+        !scrut : (ref resolved)
+        {arm}
+          !pat : Ty::Ref(_, inner, _)
+          ~body : (call ctx resolve inner)
+        {/arm}
+        {arm}
+          !pat : _
+          ~body : (call resolved clone)
+        {/arm}
+      {/flow: it_base}
+      {flow: result}
+        !kind : match
+        !scrut : (ref it_base)
+        {arm}
+          !pat : Ty::Slice(elem)
+          {body}
+            !return : (fcall Ty::Path (fcall String::from "Option") (new GenericArgs args (mac vec (deref (call elem clone)))))
+          {/body}
+        {/arm}
+        {arm}
+          !pat : Ty::Array(elem, _)
+          {body}
+            !return : (fcall Ty::Path (fcall String::from "Option") (new GenericArgs args (mac vec (deref (call elem clone)))))
+          {/body}
+        {/arm}
+        {arm}
+          !pat : Ty::Path(n, gargs)
+          {body}
+            {flow: stmt}
+              !kind : if
+              !cond : (and (fcall ti_str_eq (call n as_str) "Vec") (ge (call (field gargs args) len) 1))
+              {then}
+                !return : (fcall Ty::Path (fcall String::from "Option") (new GenericArgs args (mac vec (call (index (field gargs args) 0) clone))))
+              {/then}
+            {/flow: stmt}
+          {/body}
+        {/arm}
+        {arm}
+          !pat : _
+          {body}
+          {/body}
+        {/arm}
+      {/flow: result}
+    {/then}
+  {/flow: stmt}
+  {flow: stmt}
+    !kind : if
+    !cond : (or (or (fcall ti_str_eq method "contains") (fcall ti_str_eq method "starts_with")) (fcall ti_str_eq method "ends_with"))
+    {then}
+      {flow: sq_base}
+        !kind : match
+        !scrut : (ref resolved)
+        {arm}
+          !pat : Ty::Ref(_, inner, _)
+          ~body : (call ctx resolve inner)
+        {/arm}
+        {arm}
+          !pat : _
+          ~body : (call resolved clone)
+        {/arm}
+      {/flow: sq_base}
+      {flow: result}
+        !kind : match
+        !scrut : (ref sq_base)
+        {arm}
+          !pat : Ty::Slice(_)
+          ~body : (return Ty::Bool)
+        {/arm}
+        {arm}
+          !pat : Ty::Array(_, _)
+          ~body : (return Ty::Bool)
+        {/arm}
+        {arm}
+          !pat : Ty::Path(n, _)
+          {body}
+            {flow: stmt}
+              !kind : if
+              !cond : (fcall ti_str_eq (call n as_str) "Vec")
+              {then}
+                !return : Ty::Bool
+              {/then}
+            {/flow: stmt}
+          {/body}
+        {/arm}
+        {arm}
+          !pat : _
+          {body}
+          {/body}
+        {/arm}
+      {/flow: result}
+    {/then}
+  {/flow: stmt}
+  {flow: stmt}
+    !kind : if
+    !cond : (or (fcall ti_str_eq method "to_ascii_uppercase") (fcall ti_str_eq method "to_ascii_lowercase"))
+    {then}
+      !return : Ty::Char
+    {/then}
+  {/flow: stmt}
+  {flow: stmt}
+    !kind : if
+    !cond : (fcall ti_str_eq method "ilog2")
+    {then}
+      !return : (fcall Ty::UInt UIntTy::U32)
+    {/then}
+  {/flow: stmt}
+  {flow: stmt}
+    !kind : if
+    !cond : (fcall ti_str_eq method "is_power_of_two")
+    {then}
+      !return : Ty::Bool
+    {/then}
+  {/flow: stmt}
+  {flow: stmt}
+    !kind : if
+    !cond : (or (fcall ti_str_eq method "then") (fcall ti_str_eq method "then_some"))
+    {then}
+      {flow: result}
+        !kind : match
+        !scrut : (ref resolved)
+        {arm}
+          !pat : Ty::Bool
+          {body}
+            @bt_el :: Ty : (if (and (fcall ti_str_eq method "then_some") (ge (call _arg_tys len) 1)) (call (index _arg_tys 0) clone) (call ctx fresh_infer))
+            !return : (fcall Ty::Path (fcall String::from "Option") (new GenericArgs args (mac vec bt_el)))
+          {/body}
+        {/arm}
+        {arm}
+          !pat : _
+          {body}
+          {/body}
+        {/arm}
+      {/flow: result}
+    {/then}
+  {/flow: stmt}
+  {flow: stmt}
+    !kind : if
+    !cond : (fcall ti_str_eq method "len_utf8")
+    {then}
+      !return : (fcall Ty::UInt UIntTy::Usize)
+    {/then}
+  {/flow: stmt}
+  {flow: stmt}
+    !kind : if
+    !cond : (fcall ti_str_eq method "to_digit")
+    {then}
+      !return : (fcall Ty::Path (fcall String::from "Option") (new GenericArgs args (mac vec (fcall Ty::UInt UIntTy::U32))))
+    {/then}
+  {/flow: stmt}
+  {flow: stmt}
+    !kind : if
+    !cond : (or (or (fcall ti_str_eq method "checked_neg") (fcall ti_str_eq method "checked_abs")) (or (or (fcall ti_str_eq method "checked_mul") (fcall ti_str_eq method "checked_shl")) (fcall ti_str_eq method "checked_shr")))
+    {then}
+      !return : (fcall Ty::Path (fcall String::from "Option") (new GenericArgs args (mac vec (call resolved clone))))
+    {/then}
+  {/flow: stmt}
+  {flow: stmt}
+    !kind : if
+    !cond : (or (fcall ti_str_eq method "to_be_bytes") (fcall ti_str_eq method "to_le_bytes"))
+    {then}
+      {flow: result}
+        !kind : match
+        !scrut : (ref resolved)
+        {arm}
+          !pat : Ty::UInt(w)
+          {body}
+            @bn :: usize : (match w (arm UIntTy::U16 2) (arm UIntTy::U32 4) (arm UIntTy::U64 8) (arm UIntTy::Usize 8) (arm _ 1))
+            !return : (fcall Ty::Array (fcall Box::new (fcall Ty::UInt UIntTy::U8)) bn)
+          {/body}
+        {/arm}
+        {arm}
+          !pat : Ty::Int(w)
+          {body}
+            @bn :: usize : (match w (arm IntTy::I16 2) (arm IntTy::I32 4) (arm IntTy::I64 8) (arm IntTy::Isize 8) (arm _ 1))
+            !return : (fcall Ty::Array (fcall Box::new (fcall Ty::UInt UIntTy::U8)) bn)
+          {/body}
+        {/arm}
+        {arm}
+          !pat : _
+          {body}
+          {/body}
+        {/arm}
+      {/flow: result}
+    {/then}
+  {/flow: stmt}
+  {flow: stmt}
+    !kind : if
+    !cond : (fcall ti_str_eq method "is_multiple_of")
+    {then}
+      !return : Ty::Bool
+    {/then}
+  {/flow: stmt}
+  {flow: stmt}
+    !kind : if
+    !cond : (or (or (or (or (fcall ti_str_eq method "signum") (fcall ti_str_eq method "div_euclid")) (or (or (fcall ti_str_eq method "rem_euclid") (fcall ti_str_eq method "abs_diff")) (or (fcall ti_str_eq method "div_ceil") (fcall ti_str_eq method "midpoint")))) (or (or (fcall ti_str_eq method "wrapping_neg") (fcall ti_str_eq method "wrapping_abs")) (or (or (fcall ti_str_eq method "saturating_neg") (fcall ti_str_eq method "saturating_abs")) (or (fcall ti_str_eq method "wrapping_mul") (fcall ti_str_eq method "saturating_mul"))))) (or (or (fcall ti_str_eq method "next_power_of_two") (fcall ti_str_eq method "recip")) (or (or (fcall ti_str_eq method "trunc") (fcall ti_str_eq method "fract")) (or (or (fcall ti_str_eq method "hypot") (fcall ti_str_eq method "copysign")) (or (or (fcall ti_str_eq method "to_radians") (fcall ti_str_eq method "to_degrees")) (fcall ti_str_eq method "mul_add"))))))
+    {then}
+      {flow: result}
+        !kind : match
+        !scrut : (ref resolved)
+        {arm}
+          !pat : Ty::Int(_) | Ty::UInt(_) | Ty::Float(_)
+          ~body : (return (call resolved clone))
+        {/arm}
+        {arm}
+          !pat : _
+          {body}
+          {/body}
+        {/arm}
+      {/flow: result}
+    {/then}
+  {/flow: stmt}
+  {flow: stmt}
+    !kind : if
+    !cond : (fcall ti_str_eq method "split_at")
+    {then}
+      {flow: sa_base}
+        !kind : match
+        !scrut : (ref resolved)
+        {arm}
+          !pat : Ty::Ref(_, inner, _)
+          ~body : (call ctx resolve inner)
+        {/arm}
+        {arm}
+          !pat : _
+          ~body : (call resolved clone)
+        {/arm}
+      {/flow: sa_base}
+      {flow: result}
+        !kind : match
+        !scrut : (ref sa_base)
+        {arm}
+          !pat : Ty::Slice(elem)
+          {body}
+            @sl_ty (fcall Ty::Ref (new Region name (fcall String::from "'_")) (fcall Box::new (fcall Ty::Slice (call elem clone))) Mutability::Immut)
+            !return : (fcall Ty::Tuple (mac vec (call sl_ty clone) sl_ty))
+          {/body}
+        {/arm}
+        {arm}
+          !pat : Ty::Array(elem, _)
+          {body}
+            @sl_ty (fcall Ty::Ref (new Region name (fcall String::from "'_")) (fcall Box::new (fcall Ty::Slice (call elem clone))) Mutability::Immut)
+            !return : (fcall Ty::Tuple (mac vec (call sl_ty clone) sl_ty))
+          {/body}
+        {/arm}
+        {arm}
+          !pat : Ty::Path(n, gargs)
+          {body}
+            {flow: stmt}
+              !kind : if
+              !cond : (and (fcall ti_str_eq (call n as_str) "Vec") (ge (call (field gargs args) len) 1))
+              {then}
+                @sl_ty (fcall Ty::Ref (new Region name (fcall String::from "'_")) (fcall Box::new (fcall Ty::Slice (fcall Box::new (call (index (field gargs args) 0) clone)))) Mutability::Immut)
+                !return : (fcall Ty::Tuple (mac vec (call sl_ty clone) sl_ty))
+              {/then}
+            {/flow: stmt}
           {/body}
         {/arm}
         {arm}
@@ -6271,7 +6710,7 @@ pub {fn: builtin_container_ret_ty}
             // EXCLUDED — they may deref to an inner type with real fields. Everything
             // unknown stays permitted, which is the conservative direction: a missed
             // silent-wrong is recoverable, a false reject breaks valid code.
-            @fnf_builtin :: bool : (or (or (or (fcall ti_str_eq (call name as_str) "Vec") (fcall ti_str_eq (call name as_str) "String")) (or (fcall ti_str_eq (call name as_str) "Option") (fcall ti_str_eq (call name as_str) "Result"))) (or (or (fcall ti_str_eq (call name as_str) "HashMap") (fcall ti_str_eq (call name as_str) "HashSet")) (or (fcall ti_str_eq (call name as_str) "VecDeque") (fcall ti_str_eq (call name as_str) "BTreeMap"))))
+            @fnf_builtin :: bool : (or (or (or (fcall ti_str_eq (call name as_str) "Vec") (fcall ti_str_eq (call name as_str) "String")) (or (fcall ti_str_eq (call name as_str) "Option") (fcall ti_str_eq (call name as_str) "Result"))) (or (or (fcall ti_str_eq (call name as_str) "HashMap") (or (fcall ti_str_eq (call name as_str) "HashSet") (fcall ti_str_eq (call name as_str) "BTreeSet"))) (or (fcall ti_str_eq (call name as_str) "VecDeque") (fcall ti_str_eq (call name as_str) "BTreeMap"))))
             {flow: stmt}
               !kind : if
               !cond : fnf_builtin
@@ -6483,7 +6922,7 @@ pub {fn: builtin_container_ret_ty}
             ~body : (return (fcall Ty::Ref (new Region name (fcall String::from "'_")) (fcall Box::new Ty::Str) Mutability::Immut))
           {/arm}
           {arm}
-            !pat : Ty::Path(pn, _)
+            !pat : Ty::Path(pn, gargs)
             {body}
               {flow: stmt}
                 !kind : if
@@ -6492,7 +6931,22 @@ pub {fn: builtin_container_ret_ty}
                   !return : (fcall Ty::Ref (new Region name (fcall String::from "'_")) (fcall Box::new Ty::Str) Mutability::Immut)
                 {/then}
               {/flow: stmt}
+              {flow: stmt}
+                !kind : if
+                !cond : (and (fcall ti_str_eq (call pn as_str) "Vec") (ge (call (field gargs args) len) 1))
+                {then}
+                  !return : (fcall Ty::Slice (fcall Box::new (call ctx resolve (ref (index (field gargs args) 0)))))
+                {/then}
+              {/flow: stmt}
             {/body}
+          {/arm}
+          {arm}
+            !pat : Ty::Array(elem, _)
+            ~body : (return (fcall Ty::Slice (fcall Box::new (deref (call elem clone)))))
+          {/arm}
+          {arm}
+            !pat : Ty::Slice(elem)
+            ~body : (return (fcall Ty::Slice (fcall Box::new (deref (call elem clone)))))
           {/arm}
           {arm}
             !pat : Ty::Ref(_, inner, _)
@@ -6504,6 +6958,14 @@ pub {fn: builtin_container_ret_ty}
                 {arm}
                   !pat : Ty::Str
                   ~body : (return (fcall Ty::Ref (new Region name (fcall String::from "'_")) (fcall Box::new Ty::Str) Mutability::Immut))
+                {/arm}
+                {arm}
+                  !pat : Ty::Array(elem, _)
+                  ~body : (return (fcall Ty::Slice (fcall Box::new (deref (call elem clone)))))
+                {/arm}
+                {arm}
+                  !pat : Ty::Slice(elem)
+                  ~body : (return (fcall Ty::Slice (fcall Box::new (deref (call elem clone)))))
                 {/arm}
                 {arm}
                   !pat : _
@@ -7262,9 +7724,17 @@ pub {fn: infer_pattern}
     !kind : match
     !scrut : pat
     {arm}
-      !pat : ast::Pattern::Ident(name, pmut, _is_ref, _subpat)
+      !pat : ast::Pattern::Ident(name, pmut, _is_ref, subpat)
       {body}
         !do : (call ctx bind (call name clone) (call expected_ty clone))
+        {flow: stmt}
+          !kind : iflet
+          !pat : Some(sp)
+          !scrut : subpat
+          {then}
+            !do : (fcall infer_pattern sp expected_ty ctx)
+          {/then}
+        {/flow: stmt}
         {flow: stmt}
           !kind : if
           !cond : (field ctx in_let)

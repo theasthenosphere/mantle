@@ -1455,7 +1455,8 @@ pub {struct: Parser}
           !kind : if
           !cond : (eq (call (field p segments) len) 1)
           {then}
-            ~result (fcall pstr_eq (call (field (index (field p segments) 0) ident) as_str) "assert")
+            @an :: &str : (call (field (index (field p segments) 0) ident) as_str)
+            ~result (or (fcall pstr_eq an "assert") (fcall pstr_eq an "debug_assert"))
           {/then}
           {else}
             ~result false
@@ -1500,6 +1501,114 @@ pub {struct: Parser}
     {/arm}
   {/flow: result}
 {/fn: pmacro_is_vec}
+// What: `pmacro_is_matches(e)` -> is `e` the bare single-segment path `matches`?
+// Why:  `matches!(expr, pat [if guard])` desugars to `match expr { pat [if guard] => true, _ => false }`.
+{fn: pmacro_is_matches}
+  {params}
+    @e :: &Expr :
+  {/params}
+  @ret :: bool :
+  {flow: result}
+    !kind : match
+    !scrut : e
+    {arm}
+      !pat : Expr::Path(p)
+      {body}
+        {flow: result}
+          !kind : if
+          !cond : (eq (call (field p segments) len) 1)
+          {then}
+            ~result (fcall pstr_eq (call (field (index (field p segments) 0) ident) as_str) "matches")
+          {/then}
+          {else}
+            ~result false
+          {/else}
+        {/flow: result}
+      {/body}
+    {/arm}
+    {arm}
+      !pat : _
+      ~body : false
+    {/arm}
+  {/flow: result}
+{/fn: pmacro_is_matches}
+{fn: pcollect_pat_names}
+  {params}
+    @pat :: &Pattern :
+    @out :: &mut Vec<String> :
+  {/params}
+  {flow: stmt}
+    !kind : match
+    !scrut : pat
+    {arm}
+      !pat : Pattern::Ident(nm, _, _, sub)
+      {body}
+        !do : (call out push (call nm clone))
+        {flow: stmt}
+          !kind : iflet
+          !pat : Some(sp)
+          !scrut : sub
+          {then}
+            !do : (fcall pcollect_pat_names sp out)
+          {/then}
+        {/flow: stmt}
+      {/body}
+    {/arm}
+    {arm}
+      !pat : Pattern::Tuple(ps)
+      {body}
+        @i :: usize : 0
+        {flow: stmt}
+          !kind : while
+          !cond : (lt i (call ps len))
+          {body}
+            !do : (fcall pcollect_pat_names (ref (index ps i)) out)
+            !set i : (add i 1)
+          {/body}
+        {/flow: stmt}
+      {/body}
+    {/arm}
+    {arm}
+      !pat : Pattern::TupleStruct(_, ps)
+      {body}
+        @i :: usize : 0
+        {flow: stmt}
+          !kind : while
+          !cond : (lt i (call ps len))
+          {body}
+            !do : (fcall pcollect_pat_names (ref (index ps i)) out)
+            !set i : (add i 1)
+          {/body}
+        {/flow: stmt}
+      {/body}
+    {/arm}
+    {arm}
+      !pat : Pattern::Struct(_, flds, _)
+      {body}
+        @i :: usize : 0
+        {flow: stmt}
+          !kind : while
+          !cond : (lt i (call flds len))
+          {body}
+            !do : (fcall pcollect_pat_names (ref (field (index flds i) pattern)) out)
+            !set i : (add i 1)
+          {/body}
+        {/flow: stmt}
+      {/body}
+    {/arm}
+    {arm}
+      !pat : Pattern::Ref(inner, _)
+      {body}
+        !do : (fcall pcollect_pat_names inner out)
+      {/body}
+    {/arm}
+    {arm}
+      !pat : _
+      {body}
+      {/body}
+    {/arm}
+  {/flow: stmt}
+{/fn: pcollect_pat_names}
 // What: `passert_has_str_msg(args)` -> is args[1] a string (or raw-string) literal?
 // Why:  `assert!(cond, "msg", fmt_args..)` -- the message MUST be a literal so the
 //       "assertion failed: " prefix can be folded in at parse time. A non-literal
@@ -1606,7 +1715,8 @@ pub {struct: Parser}
           !kind : if
           !cond : (eq (call (field p segments) len) 1)
           {then}
-            ~result (fcall pstr_eq (call (field (index (field p segments) 0) ident) as_str) "panic")
+            @pn :: &str : (call (field (index (field p segments) 0) ident) as_str)
+            ~result (or (or (fcall pstr_eq pn "panic") (fcall pstr_eq pn "unreachable")) (or (fcall pstr_eq pn "todo") (fcall pstr_eq pn "unimplemented")))
           {/then}
           {else}
             ~result false
@@ -2362,7 +2472,20 @@ pub {struct: Parser}
       {/arm}
       {arm}
         !pat : TokenKind::Const
-        ~body : (call self parse_const vis start_span)
+        {body}
+          @is_const_fn :: bool : (match (ref (field (call self peek_at 1) kind)) (arm TokenKind::Fn true) (arm _ false))
+          {flow: result}
+            !kind : if
+            !cond : is_const_fn
+            {then}
+              !do : (call self advance)
+              ~result (call self parse_fn vis start_span false)
+            {/then}
+            {else}
+              ~result (call self parse_const vis start_span)
+            {/else}
+          {/flow: result}
+        {/body}
       {/arm}
       {arm}
         !pat : TokenKind::Static
@@ -2458,6 +2581,54 @@ pub {struct: Parser}
         ~result None
       {/else}
     {/flow: body}
+    @d_stmts :: Vec<Stmt> : (fcall Vec::new)
+    @d_pi :: usize : 0
+    {flow: stmt}
+      !kind : while
+      !cond : (lt d_pi (call params len))
+      {body}
+        {flow: stmt}
+          !kind : if
+          !cond : (and (call (field (index params d_pi) name) is_empty) (not (field (index params d_pi) is_self)))
+          {then}
+            {flow: stmt}
+              !kind : iflet
+              !pat : Some(dp_box)
+              !scrut : (ref (field (index params d_pi) pattern))
+              {then}
+                @dp_is_w :: bool : (match (ref (deref (deref dp_box))) (arm Pattern::Wildcard true) (arm _ false))
+                {flow: stmt}
+                  !kind : if
+                  !cond : (not dp_is_w)
+                  {then}
+                    @dp_nm :: String : (mac format "__ub_parg_{}" d_pi)
+                    @dp_pat :: Pattern : (deref (call dp_box clone))
+                    !set (field (index params d_pi) name) : (call dp_nm clone)
+                    !set (field (index params d_pi) pattern) : None
+                    !do : (call d_stmts push (fcall Stmt::Let (fcall Box::new dp_pat) None (fcall Some (fcall Box::new (fcall pmk_path_expr (call dp_nm as_str))))))
+                  {/then}
+                {/flow: stmt}
+              {/then}
+            {/flow: stmt}
+          {/then}
+        {/flow: stmt}
+        !set d_pi : (add d_pi 1)
+      {/body}
+    {/flow: stmt}
+    {flow: stmt}
+      !kind : if
+      !cond : (not (call d_stmts is_empty))
+      {then}
+        {flow: stmt}
+          !kind : iflet
+          !pat : Some(old_b)
+          !scrut : body
+          {then}
+            !set body : (fcall Some (fcall Box::new (fcall Expr::Block d_stmts (fcall Some old_b))))
+          {/then}
+        {/flow: stmt}
+      {/then}
+    {/flow: stmt}
     {flow: stmt}
       !kind : if
       !cond : (and impl_trait_ret (match (ref ret_type) (arm Some(rt) (match (ref (deref (deref rt))) (arm Type::TraitObj(_) false) (arm _ true))) (arm None true)))
@@ -5771,6 +5942,43 @@ pub {struct: Parser}
       {/then}
     {/flow: stmt}
     {flow: stmt}
+      !kind : iflet
+      !pat : Expr::Path(mp)
+      !scrut : (ref macro_path)
+      {then}
+        {flow: stmt}
+          !kind : if
+          !cond : (eq (call (field mp segments) len) 1)
+          {then}
+            @mn :: &str : (call (field (index (field mp segments) 0) ident) as_str)
+            {flow: stmt}
+              !kind : if
+              !cond : (and (or (fcall pstr_eq mn "assert_eq") (fcall pstr_eq mn "debug_assert_eq")) (ge (call args len) 2))
+              {then}
+                @ae_cond (fcall Expr::Binary BinOp::Eq (fcall Box::new (call (index args 0) clone)) (fcall Box::new (call (index args 1) clone)))
+                !return : (call self desugar_assert_macro (mac vec ae_cond))
+              {/then}
+            {/flow: stmt}
+            {flow: stmt}
+              !kind : if
+              !cond : (and (or (fcall pstr_eq mn "assert_ne") (fcall pstr_eq mn "debug_assert_ne")) (ge (call args len) 2))
+              {then}
+                @an_cond (fcall Expr::Binary BinOp::Ne (fcall Box::new (call (index args 0) clone)) (fcall Box::new (call (index args 1) clone)))
+                !return : (call self desugar_assert_macro (mac vec an_cond))
+              {/then}
+            {/flow: stmt}
+            {flow: stmt}
+              !kind : if
+              !cond : (and (fcall pstr_eq mn "dbg") (eq (call args len) 1))
+              {then}
+                !return : (fcall Ok (call (index args 0) clone))
+              {/then}
+            {/flow: stmt}
+          {/then}
+        {/flow: stmt}
+      {/then}
+    {/flow: stmt}
+    {flow: stmt}
       !kind : if
       !cond : (fcall pmacro_is_panic (ref macro_path))
       {then}
@@ -8195,6 +8403,57 @@ pub {struct: Parser}
         !return : (fcall Err (fcall ParseError::new (fcall ParseErrorKind::UnexpectedToken (fcall String::from "integer literal out of range for signed type (exceeds 64-bit signed maximum)")) (call self current_span) (fcall String::from "let binding")))
       {/then}
     {/flow: stmt}
+    {flow: stmt}
+      !kind : if
+      !cond : (call self eat (ref TokenKind::Else))
+      {then}
+        @else_blk (try (call self parse_block_expr))
+        !do : (try (call self expect (ref TokenKind::Semicolon) "let else"))
+        @scrut_e :: Expr : (match init (arm Some(b) (deref b)) (arm None (fcall Expr::Tuple (fcall Vec::new))))
+        @bnames :: Vec<String> : (fcall Vec::new)
+        !do : (fcall pcollect_pat_names (ref pat) (refmut bnames))
+        {flow: stmt}
+          !kind : if
+          !cond : (eq (call bnames len) 0)
+          {then}
+            @arms0 :: Vec<Arm> : (fcall Vec::new)
+            !do : (call arms0 push (new Arm pattern (fcall Box::new pat) guard None body (fcall Box::new (fcall Expr::Tuple (fcall Vec::new))) span None))
+            !do : (call arms0 push (new Arm pattern (fcall Box::new Pattern::Wildcard) guard None body (fcall Box::new else_blk) span None))
+            !return : (fcall Ok (fcall Stmt::Semi (fcall Box::new (fcall Expr::Match (fcall Box::new scrut_e) arms0))))
+          {/then}
+        {/flow: stmt}
+        {flow: stmt}
+          !kind : if
+          !cond : (eq (call bnames len) 1)
+          {then}
+            @n0 (call (index bnames 0) clone)
+            @arms1 :: Vec<Arm> : (fcall Vec::new)
+            !do : (call arms1 push (new Arm pattern (fcall Box::new pat) guard None body (fcall Box::new (fcall Parser::mc_path_expr (call n0 clone))) span None))
+            !do : (call arms1 push (new Arm pattern (fcall Box::new Pattern::Wildcard) guard None body (fcall Box::new else_blk) span None))
+            @m1 (fcall Expr::Match (fcall Box::new scrut_e) arms1)
+            !return : (fcall Ok (fcall Stmt::Let (fcall Box::new (fcall Pattern::Ident n0 false false None)) None (fcall Some (fcall Box::new m1))))
+          {/then}
+        {/flow: stmt}
+        @tpats :: Vec<Pattern> : (fcall Vec::new)
+        @texprs :: Vec<Expr> : (fcall Vec::new)
+        @bi :: usize : 0
+        {flow: stmt}
+          !kind : while
+          !cond : (lt bi (call bnames len))
+          {body}
+            @bn (call (index bnames bi) clone)
+            !do : (call tpats push (fcall Pattern::Ident (call bn clone) false false None))
+            !do : (call texprs push (fcall Parser::mc_path_expr bn))
+            !set bi : (add bi 1)
+          {/body}
+        {/flow: stmt}
+        @armsn :: Vec<Arm> : (fcall Vec::new)
+        !do : (call armsn push (new Arm pattern (fcall Box::new pat) guard None body (fcall Box::new (fcall Expr::Tuple texprs)) span None))
+        !do : (call armsn push (new Arm pattern (fcall Box::new Pattern::Wildcard) guard None body (fcall Box::new else_blk) span None))
+        @mn (fcall Expr::Match (fcall Box::new scrut_e) armsn)
+        !return : (fcall Ok (fcall Stmt::Let (fcall Box::new (fcall Pattern::Tuple tpats)) None (fcall Some (fcall Box::new mn))))
+      {/then}
+    {/flow: stmt}
     !do : (try (call self expect (ref TokenKind::Semicolon) "let binding"))
     ~result (fcall Ok (fcall Stmt::Let (fcall Box::new pat) ty init))
   {/fn: parse_let}
@@ -8516,7 +8775,23 @@ pub {struct: Parser}
       !cond : (call self check (ref TokenKind::Let))
       {then}
         !do : (call self advance)
-        @pat (try (call self parse_pattern))
+        @pat0 (try (call self parse_pattern))
+        @pat :: Pattern : pat0
+        {flow: stmt}
+          !kind : if
+          !cond : (call self check (ref TokenKind::Pipe))
+          {then}
+            @orp :: Vec<Pattern> : (mac vec pat)
+            {flow: stmt}
+              !kind : while
+              !cond : (call self eat (ref TokenKind::Pipe))
+              {body}
+                !do : (call orp push (try (call self parse_pattern)))
+              {/body}
+            {/flow: stmt}
+            !set pat : (fcall Pattern::Or orp)
+          {/then}
+        {/flow: stmt}
         !do : (try (call self expect (ref TokenKind::Eq) "if let"))
         @scrutinee (try (call self parse_expr_no_struct))
         @then_block (try (call self parse_block_expr))
@@ -8579,7 +8854,23 @@ pub {struct: Parser}
       !cond : (call self check (ref TokenKind::Let))
       {then}
         !do : (call self advance)
-        @pat (try (call self parse_pattern))
+        @wpat0 (try (call self parse_pattern))
+        @pat :: Pattern : wpat0
+        {flow: stmt}
+          !kind : if
+          !cond : (call self check (ref TokenKind::Pipe))
+          {then}
+            @worp :: Vec<Pattern> : (mac vec pat)
+            {flow: stmt}
+              !kind : while
+              !cond : (call self eat (ref TokenKind::Pipe))
+              {body}
+                !do : (call worp push (try (call self parse_pattern)))
+              {/body}
+            {/flow: stmt}
+            !set pat : (fcall Pattern::Or worp)
+          {/then}
+        {/flow: stmt}
         !do : (try (call self expect (ref TokenKind::Eq) "while let"))
         @scrutinee (try (call self parse_expr_no_struct))
         @body (try (call self parse_block_expr))
@@ -8760,6 +9051,52 @@ pub {struct: Parser}
     !do : (try (call self expect (ref TokenKind::Bang) "macro call"))
     @(open close) (if (call self check (ref TokenKind::LParen)) (tuple TokenKind::LParen TokenKind::RParen) (if (call self check (ref TokenKind::LBracket)) (tuple TokenKind::LBracket TokenKind::RBracket) (tuple TokenKind::LBrace TokenKind::RBrace)))
     !do : (try (call self expect (ref open) "macro call"))
+    {flow: stmt}
+      !kind : if
+      !cond : (and (fcall pmacro_is_matches (ref macro_path)) (not (call self check (ref close))))
+      {then}
+        @m_expr (try (call self parse_expr))
+        !do : (try (call self expect (ref TokenKind::Comma) "matches! comma"))
+        !do : (call self eat (ref TokenKind::Pipe))
+        @m_first_pat (try (call self parse_pattern))
+        @m_or_pats :: Vec<Pattern> : (mac vec m_first_pat)
+        @m_or_count :: usize : 1
+        {flow: stmt}
+          !kind : while
+          !cond : (call self eat (ref TokenKind::Pipe))
+          {body}
+            !do : (call m_or_pats push (try (call self parse_pattern)))
+            !set m_or_count : (add m_or_count 1)
+          {/body}
+        {/flow: stmt}
+        {flow: m_pat}
+          !kind : if
+          !cond : (gt m_or_count 1)
+          {then}
+            ~result (fcall Pattern::Or m_or_pats)
+          {/then}
+          {else}
+            ~result (call (call m_or_pats pop) unwrap)
+          {/else}
+        {/flow: m_pat}
+        {flow: m_guard}
+          !kind : if
+          !cond : (call self eat (ref TokenKind::If))
+          {then}
+            ~result (fcall Some (fcall Box::new (try (call self parse_expr))))
+          {/then}
+          {else}
+            ~result None
+          {/else}
+        {/flow: m_guard}
+        !do : (call self eat (ref TokenKind::Comma))
+        !do : (try (call self expect (ref close) "matches! close"))
+        @m_arms :: Vec<Arm> : (fcall Vec::new)
+        !do : (call m_arms push (new Arm pattern (fcall Box::new m_pat) guard m_guard body (fcall Box::new (fcall Expr::Lit (fcall LitKind::Bool true))) span None))
+        !do : (call m_arms push (new Arm pattern (fcall Box::new Pattern::Wildcard) guard None body (fcall Box::new (fcall Expr::Lit (fcall LitKind::Bool false))) span None))
+        !return : (fcall Ok (fcall Expr::Match (fcall Box::new m_expr) m_arms))
+      {/then}
+    {/flow: stmt}
     @args (fcall Vec::new)
     {flow: stmt}
       !kind : if
@@ -8820,6 +9157,43 @@ pub {struct: Parser}
       !cond : (fcall pmacro_is_assert (ref macro_path))
       {then}
         !return : (call self desugar_assert_macro args)
+      {/then}
+    {/flow: stmt}
+    {flow: stmt}
+      !kind : iflet
+      !pat : Expr::Path(mp)
+      !scrut : (ref macro_path)
+      {then}
+        {flow: stmt}
+          !kind : if
+          !cond : (eq (call (field mp segments) len) 1)
+          {then}
+            @mn :: &str : (call (field (index (field mp segments) 0) ident) as_str)
+            {flow: stmt}
+              !kind : if
+              !cond : (and (or (fcall pstr_eq mn "assert_eq") (fcall pstr_eq mn "debug_assert_eq")) (ge (call args len) 2))
+              {then}
+                @ae_cond (fcall Expr::Binary BinOp::Eq (fcall Box::new (call (index args 0) clone)) (fcall Box::new (call (index args 1) clone)))
+                !return : (call self desugar_assert_macro (mac vec ae_cond))
+              {/then}
+            {/flow: stmt}
+            {flow: stmt}
+              !kind : if
+              !cond : (and (or (fcall pstr_eq mn "assert_ne") (fcall pstr_eq mn "debug_assert_ne")) (ge (call args len) 2))
+              {then}
+                @an_cond (fcall Expr::Binary BinOp::Ne (fcall Box::new (call (index args 0) clone)) (fcall Box::new (call (index args 1) clone)))
+                !return : (call self desugar_assert_macro (mac vec an_cond))
+              {/then}
+            {/flow: stmt}
+            {flow: stmt}
+              !kind : if
+              !cond : (and (fcall pstr_eq mn "dbg") (eq (call args len) 1))
+              {then}
+                !return : (fcall Ok (call (index args 0) clone))
+              {/then}
+            {/flow: stmt}
+          {/then}
+        {/flow: stmt}
       {/then}
     {/flow: stmt}
     {flow: stmt}
@@ -11996,6 +12370,16 @@ pub {struct: Parser}
         {/body}
       {/arm}
       {arm}
+        !pat : TokenKind::AmpAmp
+        {body}
+          !do : (call self advance)
+          @is_mut (call self eat (ref TokenKind::Mut))
+          @ty (try (call self parse_type))
+          @inner (fcall Type::Ref (fcall Box::new ty) is_mut None)
+          ~result (fcall Ok (fcall Type::Ref (fcall Box::new inner) false None))
+        {/body}
+      {/arm}
+      {arm}
         !pat : TokenKind::LParen
         {body}
           !do : (call self advance)
@@ -12622,7 +13006,17 @@ pub {struct: Parser}
                           ~result (fcall Ok (fcall Pattern::Path path))
                         {/then}
                         {else}
-                          ~result (fcall Ok (fcall Pattern::Ident bind_name false false None))
+                          {flow: subpat}
+                            !kind : if
+                            !cond : (call self eat (ref TokenKind::At))
+                            {then}
+                              ~result (fcall Some (fcall Box::new (try (call self parse_pattern))))
+                            {/then}
+                            {else}
+                              ~result None
+                            {/else}
+                          {/flow: subpat}
+                          ~result (fcall Ok (fcall Pattern::Ident bind_name false false subpat))
                         {/else}
                       {/flow: result}
                     {/else}

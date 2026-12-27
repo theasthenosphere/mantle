@@ -628,6 +628,11 @@ if got_deq.len() != {q_n} {{ return false; }}
 let got_y_int: Vec<f64> = match native_inference::infer_q8_0_matmul(&qx, &qw_q8, {q_n}, {q_d}) {{ Some(v) => v, None => {{ return false; }} }};
 if got_y_int.len() != {q_d} {{ return false; }}
 {close("got_y_int", q_y_int, tol=1e-9)}
+// Direct named checks for infer_q8_0_vec_dot and infer_q8_0_matmul_slice
+let dot0: f64 = match native_inference::infer_q8_0_vec_dot(&qw_q8, 0, &got_qx_q8, 0, {q_n // 32}) {{ Some(v) => v, None => {{ return false; }} }};
+if dot0 < {q_y_int[0] - 1e-9:.12f} || dot0 > {q_y_int[0] + 1e-9:.12f} {{ return false; }}
+let slice_y: Vec<f64> = match native_inference::infer_q8_0_matmul_slice(&qx, &qw_q8, {row_bytes}, {q_n}, 2) {{ Some(v) => v, None => {{ return false; }} }};
+if slice_y.len() != 2 || slice_y[0] < {q_y_int[1] - 1e-9:.12f} || slice_y[0] > {q_y_int[1] + 1e-9:.12f} || slice_y[1] < {q_y_int[2] - 1e-9:.12f} || slice_y[1] > {q_y_int[2] + 1e-9:.12f} {{ return false; }}
 let got_y_mix: Vec<f64> = match native_inference::infer_q8_0_matmul_f64(&qx, &qw_q8, {q_n}, {q_d}) {{ Some(v) => v, None => {{ return false; }} }};
 if got_y_mix.len() != {q_d} {{ return false; }}
 {close("got_y_mix", q_y_mix, tol=1e-9)}
