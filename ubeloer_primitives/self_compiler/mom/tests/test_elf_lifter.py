@@ -231,7 +231,59 @@ def test_adversarial_fail_closed() -> None:
     print("adversarial_fail_closed: PASS (9/9 fail-closed rejections)")
 
 
+def test_cqo_idiv_udiv_parity() -> None:
+    """Verify CQO/CDQ (0x99) + signed IDIV (0xF7 /7, reg & mem) + unsigned DIV (0xF7 /6) at -O0/-O1/-O2."""
+    import ctypes
+    from pathlib import Path
+    c_src = r"""
+#include <stdint.h>
+int64_t diag_index(int64_t bid, int64_t gx, int64_t gy) {
+    int64_t y = bid % gy;
+    int64_t x = ((bid / gy) + y) % gx;
+    return y * gx + x;
+}
+int64_t sdiv_rem(int64_t a, int64_t b) {
+    return (a / b) * 1000 + (a % b);
+}
+uint64_t udiv_rem(uint64_t a, uint64_t b) {
+    return (a / b) * 1000ULL + (a % b);
+}
+"""
+    with tempfile.TemporaryDirectory(prefix="mom_cqo_") as td:
+        root = Path(td)
+        c_path = root / "geom.c"
+        so_path = root / "geom.so"
+        c_path.write_text(c_src)
+        subprocess.run(["gcc", "-O2", "-shared", "-fPIC", str(c_path), "-o", str(so_path)], check=True)
+        lib = ctypes.CDLL(str(so_path))
+        lib.diag_index.argtypes = [ctypes.c_int64, ctypes.c_int64, ctypes.c_int64]
+        lib.diag_index.restype = ctypes.c_int64
+        lib.sdiv_rem.argtypes = [ctypes.c_int64, ctypes.c_int64]
+        lib.sdiv_rem.restype = ctypes.c_int64
+        lib.udiv_rem.argtypes = [ctypes.c_uint64, ctypes.c_uint64]
+        lib.udiv_rem.restype = ctypes.c_uint64
+
+        diag_cases = [(bid, gx, gy) for gx, gy in [(1, 1), (1, 4), (3, 2), (2, 5), (4, 4), (24, 4)] for bid in range(gx * gy)]
+        sdiv_cases = [(7, 2), (-7, 2), (7, -2), (-7, -2), (0, 5), (-100, 7), (123456, -97)]
+        udiv_cases = [(100, 7), (0, 3), (1000000, 997), ((1 << 63) + 123, 17)]
+
+        for opt in ("-O0", "-O1", "-O2"):
+            obj_path = root / f"geom_{opt[1:]}.o"
+            subprocess.run(["gcc", opt, "-c", str(c_path), "-o", str(obj_path)], check=True)
+            mod = lift_elf64_to_mom(obj_path.read_bytes(), module_name=f"geom_{opt[1:]}")
+            interp = MicroopInterpreter()
+            for bid, gx, gy in diag_cases:
+                assert interp.run(mod, "diag_index", [bid, gx, gy]) == lib.diag_index(bid, gx, gy)
+            for a, b in sdiv_cases:
+                assert interp.run(mod, "sdiv_rem", [a, b]) == lib.sdiv_rem(a, b)
+            for a, b in udiv_cases:
+                got = interp.run(mod, "udiv_rem", [a, b]) & 0xFFFFFFFFFFFFFFFF
+                assert got == lib.udiv_rem(a, b)
+    print("cqo_idiv_udiv_parity: PASS (-O0/-O1/-O2, 133 diag + signed neg + unsigned u64)")
+
+
 if __name__ == "__main__":
     test_differential_native_vs_mom()
     test_adversarial_fail_closed()
+    test_cqo_idiv_udiv_parity()
     print("ALL MOM ELF LIFTER TESTS PASSED!")

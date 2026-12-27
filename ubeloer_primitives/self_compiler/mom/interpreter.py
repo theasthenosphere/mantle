@@ -311,6 +311,20 @@ class MicroopInterpreter:
             divisor = self._read_gpr(divisor_reg)
             if divisor == 0:
                 raise MicroopRuntimeError("Division by zero")
+            # x86-64 IDIV truncates toward zero (unlike Python's floor //).
+            sign = -1 if ((dividend < 0) ^ (divisor < 0)) else 1
+            quot = (abs(dividend) // abs(divisor)) * sign
+            rem = dividend - quot * divisor
+            self._write_gpr(PhysReg(RegClass.GPR, 0), quot)  # RAX = quotient
+            self._write_gpr(PhysReg(RegClass.GPR, 2), rem)   # RDX = remainder
+            return None
+        if k == MicroopKind.UDIV_R:
+            dst = self._resolve_reg(ops[0])
+            divisor_reg = self._resolve_reg(ops[1])
+            dividend = self._read_gpr(dst) & 0xFFFFFFFFFFFFFFFF
+            divisor = self._read_gpr(divisor_reg) & 0xFFFFFFFFFFFFFFFF
+            if divisor == 0:
+                raise MicroopRuntimeError("Division by zero")
             self._write_gpr(PhysReg(RegClass.GPR, 0), dividend // divisor)  # RAX = quotient
             self._write_gpr(PhysReg(RegClass.GPR, 2), dividend % divisor)   # RDX = remainder
             return None
@@ -587,7 +601,7 @@ class MicroopInterpreter:
     def _write_stack(self, addr: int, val: int) -> None:
         """What: Write 8 bytes to stack."""
         if 0 <= addr and addr + 8 <= len(self._stack):
-            packed = struct.pack("<q", val)
+            packed = struct.pack("<Q", val & 0xFFFFFFFFFFFFFFFF)
             self._stack[addr:addr + 8] = packed
 
     def _binary_gpr(self, ops, func) -> None:

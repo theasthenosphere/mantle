@@ -2149,7 +2149,7 @@ pub {struct: Lexer}
       !cond : (eq (call self peek) '"')
       {then}
         !do : (call self advance)
-        @bytes (fcall Vec::new)
+        @bytes :: Vec<u8> : (fcall Vec::new)
         {flow: stmt}
           !kind : while
           !cond : (and (not (call self is_at_end)) (ne (call self peek) '"'))

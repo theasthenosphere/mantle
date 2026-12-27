@@ -2928,6 +2928,35 @@ pub {struct: FnLowerer}
       @lit :: &ast::LitKind :
     {/params}
     @ret :: Place :
+    {flow: stmt}
+      !kind : iflet
+      !pat : ast::LitKind::ByteString(bs)
+      !scrut : lit
+      {then}
+        @bsbid :: usize : (call (field (field self body) locals) len)
+        @bsnm :: String : (mac format "__ub_bs_{}" bsbid)
+        @bs_u8_ty (fcall ast::Type::Path (fcall mk_path1 "u8"))
+        @bs_vec_ty (fcall ast::Type::Path (new ast::Path segments (mac vec (new ast::PathSegment ident (fcall String::from "Vec") generic_args (mac vec bs_u8_ty) span None)) is_global false span None))
+        @bs_vnew (fcall ast::Expr::Call (fcall Box::new (fcall ast::Expr::Path (new ast::Path segments (mac vec (new ast::PathSegment ident (fcall String::from "Vec") generic_args (fcall Vec::new) span None) (new ast::PathSegment ident (fcall String::from "new") generic_args (fcall Vec::new) span None)) is_global false span None))) (fcall Vec::new))
+        @let_bs (fcall ast::Stmt::Let (fcall Box::new (fcall ast::Pattern::Ident (call bsnm clone) true false None)) (fcall Some (fcall Box::new bs_vec_ty)) (fcall Some (fcall Box::new bs_vnew)))
+        @bs_stmts :: Vec<ast::Stmt> : (mac vec let_bs)
+        @bs_i :: usize : 0
+        {flow: stmt}
+          !kind : while
+          !cond : (lt bs_i (call bs len))
+          {body}
+            @bs_b :: u8 : (index bs bs_i)
+            @bs_push (fcall mk_method_call1 (fcall mk_path_expr (call bsnm as_str)) "push" (fcall ast::Expr::Lit (fcall ast::LitKind::Byte bs_b)))
+            !do : (call bs_stmts push (fcall ast::Stmt::Semi (fcall Box::new bs_push)))
+            !set bs_i : (add bs_i 1)
+          {/body}
+        {/flow: stmt}
+        @bs_rng (fcall ast::Expr::Range None None false)
+        @bs_slc (fcall ast::Expr::Ref (fcall Box::new (fcall ast::Expr::Index (fcall Box::new (fcall mk_path_expr (call bsnm as_str))) (fcall Box::new bs_rng))) false)
+        @bs_blk (fcall ast::Expr::Block bs_stmts (fcall Some (fcall Box::new bs_slc)))
+        !return : (call (call self lower_expr (ref bs_blk)) unwrap)
+      {/then}
+    {/flow: stmt}
     @(ty _) (fcall infer_expr (ref (fcall ast::Expr::Lit (call lit clone))) (refmut (field self type_ctx)) None)
     @resolved_ty (call (field self type_ctx) resolve (ref ty))
     {flow: konst}
@@ -15927,25 +15956,36 @@ pub {struct: FnLowerer}
     !do : (call self assign_const_i64 i_local 0)
     @sign (call self new_local (call i64_ty clone) Mutability::Mut None)
     !do : (call self assign_const_i64 sign 1)
+    @sign_chk (call self new_block)
+    @after_sign (call self new_block)
+    @zero_t (call self new_temp (call i64_ty clone))
+    !do : (call self assign_const_i64_into (field self current_block) zero_t 0)
+    @has_len (call self new_temp (call bool_ty clone))
+    !do : (call self assign_binop (field self current_block) has_len MirBinOp::Gt len_local zero_t)
+    !do : (call self set_terminator (field self current_block) (fcall Terminator::SwitchInt (fcall Operand::Copy (new Place local has_len projection (fcall Vec::new))) (new SwitchTargets values (mac vec (tuple 1 sign_chk)) otherwise after_sign)))
+    !set (field self current_block) : sign_chk
+    @b0 (call self load_byte_at data_start)
+    @b0_loc (call self new_local (call i64_ty clone) Mutability::Mut None)
+    !do : (call self push_stmt (field self current_block) (fcall Statement::Assign (new Place local b0_loc projection (fcall Vec::new)) (fcall Rvalue::Use (fcall Operand::Copy (new Place local b0 projection (fcall Vec::new))))))
+    @plus_set (call self new_block)
+    @chk_neg (call self new_block)
+    @neg_set (call self new_block)
+    @m43 (call self new_temp (call i64_ty clone))
+    !do : (call self assign_const_i64_into (field self current_block) m43 43)
+    @is_plus (call self new_temp (call bool_ty clone))
+    !do : (call self assign_binop (field self current_block) is_plus MirBinOp::Eq b0_loc m43)
+    !do : (call self set_terminator (field self current_block) (fcall Terminator::SwitchInt (fcall Operand::Copy (new Place local is_plus projection (fcall Vec::new))) (new SwitchTargets values (mac vec (tuple 1 plus_set)) otherwise chk_neg)))
+    !do : (call self assign_const_i64_into plus_set i_local 1)
+    !do : (call self set_terminator plus_set (fcall Terminator::Goto after_sign))
     {flow: stmt}
       !kind : if
       !cond : signed
       {then}
-        @neg_chk (call self new_block)
-        @neg_set (call self new_block)
-        @after_sign (call self new_block)
-        @zero_t (call self new_temp (call i64_ty clone))
-        !do : (call self assign_const_i64_into (field self current_block) zero_t 0)
-        @has_len (call self new_temp (call bool_ty clone))
-        !do : (call self assign_binop (field self current_block) has_len MirBinOp::Gt len_local zero_t)
-        !do : (call self set_terminator (field self current_block) (fcall Terminator::SwitchInt (fcall Operand::Copy (new Place local has_len projection (fcall Vec::new))) (new SwitchTargets values (mac vec (tuple 1 neg_chk)) otherwise after_sign)))
-        !set (field self current_block) : neg_chk
-        @b0 (call self load_byte_at data_start)
         @m45 (call self new_temp (call i64_ty clone))
-        !do : (call self assign_const_i64_into (field self current_block) m45 45)
+        !do : (call self assign_const_i64_into chk_neg m45 45)
         @is_neg (call self new_temp (call bool_ty clone))
-        !do : (call self assign_binop (field self current_block) is_neg MirBinOp::Eq b0 m45)
-        !do : (call self set_terminator (field self current_block) (fcall Terminator::SwitchInt (fcall Operand::Copy (new Place local is_neg projection (fcall Vec::new))) (new SwitchTargets values (mac vec (tuple 1 neg_set)) otherwise after_sign)))
+        !do : (call self assign_binop chk_neg is_neg MirBinOp::Eq b0_loc m45)
+        !do : (call self set_terminator chk_neg (fcall Terminator::SwitchInt (fcall Operand::Copy (new Place local is_neg projection (fcall Vec::new))) (new SwitchTargets values (mac vec (tuple 1 neg_set)) otherwise after_sign)))
         @mneg (call self new_temp (call i64_ty clone))
         !do : (call self assign_const_i64_into neg_set mneg 0)
         @one_t (call self new_temp (call i64_ty clone))
@@ -15953,9 +15993,13 @@ pub {struct: FnLowerer}
         !do : (call self assign_binop neg_set sign MirBinOp::Sub mneg one_t)
         !do : (call self assign_const_i64_into neg_set i_local 1)
         !do : (call self set_terminator neg_set (fcall Terminator::Goto after_sign))
-        !set (field self current_block) : after_sign
       {/then}
+      {else}
+        !do : (call self set_terminator chk_neg (fcall Terminator::Goto after_sign))
+        !do : (call self set_terminator neg_set (fcall Terminator::Goto after_sign))
+      {/else}
     {/flow: stmt}
+    !set (field self current_block) : after_sign
     @had_digit (call self new_local (call i64_ty clone) Mutability::Mut None)
     !do : (call self assign_const_i64 had_digit 0)
     @loop_head (call self new_block)
@@ -18765,6 +18809,28 @@ pub {struct: FnLowerer}
       !kind : if
       !cond : (not (call args is_empty))
       {then}
+        {flow: stmt}
+          !kind : if
+          !cond : (and (and (fcall str_eq_ub method "eq_ignore_ascii_case") (eq (call args len) 1)) (not (call self expr_is_str receiver)))
+          {then}
+            @ecbid :: usize : (call (field (field self body) basic_blocks) len)
+            @ecanm :: String : (mac format "__ub_eca_{}" ecbid)
+            @ecbnm :: String : (mac format "__ub_ecb_{}" ecbid)
+            @u32_t (fcall ast::Type::Path (fcall mk_path1 "u32"))
+            @ec_rhs :: ast::Expr : (match (ref (index args 0)) (arm ast::Expr::Ref(inner, _im) (deref (call inner clone))) (arm _ (fcall ast::Expr::Unary ast::UnaryOp::Deref (fcall Box::new (call (index args 0) clone)))))
+            @let_eca (fcall mk_cmb_let (call ecanm as_str) (fcall ast::Expr::As (fcall Box::new (call receiver clone)) (fcall Box::new (call u32_t clone))))
+            @let_ecb (fcall mk_cmb_let (call ecbnm as_str) (fcall ast::Expr::As (fcall Box::new ec_rhs) (fcall Box::new u32_t)))
+            @ecae (fcall mk_path_expr (call ecanm as_str))
+            @ecbe (fcall mk_path_expr (call ecbnm as_str))
+            @ec_65 (fcall ast::Expr::Lit (fcall ast::LitKind::Int 65 (fcall String::from "")))
+            @ec_90 (fcall ast::Expr::Lit (fcall ast::LitKind::Int 90 (fcall String::from "")))
+            @ec_32 (fcall ast::Expr::Lit (fcall ast::LitKind::Int 32 (fcall String::from "")))
+            @ec_la (fcall ast::Expr::If (fcall Box::new (fcall ast::Expr::Binary ast::BinOp::And (fcall Box::new (fcall ast::Expr::Binary ast::BinOp::Ge (fcall Box::new (call ecae clone)) (fcall Box::new (call ec_65 clone)))) (fcall Box::new (fcall ast::Expr::Binary ast::BinOp::Le (fcall Box::new (call ecae clone)) (fcall Box::new (call ec_90 clone)))))) (fcall Box::new (fcall ast::Expr::Binary ast::BinOp::Add (fcall Box::new (call ecae clone)) (fcall Box::new (call ec_32 clone)))) (fcall Some (fcall Box::new ecae)))
+            @ec_lb (fcall ast::Expr::If (fcall Box::new (fcall ast::Expr::Binary ast::BinOp::And (fcall Box::new (fcall ast::Expr::Binary ast::BinOp::Ge (fcall Box::new (call ecbe clone)) (fcall Box::new ec_65))) (fcall Box::new (fcall ast::Expr::Binary ast::BinOp::Le (fcall Box::new (call ecbe clone)) (fcall Box::new ec_90))))) (fcall Box::new (fcall ast::Expr::Binary ast::BinOp::Add (fcall Box::new (call ecbe clone)) (fcall Box::new ec_32))) (fcall Some (fcall Box::new ecbe)))
+            @ec_blk (fcall ast::Expr::Block (mac vec let_eca let_ecb) (fcall Some (fcall Box::new (fcall ast::Expr::Binary ast::BinOp::Eq (fcall Box::new ec_la) (fcall Box::new ec_lb)))))
+            !return : (call (call self lower_expr (ref ec_blk)) unwrap)
+          {/then}
+        {/flow: stmt}
       {/then}
       {else}
         @cp_hit false
@@ -18823,6 +18889,38 @@ pub {struct: FnLowerer}
           {then}
             !set cp_hit : true
             !set cp_d : (call self cc_or (call self cc_or (call self cc_range receiver '0' '9') (call self cc_range receiver 'a' 'f')) (call self cc_range receiver 'A' 'F'))
+          {/then}
+        {/flow: stmt}
+        {flow: stmt}
+          !kind : if
+          !cond : (fcall str_eq_ub method "is_ascii_punctuation")
+          {then}
+            !set cp_hit : true
+            !set cp_d : (call self cc_or (call self cc_or (call self cc_range receiver '!' '/') (call self cc_range receiver ':' '@')) (call self cc_or (call self cc_range receiver '[' '`') (call self cc_range receiver '{' '~')))
+          {/then}
+        {/flow: stmt}
+        {flow: stmt}
+          !kind : if
+          !cond : (fcall str_eq_ub method "is_ascii_graphic")
+          {then}
+            !set cp_hit : true
+            !set cp_d : (call self cc_range receiver '!' '~')
+          {/then}
+        {/flow: stmt}
+        {flow: stmt}
+          !kind : if
+          !cond : (fcall str_eq_ub method "is_ascii_control")
+          {then}
+            @ctbid :: usize : (call (field (field self body) basic_blocks) len)
+            @ctnm :: String : (mac format "__ub_ct_{}" ctbid)
+            @u32_t (fcall ast::Type::Path (fcall mk_path1 "u32"))
+            @let_ct (fcall mk_cmb_let (call ctnm as_str) (fcall ast::Expr::As (fcall Box::new (call receiver clone)) (fcall Box::new u32_t)))
+            @cte (fcall mk_path_expr (call ctnm as_str))
+            @ct_31 (fcall ast::Expr::Lit (fcall ast::LitKind::Int 31 (fcall String::from "")))
+            @ct_127 (fcall ast::Expr::Lit (fcall ast::LitKind::Int 127 (fcall String::from "")))
+            @ct_cond (fcall ast::Expr::Binary ast::BinOp::Or (fcall Box::new (fcall ast::Expr::Binary ast::BinOp::Le (fcall Box::new (call cte clone)) (fcall Box::new ct_31))) (fcall Box::new (fcall ast::Expr::Binary ast::BinOp::Eq (fcall Box::new cte) (fcall Box::new ct_127))))
+            @ct_blk (fcall ast::Expr::Block (mac vec let_ct) (fcall Some (fcall Box::new ct_cond)))
+            !return : (call (call self lower_expr (ref ct_blk)) unwrap)
           {/then}
         {/flow: stmt}
         {flow: stmt}
@@ -19059,65 +19157,6 @@ pub {struct: FnLowerer}
         @cd_if (fcall ast::Expr::If (fcall Box::new cd_cond) (fcall Box::new cd_none) (fcall Some (fcall Box::new cd_some)))
         @cd_blk (fcall ast::Expr::Block (mac vec let_cdl let_cdr) (fcall Some (fcall Box::new cd_if)))
         !return : (call (call self lower_expr (ref cd_blk)) unwrap)
-      {/then}
-    {/flow: stmt}
-    {flow: stmt}
-      !kind : if
-      !cond : (and (and (or (fcall str_eq_ub method "strip_prefix") (fcall str_eq_ub method "strip_suffix")) (eq (call args len) 1)) (or (call self expr_is_str receiver) (call (call self wide_operand_typename receiver) is_empty)))
-      {then}
-        @sbid :: usize : (call (field (field self body) basic_blocks) len)
-        @ssnm :: String : (mac format "__ub_ss_{}" sbid)
-        @spnm :: String : (mac format "__ub_sp_{}" sbid)
-        @let_ss (fcall mk_cmb_let (call ssnm as_str) (call receiver clone))
-        @let_sp (fcall mk_cmb_let (call spnm as_str) (call (index args 0) clone))
-        @sse (fcall mk_path_expr (call ssnm as_str))
-        @spe (fcall mk_path_expr (call spnm as_str))
-        @is_pre (fcall str_eq_ub method "strip_prefix")
-        @chk_m (if is_pre "starts_with" "ends_with")
-        @chk_e (fcall mk_method_call1 (call sse clone) chk_m (call spe clone))
-        @slen_e (fcall mk_method_call0 (call sse clone) "len")
-        @plen_e (fcall mk_method_call0 (call spe clone) "len")
-        @z_e (fcall ast::Expr::Lit (fcall ast::LitKind::Int 0 (fcall String::from "")))
-        @rng_e (if is_pre (fcall ast::Expr::Range (fcall Some (fcall Box::new plen_e)) (fcall Some (fcall Box::new slen_e)) false) (fcall ast::Expr::Range (fcall Some (fcall Box::new z_e)) (fcall Some (fcall Box::new (fcall ast::Expr::Binary ast::BinOp::Sub (fcall Box::new slen_e) (fcall Box::new plen_e)))) false))
-        @sub_e (fcall ast::Expr::Ref (fcall Box::new (fcall ast::Expr::Index (fcall Box::new sse) (fcall Box::new rng_e))) false)
-        @some_e (fcall mk_ctor1 "Some" sub_e)
-        @none_e (fcall mk_path_expr "None")
-        @sp_if (fcall ast::Expr::If (fcall Box::new chk_e) (fcall Box::new some_e) (fcall Some (fcall Box::new none_e)))
-        @sp_blk (fcall ast::Expr::Block (mac vec let_ss let_sp) (fcall Some (fcall Box::new sp_if)))
-        !return : (call (call self lower_expr (ref sp_blk)) unwrap)
-      {/then}
-    {/flow: stmt}
-    {flow: stmt}
-      !kind : if
-      !cond : (and (and (or (fcall str_eq_ub method "split_once") (fcall str_eq_ub method "rsplit_once")) (eq (call args len) 1)) (or (call self expr_is_str receiver) (call (call self wide_operand_typename receiver) is_empty)))
-      {then}
-        @sobid :: usize : (call (field (field self body) basic_blocks) len)
-        @sosnm :: String : (mac format "__ub_sos_{}" sobid)
-        @sopnm :: String : (mac format "__ub_sop_{}" sobid)
-        @soinm :: String : (mac format "__ub_soi_{}" sobid)
-        @so_str_ty (fcall ast::Type::Ref (fcall Box::new (fcall ast::Type::Path (fcall mk_path1 "str"))) false None)
-        @let_sos (fcall ast::Stmt::Let (fcall Box::new (fcall ast::Pattern::Ident (call sosnm clone) false false None)) (fcall Some (fcall Box::new so_str_ty)) (fcall Some (fcall Box::new (call receiver clone))))
-        @let_sop (fcall mk_cmb_let (call sopnm as_str) (call (index args 0) clone))
-        @sose (fcall mk_path_expr (call sosnm as_str))
-        @sope (fcall mk_path_expr (call sopnm as_str))
-        @soie (fcall mk_path_expr (call soinm as_str))
-        @is_rso (fcall str_eq_ub method "rsplit_once")
-        @find_m (if is_rso "rfind" "find")
-        @find_e (fcall mk_method_call1 (call sose clone) find_m (call sope clone))
-        @so_z (fcall ast::Expr::Lit (fcall ast::LitKind::Int 0 (fcall String::from "")))
-        @so_plen (fcall mk_method_call0 (call sope clone) "len")
-        @so_slen (fcall mk_method_call0 (call sose clone) "len")
-        @so_r1 (fcall ast::Expr::Range (fcall Some (fcall Box::new so_z)) (fcall Some (fcall Box::new (call soie clone))) false)
-        @so_lo2 (fcall ast::Expr::Binary ast::BinOp::Add (fcall Box::new soie) (fcall Box::new so_plen))
-        @so_r2 (fcall ast::Expr::Range (fcall Some (fcall Box::new so_lo2)) (fcall Some (fcall Box::new so_slen)) false)
-        @so_l (fcall ast::Expr::Ref (fcall Box::new (fcall ast::Expr::Index (fcall Box::new (call sose clone)) (fcall Box::new so_r1))) false)
-        @so_r (fcall ast::Expr::Ref (fcall Box::new (fcall ast::Expr::Index (fcall Box::new sose) (fcall Box::new so_r2))) false)
-        @so_pair (fcall ast::Expr::Tuple (mac vec so_l so_r))
-        @so_arm_s (fcall mk_bind_arm "Some" (call soinm as_str) (fcall mk_ctor1 "Some" so_pair))
-        @so_arm_n (fcall mk_wild_arm (fcall mk_path_expr "None"))
-        @so_match (fcall ast::Expr::Match (fcall Box::new find_e) (mac vec so_arm_s so_arm_n))
-        @so_blk (fcall ast::Expr::Block (mac vec let_sos let_sop) (fcall Some (fcall Box::new so_match)))
-        !return : (call (call self lower_expr (ref so_blk)) unwrap)
       {/then}
     {/flow: stmt}
     {flow: stmt}
@@ -19877,7 +19916,7 @@ pub {struct: FnLowerer}
     {/flow: stmt}
     {flow: stmt}
       !kind : if
-      !cond : (and (and (or (fcall str_eq_ub method "rotate_left") (fcall str_eq_ub method "rotate_right")) (eq (call args len) 1)) (call self receiver_is_vec receiver))
+      !cond : (and (and (or (fcall str_eq_ub method "rotate_left") (fcall str_eq_ub method "rotate_right")) (eq (call args len) 1)) (or (call self receiver_is_vec receiver) (fcall str_eq_ub (call (call self wide_operand_typename receiver) as_str) "VecDeque")))
       {then}
         @rtbid :: usize : (call (field (field self body) basic_blocks) len)
         @rtnnm :: String : (mac format "__ub_rtn_{}" rtbid)
@@ -21134,6 +21173,22 @@ pub {struct: FnLowerer}
         !return : (call (call self lower_expr (ref bs_blk)) unwrap)
       {/then}
     {/flow: stmt}
+    {flow: w23_call}
+      !kind : iflet
+      !pat : Some(w23_p)
+      !scrut : (call self try_lower_wave23_method receiver method args)
+      {then}
+        !return : w23_p
+      {/then}
+    {/flow: w23_call}
+    {flow: w24_call}
+      !kind : iflet
+      !pat : Some(w24_p)
+      !scrut : (call self try_lower_wave24_method receiver method args)
+      {then}
+        !return : w24_p
+      {/then}
+    {/flow: w24_call}
     {flow: stmt}
       !kind : if
       !cond : (and (and (fcall str_eq_ub method "div_ceil") (eq (call args len) 1)) (call self recv_is_integer receiver))
@@ -23230,6 +23285,713 @@ pub {struct: FnLowerer}
     {/flow: stmt}
     ~result (new Place local result projection (fcall Vec::new))
   {/fn: lower_method_call}
+  {fn: try_lower_str_char_arg}
+    {params}
+      @self :: refmutself :
+      @receiver :: &ast::Expr :
+      @method :: &str :
+      @args :: &Vec<ast::Expr> :
+    {/params}
+    @ret :: Option<Place> :
+    {flow: stmt}
+      !kind : if
+      !cond : (and (and (or (or (or (fcall str_eq_ub method "starts_with") (fcall str_eq_ub method "ends_with")) (fcall str_eq_ub method "contains")) (or (or (fcall str_eq_ub method "strip_prefix") (fcall str_eq_ub method "strip_suffix")) (or (fcall str_eq_ub method "split_once") (fcall str_eq_ub method "rsplit_once")))) (eq (call args len) 1)) (call self expr_is_str receiver))
+      {then}
+        @sc_is_ch :: bool : (match (ref (index args 0)) (arm ast::Expr::Lit(ast::LitKind::Char(_)) true) (arm _ {body} @(at _) (fcall infer_expr (ref (index args 0)) (refmut (field self type_ctx)) None) @ar (call (field self type_ctx) resolve (ref at)) ~result (match ar (arm Ty::Char true) (arm _ false)) {/body}))
+        {flow: stmt}
+          !kind : if
+          !cond : sc_is_ch
+          {then}
+            @scbid :: usize : (call (field (field self body) basic_blocks) len)
+            @scnm :: String : (mac format "__ub_sc_{}" scbid)
+            @let_scs (fcall ast::Stmt::Let (fcall Box::new (fcall ast::Pattern::Ident (call scnm clone) true false None)) None (fcall Some (fcall Box::new (fcall ast::Expr::Call (fcall Box::new (fcall ast::Expr::Path (new ast::Path segments (mac vec (new ast::PathSegment ident (fcall String::from "String") generic_args (fcall Vec::new) span None) (new ast::PathSegment ident (fcall String::from "new") generic_args (fcall Vec::new) span None)) is_global false span None))) (fcall Vec::new)))))
+            @scse (fcall mk_path_expr (call scnm as_str))
+            @sc_push (fcall mk_method_call1 (call scse clone) "push" (call (index args 0) clone))
+            @sc_call (fcall mk_method_call1 (call receiver clone) method (fcall mk_method_call0 scse "as_str"))
+            @sc_blk (fcall ast::Expr::Block (mac vec let_scs (fcall ast::Stmt::Semi (fcall Box::new sc_push))) (fcall Some (fcall Box::new sc_call)))
+            !return : (call self lower_expr (ref sc_blk))
+          {/then}
+        {/flow: stmt}
+      {/then}
+    {/flow: stmt}
+    {flow: stmt}
+      !kind : if
+      !cond : (and (and (or (fcall str_eq_ub method "strip_prefix") (fcall str_eq_ub method "strip_suffix")) (eq (call args len) 1)) (or (call self expr_is_str receiver) (call (call self wide_operand_typename receiver) is_empty)))
+      {then}
+        @sbid :: usize : (call (field (field self body) basic_blocks) len)
+        @ssnm :: String : (mac format "__ub_ss_{}" sbid)
+        @spnm :: String : (mac format "__ub_sp_{}" sbid)
+        @let_ss (fcall mk_cmb_let (call ssnm as_str) (call receiver clone))
+        @let_sp (fcall mk_cmb_let (call spnm as_str) (call (index args 0) clone))
+        @sse (fcall mk_path_expr (call ssnm as_str))
+        @spe (fcall mk_path_expr (call spnm as_str))
+        @is_pre (fcall str_eq_ub method "strip_prefix")
+        @chk_m (if is_pre "starts_with" "ends_with")
+        @chk_e (fcall mk_method_call1 (call sse clone) chk_m (call spe clone))
+        @slen_e (fcall mk_method_call0 (call sse clone) "len")
+        @plen_e (fcall mk_method_call0 (call spe clone) "len")
+        @z_e (fcall ast::Expr::Lit (fcall ast::LitKind::Int 0 (fcall String::from "")))
+        @rng_e (if is_pre (fcall ast::Expr::Range (fcall Some (fcall Box::new plen_e)) (fcall Some (fcall Box::new slen_e)) false) (fcall ast::Expr::Range (fcall Some (fcall Box::new z_e)) (fcall Some (fcall Box::new (fcall ast::Expr::Binary ast::BinOp::Sub (fcall Box::new slen_e) (fcall Box::new plen_e)))) false))
+        @sub_e (fcall ast::Expr::Ref (fcall Box::new (fcall ast::Expr::Index (fcall Box::new sse) (fcall Box::new rng_e))) false)
+        @some_e (fcall mk_ctor1 "Some" sub_e)
+        @none_e (fcall mk_path_expr "None")
+        @sp_if (fcall ast::Expr::If (fcall Box::new chk_e) (fcall Box::new some_e) (fcall Some (fcall Box::new none_e)))
+        @sp_blk (fcall ast::Expr::Block (mac vec let_ss let_sp) (fcall Some (fcall Box::new sp_if)))
+        !return : (call self lower_expr (ref sp_blk))
+      {/then}
+    {/flow: stmt}
+    {flow: stmt}
+      !kind : if
+      !cond : (and (and (or (fcall str_eq_ub method "split_once") (fcall str_eq_ub method "rsplit_once")) (eq (call args len) 1)) (or (call self expr_is_str receiver) (call (call self wide_operand_typename receiver) is_empty)))
+      {then}
+        @sobid :: usize : (call (field (field self body) basic_blocks) len)
+        @sosnm :: String : (mac format "__ub_sos_{}" sobid)
+        @sopnm :: String : (mac format "__ub_sop_{}" sobid)
+        @soinm :: String : (mac format "__ub_soi_{}" sobid)
+        @so_str_ty (fcall ast::Type::Ref (fcall Box::new (fcall ast::Type::Path (fcall mk_path1 "str"))) false None)
+        @let_sos (fcall ast::Stmt::Let (fcall Box::new (fcall ast::Pattern::Ident (call sosnm clone) false false None)) (fcall Some (fcall Box::new so_str_ty)) (fcall Some (fcall Box::new (call receiver clone))))
+        @let_sop (fcall mk_cmb_let (call sopnm as_str) (call (index args 0) clone))
+        @sose (fcall mk_path_expr (call sosnm as_str))
+        @sope (fcall mk_path_expr (call sopnm as_str))
+        @soie (fcall mk_path_expr (call soinm as_str))
+        @is_rso (fcall str_eq_ub method "rsplit_once")
+        @find_m (if is_rso "rfind" "find")
+        @find_e (fcall mk_method_call1 (call sose clone) find_m (call sope clone))
+        @so_z (fcall ast::Expr::Lit (fcall ast::LitKind::Int 0 (fcall String::from "")))
+        @so_plen (fcall mk_method_call0 (call sope clone) "len")
+        @so_slen (fcall mk_method_call0 (call sose clone) "len")
+        @so_r1 (fcall ast::Expr::Range (fcall Some (fcall Box::new so_z)) (fcall Some (fcall Box::new (call soie clone))) false)
+        @so_lo2 (fcall ast::Expr::Binary ast::BinOp::Add (fcall Box::new soie) (fcall Box::new so_plen))
+        @so_r2 (fcall ast::Expr::Range (fcall Some (fcall Box::new so_lo2)) (fcall Some (fcall Box::new so_slen)) false)
+        @so_l (fcall ast::Expr::Ref (fcall Box::new (fcall ast::Expr::Index (fcall Box::new (call sose clone)) (fcall Box::new so_r1))) false)
+        @so_r (fcall ast::Expr::Ref (fcall Box::new (fcall ast::Expr::Index (fcall Box::new sose) (fcall Box::new so_r2))) false)
+        @so_pair (fcall ast::Expr::Tuple (mac vec so_l so_r))
+        @so_arm_s (fcall mk_bind_arm "Some" (call soinm as_str) (fcall mk_ctor1 "Some" so_pair))
+        @so_arm_n (fcall mk_wild_arm (fcall mk_path_expr "None"))
+        @so_match (fcall ast::Expr::Match (fcall Box::new find_e) (mac vec so_arm_s so_arm_n))
+        @so_blk (fcall ast::Expr::Block (mac vec let_sos let_sop) (fcall Some (fcall Box::new so_match)))
+        !return : (call self lower_expr (ref so_blk))
+      {/then}
+    {/flow: stmt}
+    ~result None
+  {/fn: try_lower_str_char_arg}
+  {fn: try_lower_wave23_method}
+    {params}
+      @self :: refmutself :
+      @receiver :: &ast::Expr :
+      @method :: &str :
+      @args :: &Vec<ast::Expr> :
+    {/params}
+    @ret :: Option<Place> :
+    {flow: sc_fwd}
+      !kind : iflet
+      !pat : Some(sc_p)
+      !scrut : (call self try_lower_str_char_arg receiver method args)
+      {then}
+        !return : (fcall Some sc_p)
+      {/then}
+    {/flow: sc_fwd}
+    {flow: stmt}
+      !kind : if
+      !cond : (and (and (or (fcall str_eq_ub method "front") (fcall str_eq_ub method "back")) (call args is_empty)) (or (call self receiver_is_vec receiver) (fcall str_eq_ub (call (call self wide_operand_typename receiver) as_str) "VecDeque")))
+      {then}
+        @fdbid :: usize : (call (field (field self body) basic_blocks) len)
+        @fdnnm :: String : (mac format "__ub_fdn_{}" fdbid)
+        @fd_z (fcall ast::Expr::Lit (fcall ast::LitKind::Int 0 (fcall String::from "")))
+        @fd_1 (fcall ast::Expr::Lit (fcall ast::LitKind::Int 1 (fcall String::from "")))
+        @let_fdn (fcall mk_cmb_let (call fdnnm as_str) (fcall mk_method_call0 (call receiver clone) "len"))
+        @fdne (fcall mk_path_expr (call fdnnm as_str))
+        @fd_is_f (fcall str_eq_ub method "front")
+        @fd_idx (if fd_is_f (call fd_z clone) (fcall ast::Expr::Binary ast::BinOp::Sub (fcall Box::new (call fdne clone)) (fcall Box::new fd_1)))
+        @fd_some (fcall mk_ctor1 "Some" (fcall ast::Expr::Ref (fcall Box::new (fcall ast::Expr::Index (fcall Box::new (call receiver clone)) (fcall Box::new fd_idx))) false))
+        @fd_if (fcall ast::Expr::If (fcall Box::new (fcall ast::Expr::Binary ast::BinOp::Eq (fcall Box::new fdne) (fcall Box::new fd_z))) (fcall Box::new (fcall mk_path_expr "None")) (fcall Some (fcall Box::new fd_some)))
+        @fd_blk (fcall ast::Expr::Block (mac vec let_fdn) (fcall Some (fcall Box::new fd_if)))
+        !return : (call self lower_expr (ref fd_blk))
+      {/then}
+    {/flow: stmt}
+    {flow: stmt}
+      !kind : if
+      !cond : (and (and (fcall str_eq_ub method "swap") (eq (call args len) 2)) (and (not (call self expr_is_str receiver)) (or (call self receiver_is_seq_slice receiver) (fcall str_eq_ub (call (call self wide_operand_typename receiver) as_str) "VecDeque"))))
+      {then}
+        @swbid :: usize : (call (field (field self body) basic_blocks) len)
+        @swinm :: String : (mac format "__ub_swi_{}" swbid)
+        @swjnm :: String : (mac format "__ub_swj_{}" swbid)
+        @swtnm :: String : (mac format "__ub_swt_{}" swbid)
+        @let_swi (fcall mk_cmb_let (call swinm as_str) (call (index args 0) clone))
+        @let_swj (fcall mk_cmb_let (call swjnm as_str) (call (index args 1) clone))
+        @swie (fcall mk_path_expr (call swinm as_str))
+        @swje (fcall mk_path_expr (call swjnm as_str))
+        @swte (fcall mk_path_expr (call swtnm as_str))
+        @let_swt (fcall mk_cmb_let (call swtnm as_str) (fcall ast::Expr::Index (fcall Box::new (call receiver clone)) (fcall Box::new (call swie clone))))
+        @sw_a1 (fcall ast::Expr::Assign (fcall Box::new (fcall ast::Expr::Index (fcall Box::new (call receiver clone)) (fcall Box::new swie))) (fcall Box::new (fcall ast::Expr::Index (fcall Box::new (call receiver clone)) (fcall Box::new (call swje clone)))))
+        @sw_a2 (fcall ast::Expr::Assign (fcall Box::new (fcall ast::Expr::Index (fcall Box::new (call receiver clone)) (fcall Box::new swje))) (fcall Box::new swte))
+        @sw_blk (fcall ast::Expr::Block (mac vec let_swi let_swj let_swt (fcall ast::Stmt::Semi (fcall Box::new sw_a1)) (fcall ast::Stmt::Semi (fcall Box::new sw_a2))) None)
+        !do : (call self lower_expr (ref sw_blk))
+        !return : (fcall Some (call self unit_place))
+      {/then}
+    {/flow: stmt}
+    {flow: stmt}
+      !kind : if
+      !cond : (and (and (fcall str_eq_ub method "retain") (eq (call args len) 1)) (or (fcall str_eq_ub (call (call self wide_operand_typename receiver) as_str) "HashMap") (fcall str_eq_ub (call (call self wide_operand_typename receiver) as_str) "BTreeMap")))
+      {then}
+        {flow: stmt}
+          !kind : iflet
+          !pat : ast::Expr::Closure(hmparams, _hmr, hmbody, _hmm, _hma)
+          !scrut : (ref (index args 0))
+          {then}
+            {flow: stmt}
+              !kind : if
+              !cond : (eq (call hmparams len) 2)
+              {then}
+                @hmbid :: usize : (call (field (field self body) basic_blocks) len)
+                @hmdnm :: String : (mac format "__ub_hmd_{}" hmbid)
+                @hmknm :: String : (mac format "__ub_hmk_{}" hmbid)
+                @hmvnm :: String : (mac format "__ub_hmv_{}" hmbid)
+                @hmrnm :: String : (mac format "__ub_hmr_{}" hmbid)
+                @hm_pk :: String : (call (field (index hmparams 0) name) clone)
+                @hm_pv :: String : (call (field (index hmparams 1) name) clone)
+                @(hm_rty _) (fcall infer_expr receiver (refmut (field self type_ctx)) None)
+                @hm_res (call (field self type_ctx) resolve (ref hm_rty))
+                @hm_k_is_str :: bool : (match (ref hm_res) (arm Ty::Path(_, hmg) (if (ge (call (field hmg args) len) 1) (match (call (field self type_ctx) resolve (ref (index (field hmg args) 0))) (arm Ty::Path(kn, _) (fcall str_eq_ub (call kn as_str) "String")) (arm _ false)) false)) (arm _ false))
+                @hm_vec_ty :: Option<Box<ast::Type>> : (if hm_k_is_str (fcall Some (fcall Box::new (fcall ast::Type::Path (new ast::Path segments (mac vec (new ast::PathSegment ident (fcall String::from "Vec") generic_args (mac vec (fcall ast::Type::Path (fcall mk_path1 "String"))) span None)) is_global false span None)))) None)
+                @let_hmd (fcall ast::Stmt::Let (fcall Box::new (fcall ast::Pattern::Ident (call hmdnm clone) true false None)) hm_vec_ty (fcall Some (fcall Box::new (fcall ast::Expr::Call (fcall Box::new (fcall ast::Expr::Path (new ast::Path segments (mac vec (new ast::PathSegment ident (fcall String::from "Vec") generic_args (fcall Vec::new) span None) (new ast::PathSegment ident (fcall String::from "new") generic_args (fcall Vec::new) span None)) is_global false span None))) (fcall Vec::new)))))
+                @hmde (fcall mk_path_expr (call hmdnm as_str))
+                @hmke (fcall mk_path_expr (call hmknm as_str))
+                @hmve (fcall mk_path_expr (call hmvnm as_str))
+                @hmre (fcall mk_path_expr (call hmrnm as_str))
+                @let_pk (fcall mk_cmb_let (call hm_pk as_str) (fcall ast::Expr::Ref (fcall Box::new (call hmke clone)) false))
+                @let_pv (fcall mk_cmb_let (call hm_pv as_str) (fcall ast::Expr::Ref (fcall Box::new hmve) false))
+                @hm_push (fcall mk_method_call1 (call hmde clone) "push" hmke)
+                @hm_if (fcall ast::Expr::If (fcall Box::new (fcall ast::Expr::Unary ast::UnaryOp::Not (call hmbody clone))) (fcall Box::new (fcall ast::Expr::Block (mac vec (fcall ast::Stmt::Semi (fcall Box::new hm_push))) None)) None)
+                @hm_f1_pat (fcall ast::Pattern::Tuple (mac vec (fcall ast::Pattern::Ident hmknm false false None) (fcall ast::Pattern::Ident hmvnm false false None)))
+                @hm_f1 (fcall ast::Expr::For (fcall Box::new hm_f1_pat) (fcall Box::new (fcall mk_method_call0 (call receiver clone) "iter")) (fcall Box::new (fcall ast::Expr::Block (mac vec let_pk let_pv (fcall ast::Stmt::Expr (fcall Box::new hm_if))) None)) None)
+                @hm_rem (fcall mk_method_call1 (call receiver clone) "remove" (fcall ast::Expr::Ref (fcall Box::new hmre) false))
+                @hm_f2 (fcall ast::Expr::For (fcall Box::new (fcall ast::Pattern::Ident hmrnm false false None)) (fcall Box::new hmde) (fcall Box::new (fcall ast::Expr::Block (mac vec (fcall ast::Stmt::Semi (fcall Box::new hm_rem))) None)) None)
+                @hm_blk (fcall ast::Expr::Block (mac vec let_hmd (fcall ast::Stmt::Semi (fcall Box::new hm_f1)) (fcall ast::Stmt::Semi (fcall Box::new hm_f2))) None)
+                !do : (call self lower_expr (ref hm_blk))
+                !return : (fcall Some (call self unit_place))
+              {/then}
+            {/flow: stmt}
+          {/then}
+        {/flow: stmt}
+      {/then}
+    {/flow: stmt}
+    {flow: stmt}
+      !kind : if
+      !cond : (and (and (fcall str_eq_ub method "replace_range") (eq (call args len) 2)) (call self expr_is_str receiver))
+      {then}
+        {flow: stmt}
+          !kind : iflet
+          !pat : ast::Expr::Range(rr_lo, rr_hi, rr_inc)
+          !scrut : (ref (index args 0))
+          {then}
+            @rrbid :: usize : (call (field (field self body) basic_blocks) len)
+            @rrlnm :: String : (mac format "__ub_rrl_{}" rrbid)
+            @rrhnm :: String : (mac format "__ub_rrh_{}" rrbid)
+            @rrsnm :: String : (mac format "__ub_rrs_{}" rrbid)
+            @rr_z (fcall ast::Expr::Lit (fcall ast::LitKind::Int 0 (fcall String::from "")))
+            @rr_1 (fcall ast::Expr::Lit (fcall ast::LitKind::Int 1 (fcall String::from "")))
+            @rr_lo_e :: ast::Expr : (match rr_lo (arm Some(b) (deref (call b clone))) (arm None (call rr_z clone)))
+            @rr_hi_raw :: ast::Expr : (match rr_hi (arm Some(b) (deref (call b clone))) (arm None (fcall mk_method_call0 (call receiver clone) "len")))
+            @rr_hi_e :: ast::Expr : (if (deref rr_inc) (fcall ast::Expr::Binary ast::BinOp::Add (fcall Box::new rr_hi_raw) (fcall Box::new rr_1)) rr_hi_raw)
+            @let_rrl (fcall mk_cmb_let (call rrlnm as_str) rr_lo_e)
+            @let_rrh (fcall mk_cmb_let (call rrhnm as_str) rr_hi_e)
+            @let_rrs (fcall ast::Stmt::Let (fcall Box::new (fcall ast::Pattern::Ident (call rrsnm clone) true false None)) None (fcall Some (fcall Box::new (fcall ast::Expr::Call (fcall Box::new (fcall ast::Expr::Path (new ast::Path segments (mac vec (new ast::PathSegment ident (fcall String::from "String") generic_args (fcall Vec::new) span None) (new ast::PathSegment ident (fcall String::from "new") generic_args (fcall Vec::new) span None)) is_global false span None))) (fcall Vec::new)))))
+            @rrle (fcall mk_path_expr (call rrlnm as_str))
+            @rrhe (fcall mk_path_expr (call rrhnm as_str))
+            @rrse (fcall mk_path_expr (call rrsnm as_str))
+            @rr_pre (fcall ast::Expr::Ref (fcall Box::new (fcall ast::Expr::Index (fcall Box::new (call receiver clone)) (fcall Box::new (fcall ast::Expr::Range (fcall Some (fcall Box::new rr_z)) (fcall Some (fcall Box::new rrle)) false)))) false)
+            @rr_suf (fcall ast::Expr::Ref (fcall Box::new (fcall ast::Expr::Index (fcall Box::new (call receiver clone)) (fcall Box::new (fcall ast::Expr::Range (fcall Some (fcall Box::new rrhe)) (fcall Some (fcall Box::new (fcall mk_method_call0 (call receiver clone) "len"))) false)))) false)
+            @rr_p1 (fcall mk_method_call1 (call rrse clone) "push_str" rr_pre)
+            @rr_p2 (fcall mk_method_call1 (call rrse clone) "push_str" (call (index args 1) clone))
+            @rr_p3 (fcall mk_method_call1 (call rrse clone) "push_str" rr_suf)
+            @rr_asg (fcall ast::Expr::Assign (fcall Box::new (call receiver clone)) (fcall Box::new rrse))
+            @rr_blk (fcall ast::Expr::Block (mac vec let_rrl let_rrh let_rrs (fcall ast::Stmt::Semi (fcall Box::new rr_p1)) (fcall ast::Stmt::Semi (fcall Box::new rr_p2)) (fcall ast::Stmt::Semi (fcall Box::new rr_p3)) (fcall ast::Stmt::Semi (fcall Box::new rr_asg))) None)
+            !do : (call self lower_expr (ref rr_blk))
+            !return : (fcall Some (call self unit_place))
+          {/then}
+        {/flow: stmt}
+      {/then}
+    {/flow: stmt}
+    {flow: stmt}
+      !kind : if
+      !cond : (and (and (or (fcall str_eq_ub method "find") (fcall str_eq_ub method "rfind")) (eq (call args len) 1)) (call self expr_is_str receiver))
+      {then}
+        {flow: stmt}
+          !kind : iflet
+          !pat : ast::Expr::Closure(fcparams, _fcr, fcbody, _fcm, _fca)
+          !scrut : (ref (index args 0))
+          {then}
+            {flow: stmt}
+              !kind : if
+              !cond : (eq (call fcparams len) 1)
+              {then}
+                @fcbid :: usize : (call (field (field self body) basic_blocks) len)
+                @fcrnm :: String : (mac format "__ub_fcr_{}" fcbid)
+                @fcinm :: String : (mac format "__ub_fci_{}" fcbid)
+                @fccnm :: String : (mac format "__ub_fcc_{}" fcbid)
+                @fc_pn :: String : (call (field (index fcparams 0) name) clone)
+                @fc_is_r (fcall str_eq_ub method "rfind")
+                @fc_opt_ty (fcall ast::Type::Path (new ast::Path segments (mac vec (new ast::PathSegment ident (fcall String::from "Option") generic_args (mac vec (fcall ast::Type::Path (fcall mk_path1 "usize"))) span None)) is_global false span None))
+                @let_fcr (fcall ast::Stmt::Let (fcall Box::new (fcall ast::Pattern::Ident (call fcrnm clone) true false None)) (fcall Some (fcall Box::new fc_opt_ty)) (fcall Some (fcall Box::new (fcall mk_path_expr "None"))))
+                @fcre (fcall mk_path_expr (call fcrnm as_str))
+                @fcie (fcall mk_path_expr (call fcinm as_str))
+                @fcce (fcall mk_path_expr (call fccnm as_str))
+                @let_fcp (fcall mk_cmb_let (call fc_pn as_str) fcce)
+                @fc_set (fcall ast::Expr::Assign (fcall Box::new (call fcre clone)) (fcall Box::new (fcall mk_ctor1 "Some" fcie)))
+                @fc_then_stmts :: Vec<ast::Stmt> : (mac vec (fcall ast::Stmt::Semi (fcall Box::new fc_set)))
+                {flow: stmt}
+                  !kind : if
+                  !cond : (not fc_is_r)
+                  {then}
+                    !do : (call fc_then_stmts push (fcall ast::Stmt::Semi (fcall Box::new (fcall ast::Expr::Break None None))))
+                  {/then}
+                {/flow: stmt}
+                @fc_if (fcall ast::Expr::If (call fcbody clone) (fcall Box::new (fcall ast::Expr::Block fc_then_stmts None)) None)
+                @fc_pat (fcall ast::Pattern::Tuple (mac vec (fcall ast::Pattern::Ident fcinm false false None) (fcall ast::Pattern::Ident fccnm false false None)))
+                @fc_for (fcall ast::Expr::For (fcall Box::new fc_pat) (fcall Box::new (fcall mk_method_call0 (call receiver clone) "char_indices")) (fcall Box::new (fcall ast::Expr::Block (mac vec let_fcp (fcall ast::Stmt::Expr (fcall Box::new fc_if))) None)) None)
+                @fc_blk (fcall ast::Expr::Block (mac vec let_fcr (fcall ast::Stmt::Semi (fcall Box::new fc_for))) (fcall Some (fcall Box::new fcre)))
+                !return : (call self lower_expr (ref fc_blk))
+              {/then}
+            {/flow: stmt}
+          {/then}
+        {/flow: stmt}
+      {/then}
+    {/flow: stmt}
+    {flow: stmt}
+      !kind : if
+      !cond : (and (fcall str_eq_ub method "collect") (call args is_empty))
+      {then}
+        @col_adaptor :: bool : false
+        {flow: stmt}
+          !kind : iflet
+          !pat : ast::Expr::MethodCall(_, cm, _)
+          !scrut : receiver
+          {then}
+            !set col_adaptor : (call self is_for_adaptor_name (call cm as_str))
+          {/then}
+        {/flow: stmt}
+        {flow: stmt}
+          !kind : if
+          !cond : col_adaptor
+          {then}
+            @clbid :: usize : (call (field (field self body) basic_blocks) len)
+            @clvnm :: String : (mac format "__ub_clv_{}" clbid)
+            @clxnm :: String : (mac format "__ub_clx_{}" clbid)
+            @let_clv (fcall ast::Stmt::Let (fcall Box::new (fcall ast::Pattern::Ident (call clvnm clone) true false None)) None (fcall Some (fcall Box::new (fcall ast::Expr::Call (fcall Box::new (fcall ast::Expr::Path (new ast::Path segments (mac vec (new ast::PathSegment ident (fcall String::from "Vec") generic_args (fcall Vec::new) span None) (new ast::PathSegment ident (fcall String::from "new") generic_args (fcall Vec::new) span None)) is_global false span None))) (fcall Vec::new)))))
+            @clve (fcall mk_path_expr (call clvnm as_str))
+            @clxe (fcall mk_path_expr (call clxnm as_str))
+            @cl_push (fcall mk_method_call1 (call clve clone) "push" clxe)
+            @cl_for (fcall ast::Expr::For (fcall Box::new (fcall ast::Pattern::Ident clxnm false false None)) (fcall Box::new (call receiver clone)) (fcall Box::new (fcall ast::Expr::Block (mac vec (fcall ast::Stmt::Semi (fcall Box::new cl_push))) None)) None)
+            @cl_blk (fcall ast::Expr::Block (mac vec let_clv (fcall ast::Stmt::Semi (fcall Box::new cl_for))) (fcall Some (fcall Box::new clve)))
+            !return : (call self lower_expr (ref cl_blk))
+          {/then}
+        {/flow: stmt}
+      {/then}
+    {/flow: stmt}
+    ~result None
+  {/fn: try_lower_wave23_method}
+  {fn: try_lower_wave24_method}
+    {params}
+      @self :: refmutself :
+      @receiver :: &ast::Expr :
+      @method :: &str :
+      @args :: &Vec<ast::Expr> :
+    {/params}
+    @ret :: Option<Place> :
+    {flow: stmt}
+      !kind : if
+      !cond : (and (and (fcall str_eq_ub method "reverse") (call args is_empty)) (and (not (call self expr_is_str receiver)) (and (not (call self receiver_is_vec receiver)) (call self receiver_is_seq_slice receiver))))
+      {then}
+        @rvbid :: usize : (call (field (field self body) basic_blocks) len)
+        @rvlnm :: String : (mac format "__ub_rvl_{}" rvbid)
+        @rvrnm :: String : (mac format "__ub_rvr_{}" rvbid)
+        @rvtnm :: String : (mac format "__ub_rvt_{}" rvbid)
+        @rv_z (fcall ast::Expr::Lit (fcall ast::LitKind::Int 0 (fcall String::from "")))
+        @rv_1 (fcall ast::Expr::Lit (fcall ast::LitKind::Int 1 (fcall String::from "")))
+        @let_rvl (fcall ast::Stmt::Let (fcall Box::new (fcall ast::Pattern::Ident (call rvlnm clone) true false None)) None (fcall Some (fcall Box::new rv_z)))
+        @let_rvr (fcall ast::Stmt::Let (fcall Box::new (fcall ast::Pattern::Ident (call rvrnm clone) true false None)) None (fcall Some (fcall Box::new (fcall mk_method_call0 (call receiver clone) "len"))))
+        @rvle (fcall mk_path_expr (call rvlnm as_str))
+        @rvre (fcall mk_path_expr (call rvrnm as_str))
+        @rvte (fcall mk_path_expr (call rvtnm as_str))
+        @rv_cond (fcall ast::Expr::Binary ast::BinOp::Lt (fcall Box::new (call rvle clone)) (fcall Box::new (call rvre clone)))
+        @rv_dec (fcall ast::Expr::Assign (fcall Box::new (call rvre clone)) (fcall Box::new (fcall ast::Expr::Binary ast::BinOp::Sub (fcall Box::new (call rvre clone)) (fcall Box::new (call rv_1 clone)))))
+        @let_rvt (fcall mk_cmb_let (call rvtnm as_str) (fcall ast::Expr::Index (fcall Box::new (call receiver clone)) (fcall Box::new (call rvle clone))))
+        @rv_a1 (fcall ast::Expr::Assign (fcall Box::new (fcall ast::Expr::Index (fcall Box::new (call receiver clone)) (fcall Box::new (call rvle clone)))) (fcall Box::new (fcall ast::Expr::Index (fcall Box::new (call receiver clone)) (fcall Box::new (call rvre clone)))))
+        @rv_a2 (fcall ast::Expr::Assign (fcall Box::new (fcall ast::Expr::Index (fcall Box::new (call receiver clone)) (fcall Box::new rvre))) (fcall Box::new rvte))
+        @rv_inc (fcall ast::Expr::Assign (fcall Box::new (call rvle clone)) (fcall Box::new (fcall ast::Expr::Binary ast::BinOp::Add (fcall Box::new rvle) (fcall Box::new rv_1))))
+        @rv_wh (fcall ast::Expr::While (fcall Box::new rv_cond) (fcall Box::new (fcall ast::Expr::Block (mac vec (fcall ast::Stmt::Semi (fcall Box::new rv_dec)) let_rvt (fcall ast::Stmt::Semi (fcall Box::new rv_a1)) (fcall ast::Stmt::Semi (fcall Box::new rv_a2)) (fcall ast::Stmt::Semi (fcall Box::new rv_inc))) None)) None)
+        @rv_blk (fcall ast::Expr::Block (mac vec let_rvl let_rvr (fcall ast::Stmt::Expr (fcall Box::new rv_wh))) None)
+        !do : (call self lower_expr (ref rv_blk))
+        !return : (fcall Some (call self unit_place))
+      {/then}
+    {/flow: stmt}
+    {flow: stmt}
+      !kind : if
+      !cond : (and (and (fcall str_eq_ub method "fill") (eq (call args len) 1)) (and (not (call self expr_is_str receiver)) (and (not (call self receiver_is_vec receiver)) (call self receiver_is_seq_slice receiver))))
+      {then}
+        @flbid :: usize : (call (field (field self body) basic_blocks) len)
+        @flvnm :: String : (mac format "__ub_sflv_{}" flbid)
+        @flinm :: String : (mac format "__ub_sfli_{}" flbid)
+        @flnnm :: String : (mac format "__ub_sfln_{}" flbid)
+        @fl_z (fcall ast::Expr::Lit (fcall ast::LitKind::Int 0 (fcall String::from "")))
+        @fl_1 (fcall ast::Expr::Lit (fcall ast::LitKind::Int 1 (fcall String::from "")))
+        @let_flv (fcall mk_cmb_let (call flvnm as_str) (call (index args 0) clone))
+        @let_fln (fcall mk_cmb_let (call flnnm as_str) (fcall mk_method_call0 (call receiver clone) "len"))
+        @let_fli (fcall ast::Stmt::Let (fcall Box::new (fcall ast::Pattern::Ident (call flinm clone) true false None)) None (fcall Some (fcall Box::new fl_z)))
+        @flve (fcall mk_path_expr (call flvnm as_str))
+        @flie (fcall mk_path_expr (call flinm as_str))
+        @flne (fcall mk_path_expr (call flnnm as_str))
+        @fl_cond (fcall ast::Expr::Binary ast::BinOp::Lt (fcall Box::new (call flie clone)) (fcall Box::new flne))
+        @fl_asg (fcall ast::Expr::Assign (fcall Box::new (fcall ast::Expr::Index (fcall Box::new (call receiver clone)) (fcall Box::new (call flie clone)))) (fcall Box::new flve))
+        @fl_inc (fcall ast::Expr::Assign (fcall Box::new (call flie clone)) (fcall Box::new (fcall ast::Expr::Binary ast::BinOp::Add (fcall Box::new flie) (fcall Box::new fl_1))))
+        @fl_wh (fcall ast::Expr::While (fcall Box::new fl_cond) (fcall Box::new (fcall ast::Expr::Block (mac vec (fcall ast::Stmt::Semi (fcall Box::new fl_asg)) (fcall ast::Stmt::Semi (fcall Box::new fl_inc))) None)) None)
+        @fl_blk (fcall ast::Expr::Block (mac vec let_flv let_fln let_fli (fcall ast::Stmt::Expr (fcall Box::new fl_wh))) None)
+        !do : (call self lower_expr (ref fl_blk))
+        !return : (fcall Some (call self unit_place))
+      {/then}
+    {/flow: stmt}
+    {flow: stmt}
+      !kind : if
+      !cond : (and (and (fcall str_eq_ub method "retain") (eq (call args len) 1)) (or (fcall str_eq_ub (call (call self wide_operand_typename receiver) as_str) "HashSet") (fcall str_eq_ub (call (call self wide_operand_typename receiver) as_str) "BTreeSet")))
+      {then}
+        {flow: stmt}
+          !kind : iflet
+          !pat : ast::Expr::Closure(hsparams, _hsr, hsbody, _hsm, _hsa)
+          !scrut : (ref (index args 0))
+          {then}
+            {flow: stmt}
+              !kind : if
+              !cond : (eq (call hsparams len) 1)
+              {then}
+                @hsbid :: usize : (call (field (field self body) basic_blocks) len)
+                @hsdnm :: String : (mac format "__ub_hsd_{}" hsbid)
+                @hsxnm :: String : (mac format "__ub_hsx_{}" hsbid)
+                @hsrnm :: String : (mac format "__ub_hsr_{}" hsbid)
+                @hs_p :: String : (call (field (index hsparams 0) name) clone)
+                @let_hsd (fcall ast::Stmt::Let (fcall Box::new (fcall ast::Pattern::Ident (call hsdnm clone) true false None)) None (fcall Some (fcall Box::new (fcall ast::Expr::Call (fcall Box::new (fcall ast::Expr::Path (new ast::Path segments (mac vec (new ast::PathSegment ident (fcall String::from "Vec") generic_args (fcall Vec::new) span None) (new ast::PathSegment ident (fcall String::from "new") generic_args (fcall Vec::new) span None)) is_global false span None))) (fcall Vec::new)))))
+                @hsde (fcall mk_path_expr (call hsdnm as_str))
+                @hsxe (fcall mk_path_expr (call hsxnm as_str))
+                @hsre (fcall mk_path_expr (call hsrnm as_str))
+                @let_hsp (fcall mk_cmb_let (call hs_p as_str) (fcall ast::Expr::Ref (fcall Box::new (call hsxe clone)) false))
+                @hs_push (fcall mk_method_call1 (call hsde clone) "push" hsxe)
+                @hs_if (fcall ast::Expr::If (fcall Box::new (fcall ast::Expr::Unary ast::UnaryOp::Not (call hsbody clone))) (fcall Box::new (fcall ast::Expr::Block (mac vec (fcall ast::Stmt::Semi (fcall Box::new hs_push))) None)) None)
+                @hs_f1 (fcall ast::Expr::For (fcall Box::new (fcall ast::Pattern::Ident hsxnm false false None)) (fcall Box::new (fcall mk_method_call0 (call receiver clone) "iter")) (fcall Box::new (fcall ast::Expr::Block (mac vec let_hsp (fcall ast::Stmt::Expr (fcall Box::new hs_if))) None)) None)
+                @hs_rem (fcall mk_method_call1 (call receiver clone) "remove" (fcall ast::Expr::Ref (fcall Box::new hsre) false))
+                @hs_f2 (fcall ast::Expr::For (fcall Box::new (fcall ast::Pattern::Ident hsrnm false false None)) (fcall Box::new hsde) (fcall Box::new (fcall ast::Expr::Block (mac vec (fcall ast::Stmt::Semi (fcall Box::new hs_rem))) None)) None)
+                @hs_blk (fcall ast::Expr::Block (mac vec let_hsd (fcall ast::Stmt::Semi (fcall Box::new hs_f1)) (fcall ast::Stmt::Semi (fcall Box::new hs_f2))) None)
+                !do : (call self lower_expr (ref hs_blk))
+                !return : (fcall Some (call self unit_place))
+              {/then}
+            {/flow: stmt}
+          {/then}
+        {/flow: stmt}
+      {/then}
+    {/flow: stmt}
+    {flow: stmt}
+      !kind : if
+      !cond : (and (and (or (or (fcall str_eq_ub method "is_subset") (fcall str_eq_ub method "is_superset")) (fcall str_eq_ub method "is_disjoint")) (eq (call args len) 1)) (or (fcall str_eq_ub (call (call self wide_operand_typename receiver) as_str) "HashSet") (fcall str_eq_ub (call (call self wide_operand_typename receiver) as_str) "BTreeSet")))
+      {then}
+        @sobid :: usize : (call (field (field self body) basic_blocks) len)
+        @soonm :: String : (mac format "__ub_sook_{}" sobid)
+        @soxnm :: String : (mac format "__ub_sox_{}" sobid)
+        @so_rhs :: ast::Expr : (match (ref (index args 0)) (arm ast::Expr::Ref(inner, _im) (deref (call inner clone))) (arm _ (call (index args 0) clone)))
+        @so_is_sup (fcall str_eq_ub method "is_superset")
+        @so_is_dis (fcall str_eq_ub method "is_disjoint")
+        @so_iter_recv (if so_is_sup (call so_rhs clone) (call receiver clone))
+        @so_chk_recv (if so_is_sup (call receiver clone) so_rhs)
+        @let_sook (fcall ast::Stmt::Let (fcall Box::new (fcall ast::Pattern::Ident (call soonm clone) true false None)) None (fcall Some (fcall Box::new (fcall ast::Expr::Lit (fcall ast::LitKind::Bool true)))))
+        @sooe (fcall mk_path_expr (call soonm as_str))
+        @soxe (fcall mk_path_expr (call soxnm as_str))
+        @so_has (fcall mk_method_call1 so_chk_recv "contains" (fcall ast::Expr::Ref (fcall Box::new soxe) false))
+        @so_fail_cond (if so_is_dis so_has (fcall ast::Expr::Unary ast::UnaryOp::Not (fcall Box::new so_has)))
+        @so_fail_blk (fcall ast::Expr::Block (mac vec (fcall ast::Stmt::Semi (fcall Box::new (fcall ast::Expr::Assign (fcall Box::new (call sooe clone)) (fcall Box::new (fcall ast::Expr::Lit (fcall ast::LitKind::Bool false)))))) (fcall ast::Stmt::Semi (fcall Box::new (fcall ast::Expr::Break None None)))) None)
+        @so_if (fcall ast::Expr::If (fcall Box::new so_fail_cond) (fcall Box::new so_fail_blk) None)
+        @so_for (fcall ast::Expr::For (fcall Box::new (fcall ast::Pattern::Ident soxnm false false None)) (fcall Box::new (fcall mk_method_call0 so_iter_recv "iter")) (fcall Box::new (fcall ast::Expr::Block (mac vec (fcall ast::Stmt::Expr (fcall Box::new so_if))) None)) None)
+        @so_blk (fcall ast::Expr::Block (mac vec let_sook (fcall ast::Stmt::Semi (fcall Box::new so_for))) (fcall Some (fcall Box::new sooe)))
+        !return : (call self lower_expr (ref so_blk))
+      {/then}
+    {/flow: stmt}
+    {flow: stmt}
+      !kind : if
+      !cond : (and (or (or (fcall str_eq_ub method "count") (fcall str_eq_ub method "sum")) (fcall str_eq_ub method "product")) (call args is_empty))
+      {then}
+        @ic_adaptor :: bool : false
+        {flow: stmt}
+          !kind : iflet
+          !pat : ast::Expr::MethodCall(_, cm, _)
+          !scrut : receiver
+          {then}
+            !set ic_adaptor : (call self is_for_adaptor_name (call cm as_str))
+          {/then}
+        {/flow: stmt}
+        {flow: stmt}
+          !kind : if
+          !cond : ic_adaptor
+          {then}
+            @icbid :: usize : (call (field (field self body) basic_blocks) len)
+            @icanm :: String : (mac format "__ub_ica_{}" icbid)
+            @icxnm :: String : (mac format "__ub_icx_{}" icbid)
+            @ic_is_cnt (fcall str_eq_ub method "count")
+            @ic_is_prod (fcall str_eq_ub method "product")
+            @ic_init (fcall ast::Expr::Lit (fcall ast::LitKind::Int (if ic_is_prod 1 0) (fcall String::from "")))
+            @ic_one (fcall ast::Expr::Lit (fcall ast::LitKind::Int 1 (fcall String::from "")))
+            @let_ica (fcall ast::Stmt::Let (fcall Box::new (fcall ast::Pattern::Ident (call icanm clone) true false None)) None (fcall Some (fcall Box::new ic_init)))
+            @icae (fcall mk_path_expr (call icanm as_str))
+            @icxe (fcall mk_path_expr (call icxnm as_str))
+            @ic_upd (if ic_is_cnt (fcall ast::Expr::Assign (fcall Box::new (call icae clone)) (fcall Box::new (fcall ast::Expr::Binary ast::BinOp::Add (fcall Box::new (call icae clone)) (fcall Box::new ic_one)))) (fcall ast::Expr::Assign (fcall Box::new (call icae clone)) (fcall Box::new (fcall ast::Expr::Binary (if ic_is_prod ast::BinOp::Mul ast::BinOp::Add) (fcall Box::new (call icae clone)) (fcall Box::new icxe)))))
+            @ic_for (fcall ast::Expr::For (fcall Box::new (fcall ast::Pattern::Ident icxnm false false None)) (fcall Box::new (call receiver clone)) (fcall Box::new (fcall ast::Expr::Block (mac vec (fcall ast::Stmt::Semi (fcall Box::new ic_upd))) None)) None)
+            @ic_blk (fcall ast::Expr::Block (mac vec let_ica (fcall ast::Stmt::Semi (fcall Box::new ic_for))) (fcall Some (fcall Box::new icae)))
+            !return : (call self lower_expr (ref ic_blk))
+          {/then}
+        {/flow: stmt}
+      {/then}
+    {/flow: stmt}
+    {flow: stmt}
+      !kind : if
+      !cond : (and (and (or (or (fcall str_eq_ub method "overflowing_add") (fcall str_eq_ub method "overflowing_sub")) (fcall str_eq_ub method "overflowing_mul")) (eq (call args len) 1)) (call self recv_is_integer receiver))
+      {then}
+        @ovbid :: usize : (call (field (field self body) basic_blocks) len)
+        @ovanm :: String : (mac format "__ub_ova_{}" ovbid)
+        @ovbnm :: String : (mac format "__ub_ovb_{}" ovbid)
+        @ovvnm :: String : (mac format "__ub_ovv_{}" ovbid)
+        @let_ova (fcall mk_cmb_let (call ovanm as_str) (call receiver clone))
+        @let_ovb (fcall mk_cmb_let (call ovbnm as_str) (call (index args 0) clone))
+        @ovae (fcall mk_path_expr (call ovanm as_str))
+        @ovbe (fcall mk_path_expr (call ovbnm as_str))
+        @ovve (fcall mk_path_expr (call ovvnm as_str))
+        @ov_is_sub (fcall str_eq_ub method "overflowing_sub")
+        @ov_is_mul (fcall str_eq_ub method "overflowing_mul")
+        @ov_chk_m (if ov_is_mul "checked_mul" (if ov_is_sub "checked_sub" "checked_add"))
+        @ov_wrp_m (if ov_is_mul "wrapping_mul" (if ov_is_sub "wrapping_sub" "wrapping_add"))
+        @ov_chk (fcall mk_method_call1 (call ovae clone) ov_chk_m (call ovbe clone))
+        @ov_wrp (fcall mk_method_call1 ovae ov_wrp_m ovbe)
+        @ov_arm_s (new ast::Arm pattern (fcall Box::new (fcall ast::Pattern::TupleStruct (fcall mk_path1 "Some") (mac vec (fcall ast::Pattern::Ident ovvnm false false None)))) guard None body (fcall Box::new (fcall ast::Expr::Tuple (mac vec ovve (fcall ast::Expr::Lit (fcall ast::LitKind::Bool false))))) span None)
+        @ov_arm_n (new ast::Arm pattern (fcall Box::new ast::Pattern::Wildcard) guard None body (fcall Box::new (fcall ast::Expr::Tuple (mac vec ov_wrp (fcall ast::Expr::Lit (fcall ast::LitKind::Bool true))))) span None)
+        @ov_match (fcall ast::Expr::Match (fcall Box::new ov_chk) (mac vec ov_arm_s ov_arm_n))
+        @ov_blk (fcall ast::Expr::Block (mac vec let_ova let_ovb) (fcall Some (fcall Box::new ov_match)))
+        !return : (call self lower_expr (ref ov_blk))
+      {/then}
+    {/flow: stmt}
+    {flow: stmt}
+      !kind : if
+      !cond : (and (and (fcall str_eq_ub method "sort") (call args is_empty)) (and (not (call self expr_is_str receiver)) (and (not (call self receiver_is_vec receiver)) (call self receiver_is_seq_slice receiver))))
+      {then}
+        @ssbid :: usize : (call (field (field self body) basic_blocks) len)
+        @ssnnm :: String : (mac format "__ub_ssn_{}" ssbid)
+        @ssinm :: String : (mac format "__ub_ssi_{}" ssbid)
+        @ssjnm :: String : (mac format "__ub_ssj_{}" ssbid)
+        @sstnm :: String : (mac format "__ub_sst_{}" ssbid)
+        @ss_z (fcall ast::Expr::Lit (fcall ast::LitKind::Int 0 (fcall String::from "")))
+        @ss_1 (fcall ast::Expr::Lit (fcall ast::LitKind::Int 1 (fcall String::from "")))
+        @let_ssn (fcall mk_cmb_let (call ssnnm as_str) (fcall mk_method_call0 (call receiver clone) "len"))
+        @let_ssi (fcall ast::Stmt::Let (fcall Box::new (fcall ast::Pattern::Ident (call ssinm clone) true false None)) None (fcall Some (fcall Box::new (call ss_1 clone))))
+        @ssne (fcall mk_path_expr (call ssnnm as_str))
+        @ssie (fcall mk_path_expr (call ssinm as_str))
+        @ssje (fcall mk_path_expr (call ssjnm as_str))
+        @sste (fcall mk_path_expr (call sstnm as_str))
+        @ss_outer_cond (fcall ast::Expr::Binary ast::BinOp::Lt (fcall Box::new (call ssie clone)) (fcall Box::new ssne))
+        @let_ssj (fcall ast::Stmt::Let (fcall Box::new (fcall ast::Pattern::Ident (call ssjnm clone) true false None)) None (fcall Some (fcall Box::new (call ssie clone))))
+        @ss_j_sub1 (fcall ast::Expr::Binary ast::BinOp::Sub (fcall Box::new (call ssje clone)) (fcall Box::new (call ss_1 clone)))
+        @ss_inner_cond (fcall ast::Expr::Binary ast::BinOp::And (fcall Box::new (fcall ast::Expr::Binary ast::BinOp::Gt (fcall Box::new (call ssje clone)) (fcall Box::new ss_z))) (fcall Box::new (fcall ast::Expr::Binary ast::BinOp::Gt (fcall Box::new (fcall ast::Expr::Index (fcall Box::new (call receiver clone)) (fcall Box::new (call ss_j_sub1 clone)))) (fcall Box::new (fcall ast::Expr::Index (fcall Box::new (call receiver clone)) (fcall Box::new (call ssje clone)))))))
+        @let_sst (fcall mk_cmb_let (call sstnm as_str) (fcall ast::Expr::Index (fcall Box::new (call receiver clone)) (fcall Box::new (call ssje clone))))
+        @ss_a1 (fcall ast::Expr::Assign (fcall Box::new (fcall ast::Expr::Index (fcall Box::new (call receiver clone)) (fcall Box::new (call ssje clone)))) (fcall Box::new (fcall ast::Expr::Index (fcall Box::new (call receiver clone)) (fcall Box::new (call ss_j_sub1 clone)))))
+        @ss_a2 (fcall ast::Expr::Assign (fcall Box::new (fcall ast::Expr::Index (fcall Box::new (call receiver clone)) (fcall Box::new ss_j_sub1))) (fcall Box::new sste))
+        @ss_jdec (fcall ast::Expr::Assign (fcall Box::new (call ssje clone)) (fcall Box::new (fcall ast::Expr::Binary ast::BinOp::Sub (fcall Box::new ssje) (fcall Box::new (call ss_1 clone)))))
+        @ss_in_wh (fcall ast::Expr::While (fcall Box::new ss_inner_cond) (fcall Box::new (fcall ast::Expr::Block (mac vec let_sst (fcall ast::Stmt::Semi (fcall Box::new ss_a1)) (fcall ast::Stmt::Semi (fcall Box::new ss_a2)) (fcall ast::Stmt::Semi (fcall Box::new ss_jdec))) None)) None)
+        @ss_iinc (fcall ast::Expr::Assign (fcall Box::new (call ssie clone)) (fcall Box::new (fcall ast::Expr::Binary ast::BinOp::Add (fcall Box::new ssie) (fcall Box::new ss_1))))
+        @ss_out_wh (fcall ast::Expr::While (fcall Box::new ss_outer_cond) (fcall Box::new (fcall ast::Expr::Block (mac vec let_ssj (fcall ast::Stmt::Semi (fcall Box::new ss_in_wh)) (fcall ast::Stmt::Semi (fcall Box::new ss_iinc))) None)) None)
+        @ss_blk (fcall ast::Expr::Block (mac vec let_ssn let_ssi (fcall ast::Stmt::Expr (fcall Box::new ss_out_wh))) None)
+        !do : (call self lower_expr (ref ss_blk))
+        !return : (fcall Some (call self unit_place))
+      {/then}
+    {/flow: stmt}
+    {flow: stmt}
+      !kind : if
+      !cond : (and (fcall str_eq_ub method "sort_unstable") (call args is_empty))
+      {then}
+        !return : (fcall Some (call self lower_method_call receiver "sort" args))
+      {/then}
+    {/flow: stmt}
+    {flow: stmt}
+      !kind : if
+      !cond : (and (fcall str_eq_ub method "sort_unstable_by") (eq (call args len) 1))
+      {then}
+        !return : (fcall Some (call self lower_method_call receiver "sort_by" args))
+      {/then}
+    {/flow: stmt}
+    {flow: stmt}
+      !kind : if
+      !cond : (and (fcall str_eq_ub method "sort_unstable_by_key") (eq (call args len) 1))
+      {then}
+        !return : (fcall Some (call self lower_method_call receiver "sort_by_key" args))
+      {/then}
+    {/flow: stmt}
+    {flow: stmt}
+      !kind : if
+      !cond : (and (and (fcall str_eq_ub method "swap_with_slice") (eq (call args len) 1)) (and (not (call self expr_is_str receiver)) (or (call self receiver_is_vec receiver) (call self receiver_is_seq_slice receiver))))
+      {then}
+        @swsbid :: usize : (call (field (field self body) basic_blocks) len)
+        @swsnnm :: String : (mac format "__ub_swsn_{}" swsbid)
+        @swsinm :: String : (mac format "__ub_swsi_{}" swsbid)
+        @swstnm :: String : (mac format "__ub_swst_{}" swsbid)
+        @sws_other :: ast::Expr : (match (ref (index args 0)) (arm ast::Expr::Ref(inner, _) (call (deref inner) clone)) (arm _ (call (index args 0) clone)))
+        @sws_z (fcall ast::Expr::Lit (fcall ast::LitKind::Int 0 (fcall String::from "")))
+        @sws_1 (fcall ast::Expr::Lit (fcall ast::LitKind::Int 1 (fcall String::from "")))
+        @let_swsn (fcall mk_cmb_let (call swsnnm as_str) (fcall mk_method_call0 (call receiver clone) "len"))
+        @let_swsi (fcall ast::Stmt::Let (fcall Box::new (fcall ast::Pattern::Ident (call swsinm clone) true false None)) None (fcall Some (fcall Box::new sws_z)))
+        @swsne (fcall mk_path_expr (call swsnnm as_str))
+        @swsie (fcall mk_path_expr (call swsinm as_str))
+        @swste (fcall mk_path_expr (call swstnm as_str))
+        @sws_cond (fcall ast::Expr::Binary ast::BinOp::Lt (fcall Box::new (call swsie clone)) (fcall Box::new swsne))
+        @let_swst (fcall mk_cmb_let (call swstnm as_str) (fcall ast::Expr::Index (fcall Box::new (call receiver clone)) (fcall Box::new (call swsie clone))))
+        @sws_a1 (fcall ast::Expr::Assign (fcall Box::new (fcall ast::Expr::Index (fcall Box::new (call receiver clone)) (fcall Box::new (call swsie clone)))) (fcall Box::new (fcall ast::Expr::Index (fcall Box::new (call sws_other clone)) (fcall Box::new (call swsie clone)))))
+        @sws_a2 (fcall ast::Expr::Assign (fcall Box::new (fcall ast::Expr::Index (fcall Box::new sws_other) (fcall Box::new (call swsie clone)))) (fcall Box::new swste))
+        @sws_inc (fcall ast::Expr::Assign (fcall Box::new (call swsie clone)) (fcall Box::new (fcall ast::Expr::Binary ast::BinOp::Add (fcall Box::new swsie) (fcall Box::new sws_1))))
+        @sws_wh (fcall ast::Expr::While (fcall Box::new sws_cond) (fcall Box::new (fcall ast::Expr::Block (mac vec let_swst (fcall ast::Stmt::Semi (fcall Box::new sws_a1)) (fcall ast::Stmt::Semi (fcall Box::new sws_a2)) (fcall ast::Stmt::Semi (fcall Box::new sws_inc))) None)) None)
+        @sws_blk (fcall ast::Expr::Block (mac vec let_swsn let_swsi (fcall ast::Stmt::Expr (fcall Box::new sws_wh))) None)
+        !do : (call self lower_expr (ref sws_blk))
+        !return : (fcall Some (call self unit_place))
+      {/then}
+    {/flow: stmt}
+    {flow: stmt}
+      !kind : if
+      !cond : (and (and (fcall str_eq_ub method "ilog10") (call args is_empty)) (call self recv_is_integer receiver))
+      {then}
+        @il10bid :: usize : (call (field (field self body) basic_blocks) len)
+        @il10vnm :: String : (mac format "__ub_il10v_{}" il10bid)
+        @il10rnm :: String : (mac format "__ub_il10r_{}" il10bid)
+        @il10_z (fcall ast::Expr::Lit (fcall ast::LitKind::Int 0 (fcall String::from "")))
+        @il10_1 (fcall ast::Expr::Lit (fcall ast::LitKind::Int 1 (fcall String::from "")))
+        @il10_10 (fcall ast::Expr::Lit (fcall ast::LitKind::Int 10 (fcall String::from "")))
+        @let_il10v (fcall ast::Stmt::Let (fcall Box::new (fcall ast::Pattern::Ident (call il10vnm clone) true false None)) None (fcall Some (fcall Box::new (call receiver clone))))
+        @let_il10r (fcall ast::Stmt::Let (fcall Box::new (fcall ast::Pattern::Ident (call il10rnm clone) true false None)) (fcall Some (fcall Box::new (fcall ast::Type::Path (fcall mk_path1 "u32")))) (fcall Some (fcall Box::new il10_z)))
+        @il10ve (fcall mk_path_expr (call il10vnm as_str))
+        @il10re (fcall mk_path_expr (call il10rnm as_str))
+        @il10_c (fcall ast::Expr::Binary ast::BinOp::Ge (fcall Box::new (call il10ve clone)) (fcall Box::new (call il10_10 clone)))
+        @il10_dv (fcall ast::Expr::Assign (fcall Box::new (call il10ve clone)) (fcall Box::new (fcall ast::Expr::Binary ast::BinOp::Div (fcall Box::new il10ve) (fcall Box::new il10_10))))
+        @il10_in (fcall ast::Expr::Assign (fcall Box::new (call il10re clone)) (fcall Box::new (fcall ast::Expr::Binary ast::BinOp::Add (fcall Box::new (call il10re clone)) (fcall Box::new il10_1))))
+        @il10_wh (fcall ast::Expr::While (fcall Box::new il10_c) (fcall Box::new (fcall ast::Expr::Block (mac vec (fcall ast::Stmt::Semi (fcall Box::new il10_dv)) (fcall ast::Stmt::Semi (fcall Box::new il10_in))) None)) None)
+        @il10_blk (fcall ast::Expr::Block (mac vec let_il10v let_il10r (fcall ast::Stmt::Semi (fcall Box::new il10_wh))) (fcall Some (fcall Box::new il10re)))
+        !return : (call self lower_expr (ref il10_blk))
+      {/then}
+    {/flow: stmt}
+    {flow: stmt}
+      !kind : if
+      !cond : (and (and (fcall str_eq_ub method "binary_search_by_key") (eq (call args len) 2)) (and (not (call self expr_is_str receiver)) (or (call self receiver_is_vec receiver) (call self receiver_is_seq_slice receiver))))
+      {then}
+        {flow: stmt}
+          !kind : iflet
+          !pat : ast::Expr::Closure(bsk_p, _bskr, bsk_b, _bskm, _bska)
+          !scrut : (ref (index args 1))
+          {then}
+            {flow: stmt}
+              !kind : if
+              !cond : (eq (call bsk_p len) 1)
+              {then}
+                @bskbid :: usize : (call (field (field self body) basic_blocks) len)
+                @bsktnm :: String : (mac format "__ub_bskt_{}" bskbid)
+                @bsklonm :: String : (mac format "__ub_bsklo_{}" bskbid)
+                @bskhinm :: String : (mac format "__ub_bskhi_{}" bskbid)
+                @bskmnm :: String : (mac format "__ub_bskm_{}" bskbid)
+                @bskknm :: String : (mac format "__ub_bskk_{}" bskbid)
+                @bskfnm :: String : (mac format "__ub_bskf_{}" bskbid)
+                @bsk_pn :: String : (call (field (index bsk_p 0) name) clone)
+                @bsk_tval :: ast::Expr : (match (ref (index args 0)) (arm ast::Expr::Ref(ti, _) (deref (call ti clone))) (arm _ (fcall ast::Expr::Deref (fcall Box::new (call (index args 0) clone)))))
+                @bsk_z (fcall ast::Expr::Lit (fcall ast::LitKind::Int 0 (fcall String::from "")))
+                @bsk_1 (fcall ast::Expr::Lit (fcall ast::LitKind::Int 1 (fcall String::from "")))
+                @bsk_2 (fcall ast::Expr::Lit (fcall ast::LitKind::Int 2 (fcall String::from "")))
+                @let_bskt (fcall mk_cmb_let (call bsktnm as_str) bsk_tval)
+                @let_bsklo (fcall ast::Stmt::Let (fcall Box::new (fcall ast::Pattern::Ident (call bsklonm clone) true false None)) None (fcall Some (fcall Box::new (call bsk_z clone))))
+                @let_bskhi (fcall ast::Stmt::Let (fcall Box::new (fcall ast::Pattern::Ident (call bskhinm clone) true false None)) None (fcall Some (fcall Box::new (fcall mk_method_call0 (call receiver clone) "len"))))
+                @let_bskf (fcall ast::Stmt::Let (fcall Box::new (fcall ast::Pattern::Ident (call bskfnm clone) true false None)) None (fcall Some (fcall Box::new (fcall ast::Expr::Lit (fcall ast::LitKind::Bool false)))))
+                @let_bskm (fcall ast::Stmt::Let (fcall Box::new (fcall ast::Pattern::Ident (call bskmnm clone) true false None)) None (fcall Some (fcall Box::new bsk_z)))
+                @bskte (fcall mk_path_expr (call bsktnm as_str))
+                @bskloe (fcall mk_path_expr (call bsklonm as_str))
+                @bskhie (fcall mk_path_expr (call bskhinm as_str))
+                @bskme (fcall mk_path_expr (call bskmnm as_str))
+                @bskke (fcall mk_path_expr (call bskknm as_str))
+                @bskfe (fcall mk_path_expr (call bskfnm as_str))
+                @bsk_mid_expr (fcall ast::Expr::Binary ast::BinOp::Add (fcall Box::new (call bskloe clone)) (fcall Box::new (fcall ast::Expr::Binary ast::BinOp::Div (fcall Box::new (fcall ast::Expr::Binary ast::BinOp::Sub (fcall Box::new (call bskhie clone)) (fcall Box::new (call bskloe clone)))) (fcall Box::new bsk_2))))
+                @bsk_setm (fcall ast::Expr::Assign (fcall Box::new (call bskme clone)) (fcall Box::new bsk_mid_expr))
+                @let_bskp (fcall mk_cmb_let (call bsk_pn as_str) (fcall ast::Expr::Ref (fcall Box::new (fcall ast::Expr::Index (fcall Box::new (call receiver clone)) (fcall Box::new (call bskme clone)))) false))
+                @let_bskk (fcall mk_cmb_let (call bskknm as_str) (deref (call bsk_b clone)))
+                @bsk_eq_b (fcall ast::Expr::Block (mac vec (fcall ast::Stmt::Semi (fcall Box::new (fcall ast::Expr::Assign (fcall Box::new (call bskfe clone)) (fcall Box::new (fcall ast::Expr::Lit (fcall ast::LitKind::Bool true)))))) (fcall ast::Stmt::Semi (fcall Box::new (fcall ast::Expr::Break None None)))) None)
+                @bsk_lt_b (fcall ast::Expr::Block (mac vec (fcall ast::Stmt::Semi (fcall Box::new (fcall ast::Expr::Assign (fcall Box::new (call bskloe clone)) (fcall Box::new (fcall ast::Expr::Binary ast::BinOp::Add (fcall Box::new (call bskme clone)) (fcall Box::new bsk_1))))))) None)
+                @bsk_gt_b (fcall ast::Expr::Block (mac vec (fcall ast::Stmt::Semi (fcall Box::new (fcall ast::Expr::Assign (fcall Box::new (call bskhie clone)) (fcall Box::new (call bskme clone)))))) None)
+                @bsk_if2 (fcall ast::Expr::If (fcall Box::new (fcall ast::Expr::Binary ast::BinOp::Lt (fcall Box::new (call bskke clone)) (fcall Box::new (call bskte clone)))) (fcall Box::new bsk_lt_b) (fcall Some (fcall Box::new bsk_gt_b)))
+                @bsk_if1 (fcall ast::Expr::If (fcall Box::new (fcall ast::Expr::Binary ast::BinOp::Eq (fcall Box::new bskke) (fcall Box::new bskte))) (fcall Box::new bsk_eq_b) (fcall Some (fcall Box::new bsk_if2)))
+                @bsk_wh (fcall ast::Expr::While (fcall Box::new (fcall ast::Expr::Binary ast::BinOp::Lt (fcall Box::new (call bskloe clone)) (fcall Box::new bskhie))) (fcall Box::new (fcall ast::Expr::Block (mac vec (fcall ast::Stmt::Semi (fcall Box::new bsk_setm)) let_bskp let_bskk (fcall ast::Stmt::Expr (fcall Box::new bsk_if1))) None)) None)
+                @bsk_res (fcall ast::Expr::If (fcall Box::new bskfe) (fcall Box::new (fcall mk_ctor1 "Ok" bskme)) (fcall Some (fcall Box::new (fcall mk_ctor1 "Err" bskloe))))
+                @bsk_blk (fcall ast::Expr::Block (mac vec let_bskt let_bsklo let_bskhi let_bskf let_bskm (fcall ast::Stmt::Semi (fcall Box::new bsk_wh))) (fcall Some (fcall Box::new bsk_res)))
+                !return : (call self lower_expr (ref bsk_blk))
+              {/then}
+            {/flow: stmt}
+          {/then}
+        {/flow: stmt}
+      {/then}
+    {/flow: stmt}
+    {flow: stmt}
+      !kind : if
+      !cond : (and (and (or (or (fcall str_eq_ub method "first_key_value") (fcall str_eq_ub method "last_key_value")) (or (fcall str_eq_ub method "pop_first") (fcall str_eq_ub method "pop_last"))) (call args is_empty)) (fcall str_eq_ub (call (call self wide_operand_typename receiver) as_str) "BTreeMap"))
+      {then}
+        @btbid :: usize : (call (field (field self body) basic_blocks) len)
+        @btbnm :: String : (mac format "__ub_btb_{}" btbid)
+        @btknm :: String : (mac format "__ub_btk_{}" btbid)
+        @btvnm :: String : (mac format "__ub_btv_{}" btbid)
+        @btpnm :: String : (mac format "__ub_btp_{}" btbid)
+        @bttnm :: String : (mac format "__ub_btt_{}" btbid)
+        @bt_is_first (or (fcall str_eq_ub method "first_key_value") (fcall str_eq_ub method "pop_first"))
+        @bt_is_pop (or (fcall str_eq_ub method "pop_first") (fcall str_eq_ub method "pop_last"))
+        @let_btb (fcall ast::Stmt::Let (fcall Box::new (fcall ast::Pattern::Ident (call btbnm clone) true false None)) None (fcall Some (fcall Box::new (fcall mk_path_expr "None"))))
+        @btbe (fcall mk_path_expr (call btbnm as_str))
+        @btke (fcall mk_path_expr (call btknm as_str))
+        @btve (fcall mk_path_expr (call btvnm as_str))
+        @btpe (fcall mk_path_expr (call btpnm as_str))
+        @btte (fcall mk_path_expr (call bttnm as_str))
+        @bt_cmp_op (if bt_is_first ast::BinOp::Lt ast::BinOp::Gt)
+        @bt_cmp (fcall ast::Expr::Binary bt_cmp_op (fcall Box::new (call btke clone)) (fcall Box::new (fcall ast::Expr::Field (fcall Box::new (call btpe clone)) (fcall String::from "0"))))
+        @bt_arm_s (fcall mk_bind_arm "Some" (call btpnm as_str) bt_cmp)
+        @bt_arm_n (fcall mk_wild_arm (fcall ast::Expr::Lit (fcall ast::LitKind::Bool true)))
+        @let_btt (fcall mk_cmb_let (call bttnm as_str) (fcall ast::Expr::Match (fcall Box::new (call btbe clone)) (mac vec bt_arm_s bt_arm_n)))
+        @bt_upd (fcall ast::Expr::If (fcall Box::new btte) (fcall Box::new (fcall ast::Expr::Block (mac vec (fcall ast::Stmt::Semi (fcall Box::new (fcall ast::Expr::Assign (fcall Box::new (call btbe clone)) (fcall Box::new (fcall mk_ctor1 "Some" (fcall ast::Expr::Tuple (mac vec btke btve)))))))) None)) None)
+        @bt_pat (fcall ast::Pattern::Tuple (mac vec (fcall ast::Pattern::Ident btknm false false None) (fcall ast::Pattern::Ident btvnm false false None)))
+        @bt_for (fcall ast::Expr::For (fcall Box::new bt_pat) (fcall Box::new (fcall mk_method_call0 (call receiver clone) "iter")) (fcall Box::new (fcall ast::Expr::Block (mac vec let_btt (fcall ast::Stmt::Expr (fcall Box::new bt_upd))) None)) None)
+        @bt_final :: ast::Expr : (if bt_is_pop (fcall ast::Expr::Match (fcall Box::new btbe) (mac vec (fcall mk_bind_arm "Some" (call btpnm as_str) (fcall ast::Expr::Block (mac vec (fcall ast::Stmt::Semi (fcall Box::new (fcall mk_method_call1 (call receiver clone) "remove" (fcall ast::Expr::Ref (fcall Box::new (fcall ast::Expr::Field (fcall Box::new (call btpe clone)) (fcall String::from "0"))) false))))) (fcall Some (fcall Box::new (fcall mk_ctor1 "Some" btpe))))) (fcall mk_wild_arm (fcall mk_path_expr "None")))) btbe)
+        @bt_blk (fcall ast::Expr::Block (mac vec let_btb (fcall ast::Stmt::Semi (fcall Box::new bt_for))) (fcall Some (fcall Box::new bt_final)))
+        !return : (call self lower_expr (ref bt_blk))
+      {/then}
+    {/flow: stmt}
+    ~result None
+  {/fn: try_lower_wave24_method}
+  {fn: is_for_adaptor_name}
+    {params}
+      @self :: refself :
+      @m :: &str :
+    {/params}
+    @ret :: bool :
+    {flow: stmt} !kind : if !cond : (fcall str_eq_ub m "copied") {then} !return : true {/then} {/flow: stmt}
+    {flow: stmt} !kind : if !cond : (fcall str_eq_ub m "cloned") {then} !return : true {/then} {/flow: stmt}
+    {flow: stmt} !kind : if !cond : (fcall str_eq_ub m "rev") {then} !return : true {/then} {/flow: stmt}
+    {flow: stmt} !kind : if !cond : (fcall str_eq_ub m "split_ascii_whitespace") {then} !return : true {/then} {/flow: stmt}
+    {flow: stmt} !kind : if !cond : (fcall str_eq_ub m "skip") {then} !return : true {/then} {/flow: stmt}
+    {flow: stmt} !kind : if !cond : (fcall str_eq_ub m "take") {then} !return : true {/then} {/flow: stmt}
+    {flow: stmt} !kind : if !cond : (fcall str_eq_ub m "step_by") {then} !return : true {/then} {/flow: stmt}
+    {flow: stmt} !kind : if !cond : (fcall str_eq_ub m "take_while") {then} !return : true {/then} {/flow: stmt}
+    {flow: stmt} !kind : if !cond : (fcall str_eq_ub m "skip_while") {then} !return : true {/then} {/flow: stmt}
+    {flow: stmt} !kind : if !cond : (fcall str_eq_ub m "chain") {then} !return : true {/then} {/flow: stmt}
+    {flow: stmt} !kind : if !cond : (fcall str_eq_ub m "zip") {then} !return : true {/then} {/flow: stmt}
+    {flow: stmt} !kind : if !cond : (fcall str_eq_ub m "flat_map") {then} !return : true {/then} {/flow: stmt}
+    {flow: stmt} !kind : if !cond : (fcall str_eq_ub m "flatten") {then} !return : true {/then} {/flow: stmt}
+    {flow: stmt} !kind : if !cond : (fcall str_eq_ub m "inspect") {then} !return : true {/then} {/flow: stmt}
+    {flow: stmt} !kind : if !cond : (fcall str_eq_ub m "windows") {then} !return : true {/then} {/flow: stmt}
+    {flow: stmt} !kind : if !cond : (fcall str_eq_ub m "chunks") {then} !return : true {/then} {/flow: stmt}
+    {flow: stmt} !kind : if !cond : (fcall str_eq_ub m "rchunks") {then} !return : true {/then} {/flow: stmt}
+    {flow: stmt} !kind : if !cond : (fcall str_eq_ub m "split_terminator") {then} !return : true {/then} {/flow: stmt}
+    {flow: stmt} !kind : if !cond : (fcall str_eq_ub m "rsplit_terminator") {then} !return : true {/then} {/flow: stmt}
+    {flow: stmt} !kind : if !cond : (fcall str_eq_ub m "split_inclusive") {then} !return : true {/then} {/flow: stmt}
+    ~result false
+  {/fn: is_for_adaptor_name}
   {fn: lower_saturating}
     {params}
       @self :: refmutself :
@@ -26951,6 +27713,51 @@ pub {struct: FnLowerer}
                 {/flow: stmt}
               {/then}
             {/flow: stmt}
+            @rev_inner :: ast::Expr : (match (ref (deref (deref recv_box))) (arm ast::Expr::Paren(pe) (deref (call pe clone))) (arm _ (deref (call recv_box clone))))
+            {flow: stmt}
+              !kind : iflet
+              !pat : ast::Expr::Range(r_s, r_e, r_incl)
+              !scrut : (ref rev_inner)
+              {then}
+                {flow: stmt}
+                  !kind : iflet
+                  !pat : Some(r_sb)
+                  !scrut : r_s
+                  {then}
+                    {flow: stmt}
+                      !kind : iflet
+                      !pat : Some(r_eb)
+                      !scrut : r_e
+                      {then}
+                        @rrbid :: usize : (call (field (field self body) basic_blocks) len)
+                        @rrlonm :: String : (mac format "__ub_rrlo_{}" rrbid)
+                        @rrhinm :: String : (mac format "__ub_rrhi_{}" rrbid)
+                        @rrinm :: String : (mac format "__ub_rri_{}" rrbid)
+                        @rrgnm :: String : (mac format "__ub_rrg_{}" rrbid)
+                        @rr_1 (fcall ast::Expr::Lit (fcall ast::LitKind::Int 1 (fcall String::from "")))
+                        @let_rrlo (fcall mk_cmb_let (call rrlonm as_str) (deref (call r_sb clone)))
+                        @let_rrhi (fcall mk_cmb_let (call rrhinm as_str) (deref (call r_eb clone)))
+                        @rrloe (fcall mk_path_expr (call rrlonm as_str))
+                        @rrhie (fcall mk_path_expr (call rrhinm as_str))
+                        @rrie (fcall mk_path_expr (call rrinm as_str))
+                        @rrge (fcall mk_path_expr (call rrgnm as_str))
+                        @rr_go_init (if (deref r_incl) (fcall ast::Expr::Binary ast::BinOp::Ge (fcall Box::new (call rrhie clone)) (fcall Box::new (call rrloe clone))) (fcall ast::Expr::Binary ast::BinOp::Gt (fcall Box::new (call rrhie clone)) (fcall Box::new (call rrloe clone))))
+                        @rr_i_init (if (deref r_incl) (call rrhie clone) (fcall ast::Expr::If (fcall Box::new (call rrge clone)) (fcall Box::new (fcall ast::Expr::Binary ast::BinOp::Sub (fcall Box::new rrhie) (fcall Box::new (call rr_1 clone)))) (fcall Some (fcall Box::new (call rrloe clone)))))
+                        @let_rrg (fcall ast::Stmt::Let (fcall Box::new (fcall ast::Pattern::Ident (call rrgnm clone) true false None)) None (fcall Some (fcall Box::new rr_go_init)))
+                        @let_rri (fcall ast::Stmt::Let (fcall Box::new (fcall ast::Pattern::Ident (call rrinm clone) true false None)) None (fcall Some (fcall Box::new rr_i_init)))
+                        @let_rrp (fcall ast::Stmt::Let (fcall Box::new (call pat clone)) None (fcall Some (fcall Box::new (call rrie clone))))
+                        @rr_stop (fcall ast::Expr::Assign (fcall Box::new (call rrge clone)) (fcall Box::new (fcall ast::Expr::Lit (fcall ast::LitKind::Bool false))))
+                        @rr_dec (fcall ast::Expr::Assign (fcall Box::new (call rrie clone)) (fcall Box::new (fcall ast::Expr::Binary ast::BinOp::Sub (fcall Box::new (call rrie clone)) (fcall Box::new rr_1))))
+                        @rr_step (fcall ast::Expr::If (fcall Box::new (fcall ast::Expr::Binary ast::BinOp::Eq (fcall Box::new rrie) (fcall Box::new rrloe))) (fcall Box::new (fcall ast::Expr::Block (mac vec (fcall ast::Stmt::Semi (fcall Box::new rr_stop))) None)) (fcall Some (fcall Box::new (fcall ast::Expr::Block (mac vec (fcall ast::Stmt::Semi (fcall Box::new rr_dec))) None))))
+                        @rr_wh (fcall ast::Expr::While (fcall Box::new rrge) (fcall Box::new (fcall ast::Expr::Block (mac vec let_rrp (fcall ast::Stmt::Semi (fcall Box::new (call body clone))) (fcall ast::Stmt::Semi (fcall Box::new rr_step))) None)) (call label clone))
+                        @rr_blk (fcall ast::Expr::Block (mac vec let_rrlo let_rrhi let_rrg let_rri (fcall ast::Stmt::Expr (fcall Box::new rr_wh))) None)
+                        !return : (call self lower_expr (ref rr_blk))
+                      {/then}
+                    {/flow: stmt}
+                  {/then}
+                {/flow: stmt}
+              {/then}
+            {/flow: stmt}
           {/then}
         {/flow: stmt}
         {flow: stmt}
@@ -27031,6 +27838,14 @@ pub {struct: FnLowerer}
                 {/flow: stmt}
               {/then}
             {/flow: stmt}
+          {/then}
+        {/flow: stmt}
+        {flow: stmt}
+          !kind : if
+          !cond : (and (call margs is_empty) (or (fcall str_eq_ub (call mname as_str) "copied") (fcall str_eq_ub (call mname as_str) "cloned")))
+          {then}
+            @cp_for (fcall ast::Expr::For (fcall Box::new (call pat clone)) (call recv_box clone) (fcall Box::new (call body clone)) (call label clone))
+            !return : (call self lower_expr (ref cp_for))
           {/then}
         {/flow: stmt}
         {flow: stmt}
@@ -27343,6 +28158,51 @@ pub {struct: FnLowerer}
             {/flow: stmt}
             {flow: stmt}
               !kind : if
+              !cond : (fcall str_eq_ub (call mname as_str) "split_inclusive")
+              {then}
+                @sisnm :: String : (mac format "__ub_sis_{}" bid)
+                @sipnm :: String : (mac format "__ub_sip_{}" bid)
+                @sislnm :: String : (mac format "__ub_sisl_{}" bid)
+                @siplnm :: String : (mac format "__ub_sipl_{}" bid)
+                @siposnm :: String : (mac format "__ub_sipos_{}" bid)
+                @sijnm :: String : (mac format "__ub_sij_{}" bid)
+                @sifndnm :: String : (mac format "__ub_sifnd_{}" bid)
+                @si_str_ty (fcall ast::Type::Ref (fcall Box::new (fcall ast::Type::Path (fcall mk_path1 "str"))) false None)
+                @let_sis (fcall mk_cmb_let (call sisnm as_str) (deref (call recv_box clone)))
+                @let_sip (fcall mk_cmb_let (call sipnm as_str) (call (index margs 0) clone))
+                @sise (fcall mk_path_expr (call sisnm as_str))
+                @sipe (fcall mk_path_expr (call sipnm as_str))
+                @let_sisl (fcall mk_cmb_let (call sislnm as_str) (fcall mk_method_call0 (call sise clone) "len"))
+                @let_sipl (fcall mk_cmb_let (call siplnm as_str) (fcall mk_method_call0 (call sipe clone) "len"))
+                @sisle (fcall mk_path_expr (call sislnm as_str))
+                @siple (fcall mk_path_expr (call siplnm as_str))
+                @let_sipos (fcall ast::Stmt::Let (fcall Box::new (fcall ast::Pattern::Ident (call siposnm clone) true false None)) None (fcall Some (fcall Box::new (call zero_e clone))))
+                @sipose (fcall mk_path_expr (call siposnm as_str))
+                @sije (fcall mk_path_expr (call sijnm as_str))
+                @sifnde (fcall mk_path_expr (call sifndnm as_str))
+                @si_wcond (fcall ast::Expr::Binary ast::BinOp::Lt (fcall Box::new (call sipose clone)) (fcall Box::new (call sisle clone)))
+                @let_sij (fcall ast::Stmt::Let (fcall Box::new (fcall ast::Pattern::Ident (call sijnm clone) true false None)) None (fcall Some (fcall Box::new (call sipose clone))))
+                @let_sifnd (fcall ast::Stmt::Let (fcall Box::new (fcall ast::Pattern::Ident (call sifndnm clone) true false None)) None (fcall Some (fcall Box::new (fcall ast::Expr::Lit (fcall ast::LitKind::Bool false)))))
+                @si_in_cond (fcall ast::Expr::Binary ast::BinOp::And (fcall Box::new (fcall ast::Expr::Binary ast::BinOp::Gt (fcall Box::new (call siple clone)) (fcall Box::new zero_e))) (fcall Box::new (fcall ast::Expr::Binary ast::BinOp::Le (fcall Box::new (fcall ast::Expr::Binary ast::BinOp::Add (fcall Box::new (call sije clone)) (fcall Box::new (call siple clone)))) (fcall Box::new (call sisle clone)))))
+                @si_cand (fcall ast::Expr::Ref (fcall Box::new (fcall ast::Expr::Index (fcall Box::new (call sise clone)) (fcall Box::new (fcall ast::Expr::Range (fcall Some (fcall Box::new (call sije clone))) (fcall Some (fcall Box::new (fcall ast::Expr::Binary ast::BinOp::Add (fcall Box::new (call sije clone)) (fcall Box::new (call siple clone))))) false)))) false)
+                @si_hit_blk (fcall ast::Expr::Block (mac vec (fcall ast::Stmt::Semi (fcall Box::new (fcall ast::Expr::Assign (fcall Box::new (call sifnde clone)) (fcall Box::new (fcall ast::Expr::Lit (fcall ast::LitKind::Bool true)))))) (fcall ast::Stmt::Semi (fcall Box::new (fcall ast::Expr::Break None None)))) None)
+                @si_jinc (fcall ast::Expr::Assign (fcall Box::new (call sije clone)) (fcall Box::new (fcall ast::Expr::Binary ast::BinOp::Add (fcall Box::new (call sije clone)) (fcall Box::new one_e))))
+                @si_in_if (fcall ast::Expr::If (fcall Box::new (fcall ast::Expr::Binary ast::BinOp::Eq (fcall Box::new si_cand) (fcall Box::new sipe))) (fcall Box::new si_hit_blk) (fcall Some (fcall Box::new (fcall ast::Expr::Block (mac vec (fcall ast::Stmt::Semi (fcall Box::new si_jinc))) None))))
+                @si_in_wh (fcall ast::Expr::While (fcall Box::new si_in_cond) (fcall Box::new (fcall ast::Expr::Block (mac vec (fcall ast::Stmt::Expr (fcall Box::new si_in_if))) None)) None)
+                @si_end_e (fcall ast::Expr::If (fcall Box::new sifnde) (fcall Box::new (fcall ast::Expr::Binary ast::BinOp::Add (fcall Box::new sije) (fcall Box::new siple))) (fcall Some (fcall Box::new sisle)))
+                @si_enm :: String : (mac format "__ub_sie_{}" bid)
+                @let_sie (fcall mk_cmb_let (call si_enm as_str) si_end_e)
+                @siee (fcall mk_path_expr (call si_enm as_str))
+                @si_chunk (fcall ast::Expr::Ref (fcall Box::new (fcall ast::Expr::Index (fcall Box::new sise) (fcall Box::new (fcall ast::Expr::Range (fcall Some (fcall Box::new (call sipose clone))) (fcall Some (fcall Box::new (call siee clone))) false)))) false)
+                @si_bind (fcall ast::Stmt::Let (fcall Box::new (call pat clone)) (fcall Some (fcall Box::new si_str_ty)) (fcall Some (fcall Box::new si_chunk)))
+                @si_adv (fcall ast::Expr::Assign (fcall Box::new sipose) (fcall Box::new siee))
+                @si_wh (fcall ast::Expr::While (fcall Box::new si_wcond) (fcall Box::new (fcall ast::Expr::Block (mac vec let_sij let_sifnd (fcall ast::Stmt::Semi (fcall Box::new si_in_wh)) let_sie si_bind (fcall ast::Stmt::Semi (fcall Box::new si_adv)) (fcall ast::Stmt::Expr (fcall Box::new (call body clone)))) None)) (call label clone))
+                @si_blk (fcall ast::Expr::Block (mac vec let_sis let_sip let_sisl let_sipl let_sipos (fcall ast::Stmt::Expr (fcall Box::new si_wh))) None)
+                !return : (call self lower_expr (ref si_blk))
+              {/then}
+            {/flow: stmt}
+            {flow: stmt}
+              !kind : if
               !cond : (fcall str_eq_ub (call mname as_str) "match_indices")
               {then}
                 @misnm :: String : (mac format "__ub_mis_{}" bid)
@@ -27403,6 +28263,90 @@ pub {struct: FnLowerer}
                 @mi_wh (fcall ast::Expr::While (fcall Box::new mi_wcond) (fcall Box::new (fcall ast::Expr::Block (mac vec let_misub (fcall ast::Stmt::Expr (fcall Box::new mi_if))) None)) (call label clone))
                 @mi_blk (fcall ast::Expr::Block (mac vec let_mis let_mip let_misl let_mipl let_mii (fcall ast::Stmt::Expr (fcall Box::new mi_wh))) None)
                 !return : (call self lower_expr (ref mi_blk))
+              {/then}
+            {/flow: stmt}
+            {flow: stmt}
+              !kind : if
+              !cond : (fcall str_eq_ub (call mname as_str) "filter")
+              {then}
+                {flow: stmt}
+                  !kind : iflet
+                  !pat : ast::Expr::Closure(flparams, _flr, flbody, _flm, _fla)
+                  !scrut : (ref (index margs 0))
+                  {then}
+                    {flow: stmt}
+                      !kind : if
+                      !cond : (eq (call flparams len) 1)
+                      {then}
+                        @flxnm :: String : (mac format "__ub_flx_{}" bid)
+                        @fl_pn :: String : (call (field (index flparams 0) name) clone)
+                        @flxe (fcall mk_path_expr (call flxnm as_str))
+                        @let_flp (fcall mk_cmb_let (call fl_pn as_str) (fcall ast::Expr::Ref (fcall Box::new (call flxe clone)) false))
+                        @let_flpat (fcall ast::Stmt::Let (fcall Box::new (call pat clone)) None (fcall Some (fcall Box::new flxe)))
+                        @fl_if (fcall ast::Expr::If (call flbody clone) (fcall Box::new (fcall ast::Expr::Block (mac vec let_flpat (fcall ast::Stmt::Expr (fcall Box::new (call body clone)))) None)) None)
+                        @fl_fb (fcall ast::Expr::Block (mac vec let_flp (fcall ast::Stmt::Expr (fcall Box::new fl_if))) None)
+                        @fl_for (fcall ast::Expr::For (fcall Box::new (fcall ast::Pattern::Ident flxnm false false None)) (call recv_box clone) (fcall Box::new fl_fb) (call label clone))
+                        !return : (call self lower_expr (ref fl_for))
+                      {/then}
+                    {/flow: stmt}
+                  {/then}
+                {/flow: stmt}
+              {/then}
+            {/flow: stmt}
+            {flow: stmt}
+              !kind : if
+              !cond : (fcall str_eq_ub (call mname as_str) "map")
+              {then}
+                {flow: stmt}
+                  !kind : iflet
+                  !pat : ast::Expr::Closure(mapparams, _mapr, mapbody, _mapm, _mapa)
+                  !scrut : (ref (index margs 0))
+                  {then}
+                    {flow: stmt}
+                      !kind : if
+                      !cond : (eq (call mapparams len) 1)
+                      {then}
+                        @mxnm :: String : (mac format "__ub_mx_{}" bid)
+                        @m_pn :: String : (call (field (index mapparams 0) name) clone)
+                        @mxe (fcall mk_path_expr (call mxnm as_str))
+                        @let_mp (fcall mk_cmb_let (call m_pn as_str) mxe)
+                        @let_mpat (fcall ast::Stmt::Let (fcall Box::new (call pat clone)) None (fcall Some (call mapbody clone)))
+                        @m_fb (fcall ast::Expr::Block (mac vec let_mp let_mpat (fcall ast::Stmt::Expr (fcall Box::new (call body clone)))) None)
+                        @m_for (fcall ast::Expr::For (fcall Box::new (fcall ast::Pattern::Ident mxnm false false None)) (call recv_box clone) (fcall Box::new m_fb) (call label clone))
+                        !return : (call self lower_expr (ref m_for))
+                      {/then}
+                    {/flow: stmt}
+                  {/then}
+                {/flow: stmt}
+              {/then}
+            {/flow: stmt}
+            {flow: stmt}
+              !kind : if
+              !cond : (fcall str_eq_ub (call mname as_str) "filter_map")
+              {then}
+                {flow: stmt}
+                  !kind : iflet
+                  !pat : ast::Expr::Closure(fmparams, _fmr, fmbody, _fmm, _fma)
+                  !scrut : (ref (index margs 0))
+                  {then}
+                    {flow: stmt}
+                      !kind : if
+                      !cond : (eq (call fmparams len) 1)
+                      {then}
+                        @fmxnm :: String : (mac format "__ub_fmx_{}" bid)
+                        @fm_pn :: String : (call (field (index fmparams 0) name) clone)
+                        @fmxe (fcall mk_path_expr (call fmxnm as_str))
+                        @let_fmp (fcall mk_cmb_let (call fm_pn as_str) fmxe)
+                        @fm_arm_s (new ast::Arm pattern (fcall Box::new (fcall ast::Pattern::TupleStruct (fcall mk_path1 "Some") (mac vec (call pat clone)))) guard None body (fcall Box::new (call body clone)) span None)
+                        @fm_arm_n (new ast::Arm pattern (fcall Box::new ast::Pattern::Wildcard) guard None body (fcall Box::new (fcall ast::Expr::Tuple (fcall Vec::new))) span None)
+                        @fm_match (fcall ast::Expr::Match (call fmbody clone) (mac vec fm_arm_s fm_arm_n))
+                        @fm_fb (fcall ast::Expr::Block (mac vec let_fmp (fcall ast::Stmt::Expr (fcall Box::new fm_match))) None)
+                        @fm_for (fcall ast::Expr::For (fcall Box::new (fcall ast::Pattern::Ident fmxnm false false None)) (call recv_box clone) (fcall Box::new fm_fb) (call label clone))
+                        !return : (call self lower_expr (ref fm_for))
+                      {/then}
+                    {/flow: stmt}
+                  {/then}
+                {/flow: stmt}
               {/then}
             {/flow: stmt}
             {flow: stmt}
@@ -27611,6 +28555,14 @@ pub {struct: FnLowerer}
       !scrut : (call self detect_hashmap_iter_source iter_expr)
       {then}
         !return : (call self lower_for_hashmap pat (ref hashmap_source) body 0)
+      {/then}
+    {/flow: stmt}
+    {flow: stmt}
+      !kind : iflet
+      !pat : Some(set_source)
+      !scrut : (call self detect_hashset_iter_source iter_expr)
+      {then}
+        !return : (call self lower_for_hashmap pat (ref set_source) body 1)
       {/then}
     {/flow: stmt}
     {flow: stmt}
@@ -29459,7 +30411,7 @@ pub {struct: FnLowerer}
       {then}
         {flow: result}
           !kind : if
-          !cond : (fcall str_eq_ub name "HashMap")
+          !cond : (or (fcall str_eq_ub name "HashMap") (fcall str_eq_ub name "BTreeMap"))
           {then}
             !return : (fcall Some (call inner clone))
           {/then}
@@ -29469,13 +30421,60 @@ pub {struct: FnLowerer}
     @src_type_name :: String : (call self vec_source_type_name iter_expr)
     {flow: stmt}
       !kind : if
-      !cond : (fcall str_eq_ub (ref src_type_name) "HashMap")
+      !cond : (or (fcall str_eq_ub (ref src_type_name) "HashMap") (fcall str_eq_ub (ref src_type_name) "BTreeMap"))
       {then}
         !return : (fcall Some (call self peel_ref_source iter_expr))
       {/then}
     {/flow: stmt}
     ~result None
   {/fn: detect_hashmap_iter_source}
+  {fn: detect_hashset_iter_source}
+    {params}
+      @self :: refmutself :
+      @iter_expr :: &ast::Expr :
+    {/params}
+    @ret :: Option<ast::Expr> :
+    {flow: inner}
+      !kind : iflet
+      !pat : ast::Expr::MethodCall(recv, method, _args)
+      !scrut : iter_expr
+      {then}
+        {flow: result}
+          !kind : if
+          !cond : (or (fcall str_eq_ub method "iter") (fcall str_eq_ub method "into_iter"))
+          {then}
+            ~result (call recv as_ref)
+          {/then}
+          {else}
+            !return : None
+          {/else}
+        {/flow: result}
+      {/then}
+      {else}
+        ~result iter_expr
+      {/else}
+    {/flow: inner}
+    {flow: inner}
+      !kind : iflet
+      !pat : ast::Expr::Ref(expr, _is_mut)
+      !scrut : inner
+      {then}
+        ~result (call expr as_ref)
+      {/then}
+      {else}
+        ~result inner
+      {/else}
+    {/flow: inner}
+    @stn :: String : (call self wide_operand_typename inner)
+    {flow: stmt}
+      !kind : if
+      !cond : (or (fcall str_eq_ub (call stn as_str) "HashSet") (fcall str_eq_ub (call stn as_str) "BTreeSet"))
+      {then}
+        !return : (fcall Some (call inner clone))
+      {/then}
+    {/flow: stmt}
+    ~result None
+  {/fn: detect_hashset_iter_source}
   {fn: detect_slice_iter_source}
     {params}
       @self :: refmutself :
@@ -37853,6 +38852,14 @@ pub {struct: FnLowerer}
     {/flow: stmt}
     {flow: stmt}
       !kind : if
+      !cond : (fcall str_eq_ub method "and")
+      {then}
+        !do : (call arms push (fcall mk_bind_arm "Some" "__cmb_p" (call f clone)))
+        !do : (call arms push (fcall mk_wild_arm (fcall mk_path_expr "None")))
+      {/then}
+    {/flow: stmt}
+    {flow: stmt}
+      !kind : if
       !cond : (fcall str_eq_ub method "xor")
       {then}
         @x_arm_s (fcall mk_bind_arm "Some" "__cmb_q" (fcall mk_path_expr "None"))
@@ -37915,6 +38922,22 @@ pub {struct: FnLowerer}
         @b (call self cmb_apply f (fcall mk_path_expr "__cmb_e") 0 "__cmb_e")
         !do : (call arms push (fcall mk_bind_arm "Ok" "__cmb_p" (fcall mk_path_expr "__cmb_p")))
         !do : (call arms push (fcall mk_bind_arm "Err" "__cmb_e" b))
+      {/then}
+    {/flow: stmt}
+    {flow: stmt}
+      !kind : if
+      !cond : (fcall str_eq_ub method "and")
+      {then}
+        !do : (call arms push (fcall mk_bind_arm "Ok" "__cmb_p" (call f clone)))
+        !do : (call arms push (fcall mk_bind_arm "Err" "__cmb_e" (fcall mk_ctor1 "Err" (fcall mk_path_expr "__cmb_e"))))
+      {/then}
+    {/flow: stmt}
+    {flow: stmt}
+      !kind : if
+      !cond : (fcall str_eq_ub method "or")
+      {then}
+        !do : (call arms push (fcall mk_bind_arm "Ok" "__cmb_p" (fcall mk_ctor1 "Ok" (fcall mk_path_expr "__cmb_p"))))
+        !do : (call arms push (fcall mk_bind_arm "Err" "__cmb_e" (call f clone)))
       {/then}
     {/flow: stmt}
     ~result arms
@@ -42171,7 +43194,7 @@ pub {struct: FnLowerer}
     @method :: &str :
   {/params}
   @ret :: bool :
-  ~result (or (or (or (fcall str_eq_ub method "map") (fcall str_eq_ub method "and_then")) (or (fcall str_eq_ub method "map_err") (fcall str_eq_ub method "or_else"))) (or (or (fcall str_eq_ub method "unwrap_or_else") (fcall str_eq_ub method "filter")) (or (fcall str_eq_ub method "or") (fcall str_eq_ub method "xor"))))
+  ~result (or (or (or (or (fcall str_eq_ub method "map") (fcall str_eq_ub method "and_then")) (or (fcall str_eq_ub method "map_err") (fcall str_eq_ub method "or_else"))) (or (or (fcall str_eq_ub method "unwrap_or_else") (fcall str_eq_ub method "filter")) (or (fcall str_eq_ub method "or") (fcall str_eq_ub method "xor")))) (fcall str_eq_ub method "and"))
 {/fn: cmb_is_method}
 {fn: cmb_wrap}
   {params}

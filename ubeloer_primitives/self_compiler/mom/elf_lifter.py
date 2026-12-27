@@ -861,13 +861,36 @@ def lift_function_bytes(
             mops.append(Microop(MicroopKind.TEST_R, [Operand.reg(dst), Operand.imm(imm8)]))
             continue
 
-        # Unary / Test 0xF7: /0 TEST r/m, imm32, /2 NOT, /3 NEG
+        # CQO / CDQ (0x99): sign-extend RAX -> RDX:RAX (or EAX -> EDX:EAX)
+        if op == 0x99:
+            rdx_reg = _GPRS[2]
+            mops.append(Microop(MicroopKind.MOV_R, [Operand.reg(rdx_reg), Operand.reg(RAX)]))
+            if not rex_w:
+                mops.append(Microop(MicroopKind.SHL_R, [Operand.reg(rdx_reg), Operand.imm(32)]))
+            mops.append(Microop(MicroopKind.SAR_R, [Operand.reg(rdx_reg), Operand.imm(63)]))
+            continue
+
+        # Unary / Test / Div 0xF7: /0 TEST r/m, imm32, /2 NOT, /3 NEG, /6 DIV, /7 IDIV
         if op == 0xF7:
             if pos >= n:
                 raise ElfLiftError(f"{fn_name}+0x{insn_off:x}: truncated ModRM for 0xF7")
             modrm = code[pos]
             pos += 1
             mod, subop, rm = (modrm >> 6) & 3, (modrm >> 3) & 7, modrm & 7
+            if subop in (6, 7):
+                if mod == 3:
+                    divisor = _GPRS[rm | (rex_b << 3)]
+                else:
+                    base, index, scale, disp, pos = _decode_modrm_mem(
+                        code, pos, mod, rm, rex_b, rex_x, fn_name, insn_off
+                    )
+                    if index is not None or base is None:
+                        raise ElfLiftError(f"{fn_name}+0x{insn_off:x}: complex memory operand in 0xF7 /{subop} unsupported")
+                    divisor = _GPRS[11]
+                    mops.append(Microop(MicroopKind.LOAD_R, [Operand.reg(divisor), Operand.mem(base, disp)]))
+                div_kind = MicroopKind.UDIV_R if subop == 6 else MicroopKind.DIV_R
+                mops.append(Microop(div_kind, [Operand.reg(RAX), Operand.reg(divisor)]))
+                continue
             if mod != 3:
                 raise ElfLiftError(f"{fn_name}+0x{insn_off:x}: memory operand in 0xF7 unsupported")
             dst = _GPRS[rm | (rex_b << 3)]
