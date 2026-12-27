@@ -347,6 +347,18 @@ def _emit_addr_calc(
         mops.append(Microop(MicroopKind.POP_R, [Operand.reg(scratch)]))
 
 
+def _emit_zext32(mops: List[Microop], reg: PhysReg) -> None:
+    """Zero-extend 32-bit GPR result into 64-bit register (x86-64 implicit zero-extension)."""
+    mops.append(Microop(MicroopKind.AND_R, [Operand.reg(reg), Operand.imm(0xFFFFFFFF)]))
+
+
+def _emit_sext32(mops: List[Microop], reg: PhysReg) -> None:
+    """Sign-extend low 32 bits of GPR to 64-bit signed integer (MOVSXD / CDQE)."""
+    mops.append(Microop(MicroopKind.AND_R, [Operand.reg(reg), Operand.imm(0xFFFFFFFF)]))
+    mops.append(Microop(MicroopKind.XOR_R, [Operand.reg(reg), Operand.imm(0x80000000)]))
+    mops.append(Microop(MicroopKind.SUB_R, [Operand.reg(reg), Operand.imm(0x80000000)]))
+
+
 def lift_function_bytes(
     fn_name: str,
     code: bytes,
@@ -436,9 +448,9 @@ def lift_function_bytes(
             mops.append(Microop(MicroopKind.POP_R, [Operand.reg(RBP)]))
             continue
 
-        # CDQE / CLTQ (48 98): sign-extend EAX -> RAX (in 64-bit Python int oracle, EAX is already signed or 32-bit; emit NOP)
+        # CDQE / CLTQ (48 98): sign-extend EAX -> RAX
         if op == 0x98 and rex_w:
-            mops.append(Microop(MicroopKind.NOP, []))
+            _emit_sext32(mops, RAX)
             continue
 
         # PUSH r64 (0x50..0x57)
@@ -464,7 +476,7 @@ def lift_function_bytes(
             else:
                 if pos + 4 > n:
                     raise ElfLiftError(f"{fn_name}+0x{insn_off:x}: truncated mov r32, imm32")
-                imm = struct.unpack_from("<i", code, pos)[0]
+                imm = struct.unpack_from("<I", code, pos)[0]
                 pos += 4
             mops.append(Microop(MicroopKind.LOAD_IMM, [Operand.reg(reg), Operand.imm(imm)]))
             continue
@@ -551,7 +563,7 @@ def lift_function_bytes(
                 mod, reg_f, rm = (modrm >> 6) & 3, (modrm >> 3) & 7, modrm & 7
                 dst = _GPRS[reg_f | (rex_r << 3)]
                 inv_cc = _INV_CC[_JCC_MAP[cc_key]]
-                skip_target = len(mops) + 2
+                skip_target = len(mops) + (3 if not rex_w else 2)
                 mops.append(Microop(MicroopKind.BR_IF, [Operand.label(skip_target), Operand.cond(inv_cc)]))
                 if mod == 3:
                     src = _GPRS[rm | (rex_b << 3)]
@@ -561,6 +573,8 @@ def lift_function_bytes(
                     if index is not None or base is None:
                         raise ElfLiftError(f"{fn_name}+0x{insn_off:x}: indexed mem in CMOVcc unsupported")
                     mops.append(Microop(MicroopKind.LOAD_R, [Operand.reg(dst), Operand.mem(base, disp)]))
+                if not rex_w:
+                    _emit_zext32(mops, dst)
                 continue
             # Jcc rel32 (0F 80..8F)
             if 0x80 <= op2 <= 0x8F:
@@ -614,6 +628,8 @@ def lift_function_bytes(
                     scratch = _GPRS[11]
                     mops.append(Microop(MicroopKind.LOAD_R, [Operand.reg(scratch), Operand.mem(base, disp)]))
                     mops.append(Microop(MicroopKind.MUL_R, [Operand.reg(dst), Operand.reg(scratch)]))
+                if not rex_w:
+                    _emit_zext32(mops, dst)
                 continue
             raise ElfLiftError(f"{fn_name}+0x{insn_off:x}: unsupported two-byte opcode 0F {op2:02x}")
 
@@ -650,6 +666,8 @@ def lift_function_bytes(
             if mod == 3:
                 dst = _GPRS[rm | (rex_b << 3)]
                 mops.append(Microop(kind, [Operand.reg(dst), Operand.reg(src)]))
+                if not rex_w and kind not in (MicroopKind.CMP_R, MicroopKind.TEST_R):
+                    _emit_zext32(mops, dst)
                 if kind in (MicroopKind.ADD_R, MicroopKind.SUB_R, MicroopKind.AND_R, MicroopKind.OR_R, MicroopKind.XOR_R):
                     mops.append(Microop(MicroopKind.CMP_R, [Operand.reg(dst), Operand.imm(0)]))
             else:
@@ -657,13 +675,20 @@ def lift_function_bytes(
                 if index is not None or base is None:
                     raise ElfLiftError(f"{fn_name}+0x{insn_off:x}: indexed memory write in 0x{op:02x} unsupported")
                 if kind == MicroopKind.MOV_R:
-                    mops.append(Microop(MicroopKind.STORE_R, [Operand.mem(base, disp), Operand.reg(src)]))
+                    store_ops = [Operand.mem(base, disp), Operand.reg(src)]
+                    if not rex_w:
+                        store_ops.append(Operand.imm(4))
+                    mops.append(Microop(MicroopKind.STORE_R, store_ops))
                 else:
                     scratch = _GPRS[11]
                     mops.append(Microop(MicroopKind.LOAD_R, [Operand.reg(scratch), Operand.mem(base, disp)]))
                     mops.append(Microop(kind, [Operand.reg(scratch), Operand.reg(src)]))
                     if kind not in (MicroopKind.CMP_R, MicroopKind.TEST_R):
-                        mops.append(Microop(MicroopKind.STORE_R, [Operand.mem(base, disp), Operand.reg(scratch)]))
+                        store_ops = [Operand.mem(base, disp), Operand.reg(scratch)]
+                        if not rex_w:
+                            _emit_zext32(mops, scratch)
+                            store_ops.append(Operand.imm(4))
+                        mops.append(Microop(MicroopKind.STORE_R, store_ops))
                         mops.append(Microop(MicroopKind.CMP_R, [Operand.reg(scratch), Operand.imm(0)]))
             continue
 
@@ -678,6 +703,13 @@ def lift_function_bytes(
             if mod == 3:
                 src = _GPRS[rm | (rex_b << 3)]
                 mops.append(Microop(kind, [Operand.reg(dst), Operand.reg(src)]))
+                if op == 0x63:
+                    if rex_w:
+                        _emit_sext32(mops, dst)
+                    else:
+                        _emit_zext32(mops, dst)
+                elif not rex_w and kind != MicroopKind.CMP_R:
+                    _emit_zext32(mops, dst)
                 if kind in (MicroopKind.ADD_R, MicroopKind.SUB_R, MicroopKind.AND_R, MicroopKind.OR_R, MicroopKind.XOR_R):
                     mops.append(Microop(MicroopKind.CMP_R, [Operand.reg(dst), Operand.imm(0)]))
             else:
@@ -686,15 +718,24 @@ def lift_function_bytes(
                     raise ElfLiftError(f"{fn_name}+0x{insn_off:x}: indexed memory read in 0x{op:02x} unsupported")
                 if kind == MicroopKind.MOV_R:
                     mops.append(Microop(MicroopKind.LOAD_R, [Operand.reg(dst), Operand.mem(base, disp)]))
+                    if op == 0x63:
+                        if rex_w:
+                            _emit_sext32(mops, dst)
+                        else:
+                            _emit_zext32(mops, dst)
+                    elif not rex_w:
+                        _emit_zext32(mops, dst)
                 else:
                     scratch = _GPRS[11]
                     mops.append(Microop(MicroopKind.LOAD_R, [Operand.reg(scratch), Operand.mem(base, disp)]))
                     mops.append(Microop(kind, [Operand.reg(dst), Operand.reg(scratch)]))
+                    if not rex_w and kind != MicroopKind.CMP_R:
+                        _emit_zext32(mops, dst)
                     if kind in (MicroopKind.ADD_R, MicroopKind.SUB_R, MicroopKind.AND_R, MicroopKind.OR_R, MicroopKind.XOR_R):
                         mops.append(Microop(MicroopKind.CMP_R, [Operand.reg(dst), Operand.imm(0)]))
             continue
 
-        # LEA r64, [mem] (0x8D)
+        # LEA r32/r64, [mem] (0x8D)
         if op == 0x8D:
             if pos >= n:
                 raise ElfLiftError(f"{fn_name}+0x{insn_off:x}: truncated LEA ModRM")
@@ -706,6 +747,8 @@ def lift_function_bytes(
             dst = _GPRS[reg_f | (rex_r << 3)]
             base, index, scale, disp, pos = _decode_modrm_mem(code, pos, mod, rm, rex_b, rex_x, fn_name, insn_off)
             _emit_addr_calc(mops, dst, base, index, scale, disp)
+            if not rex_w:
+                _emit_zext32(mops, dst)
             continue
 
         # ALU r/m, imm32 (0x81) or imm8 (0x83)
@@ -746,6 +789,8 @@ def lift_function_bytes(
             if mod == 3:
                 dst = _GPRS[rm | (rex_b << 3)]
                 mops.append(Microop(kind, [Operand.reg(dst), Operand.imm(imm)]))
+                if not rex_w and kind != MicroopKind.CMP_R:
+                    _emit_zext32(mops, dst)
                 if kind != MicroopKind.CMP_R:
                     mops.append(Microop(MicroopKind.CMP_R, [Operand.reg(dst), Operand.imm(0)]))
             else:
@@ -753,7 +798,11 @@ def lift_function_bytes(
                 mops.append(Microop(MicroopKind.LOAD_R, [Operand.reg(scratch), Operand.mem(base, disp)]))
                 mops.append(Microop(kind, [Operand.reg(scratch), Operand.imm(imm)]))
                 if kind != MicroopKind.CMP_R:
-                    mops.append(Microop(MicroopKind.STORE_R, [Operand.mem(base, disp), Operand.reg(scratch)]))
+                    store_ops = [Operand.mem(base, disp), Operand.reg(scratch)]
+                    if not rex_w:
+                        _emit_zext32(mops, scratch)
+                        store_ops.append(Operand.imm(4))
+                    mops.append(Microop(MicroopKind.STORE_R, store_ops))
                     mops.append(Microop(MicroopKind.CMP_R, [Operand.reg(scratch), Operand.imm(0)]))
             continue
 
@@ -778,11 +827,15 @@ def lift_function_bytes(
             pos += 4
             if mod == 3:
                 dst = _GPRS[rm | (rex_b << 3)]
-                mops.append(Microop(MicroopKind.LOAD_IMM, [Operand.reg(dst), Operand.imm(imm)]))
+                val = imm if rex_w else (imm & 0xFFFFFFFF)
+                mops.append(Microop(MicroopKind.LOAD_IMM, [Operand.reg(dst), Operand.imm(val)]))
             else:
                 scratch = _GPRS[11]
                 mops.append(Microop(MicroopKind.LOAD_IMM, [Operand.reg(scratch), Operand.imm(imm)]))
-                mops.append(Microop(MicroopKind.STORE_R, [Operand.mem(base, disp), Operand.reg(scratch)]))
+                store_ops = [Operand.mem(base, disp), Operand.reg(scratch)]
+                if not rex_w:
+                    store_ops.append(Operand.imm(4))
+                mops.append(Microop(MicroopKind.STORE_R, store_ops))
             continue
 
         # IMUL r, r/m, imm8 (0x6B) or imm32 (0x69)
@@ -816,6 +869,8 @@ def lift_function_bytes(
             else:
                 mops.append(Microop(MicroopKind.LOAD_R, [Operand.reg(dst), Operand.mem(base, disp)]))
             mops.append(Microop(MicroopKind.MUL_R, [Operand.reg(dst), Operand.imm(imm)]))
+            if not rex_w:
+                _emit_zext32(mops, dst)
             continue
 
         # Shifts: 0xC1 (imm8), 0xD1 (by 1), 0xD3 (by CL)
@@ -832,6 +887,11 @@ def lift_function_bytes(
                 raise ElfLiftError(f"{fn_name}+0x{insn_off:x}: unsupported shift 0x{op:02x} /{subop}")
             dst = _GPRS[rm | (rex_b << 3)]
             kind = _SHIFT_MAP[subop]
+            if not rex_w:
+                if kind == MicroopKind.SHR_R:
+                    _emit_zext32(mops, dst)
+                elif kind == MicroopKind.SAR_R:
+                    _emit_sext32(mops, dst)
             if op == 0xC1:
                 if pos >= n:
                     raise ElfLiftError(f"{fn_name}+0x{insn_off:x}: truncated shift imm8")
@@ -842,6 +902,8 @@ def lift_function_bytes(
                 mops.append(Microop(kind, [Operand.reg(dst), Operand.imm(1)]))
             else:
                 mops.append(Microop(kind, [Operand.reg(dst), Operand.reg(RCX)]))
+            if not rex_w:
+                _emit_zext32(mops, dst)
             continue
 
         # Group 3 byte (0xF6): /0 TEST r/m8, imm8
@@ -865,9 +927,17 @@ def lift_function_bytes(
         if op == 0x99:
             rdx_reg = _GPRS[2]
             mops.append(Microop(MicroopKind.MOV_R, [Operand.reg(rdx_reg), Operand.reg(RAX)]))
-            if not rex_w:
-                mops.append(Microop(MicroopKind.SHL_R, [Operand.reg(rdx_reg), Operand.imm(32)]))
-            mops.append(Microop(MicroopKind.SAR_R, [Operand.reg(rdx_reg), Operand.imm(63)]))
+            if rex_w:
+                # Extract bit 63 -> -1 if set else 0 (exact for signed or unsigned Python ints)
+                mops.append(Microop(MicroopKind.AND_R, [Operand.reg(rdx_reg), Operand.imm(1 << 63)]))
+                mops.append(Microop(MicroopKind.SHR_R, [Operand.reg(rdx_reg), Operand.imm(63)]))
+                mops.append(Microop(MicroopKind.NEG_R, [Operand.reg(rdx_reg)]))
+            else:
+                # Extract bit 31 -> 0xFFFFFFFF if set else 0 (zero-extended into RDX)
+                mops.append(Microop(MicroopKind.AND_R, [Operand.reg(rdx_reg), Operand.imm(1 << 31)]))
+                mops.append(Microop(MicroopKind.SHR_R, [Operand.reg(rdx_reg), Operand.imm(31)]))
+                mops.append(Microop(MicroopKind.NEG_R, [Operand.reg(rdx_reg)]))
+                mops.append(Microop(MicroopKind.AND_R, [Operand.reg(rdx_reg), Operand.imm(0xFFFFFFFF)]))
             continue
 
         # Unary / Test / Div 0xF7: /0 TEST r/m, imm32, /2 NOT, /3 NEG, /6 DIV, /7 IDIV
@@ -889,7 +959,11 @@ def lift_function_bytes(
                     divisor = _GPRS[11]
                     mops.append(Microop(MicroopKind.LOAD_R, [Operand.reg(divisor), Operand.mem(base, disp)]))
                 div_kind = MicroopKind.UDIV_R if subop == 6 else MicroopKind.DIV_R
-                mops.append(Microop(div_kind, [Operand.reg(RAX), Operand.reg(divisor)]))
+                width = 64 if rex_w else 32
+                mops.append(Microop(
+                    div_kind,
+                    [Operand.reg(RAX), Operand.reg(divisor), Operand.reg(_GPRS[2]), Operand.imm(width)],
+                ))
                 continue
             if mod != 3:
                 raise ElfLiftError(f"{fn_name}+0x{insn_off:x}: memory operand in 0xF7 unsupported")
@@ -902,8 +976,12 @@ def lift_function_bytes(
                 mops.append(Microop(MicroopKind.TEST_R, [Operand.reg(dst), Operand.imm(imm32)]))
             elif subop == 2:
                 mops.append(Microop(MicroopKind.NOT_R, [Operand.reg(dst)]))
+                if not rex_w:
+                    _emit_zext32(mops, dst)
             elif subop == 3:
                 mops.append(Microop(MicroopKind.NEG_R, [Operand.reg(dst)]))
+                if not rex_w:
+                    _emit_zext32(mops, dst)
             else:
                 raise ElfLiftError(f"{fn_name}+0x{insn_off:x}: unsupported 0xF7 /{subop}")
             continue
@@ -923,6 +1001,8 @@ def lift_function_bytes(
                 0x3D: MicroopKind.CMP_R,
             }[op]
             mops.append(Microop(kind, [Operand.reg(RAX), Operand.imm(imm)]))
+            if not rex_w and kind != MicroopKind.CMP_R:
+                _emit_zext32(mops, RAX)
             continue
 
         raise ElfLiftError(

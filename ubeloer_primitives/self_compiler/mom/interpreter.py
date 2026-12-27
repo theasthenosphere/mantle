@@ -259,7 +259,11 @@ class MicroopInterpreter:
                 base_reg, offset = ops[0].value
                 addr = self._read_gpr(base_reg) + offset
                 src = self._resolve_reg(ops[1])
-                self._write_mem(addr, self._read_gpr(src))
+                width_bytes = ops[2].value if len(ops) >= 3 and ops[2].tag == "imm" else 8
+                if width_bytes == 4:
+                    self._write_mem32(addr, self._read_gpr(src))
+                else:
+                    self._write_mem(addr, self._read_gpr(src))
             return None
 
         # What: LEA (load effective address).
@@ -307,6 +311,32 @@ class MicroopInterpreter:
         if k == MicroopKind.DIV_R:
             dst = self._resolve_reg(ops[0])
             divisor_reg = self._resolve_reg(ops[1])
+            if len(ops) >= 3:
+                # Hardware x86-64 IDIV: two-limb signed dividend (RDX:RAX or EDX:EAX).
+                hi_reg = self._resolve_reg(ops[2])
+                width = ops[3].value if len(ops) >= 4 and ops[3].tag == "imm" else 64
+                mask = (1 << width) - 1
+                sign_bit = 1 << (width - 1)
+                lo = self._read_gpr(dst) & mask
+                hi_u = self._read_gpr(hi_reg) & mask
+                hi_s = hi_u - (1 << width) if hi_u >= sign_bit else hi_u
+                dividend = (hi_s << width) | lo
+                div_u = self._read_gpr(divisor_reg) & mask
+                divisor = div_u - (1 << width) if div_u >= sign_bit else div_u
+                if divisor == 0:
+                    raise MicroopRuntimeError("Division by zero")
+                sign = -1 if ((dividend < 0) ^ (divisor < 0)) else 1
+                quot = (abs(dividend) // abs(divisor)) * sign
+                rem = dividend - quot * divisor
+                if quot < -sign_bit or quot > sign_bit - 1:
+                    raise MicroopRuntimeError(f"Signed {width * 2}-bit division quotient overflow (#DE)")
+                if width == 32:
+                    self._write_gpr(PhysReg(RegClass.GPR, 0), quot & 0xFFFFFFFF)  # EAX zero-extended
+                    self._write_gpr(PhysReg(RegClass.GPR, 2), rem & 0xFFFFFFFF)   # EDX zero-extended
+                else:
+                    self._write_gpr(PhysReg(RegClass.GPR, 0), quot)  # RAX = quotient
+                    self._write_gpr(PhysReg(RegClass.GPR, 2), rem)   # RDX = remainder
+                return None
             dividend = self._read_gpr(dst)
             divisor = self._read_gpr(divisor_reg)
             if divisor == 0:
@@ -321,6 +351,24 @@ class MicroopInterpreter:
         if k == MicroopKind.UDIV_R:
             dst = self._resolve_reg(ops[0])
             divisor_reg = self._resolve_reg(ops[1])
+            if len(ops) >= 3:
+                # Hardware x86-64 DIV: two-limb unsigned dividend (RDX:RAX or EDX:EAX).
+                hi_reg = self._resolve_reg(ops[2])
+                width = ops[3].value if len(ops) >= 4 and ops[3].tag == "imm" else 64
+                mask = (1 << width) - 1
+                lo = self._read_gpr(dst) & mask
+                hi = self._read_gpr(hi_reg) & mask
+                dividend = (hi << width) | lo
+                divisor = self._read_gpr(divisor_reg) & mask
+                if divisor == 0:
+                    raise MicroopRuntimeError("Division by zero")
+                quot = dividend // divisor
+                rem = dividend % divisor
+                if quot > mask:
+                    raise MicroopRuntimeError(f"Unsigned {width * 2}-bit division quotient overflow (#DE)")
+                self._write_gpr(PhysReg(RegClass.GPR, 0), quot)  # RAX = quotient
+                self._write_gpr(PhysReg(RegClass.GPR, 2), rem)   # RDX = remainder
+                return None
             dividend = self._read_gpr(dst) & 0xFFFFFFFFFFFFFFFF
             divisor = self._read_gpr(divisor_reg) & 0xFFFFFFFFFFFFFFFF
             if divisor == 0:
@@ -603,6 +651,20 @@ class MicroopInterpreter:
         if 0 <= addr and addr + 8 <= len(self._stack):
             packed = struct.pack("<Q", val & 0xFFFFFFFFFFFFFFFF)
             self._stack[addr:addr + 8] = packed
+
+    def _write_mem32(self, addr: int, val: int) -> None:
+        """What: Write 4 bytes (32-bit store) to stack or heap memory."""
+        packed = struct.pack("<I", val & 0xFFFFFFFF)
+        if 0 <= addr and addr + 4 <= len(self._stack):
+            self._stack[addr:addr + 4] = packed
+            return
+        for base, buf in self._heap.items():
+            if base <= addr < base + len(buf):
+                offset = addr - base
+                for i, b in enumerate(packed):
+                    if offset + i < len(buf):
+                        buf[offset + i] = b
+                return
 
     def _binary_gpr(self, ops, func) -> None:
         """What: Execute a binary GPR operation (reg-reg or reg-imm)."""

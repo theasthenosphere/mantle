@@ -282,8 +282,264 @@ uint64_t udiv_rem(uint64_t a, uint64_t b) {
     print("cqo_idiv_udiv_parity: PASS (-O0/-O1/-O2, 133 diag + signed neg + unsigned u64)")
 
 
+def test_wide_div_idiv_and_de_traps() -> None:
+    """Verify full two-limb RDX:RAX (128-bit) and EDX:EAX (64-bit) DIV/IDIV parity + #DE traps."""
+    import ctypes
+    from pathlib import Path
+    from ubeloer_primitives.self_compiler.mom.interpreter import MicroopRuntimeError
+
+    asm_src = r"""
+.text
+.globl wide_uquot64
+.type wide_uquot64,@function
+wide_uquot64:
+    mov %rdi, %rax
+    mov %rdx, %rcx
+    mov %rsi, %rdx
+    div %rcx
+    ret
+.size wide_uquot64,.-wide_uquot64
+
+.globl wide_urem64
+.type wide_urem64,@function
+wide_urem64:
+    mov %rdi, %rax
+    mov %rdx, %rcx
+    mov %rsi, %rdx
+    div %rcx
+    mov %rdx, %rax
+    ret
+.size wide_urem64,.-wide_urem64
+
+.globl wide_squot64
+.type wide_squot64,@function
+wide_squot64:
+    mov %rdi, %rax
+    mov %rdx, %rcx
+    mov %rsi, %rdx
+    idiv %rcx
+    ret
+.size wide_squot64,.-wide_squot64
+
+.globl wide_srem64
+.type wide_srem64,@function
+wide_srem64:
+    mov %rdi, %rax
+    mov %rdx, %rcx
+    mov %rsi, %rdx
+    idiv %rcx
+    mov %rdx, %rax
+    ret
+.size wide_srem64,.-wide_srem64
+
+.globl wide_uquot32
+.type wide_uquot32,@function
+wide_uquot32:
+    mov %edi, %eax
+    mov %edx, %ecx
+    mov %esi, %edx
+    div %ecx
+    ret
+.size wide_uquot32,.-wide_uquot32
+
+.globl wide_urem32
+.type wide_urem32,@function
+wide_urem32:
+    mov %edi, %eax
+    mov %edx, %ecx
+    mov %esi, %edx
+    div %ecx
+    mov %edx, %eax
+    ret
+.size wide_urem32,.-wide_urem32
+
+.globl wide_squot32
+.type wide_squot32,@function
+wide_squot32:
+    mov %edi, %eax
+    mov %edx, %ecx
+    mov %esi, %edx
+    idiv %ecx
+    ret
+.size wide_squot32,.-wide_squot32
+
+.globl wide_srem32
+.type wide_srem32,@function
+wide_srem32:
+    mov %edi, %eax
+    mov %edx, %ecx
+    mov %esi, %edx
+    idiv %ecx
+    mov %edx, %eax
+    ret
+.size wide_srem32,.-wide_srem32
+.section .note.GNU-stack,"",@progbits
+"""
+    with tempfile.TemporaryDirectory(prefix="mom_widediv_") as td:
+        root = Path(td)
+        s_path = root / "wide_div.S"
+        o_path = root / "wide_div.o"
+        so_path = root / "wide_div.so"
+        s_path.write_text(asm_src)
+        subprocess.run(["gcc", "-O1", "-fno-pic", "-c", str(s_path), "-o", str(o_path)], check=True)
+        subprocess.run(["gcc", "-shared", "-fPIC", str(s_path), "-o", str(so_path)], check=True)
+
+        crate = lift_elf64_to_mom(o_path.read_bytes(), module_name="wide_div")
+        lib = ctypes.CDLL(str(so_path))
+        interp = MicroopInterpreter()
+
+        # 1. Full 128-bit unsigned RDX:RAX / divisor
+        u64_cases = [
+            (0, 1, 3),
+            (13, 1, 7),
+            (0, 0, 13),
+            ((1 << 64) - 1, 2, 19),
+            ((1 << 64) - 1, (1 << 64) - 2, (1 << 64) - 1),
+        ]
+        for fn_name in ("wide_uquot64", "wide_urem64"):
+            fn = getattr(lib, fn_name)
+            fn.argtypes = [ctypes.c_uint64] * 3
+            fn.restype = ctypes.c_uint64
+            for lo, hi, div in u64_cases:
+                got = interp.run(crate, fn_name, [lo, hi, div]) & 0xFFFFFFFFFFFFFFFF
+                assert got == fn(lo, hi, div), f"{fn_name}({lo}, {hi}, {div}): {got} != {fn(lo, hi, div)}"
+
+        # 2. Full 128-bit signed RDX:RAX / divisor (positive and negative high limbs & divisors)
+        s64_cases = [
+            (0, 1, 3),
+            (13, 1, -7),
+            ((1 << 64) - 13, -2, 7),
+            ((1 << 64) - 13, -2, -7),
+            (0, -1, 3),
+            (0, 0, -13),
+            (1 << 63, -1, 2),  # INT64_MIN / 2
+        ]
+        for fn_name in ("wide_squot64", "wide_srem64"):
+            fn = getattr(lib, fn_name)
+            fn.argtypes = [ctypes.c_uint64, ctypes.c_int64, ctypes.c_int64]
+            fn.restype = ctypes.c_int64
+            for lo, hi, div in s64_cases:
+                got = interp.run(crate, fn_name, [lo, hi, div])
+                assert got == fn(lo, hi, div), f"{fn_name}({lo}, {hi}, {div}): {got} != {fn(lo, hi, div)}"
+
+        # 3. Full 64-bit EDX:EAX 32-bit unsigned and signed division
+        u32_cases = [
+            (0, 1, 3),
+            (13, 2, 7),
+            (0xFFFFFFFF, 1, 5),
+            (0, 0, 11),
+        ]
+        for fn_name in ("wide_uquot32", "wide_urem32"):
+            fn = getattr(lib, fn_name)
+            fn.argtypes = [ctypes.c_uint32] * 3
+            fn.restype = ctypes.c_uint32
+            for lo, hi, div in u32_cases:
+                got = interp.run(crate, fn_name, [lo, hi, div]) & 0xFFFFFFFF
+                assert got == fn(lo, hi, div), f"{fn_name}({lo}, {hi}, {div}): {got} != {fn(lo, hi, div)}"
+
+        s32_cases = [
+            (0, 1, 5),
+            (7, 1, -5),
+            (0xFFFFFFF0, -2, 5),
+            (0xFFFFFFF0, -2, -5),
+            (0x80000000, -1, 2),  # INT32_MIN / 2
+        ]
+        for fn_name in ("wide_squot32", "wide_srem32"):
+            fn = getattr(lib, fn_name)
+            fn.argtypes = [ctypes.c_uint32, ctypes.c_int32, ctypes.c_int32]
+            fn.restype = ctypes.c_int32
+            for lo, hi, div in s32_cases:
+                got = interp.run(crate, fn_name, [lo, hi, div])
+                assert 0 <= got <= 0xFFFFFFFF, f"{fn_name}({lo}, {hi}, {div}): not zero-extended to 64-bit: {got}"
+                assert ctypes.c_int32(got).value == fn(lo, hi, div), (
+                    f"{fn_name}({lo}, {hi}, {div}): {ctypes.c_int32(got).value} != {fn(lo, hi, div)}"
+                )
+
+        # 4. #DE fail-closed traps: divide-by-zero and quotient overflow
+        de_traps = [
+            ("wide_uquot64", [1, 0, 0]),               # div by zero
+            ("wide_squot64", [1, 0, 0]),               # div by zero
+            ("wide_uquot64", [0, 3, 3]),               # quot = 2^64 (overflow)
+            ("wide_squot64", [1 << 63, -1, -1]),       # INT64_MIN / -1 (overflow)
+            ("wide_squot64", [0, 1, 2]),               # quot = 2^63 (overflow)
+            ("wide_uquot32", [0, 3, 3]),               # quot = 2^32 (overflow)
+            ("wide_squot32", [0x80000000, -1, -1]),    # INT32_MIN / -1 (overflow)
+        ]
+        for fn_name, args in de_traps:
+            try:
+                interp.run(crate, fn_name, args)
+            except MicroopRuntimeError:
+                continue
+            raise AssertionError(f"Expected MicroopRuntimeError (#DE) for {fn_name}({args})")
+
+    print("wide_div_idiv_and_de_traps: PASS (128-bit & 64-bit DIV/IDIV + 7 #DE traps)")
+
+
+def test_32bit_width_and_movsxd_parity() -> None:
+    """Verify 32-bit zero-extension (LEA/MOV/ALU/shifts) and 32->64 sign-extension (MOVSXD/CDQE)."""
+    import ctypes
+    from pathlib import Path
+
+    c_src = r"""
+#include <stdint.h>
+uint64_t wrap32(uint64_t x) { return (uint32_t)(x + 1); }
+uint64_t mov32(uint64_t x) { return (uint32_t)x; }
+int64_t sx32(uint64_t x) { return (int32_t)x; }
+uint64_t alu32_mix(uint64_t a, uint64_t b) {
+    uint32_t x = (uint32_t)a + (uint32_t)b;
+    uint32_t y = (x << 3) ^ (x >> 5);
+    return (uint64_t)(uint32_t)(-y);
+}
+int64_t sdiv32_widen(int32_t a, int32_t b) {
+    return (int64_t)(a / b);
+}
+"""
+    with tempfile.TemporaryDirectory(prefix="mom_width32_") as td:
+        root = Path(td)
+        c_path = root / "width.c"
+        so_path = root / "width.so"
+        c_path.write_text(c_src)
+        subprocess.run(["gcc", "-O1", "-shared", "-fPIC", str(c_path), "-o", str(so_path)], check=True)
+        lib = ctypes.CDLL(str(so_path))
+
+        vals = (0, 1, 0x7FFFFFFF, 0x80000000, 0xFFFFFFFF, 0x100000000, 0x123456789)
+        for opt in ("-O0", "-O1", "-O2"):
+            obj_path = root / f"width_{opt[1:]}.o"
+            subprocess.run(
+                ["gcc", opt, "-fno-asynchronous-unwind-tables", "-fno-stack-protector", "-fno-pic", "-c", str(c_path), "-o", str(obj_path)],
+                check=True,
+            )
+            crate = lift_elf64_to_mom(obj_path.read_bytes(), module_name=f"width_{opt[1:]}")
+            interp = MicroopInterpreter()
+
+            for name in ("wrap32", "mov32", "sx32"):
+                fn = getattr(lib, name)
+                fn.argtypes = [ctypes.c_uint64]
+                fn.restype = ctypes.c_int64 if name == "sx32" else ctypes.c_uint64
+                for v in vals:
+                    got = interp.run(crate, name, [v])
+                    assert got == fn(v), f"{opt} {name}({hex(v)}): {got} != {fn(v)}"
+
+            lib.alu32_mix.argtypes = [ctypes.c_uint64, ctypes.c_uint64]
+            lib.alu32_mix.restype = ctypes.c_uint64
+            for a in (0, 0xFFFFFFFF, 0x123456789):
+                for b in (1, 0x80000000, 0xFEDCBA987):
+                    got = interp.run(crate, "alu32_mix", [a, b])
+                    assert got == lib.alu32_mix(a, b), f"{opt} alu32_mix({hex(a)}, {hex(b)})"
+
+            lib.sdiv32_widen.argtypes = [ctypes.c_int32, ctypes.c_int32]
+            lib.sdiv32_widen.restype = ctypes.c_int64
+            for a, b in ((7, 2), (-7, 2), (7, -2), (-7, -2), (-2147483648, 2)):
+                got = interp.run(crate, "sdiv32_widen", [a, b])
+                assert got == lib.sdiv32_widen(a, b), f"{opt} sdiv32_widen({a}, {b}): {got} != {lib.sdiv32_widen(a, b)}"
+
+    print("32bit_width_and_movsxd_parity: PASS (-O0/-O1/-O2, wrap32/mov32/sx32/alu32/sdiv32_widen)")
+
+
 if __name__ == "__main__":
     test_differential_native_vs_mom()
     test_adversarial_fail_closed()
     test_cqo_idiv_udiv_parity()
+    test_wide_div_idiv_and_de_traps()
+    test_32bit_width_and_movsxd_parity()
     print("ALL MOM ELF LIFTER TESTS PASSED!")
