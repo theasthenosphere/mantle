@@ -1,0 +1,21 @@
+// Positive NLL + ownership test: disjoint if/else borrow epochs, NLL mutating
+// method after last borrow use, two-phase v.push(r.len()), and struct-move reinit.
+struct Wrap { s: String }
+fn main() -> i32 {
+    let mut x: i32 = 10;
+    let rx = &x;
+    let mut a: i32 = 0;
+    if false { x = 99; } else { a = *rx; }
+    let mut v = vec![1i64, 2, 3];
+    let rv = &v;
+    let b = rv.len() as i32;
+    v.push(4);
+    let rv2 = &v;
+    v.push(rv2.len() as i64);
+    let c = v.len() as i32;
+    let mut s = String::from("123456789012");
+    let w = Wrap { s: s };
+    s = String::from("123456789012");
+    let d = (w.s.len() + s.len()) as i32;
+    a + b + c + d
+}

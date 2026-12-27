@@ -1,0 +1,4 @@
+// E0502: user &mut self method call while shared borrow is still live.
+struct Counter { n: i64 }
+impl Counter { fn inc(&mut self) { self.n = self.n + 1; } }
+fn main() -> i32 { let mut c = Counter { n: 0 }; let r = &c; c.inc(); r.n as i32 }

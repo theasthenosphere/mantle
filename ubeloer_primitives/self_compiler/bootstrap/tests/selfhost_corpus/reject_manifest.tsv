@@ -137,3 +137,8 @@ move-own_string_call	reject	move-own	E0382: use of moved String after passing by
 move-own_vec_let	reject	move-own	E0382: use of moved Vec after let binding move
 move-own_drop_struct	reject	move-own	E0382: use of moved Drop-implementing struct after let binding move
 move-own_move_borrowed	reject	move-own	E0505: cannot move out of borrowed String while borrow is still live
+move-own_struct_field	reject	move-own	E0382: use of moved String after struct literal field move
+move-own_tuple	reject	move-own	E0382: use of moved String after tuple construction move
+move-own_array	reject	move-own	E0382: use of moved String after array literal move
+borrow-alias_mut_method	reject	borrow-alias	E0502: mutating method call on Vec while shared borrow is still live
+borrow-alias_user_mut_self	reject	borrow-alias	E0502: user &mut self method call while shared borrow is still live

@@ -2926,6 +2926,181 @@ pub {struct: FnLowerer}
       {/body}
     {/flow: stmt}
   {/fn: uam_merge_from}
+  {fn: uam_maybe_move_place}
+    {params}
+      @self :: refmutself :
+      @pl :: &Option<Place> :
+    {/params}
+    {flow: stmt}
+      !kind : iflet
+      !pat : Some(refbind p)
+      !scrut : pl
+      {then}
+        {flow: stmt}
+          !kind : if
+          !cond : (and (call (field p projection) is_empty) (and (lt (field p local) (call (field (field self body) locals) len)) (not (call self local_is_ref_or_ptr (field p local)))))
+          {then}
+            @__um_ty :: Ty : (call self local_ty_at (field p local))
+            {flow: stmt}
+              !kind : if
+              !cond : (call self ty_is_move_only (ref __um_ty))
+              {then}
+                !do : (call self uam_mark_moved (field p local))
+              {/then}
+            {/flow: stmt}
+          {/then}
+        {/flow: stmt}
+      {/then}
+    {/flow: stmt}
+  {/fn: uam_maybe_move_place}
+  {fn: is_mutating_method}
+    {params}
+      @self :: refself :
+      @recv_lid :: usize :
+      @method :: &str :
+    {/params}
+    @ret :: bool :
+    {flow: stmt}
+      !kind : if
+      !cond : (or (or (or (fcall str_eq_ub method "push") (fcall str_eq_ub method "pop")) (or (fcall str_eq_ub method "clear") (fcall str_eq_ub method "insert"))) (or (or (fcall str_eq_ub method "remove") (fcall str_eq_ub method "push_str")) (or (fcall str_eq_ub method "truncate") (fcall str_eq_ub method "swap_remove"))))
+      {then}
+        !return : true
+      {/then}
+    {/flow: stmt}
+    {flow: stmt}
+      !kind : if
+      !cond : (or (or (or (fcall str_eq_ub method "sort") (fcall str_eq_ub method "sort_by")) (or (fcall str_eq_ub method "sort_by_key") (fcall str_eq_ub method "reverse"))) (or (or (fcall str_eq_ub method "retain") (fcall str_eq_ub method "extend")) (or (fcall str_eq_ub method "append") (fcall str_eq_ub method "swap"))))
+      {then}
+        !return : true
+      {/then}
+    {/flow: stmt}
+    {flow: stmt}
+      !kind : if
+      !cond : (or (or (or (fcall str_eq_ub method "drain") (fcall str_eq_ub method "resize")) (or (fcall str_eq_ub method "push_back") (fcall str_eq_ub method "push_front"))) (or (or (fcall str_eq_ub method "pop_back") (fcall str_eq_ub method "pop_front")) (or (fcall str_eq_ub method "get_mut") (fcall str_eq_ub method "iter_mut"))))
+      {then}
+        !return : true
+      {/then}
+    {/flow: stmt}
+    {flow: stmt}
+      !kind : if
+      !cond : (lt recv_lid (call (field (field self body) locals) len))
+      {then}
+        @__mm_ty :: Ty : (call self local_ty_at recv_lid)
+        {flow: stmt}
+          !kind : iflet
+          !pat : Ty::Path(refbind tn, _)
+          !scrut : (ref __mm_ty)
+          {then}
+            {flow: stmt}
+              !kind : if
+              !cond : (fcall ti_is_mut_self_method (ref (field self type_ctx)) (call tn as_str) method)
+              {then}
+                !return : true
+              {/then}
+            {/flow: stmt}
+          {/then}
+        {/flow: stmt}
+      {/then}
+    {/flow: stmt}
+    ~result false
+  {/fn: is_mutating_method}
+  {fn: borrow_merge_from}
+    {params}
+      @self :: refmutself :
+      @m_ids :: &Vec<usize> :
+      @m_vals :: &Vec<usize> :
+      @m_kinds :: &Vec<usize> :
+      @s_ids :: &Vec<usize> :
+      @s_vals :: &Vec<usize> :
+    {/params}
+    @i :: usize : 0
+    @mn :: usize : (call m_ids len)
+    {flow: stmt}
+      !kind : while
+      !cond : (lt i mn)
+      {body}
+        @rid :: usize : (index m_ids i)
+        @rval :: usize : (index m_vals i)
+        @rk :: usize : (index m_kinds i)
+        @j :: usize : 0
+        @found :: bool : false
+        {flow: stmt}
+          !kind : while
+          !cond : (and (not found) (lt j (call (field self borrow_mut_ep_ids) len)))
+          {body}
+            {flow: stmt}
+              !kind : if
+              !cond : (eq (index (field self borrow_mut_ep_ids) j) rid)
+              {then}
+                {flow: stmt}
+                  !kind : if
+                  !cond : (gt rval (index (field self borrow_mut_ep_vals) j))
+                  {then}
+                    !set (index (field self borrow_mut_ep_vals) j) : rval
+                    !set (index (field self borrow_mut_ep_kinds) j) : rk
+                  {/then}
+                {/flow: stmt}
+                !set found : true
+              {/then}
+            {/flow: stmt}
+            !set j : (add j 1)
+          {/body}
+        {/flow: stmt}
+        {flow: stmt}
+          !kind : if
+          !cond : (not found)
+          {then}
+            !do : (call (field self borrow_mut_ep_ids) push rid)
+            !do : (call (field self borrow_mut_ep_vals) push rval)
+            !do : (call (field self borrow_mut_ep_kinds) push rk)
+          {/then}
+        {/flow: stmt}
+        !set i : (add i 1)
+      {/body}
+    {/flow: stmt}
+    @si :: usize : 0
+    @sn :: usize : (call s_ids len)
+    {flow: stmt}
+      !kind : while
+      !cond : (lt si sn)
+      {body}
+        @srid :: usize : (index s_ids si)
+        @srval :: usize : (index s_vals si)
+        @sj :: usize : 0
+        @sfound :: bool : false
+        {flow: stmt}
+          !kind : while
+          !cond : (and (not sfound) (lt sj (call (field self borrow_sh_ep_ids) len)))
+          {body}
+            {flow: stmt}
+              !kind : if
+              !cond : (eq (index (field self borrow_sh_ep_ids) sj) srid)
+              {then}
+                {flow: stmt}
+                  !kind : if
+                  !cond : (gt srval (index (field self borrow_sh_ep_vals) sj))
+                  {then}
+                    !set (index (field self borrow_sh_ep_vals) sj) : srval
+                  {/then}
+                {/flow: stmt}
+                !set sfound : true
+              {/then}
+            {/flow: stmt}
+            !set sj : (add sj 1)
+          {/body}
+        {/flow: stmt}
+        {flow: stmt}
+          !kind : if
+          !cond : (not sfound)
+          {then}
+            !do : (call (field self borrow_sh_ep_ids) push srid)
+            !do : (call (field self borrow_sh_ep_vals) push srval)
+          {/then}
+        {/flow: stmt}
+        !set si : (add si 1)
+      {/body}
+    {/flow: stmt}
+  {/fn: borrow_merge_from}
   {fn: cap_find_closure}
     {params}
       @self :: refself :
@@ -3404,7 +3579,30 @@ pub {struct: FnLowerer}
       {/arm}
       {arm}
         !pat : ast::Expr::MethodCall(recv, method, args)
-        ~body : (fcall Some (call self lower_method_call recv method args))
+        {body}
+          @__mc_res :: Place : (call self lower_method_call recv method args)
+          {flow: stmt}
+            !kind : if
+            !cond : (not (call (field self borrow_locals) is_empty))
+            {then}
+              @__mc_root :: i64 : (call self expr_local_root recv)
+              {flow: stmt}
+                !kind : if
+                !cond : (and (ge __mc_root 0) (not (call self local_is_ref_or_ptr (cast __mc_root usize))))
+                {then}
+                  {flow: stmt}
+                    !kind : if
+                    !cond : (call self is_mutating_method (cast __mc_root usize) (call method as_str))
+                    {then}
+                      !do : (call self borrow_bump_mut (cast __mc_root usize) 1)
+                    {/then}
+                  {/flow: stmt}
+                {/then}
+              {/flow: stmt}
+            {/then}
+          {/flow: stmt}
+          ~result (fcall Some __mc_res)
+        {/body}
       {/arm}
       {arm}
         !pat : ast::Expr::Field(inner, name)
@@ -27366,6 +27564,7 @@ pub {struct: FnLowerer}
       !cond : (lt __ti (call elems len))
       {body}
         @__p (call self lower_expr (ref (index elems __ti)))
+        !do : (call self uam_maybe_move_place (ref __p))
         !do : (call elem_places push __p)
         !set __ti : (add __ti 1)
       {/body}
@@ -27422,7 +27621,18 @@ pub {struct: FnLowerer}
       @elems :: &Vec<ast::Expr> :
     {/params}
     @ret :: Place :
-    @elem_places :: Vec<Option<Place>> : (call (call (call elems iter) map (closure e : (call self lower_expr e))) collect)
+    @elem_places :: Vec<Option<Place>> : (fcall Vec::new)
+    @__ai :: usize : 0
+    {flow: stmt}
+      !kind : while
+      !cond : (lt __ai (call elems len))
+      {body}
+        @__ap (call self lower_expr (ref (index elems __ai)))
+        !do : (call self uam_maybe_move_place (ref __ap))
+        !do : (call elem_places push __ap)
+        !set __ai : (add __ai 1)
+      {/body}
+    {/flow: stmt}
     {flow: elem_ty}
       !kind : if
       !cond : (not (call elem_places is_empty))
@@ -27606,7 +27816,18 @@ pub {struct: FnLowerer}
     @struct_known :: bool : (match (call (field self type_ctx) struct_fields_get (ref name)) (arm Some(_) true) (arm None false))
     @_slit_ty :: ast::Type : (fcall ast::Type::Path (call path clone))
     !do : (fcall check_undef_annot_ty (ref _slit_ty) (refmut (field self type_ctx)))
-    @field_places :: Vec<Option<Place>> : (call (call (call fields iter) map (closure f : (call self lower_expr (ref (field f value))))) collect)
+    @field_places :: Vec<Option<Place>> : (fcall Vec::new)
+    @__sfi :: usize : 0
+    {flow: stmt}
+      !kind : while
+      !cond : (lt __sfi (call fields len))
+      {body}
+        @__sfp (call self lower_expr (ref (field (index fields __sfi) value)))
+        !do : (call self uam_maybe_move_place (ref __sfp))
+        !do : (call field_places push __sfp)
+        !set __sfi : (add __sfi 1)
+      {/body}
+    {/flow: stmt}
     // §A type (rows type_structlit_field_str / type_structlit_field_int): reject a struct
     // literal `S { f: <lit> }` where a field's declared type and its VALUE have different
     // concrete scalar classes (`S{a:"oops"}` a:i32; `S{w:5}` w:String). Single-segment struct
@@ -28238,11 +28459,22 @@ pub {struct: FnLowerer}
     @targets (new SwitchTargets values (mac vec (tuple 1 then_block)) otherwise else_block)
     !do : (call self set_terminator (field self current_block) (fcall Terminator::SwitchInt cond_op targets))
     @__uam_base :: Vec<LocalId> : (call (field self uam_moved) clone)
+    @__b_has :: bool : (not (call (field self borrow_locals) is_empty))
+    @__bm_ids_base :: Vec<usize> : (if __b_has (call (field self borrow_mut_ep_ids) clone) (fcall Vec::new))
+    @__bm_vals_base :: Vec<usize> : (if __b_has (call (field self borrow_mut_ep_vals) clone) (fcall Vec::new))
+    @__bm_kinds_base :: Vec<usize> : (if __b_has (call (field self borrow_mut_ep_kinds) clone) (fcall Vec::new))
+    @__bs_ids_base :: Vec<usize> : (if __b_has (call (field self borrow_sh_ep_ids) clone) (fcall Vec::new))
+    @__bs_vals_base :: Vec<usize> : (if __b_has (call (field self borrow_sh_ep_vals) clone) (fcall Vec::new))
     !set (field self uam_diverged) : false
     !set (field self current_block) : then_block
     @then_place (call self lower_expr then_branch)
     @__then_div :: bool : (or (call then_place is_none) (field self uam_diverged))
     @__uam_then :: Vec<LocalId> : (call (field self uam_moved) clone)
+    @__bm_ids_then :: Vec<usize> : (if __b_has (call (field self borrow_mut_ep_ids) clone) (fcall Vec::new))
+    @__bm_vals_then :: Vec<usize> : (if __b_has (call (field self borrow_mut_ep_vals) clone) (fcall Vec::new))
+    @__bm_kinds_then :: Vec<usize> : (if __b_has (call (field self borrow_mut_ep_kinds) clone) (fcall Vec::new))
+    @__bs_ids_then :: Vec<usize> : (if __b_has (call (field self borrow_sh_ep_ids) clone) (fcall Vec::new))
+    @__bs_vals_then :: Vec<usize> : (if __b_has (call (field self borrow_sh_ep_vals) clone) (fcall Vec::new))
     {flow: stmt}
       !kind : iflet
       !pat : Some(tp)
@@ -28253,6 +28485,17 @@ pub {struct: FnLowerer}
     {/flow: stmt}
     !do : (call self set_terminator (field self current_block) (fcall Terminator::Goto merge_block))
     !set (field self uam_moved) : __uam_base
+    {flow: stmt}
+      !kind : if
+      !cond : __b_has
+      {then}
+        !set (field self borrow_mut_ep_ids) : __bm_ids_base
+        !set (field self borrow_mut_ep_vals) : __bm_vals_base
+        !set (field self borrow_mut_ep_kinds) : __bm_kinds_base
+        !set (field self borrow_sh_ep_ids) : __bs_ids_base
+        !set (field self borrow_sh_ep_vals) : __bs_vals_base
+      {/then}
+    {/flow: stmt}
     !set (field self uam_diverged) : false
     !set (field self current_block) : else_block
     @__else_div :: bool : false
@@ -28287,6 +28530,17 @@ pub {struct: FnLowerer}
       !cond : (and (not __then_div) __else_div)
       {then}
         !set (field self uam_moved) : __uam_then
+        {flow: stmt}
+          !kind : if
+          !cond : __b_has
+          {then}
+            !set (field self borrow_mut_ep_ids) : __bm_ids_then
+            !set (field self borrow_mut_ep_vals) : __bm_vals_then
+            !set (field self borrow_mut_ep_kinds) : __bm_kinds_then
+            !set (field self borrow_sh_ep_ids) : __bs_ids_then
+            !set (field self borrow_sh_ep_vals) : __bs_vals_then
+          {/then}
+        {/flow: stmt}
       {/then}
       {else}
         {flow: stmt}
@@ -28294,6 +28548,13 @@ pub {struct: FnLowerer}
           !cond : (not __then_div)
           {then}
             !do : (call self uam_merge_from (ref __uam_then))
+            {flow: stmt}
+              !kind : if
+              !cond : __b_has
+              {then}
+                !do : (call self borrow_merge_from (ref __bm_ids_then) (ref __bm_vals_then) (ref __bm_kinds_then) (ref __bs_ids_then) (ref __bs_vals_then))
+              {/then}
+            {/flow: stmt}
           {/then}
         {/flow: stmt}
       {/else}

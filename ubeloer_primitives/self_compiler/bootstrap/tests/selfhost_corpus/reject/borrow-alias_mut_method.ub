@@ -1,0 +1,2 @@
+// E0502: mutating method call on Vec while shared borrow is still live.
+fn main() -> i32 { let mut v = vec![1i64, 2, 3]; let r = &v; v.push(4); r.len() as i32 }

@@ -1,0 +1,2 @@
+// E0382: use of moved String after tuple construction move.
+fn main() -> i32 { let s = String::from("hi"); let t = (s, 1i64); (s.len() as i32) + (t.1 as i32) }

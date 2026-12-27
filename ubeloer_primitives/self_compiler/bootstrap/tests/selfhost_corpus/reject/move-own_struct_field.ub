@@ -1,0 +1,3 @@
+// E0382: use of moved String after struct literal field move.
+struct Wrap { s: String }
+fn main() -> i32 { let s = String::from("hi"); let w = Wrap { s: s }; (s.len() + w.s.len()) as i32 }

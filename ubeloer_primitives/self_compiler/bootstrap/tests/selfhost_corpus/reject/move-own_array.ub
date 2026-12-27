@@ -1,0 +1,2 @@
+// E0382: use of moved String after array literal move.
+fn main() -> i32 { let s = String::from("hi"); let a = [s]; (s.len() + a[0].len()) as i32 }

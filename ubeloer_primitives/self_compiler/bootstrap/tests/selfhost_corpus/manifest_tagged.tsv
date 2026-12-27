@@ -3214,3 +3214,4 @@ struct_copy_clone_mem	42	memory	regression-twin	Y	Independent repr(C)/repr(packe
 match_vec_fmt_index	42	types-traits	regression-twin	Y	Unannotated Option/Result match bindings preserve Vec<u8> 1-byte stride, and format!/println! handle Vec indexing and string-returning method calls
 nll_borrow_seq	42	memory	regression-twin		Epoch-based NLL accepts sequential &mut borrows, assign-after-last-use, and &self.field/&param.field returns
 move_reinit_branch	42	memory	regression-twin		Move semantics allow reinit after move, mutually exclusive if/else moves, diverging early-return move, and NLL move after last borrow use
+nll_branch_method	42	memory	regression-twin		Disjoint if/else borrow epochs, NLL mutating method after last borrow use, two-phase v.push(r.len()), and struct-move reinit
