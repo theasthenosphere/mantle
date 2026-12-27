@@ -658,6 +658,100 @@ void scan_excl_u32(uint32_t *dst, const uint32_t *src, uint32_t batch, uint32_t 
     print("32bit_mem_cmp_and_unsigned_flags: PASS (180 cmp32_mem jb/jl + 9 -O0 scan_excl_u32 buffers)")
 
 
+def test_o1_o2_sib_nop_and_inc_dec() -> None:
+    """Verify -O1/-O2 SIB indexed memory, 66/2E 0F 1F alignment NOPs, live R10/R11, and 0xFF INC/DEC."""
+    import ctypes
+    import struct
+    scan_c = r"""
+#include <stdint.h>
+void scan_excl_u32(uint32_t *dst, const uint32_t *src, uint32_t batch, uint32_t size) {
+    for (uint32_t i = 0; i < batch; i++) {
+        dst[i * size] = 0;
+        for (uint32_t j = 1; j < size; j++) {
+            dst[i * size + j] = dst[i * size + j - 1] + src[i * size + j - 1];
+        }
+    }
+}
+"""
+    inc_dec_asm = r"""
+.text
+.globl test_inc_dec_ops
+.type test_inc_dec_ops,@function
+test_inc_dec_ops:
+    // Emit 66 66 2e 0f 1f 84 00 00 00 00 00 (data16 cs nopw)
+    .byte 0x66, 0x66, 0x2e, 0x0f, 0x1f, 0x84, 0x00, 0x00, 0x00, 0x00, 0x00
+    mov %rdi, %r10
+    mov %rsi, %r11
+    incl %edi
+    decl %esi
+    mov %edi, %eax
+    add %esi, %eax
+    add %r10d, %eax
+    add %r11d, %eax
+    ret
+.size test_inc_dec_ops,.-test_inc_dec_ops
+"""
+    with tempfile.TemporaryDirectory(prefix="ubeloer-mom-o1o2-") as td:
+        tmp = pathlib.Path(td)
+        c_path = tmp / "scan.c"
+        so_scan = tmp / "scan.so"
+        c_path.write_text(scan_c)
+        subprocess.run(["gcc", "-O2", "-shared", "-fPIC", str(c_path), "-o", str(so_scan)], check=True)
+        scan_fn = ctypes.CDLL(str(so_scan)).scan_excl_u32
+        scan_fn.argtypes = [ctypes.POINTER(ctypes.c_uint32), ctypes.POINTER(ctypes.c_uint32), ctypes.c_uint32, ctypes.c_uint32]
+        scan_fn.restype = None
+
+        SRC, DEST, G = 0x1000, 0x3000, 16
+
+        class _ScanInterp(MicroopInterpreter):
+            MAX_STEPS = 40000
+
+            def __init__(self, src_bytes: bytes) -> None:
+                super().__init__()
+                self._src = src_bytes
+
+            def _reset(self) -> None:
+                super()._reset()
+                self._stack[SRC - G:SRC + len(self._src) + G] = b"\x93" * G + self._src + b"\x93" * G
+                self._stack[DEST - G:DEST + len(self._src) + G] = b"\xa7" * (len(self._src) + 2 * G)
+
+        for opt in ("-O1", "-O2"):
+            o_scan = tmp / f"scan_{opt}.o"
+            subprocess.run(
+                ["gcc", opt, "-fno-pic", "-fno-asynchronous-unwind-tables", "-fno-stack-protector", "-c", str(c_path), "-o", str(o_scan)],
+                check=True,
+            )
+            scan_crate = lift_elf64_to_mom(o_scan.read_bytes(), module_name=f"scan_{opt}")
+            for n in (4, 8, 16):
+                for b in (1, 2, 3):
+                    k = n * b
+                    vals = [((i * 2654435761 + 12345) & 0xFFFFFFFF) for i in range(k)]
+                    srcb = struct.pack(f"<{k}I", *vals)
+                    inp = (ctypes.c_uint32 * k)(*vals)
+                    out = (ctypes.c_uint32 * k)()
+                    scan_fn(out, inp, b, n)
+                    expected = struct.pack(f"<{k}I", *out)
+                    interp = _ScanInterp(srcb)
+                    interp.run(scan_crate, "scan_excl_u32", [DEST, SRC, b, n])
+                    assert bytes(interp._stack[DEST:DEST + len(srcb)]) == expected, f"{opt} mismatch n={n} b={b}"
+                    assert interp._stack[DEST - G:DEST] == b"\xa7" * G
+                    assert interp._stack[DEST + len(srcb):DEST + len(srcb) + G] == b"\xa7" * G
+                    assert interp._stack[SRC - G:SRC + len(srcb) + G] == b"\x93" * G + srcb + b"\x93" * G
+
+        s_path = tmp / "incdec.S"
+        o_inc = tmp / "incdec.o"
+        s_path.write_text(inc_dec_asm)
+        subprocess.run(["gcc", "-c", str(s_path), "-o", str(o_inc)], check=True)
+        inc_crate = lift_elf64_to_mom(o_inc.read_bytes(), module_name="incdec")
+        interp = MicroopInterpreter()
+        for a, b in ((0, 0), (10, 5), (0xFFFFFFFF, 1), (42, 100)):
+            got = interp.run(inc_crate, "test_inc_dec_ops", [a, b])
+            exp = (((a + 1) & 0xFFFFFFFF) + ((b - 1) & 0xFFFFFFFF) + (a & 0xFFFFFFFF) + (b & 0xFFFFFFFF)) & 0xFFFFFFFF
+            assert got == exp, f"incdec({a}, {b}): got {got} != exp {exp}"
+
+    print("o1_o2_sib_nop_and_inc_dec: PASS (-O1/-O2 scan_excl_u32 + 66/2E 0F 1F + 0xFF INC/DEC)")
+
+
 if __name__ == "__main__":
     test_differential_native_vs_mom()
     test_adversarial_fail_closed()
@@ -665,4 +759,5 @@ if __name__ == "__main__":
     test_wide_div_idiv_and_de_traps()
     test_32bit_width_and_movsxd_parity()
     test_32bit_mem_cmp_and_unsigned_flags()
+    test_o1_o2_sib_nop_and_inc_dec()
     print("ALL MOM ELF LIFTER TESTS PASSED!")

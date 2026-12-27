@@ -78,8 +78,8 @@ class MicroopInterpreter:
     STACK_SIZE = 65536   # What: 64KB stack.
 
     def __init__(self) -> None:
-        # What: 16 GPR + 16 XMM registers, all initialized to 0.
-        self._gprs: List[int] = [0] * 16
+        # What: 16 architectural GPRs (0..15) + 2 lifter scratch GPRs (16..17) + 16 XMM registers.
+        self._gprs: List[int] = [0] * 18
         self._xmms: List[float] = [0.0] * 16
         # What: Condition flags: (zero, sign, overflow, carry).
         self._flags_zero: bool = False
@@ -144,7 +144,7 @@ class MicroopInterpreter:
 
     def _reset(self) -> None:
         """What: Reset interpreter state."""
-        self._gprs = [0] * 16
+        self._gprs = [0] * 18
         self._xmms = [0.0] * 16
         self._flags_zero = False
         self._flags_sign = False
@@ -615,7 +615,7 @@ class MicroopInterpreter:
 
     def _read_gpr(self, reg: PhysReg) -> int:
         """What: Read a GPR value."""
-        if reg.cls == RegClass.GPR and 0 <= reg.idx < 16:
+        if reg.cls == RegClass.GPR and 0 <= reg.idx < len(self._gprs):
             return self._gprs[reg.idx]
         elif reg.cls == RegClass.STACK:
             return self._locals.get(reg.idx, 0)
@@ -623,7 +623,7 @@ class MicroopInterpreter:
 
     def _write_gpr(self, reg: PhysReg, val: int) -> None:
         """What: Write a GPR value."""
-        if reg.cls == RegClass.GPR and 0 <= reg.idx < 16:
+        if reg.cls == RegClass.GPR and 0 <= reg.idx < len(self._gprs):
             self._gprs[reg.idx] = val
         elif reg.cls == RegClass.STACK:
             self._locals[reg.idx] = val
