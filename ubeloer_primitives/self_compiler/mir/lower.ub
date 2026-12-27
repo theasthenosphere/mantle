@@ -1600,6 +1600,8 @@ pub {struct: FnLowerer}
   @borrow_sh_ep_vals :: Vec<usize> :
   @local_ref_locals :: Vec<LocalId> :
   @self_is_ref :: bool :
+  @uam_moved :: Vec<LocalId> :
+  @uam_diverged :: bool :
   @rebind_mode :: bool :
   @moved_locals :: Vec<LocalId> :
   @loop_scope_marks :: Vec<usize> :
@@ -1610,7 +1612,7 @@ pub {struct: FnLowerer}
       @type_ctx :: TypeContext :
     {/params}
     @ret :: FnLowerer :
-    ~result (new FnLowerer body (new MirBody locals (fcall Vec::new) basic_blocks (fcall Vec::new) arg_count 0 return_local 0) current_block 0 type_ctx type_ctx loop_stack (fcall Vec::new) current_loop_label (fcall String::new) loop_result_stack (fcall Vec::new) name_to_local (fcall HashMap::new) local_names (fcall Vec::new) local_name_ids (fcall Vec::new) self_type_name (fcall String::new) as_bytes_locals (fcall Vec::new) scalar_get_float_locals (fcall Vec::new) inferred_vec_local_ids (fcall Vec::new) inferred_vec_elem_tys (fcall Vec::new) closure_queue (fcall Vec::new) current_fn_name (fcall String::new) slice_u8_locals (fcall Vec::new) slice_qword_locals (fcall Vec::new) slice_qword_local_lens (fcall Vec::new) bytepacked_vec_locals (fcall Vec::new) cap_var_locals (fcall Vec::new) cap_var_names (fcall Vec::new) cap_var_ncaps (fcall Vec::new) i128_lo_locals (fcall Vec::new) i128_hi_locals (fcall Vec::new) uninit_local_ids (fcall Vec::new) uninit_cleared_ids (fcall Vec::new) borrow_roots (fcall Vec::new) borrow_locals (fcall Vec::new) borrow_is_mut (fcall Vec::new) borrow_mut_ep (fcall Vec::new) borrow_sh_ep (fcall Vec::new) borrow_mut_ep_ids (fcall Vec::new) borrow_mut_ep_vals (fcall Vec::new) borrow_mut_ep_kinds (fcall Vec::new) borrow_sh_ep_ids (fcall Vec::new) borrow_sh_ep_vals (fcall Vec::new) local_ref_locals (fcall Vec::new) self_is_ref false rebind_mode false moved_locals (fcall Vec::new) loop_scope_marks (fcall Vec::new))
+    ~result (new FnLowerer body (new MirBody locals (fcall Vec::new) basic_blocks (fcall Vec::new) arg_count 0 return_local 0) current_block 0 type_ctx type_ctx loop_stack (fcall Vec::new) current_loop_label (fcall String::new) loop_result_stack (fcall Vec::new) name_to_local (fcall HashMap::new) local_names (fcall Vec::new) local_name_ids (fcall Vec::new) self_type_name (fcall String::new) as_bytes_locals (fcall Vec::new) scalar_get_float_locals (fcall Vec::new) inferred_vec_local_ids (fcall Vec::new) inferred_vec_elem_tys (fcall Vec::new) closure_queue (fcall Vec::new) current_fn_name (fcall String::new) slice_u8_locals (fcall Vec::new) slice_qword_locals (fcall Vec::new) slice_qword_local_lens (fcall Vec::new) bytepacked_vec_locals (fcall Vec::new) cap_var_locals (fcall Vec::new) cap_var_names (fcall Vec::new) cap_var_ncaps (fcall Vec::new) i128_lo_locals (fcall Vec::new) i128_hi_locals (fcall Vec::new) uninit_local_ids (fcall Vec::new) uninit_cleared_ids (fcall Vec::new) borrow_roots (fcall Vec::new) borrow_locals (fcall Vec::new) borrow_is_mut (fcall Vec::new) borrow_mut_ep (fcall Vec::new) borrow_sh_ep (fcall Vec::new) borrow_mut_ep_ids (fcall Vec::new) borrow_mut_ep_vals (fcall Vec::new) borrow_mut_ep_kinds (fcall Vec::new) borrow_sh_ep_ids (fcall Vec::new) borrow_sh_ep_vals (fcall Vec::new) local_ref_locals (fcall Vec::new) self_is_ref false uam_moved (fcall Vec::new) uam_diverged false rebind_mode false moved_locals (fcall Vec::new) loop_scope_marks (fcall Vec::new))
   {/fn: new}
   pub {fn: set_self_type_name}
     {params}
@@ -2492,6 +2494,14 @@ pub {struct: FnLowerer}
                     @mk :: usize : (call self borrow_get_mut_kind root)
                     {flow: stmt}
                       !kind : if
+                      !cond : (eq mk 4)
+                      {then}
+                        !do : (mac eprintln "ubeloer: error[E0505]: cannot move out of variable because it is borrowed")
+                        !do : (fcall exit_group 87)
+                      {/then}
+                    {/flow: stmt}
+                    {flow: stmt}
+                      !kind : if
                       !cond : (eq mk 3)
                       {then}
                         !do : (mac eprintln "ubeloer: error[E0597]: borrowed value does not live long enough")
@@ -2749,6 +2759,173 @@ pub {struct: FnLowerer}
       {/body}
     {/flow: stmt}
   {/fn: check_call_arg_borrows}
+  // Wave MS-3: Move semantics & use-after-move (E0382) + move-while-borrowed (E0505).
+  {fn: ty_is_move_only}
+    {params}
+      @self :: refself :
+      @ty :: &Ty :
+    {/params}
+    @ret :: bool :
+    {flow: stmt}
+      !kind : if
+      !cond : (call self ty_needs_drop ty 0)
+      {then}
+        !return : true
+      {/then}
+    {/flow: stmt}
+    @rty :: Ty : (call (field self type_ctx) resolve ty)
+    {flow: stmt}
+      !kind : iflet
+      !pat : Ty::Path(tname, _)
+      !scrut : (ref rty)
+      {then}
+        @ts :: &str : (call tname as_str)
+        {flow: stmt}
+          !kind : if
+          !cond : (or (or (or (or (fcall str_eq_ub ts "String") (fcall str_eq_ub ts "Vec")) (fcall str_eq_ub ts "Box")) (fcall str_eq_ub ts "HashMap")) (fcall str_eq_ub ts "HashSet"))
+          {then}
+            !return : true
+          {/then}
+        {/flow: stmt}
+      {/then}
+    {/flow: stmt}
+    ~result false
+  {/fn: ty_is_move_only}
+  {fn: uam_is_moved}
+    {params}
+      @self :: refself :
+      @lid :: usize :
+    {/params}
+    @ret :: bool :
+    @i :: usize : 0
+    @n :: usize : (call (field self uam_moved) len)
+    {flow: stmt}
+      !kind : while
+      !cond : (lt i n)
+      {body}
+        {flow: stmt}
+          !kind : if
+          !cond : (eq (index (field self uam_moved) i) lid)
+          {then}
+            !return : true
+          {/then}
+        {/flow: stmt}
+        !set i : (add i 1)
+      {/body}
+    {/flow: stmt}
+    ~result false
+  {/fn: uam_is_moved}
+  {fn: uam_mark_moved}
+    {params}
+      @self :: refmutself :
+      @lid :: usize :
+    {/params}
+    {flow: stmt}
+      !kind : if
+      !cond : (not (call self uam_is_moved lid))
+      {then}
+        !do : (call (field self uam_moved) push lid)
+      {/then}
+    {/flow: stmt}
+    {flow: stmt}
+      !kind : if
+      !cond : (not (call (field self borrow_locals) is_empty))
+      {then}
+        !do : (call self borrow_bump_mut lid 4)
+      {/then}
+    {/flow: stmt}
+  {/fn: uam_mark_moved}
+  {fn: uam_clear}
+    {params}
+      @self :: refmutself :
+      @lid :: usize :
+    {/params}
+    @i :: usize : 0
+    @n :: usize : (call (field self uam_moved) len)
+    {flow: stmt}
+      !kind : while
+      !cond : (lt i n)
+      {body}
+        {flow: stmt}
+          !kind : if
+          !cond : (eq (index (field self uam_moved) i) lid)
+          {then}
+            !set (index (field self uam_moved) i) : 999999999
+          {/then}
+        {/flow: stmt}
+        !set i : (add i 1)
+      {/body}
+    {/flow: stmt}
+  {/fn: uam_clear}
+  {fn: uam_check_use}
+    {params}
+      @self :: refself :
+      @lid :: usize :
+    {/params}
+    {flow: stmt}
+      !kind : if
+      !cond : (call self uam_is_moved lid)
+      {then}
+        !do : (mac eprintln "ubeloer: error[E0382]: use of moved value")
+        !do : (mac eprintln "  while lowering {}" (field self current_fn_name))
+        !do : (fcall exit_group 88)
+      {/then}
+    {/flow: stmt}
+  {/fn: uam_check_use}
+  {fn: uam_has_dunder_prefix}
+    {params}
+      @self :: refself :
+      @s :: &str :
+    {/params}
+    @ret :: bool :
+    @bs :: &[u8] : (call s as_bytes)
+    {flow: stmt}
+      !kind : if
+      !cond : (lt (call bs len) 2)
+      {then}
+        !return : false
+      {/then}
+    {/flow: stmt}
+    {flow: stmt}
+      !kind : if
+      !cond : (or (ne (index bs 0) 95) (ne (index bs 1) 95))
+      {then}
+        !return : false
+      {/then}
+    {/flow: stmt}
+    // Keep __inl* (inlined by-value function params from o5_inline) as real moves.
+    {flow: stmt}
+      !kind : if
+      !cond : (and (ge (call bs len) 5) (and (eq (index bs 2) 105) (and (eq (index bs 3) 110) (eq (index bs 4) 108))))
+      {then}
+        !return : false
+      {/then}
+    {/flow: stmt}
+    ~result true
+  {/fn: uam_has_dunder_prefix}
+  {fn: uam_merge_from}
+    {params}
+      @self :: refmutself :
+      @src :: &Vec<LocalId> :
+    {/params}
+    @i :: usize : 0
+    @n :: usize : (call src len)
+    {flow: stmt}
+      !kind : while
+      !cond : (lt i n)
+      {body}
+        @v :: usize : (index src i)
+        {flow: stmt}
+          !kind : if
+          !cond : (and (ne v 999999999) (not (call self uam_is_moved v)))
+          {then}
+            !do : (call (field self uam_moved) push v)
+          {/then}
+        {/flow: stmt}
+        !set i : (add i 1)
+      {/body}
+    {/flow: stmt}
+  {/fn: uam_merge_from}
   {fn: cap_find_closure}
     {params}
       @self :: refself :
@@ -3460,7 +3637,14 @@ pub {struct: FnLowerer}
               !kind : if
               !cond : (ge lid_local 0)
               {then}
-                // NLL borrow exclusivity check on every value-position local read.
+                // NLL borrow exclusivity & use-after-move check on every value-position local read.
+                {flow: stmt}
+                  !kind : if
+                  !cond : (not (call (field self uam_moved) is_empty))
+                  {then}
+                    !do : (call self uam_check_use (cast lid_local usize))
+                  {/then}
+                {/flow: stmt}
                 {flow: stmt}
                   !kind : if
                   !cond : (not (call (field self borrow_locals) is_empty))
@@ -8482,6 +8666,34 @@ pub {struct: FnLowerer}
                         !cond : (call self ty_needs_drop (ref __p_ty) 0)
                         {then}
                           !do : (call self mark_local_moved (field p local))
+                        {/then}
+                      {/flow: stmt}
+                      {flow: stmt}
+                        !kind : if
+                        !cond : (call self ty_is_move_only (ref __p_ty))
+                        {then}
+                          {flow: stmt}
+                            !kind : iflet
+                            !pat : Some(__uam_fe)
+                            !scrut : (call (field (field self type_ctx) fn_registry) get (ref callee_name))
+                            {then}
+                              {flow: stmt}
+                                !kind : if
+                                !cond : (lt __sai (call (field __uam_fe 0) len))
+                                {then}
+                                  @__uam_pty :: Ty : (call (field self type_ctx) resolve (ref (index (field __uam_fe 0) __sai)))
+                                  @__uam_pref :: bool : (match (ref __uam_pty) (arm Ty::Ref(_, _, _) true) (arm Ty::RawPtr(_, _) true) (arm _ false))
+                                  {flow: stmt}
+                                    !kind : if
+                                    !cond : (not __uam_pref)
+                                    {then}
+                                      !do : (call self uam_mark_moved (field p local))
+                                    {/then}
+                                  {/flow: stmt}
+                                {/then}
+                              {/flow: stmt}
+                            {/then}
+                          {/flow: stmt}
                         {/then}
                       {/flow: stmt}
                     {/then}
@@ -28025,8 +28237,12 @@ pub {struct: FnLowerer}
     {/flow: cond_op}
     @targets (new SwitchTargets values (mac vec (tuple 1 then_block)) otherwise else_block)
     !do : (call self set_terminator (field self current_block) (fcall Terminator::SwitchInt cond_op targets))
+    @__uam_base :: Vec<LocalId> : (call (field self uam_moved) clone)
+    !set (field self uam_diverged) : false
     !set (field self current_block) : then_block
     @then_place (call self lower_expr then_branch)
+    @__then_div :: bool : (or (call then_place is_none) (field self uam_diverged))
+    @__uam_then :: Vec<LocalId> : (call (field self uam_moved) clone)
     {flow: stmt}
       !kind : iflet
       !pat : Some(tp)
@@ -28036,13 +28252,23 @@ pub {struct: FnLowerer}
       {/then}
     {/flow: stmt}
     !do : (call self set_terminator (field self current_block) (fcall Terminator::Goto merge_block))
+    !set (field self uam_moved) : __uam_base
+    !set (field self uam_diverged) : false
     !set (field self current_block) : else_block
+    @__else_div :: bool : false
     {flow: stmt}
       !kind : iflet
       !pat : Some(else_expr)
       !scrut : else_branch
       {then}
         @else_place (call self lower_expr else_expr)
+        {flow: stmt}
+          !kind : if
+          !cond : (or (call else_place is_none) (field self uam_diverged))
+          {then}
+            !set __else_div : true
+          {/then}
+        {/flow: stmt}
         {flow: result}
           !kind : iflet
           !pat : Some(ep)
@@ -28056,6 +28282,23 @@ pub {struct: FnLowerer}
         !do : (call self push_stmt (field self current_block) (fcall Statement::Assign (new Place local result projection (fcall Vec::new)) (fcall Rvalue::Use (fcall Operand::Constant (fcall Const::ZeroSized Ty::Unit)))))
       {/else}
     {/flow: stmt}
+    {flow: stmt}
+      !kind : if
+      !cond : (and (not __then_div) __else_div)
+      {then}
+        !set (field self uam_moved) : __uam_then
+      {/then}
+      {else}
+        {flow: stmt}
+          !kind : if
+          !cond : (not __then_div)
+          {then}
+            !do : (call self uam_merge_from (ref __uam_then))
+          {/then}
+        {/flow: stmt}
+      {/else}
+    {/flow: stmt}
+    !set (field self uam_diverged) : (and __then_div __else_div)
     !do : (call self set_terminator (field self current_block) (fcall Terminator::Goto merge_block))
     !set (field self current_block) : merge_block
     ~result (new Place local result projection (fcall Vec::new))
@@ -37037,11 +37280,15 @@ pub {struct: FnLowerer}
         {/flow: result}
       {/else}
     {/flow: stmt}
+    @__m_uam_base :: Vec<LocalId> : (call (field self uam_moved) clone)
+    @__m_uam_union :: Vec<LocalId> : (call (field self uam_moved) clone)
     {flow: stmt}
       !kind : for
       !pat : (i arm)
       !iter : (call (call arms iter) enumerate)
       {body}
+        !set (field self uam_moved) : (call __m_uam_base clone)
+        !set (field self uam_diverged) : false
         !set (field self current_block) : (index arm_blocks i)
         {flow: stmt}
           !kind : iflet
@@ -37214,12 +37461,60 @@ pub {struct: FnLowerer}
           !pat : Some(ap)
           !scrut : arm_place
           {then}
+            {flow: stmt}
+              !kind : if
+              !cond : (not (field self uam_diverged))
+              {then}
+                @__mui :: usize : 0
+                @__mun :: usize : (call (field self uam_moved) len)
+                {flow: stmt}
+                  !kind : while
+                  !cond : (lt __mui __mun)
+                  {body}
+                    @__muv :: usize : (index (field self uam_moved) __mui)
+                    {flow: stmt}
+                      !kind : if
+                      !cond : (ne __muv 999999999)
+                      {then}
+                        @__mu_dup :: bool : false
+                        @__muk :: usize : 0
+                        @__mul :: usize : (call __m_uam_union len)
+                        {flow: stmt}
+                          !kind : while
+                          !cond : (and (not __mu_dup) (lt __muk __mul))
+                          {body}
+                            {flow: stmt}
+                              !kind : if
+                              !cond : (eq (index __m_uam_union __muk) __muv)
+                              {then}
+                                !set __mu_dup : true
+                              {/then}
+                            {/flow: stmt}
+                            !set __muk : (add __muk 1)
+                          {/body}
+                        {/flow: stmt}
+                        {flow: stmt}
+                          !kind : if
+                          !cond : (not __mu_dup)
+                          {then}
+                            !do : (call __m_uam_union push __muv)
+                          {/then}
+                        {/flow: stmt}
+                      {/then}
+                    {/flow: stmt}
+                    !set __mui : (add __mui 1)
+                  {/body}
+                {/flow: stmt}
+              {/then}
+            {/flow: stmt}
             !do : (call self push_stmt (field self current_block) (fcall Statement::Assign (new Place local result projection (fcall Vec::new)) (fcall Rvalue::Use (fcall Operand::Copy ap))))
           {/then}
         {/flow: stmt}
         !do : (call self set_terminator (field self current_block) (fcall Terminator::Goto merge_block))
       {/body}
     {/flow: stmt}
+    !set (field self uam_moved) : __m_uam_union
+    !set (field self uam_diverged) : false
     !set (field self current_block) : merge_block
     ~result (new Place local result projection (fcall Vec::new))
   {/fn: lower_match}
@@ -37914,6 +38209,7 @@ pub {struct: FnLowerer}
     {/flow: stmt}
     @dead (call self new_block)
     !set (field self current_block) : dead
+    !set (field self uam_diverged) : true
     ~result None
   {/fn: lower_break}
   {fn: lower_continue}
@@ -37936,6 +38232,7 @@ pub {struct: FnLowerer}
     {/flow: stmt}
     @dead (call self new_block)
     !set (field self current_block) : dead
+    !set (field self uam_diverged) : true
     ~result None
   {/fn: lower_continue}
   {fn: lower_return}
@@ -37994,6 +38291,7 @@ pub {struct: FnLowerer}
     !do : (call self set_terminator (field self current_block) Terminator::Return)
     @dead (call self new_block)
     !set (field self current_block) : dead
+    !set (field self uam_diverged) : true
     ~result None
   {/fn: lower_return}
   {fn: lower_ref}
@@ -39619,7 +39917,7 @@ pub {struct: FnLowerer}
       {then}
         {flow: stmt}
           !kind : if
-          !cond : (and (not (call (field self uninit_local_ids) is_empty)) (eq (call (field ua_lpath segments) len) 1))
+          !cond : (and (or (not (call (field self uninit_local_ids) is_empty)) (not (call (field self uam_moved) is_empty))) (eq (call (field ua_lpath segments) len) 1))
           {then}
             @ua_lid :: i64 : (call self lookup_local (call (field (index (field ua_lpath segments) 0) ident) as_str))
             {flow: stmt}
@@ -39627,6 +39925,7 @@ pub {struct: FnLowerer}
               !cond : (ge ua_lid 0)
               {then}
                 !do : (call self uninit_clear (cast ua_lid usize))
+                !do : (call self uam_clear (cast ua_lid usize))
               {/then}
             {/flow: stmt}
           {/then}
@@ -39764,6 +40063,13 @@ pub {struct: FnLowerer}
               !cond : (call self ty_needs_drop (ref __drop_rty) 0)
               {then}
                 !do : (call self mark_local_moved (field rp_val local))
+              {/then}
+            {/flow: stmt}
+            {flow: stmt}
+              !kind : if
+              !cond : (call self ty_is_move_only (ref __drop_rty))
+              {then}
+                !do : (call self uam_mark_moved (field rp_val local))
               {/then}
             {/flow: stmt}
           {/then}
@@ -41602,6 +41908,13 @@ pub {struct: FnLowerer}
                 !cond : (and (ge __prop_src 0) (call self ty_needs_drop (ref bound_ty) 0))
                 {then}
                   !do : (call self mark_local_moved (cast __prop_src usize))
+                {/then}
+              {/flow: stmt}
+              {flow: stmt}
+                !kind : if
+                !cond : (and (ge __prop_src 0) (and (not (call self uam_has_dunder_prefix (call name as_str))) (call self ty_is_move_only (ref bound_ty))))
+                {then}
+                  !do : (call self uam_mark_moved (cast __prop_src usize))
                 {/then}
               {/flow: stmt}
               {flow: stmt}

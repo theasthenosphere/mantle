@@ -1,0 +1,4 @@
+// E0382: use of moved Drop-implementing struct after `let r2 = r`.
+struct R { x: i32 }
+impl Drop for R { fn drop(&mut self) {} }
+fn main() -> i32 { let r = R { x: 5 }; let r2 = r; r.x }

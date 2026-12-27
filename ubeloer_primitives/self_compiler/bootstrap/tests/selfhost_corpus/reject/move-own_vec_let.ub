@@ -1,0 +1,2 @@
+// E0382: use of moved Vec after `let w = v`.
+fn main() -> i32 { let mut v: Vec<i32> = Vec::new(); v.push(1); let w = v; v.len() as i32 }

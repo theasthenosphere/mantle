@@ -132,3 +132,8 @@ borrow-lifetime_ret_local	reject	borrow-lifetime	E0515: returning reference to l
 borrow-lifetime_ret_local_var	reject	borrow-lifetime	E0515: returning reference variable bound to local stack variable
 borrow-lifetime_ret_local_field	reject	borrow-lifetime	E0515: returning reference to field of local struct
 borrow-lifetime_scope_escape	reject	borrow-lifetime	E0597: reference to inner-block local escapes to outer-scope binding
+move-own_string_let	reject	move-own	E0382: use of moved String after let binding move
+move-own_string_call	reject	move-own	E0382: use of moved String after passing by value to a function
+move-own_vec_let	reject	move-own	E0382: use of moved Vec after let binding move
+move-own_drop_struct	reject	move-own	E0382: use of moved Drop-implementing struct after let binding move
+move-own_move_borrowed	reject	move-own	E0505: cannot move out of borrowed String while borrow is still live

@@ -7084,7 +7084,7 @@ pub {fn: builtin_container_ret_ty}
             !kind : if
             !cond : (call vt is_some)
             {then}
-              !set name : enum_resolved
+              !set name : (call enum_resolved clone)
             {/then}
           {/flow: stmt}
         {/then}

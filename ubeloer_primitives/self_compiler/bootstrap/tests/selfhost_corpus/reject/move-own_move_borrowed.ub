@@ -1,0 +1,2 @@
+// E0505: cannot move out of a variable while a borrow is still live.
+fn main() -> i32 { let s = String::from("hi"); let r = &s; let t = s; r.len() as i32 }
