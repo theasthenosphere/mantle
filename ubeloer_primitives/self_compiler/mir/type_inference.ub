@@ -56,6 +56,8 @@ pub {struct: TypeContext}
   @sf_index :: Vec<usize> :
   @sf_field_ty :: Vec<Ty> :
   @sf_field_float :: Vec<usize> :
+  @sf_range_start :: HashMap<String, usize> :
+  @sf_range_end :: HashMap<String, usize> :
   @ev_enum :: Vec<String> :
   @ev_variant :: Vec<String> :
   @ev_field_ty :: Vec<Ty> :
@@ -120,7 +122,7 @@ pub {struct: TypeContext}
     !set __UB_NEXT_INFER : 0
     @next_infer :: Vec<usize> : (fcall Vec::new)
     !do : (call next_infer push 0)
-    ~result (new TypeContext subst_map (fcall HashMap::new) subst_vals (fcall Vec::new) next_infer next_infer obligations (fcall Vec::new) scopes scopes return_ty None type_registry (fcall HashMap::new) fn_registry (fcall HashMap::new) struct_fields (fcall HashMap::new) sf_struct (fcall Vec::new) sf_field (fcall Vec::new) sf_index (fcall Vec::new) sf_field_ty (fcall Vec::new) sf_field_float (fcall Vec::new) ev_enum (fcall Vec::new) ev_variant (fcall Vec::new) ev_field_ty (fcall Vec::new) ev_field_float (fcall Vec::new) ev_field_string (fcall Vec::new) ev_field_name (fcall Vec::new) evt_enum (fcall Vec::new) evt_variant (fcall Vec::new) evt_tag (fcall Vec::new) evt_disc (fcall Vec::new) enum_variants (fcall HashMap::new) errors (fcall Vec::new) const_names (fcall Vec::new) const_vals (fcall Vec::new) fn_name_map (fcall HashMap::new) free_fn_names (fcall Vec::new) const_aggr_names (fcall Vec::new) const_aggr_exprs (fcall Vec::new) method_ret_map (fcall HashMap::new) method_ret_tys (fcall Vec::new) mms_type (fcall Vec::new) mms_method (fcall Vec::new) qual_fn_map (fcall HashMap::new) qual_fn_rets (fcall Vec::new) trait_impl_names (fcall Vec::new) trait_impl_types (fcall Vec::new) self_type_name (fcall String::new) fn_slice_fn (fcall Vec::new) fn_slice_idx (fcall Vec::new) fn_slice_stride (fcall Vec::new) use_fn_from (fcall Vec::new) use_fn_to (fcall Vec::new) extern_static_names (fcall Vec::new) extern_static_tys (fcall Vec::new) seen_binds (fcall Vec::new) enforce_names false nonmut_binds nonmut_binds in_let false current_module (fcall String::new) mod_alias_from (fcall Vec::new) mod_alias_to (fcall Vec::new) mod_index (fcall modidx_empty) union_names (fcall Vec::new) struct_reprs (fcall Vec::new))
+    ~result (new TypeContext subst_map (fcall HashMap::new) subst_vals (fcall Vec::new) next_infer next_infer obligations (fcall Vec::new) scopes scopes return_ty None type_registry (fcall HashMap::new) fn_registry (fcall HashMap::new) struct_fields (fcall HashMap::new) sf_struct (fcall Vec::new) sf_field (fcall Vec::new) sf_index (fcall Vec::new) sf_field_ty (fcall Vec::new) sf_field_float (fcall Vec::new) sf_range_start (fcall HashMap::new) sf_range_end (fcall HashMap::new) ev_enum (fcall Vec::new) ev_variant (fcall Vec::new) ev_field_ty (fcall Vec::new) ev_field_float (fcall Vec::new) ev_field_string (fcall Vec::new) ev_field_name (fcall Vec::new) evt_enum (fcall Vec::new) evt_variant (fcall Vec::new) evt_tag (fcall Vec::new) evt_disc (fcall Vec::new) enum_variants (fcall HashMap::new) errors (fcall Vec::new) const_names (fcall Vec::new) const_vals (fcall Vec::new) fn_name_map (fcall HashMap::new) free_fn_names (fcall Vec::new) const_aggr_names (fcall Vec::new) const_aggr_exprs (fcall Vec::new) method_ret_map (fcall HashMap::new) method_ret_tys (fcall Vec::new) mms_type (fcall Vec::new) mms_method (fcall Vec::new) qual_fn_map (fcall HashMap::new) qual_fn_rets (fcall Vec::new) trait_impl_names (fcall Vec::new) trait_impl_types (fcall Vec::new) self_type_name (fcall String::new) fn_slice_fn (fcall Vec::new) fn_slice_idx (fcall Vec::new) fn_slice_stride (fcall Vec::new) use_fn_from (fcall Vec::new) use_fn_to (fcall Vec::new) extern_static_names (fcall Vec::new) extern_static_tys (fcall Vec::new) seen_binds (fcall Vec::new) enforce_names false nonmut_binds nonmut_binds in_let false current_module (fcall String::new) mod_alias_from (fcall Vec::new) mod_alias_to (fcall Vec::new) mod_index (fcall modidx_empty) union_names (fcall Vec::new) struct_reprs (fcall Vec::new))
   {/fn: new}
   pub {fn: record_trait_impl}
     {params}
@@ -726,26 +728,12 @@ pub {struct: TypeContext}
     // The row-vector scan below is generation-stable (plain Vec index + string
     // identity, no ref-as-key anywhere) and has identical semantics:
     // already_registered(name) iff an sf_struct row already carries it.
-    @already_known :: bool : false
-    @rk :: usize : 0
-    {flow: stmt}
-      !kind : while
-      !cond : (lt rk (call (field self sf_struct) len))
-      {body}
-        {flow: stmt}
-          !kind : if
-          !cond : (fcall str_eq_ub (call (index (field self sf_struct) rk) as_str) (call (ref name) as_str))
-          {then}
-            !set already_known : true
-          {/then}
-        {/flow: stmt}
-        !set rk : (add rk 1)
-      {/body}
-    {/flow: stmt}
+    @already_known :: bool : (call (field self sf_range_start) contains_key (call name as_str))
     {flow: stmt}
       !kind : if
       !cond : (not already_known)
       {then}
+        @sf_s :: usize : (call (field self sf_struct) len)
         @fi :: usize : 0
         {flow: stmt}
           !kind : while
@@ -768,6 +756,9 @@ pub {struct: TypeContext}
             !set fi : (add fi 1)
           {/body}
         {/flow: stmt}
+        @sf_e :: usize : (call (field self sf_struct) len)
+        !do : (call (field self sf_range_start) insert (call name clone) sf_s)
+        !do : (call (field self sf_range_end) insert (call name clone) sf_e)
       {/then}
     {/flow: stmt}
     !do : (call (field self struct_fields) insert (call name clone) fields)
@@ -4077,15 +4068,15 @@ pub {fn: ti_lookup_field_ty}
     @field_name :: &str :
   {/params}
   @ret :: Option<Ty> :
-  @sn :: usize : (call (field ctx sf_struct) len)
-  @si :: usize : 0
+  @si :: usize : (match (call (field ctx sf_range_start) get struct_name) (arm Some(v) (deref v)) (arm None 0))
+  @sn :: usize : (match (call (field ctx sf_range_end) get struct_name) (arm Some(v) (deref v)) (arm None 0))
   {flow: stmt}
     !kind : while
     !cond : (lt si sn)
     {body}
       {flow: stmt}
         !kind : if
-        !cond : (and (fcall ti_str_eq (call (index (field ctx sf_struct) si) as_str) struct_name) (fcall ti_str_eq (call (index (field ctx sf_field) si) as_str) field_name))
+        !cond : (fcall ti_str_eq (call (index (field ctx sf_field) si) as_str) field_name)
         {then}
           !return : (fcall Some (call (index (field ctx sf_field_ty) si) clone))
         {/then}

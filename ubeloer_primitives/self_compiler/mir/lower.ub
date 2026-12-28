@@ -25802,14 +25802,15 @@ pub {struct: FnLowerer}
       !kind : if
       !cond : (not (call projected_name is_empty))
       {then}
-        @pi :: usize : 0
+        @pi :: usize : (match (call (field (field self type_ctx) sf_range_start) get (call projected_name as_str)) (arm Some(v) (deref v)) (arm None 0))
+        @pn :: usize : (match (call (field (field self type_ctx) sf_range_end) get (call projected_name as_str)) (arm Some(v) (deref v)) (arm None 0))
         {flow: scan}
           !kind : while
-          !cond : (lt pi (call (field (field self type_ctx) sf_struct) len))
+          !cond : (lt pi pn)
           {body}
             {flow: found}
               !kind : if
-              !cond : (and (fcall str_eq_ub (call (index (field (field self type_ctx) sf_struct) pi) as_str) (call projected_name as_str)) (fcall str_eq_ub (call (index (field (field self type_ctx) sf_field) pi) as_str) field_name))
+              !cond : (fcall str_eq_ub (call (index (field (field self type_ctx) sf_field) pi) as_str) field_name)
               {then}
                 !return : (index (field (field self type_ctx) sf_index) pi)
               {/then}
@@ -25852,25 +25853,19 @@ pub {struct: FnLowerer}
           !kind : if
           !cond : (not (call type_name is_empty))
           {then}
-            @sn (call (field (field self type_ctx) sf_struct) len)
-            @si :: usize : 0
+            @si :: usize : (match (call (field (field self type_ctx) sf_range_start) get (call type_name as_str)) (arm Some(v) (deref v)) (arm None 0))
+            @sn :: usize : (match (call (field (field self type_ctx) sf_range_end) get (call type_name as_str)) (arm Some(v) (deref v)) (arm None 0))
             {flow: result}
               !kind : while
               !cond : (lt si sn)
               {body}
                 {flow: stmt}
                   !kind : if
-                  !cond : (fcall str_eq_ub (call (index (field (field self type_ctx) sf_struct) si) as_str) (call type_name as_str))
+                  !cond : (fcall str_eq_ub (call (index (field (field self type_ctx) sf_field) si) as_str) field_name)
                   {then}
-                    {flow: result}
-                      !kind : if
-                      !cond : (fcall str_eq_ub (call (index (field (field self type_ctx) sf_field) si) as_str) field_name)
-                      {then}
-                        !set field_idx : (index (field (field self type_ctx) sf_index) si)
-                        !set resolved : true
-                        !break
-                      {/then}
-                    {/flow: result}
+                    !set field_idx : (index (field (field self type_ctx) sf_index) si)
+                    !set resolved : true
+                    !break
                   {/then}
                 {/flow: stmt}
                 !set si : (add si 1)
@@ -26614,15 +26609,15 @@ pub {struct: FnLowerer}
           !kind : if
           !cond : (not (call struct_name is_empty))
           {then}
-            @sn (call (field (field self type_ctx) sf_struct) len)
-            @si :: usize : 0
+            @si :: usize : (match (call (field (field self type_ctx) sf_range_start) get (call struct_name as_str)) (arm Some(v) (deref v)) (arm None 0))
+            @sn :: usize : (match (call (field (field self type_ctx) sf_range_end) get (call struct_name as_str)) (arm Some(v) (deref v)) (arm None 0))
             {flow: result}
               !kind : while
               !cond : (lt si sn)
               {body}
                 {flow: result}
                   !kind : if
-                  !cond : (and (fcall str_eq_ub (call (index (field (field self type_ctx) sf_struct) si) as_str) (call struct_name as_str)) (fcall str_eq_ub (call (index (field (field self type_ctx) sf_field) si) as_str) field_name))
+                  !cond : (fcall str_eq_ub (call (index (field (field self type_ctx) sf_field) si) as_str) field_name)
                   {then}
                     !set result_ty : (call (field self type_ctx) resolve (ref (call (index (field (field self type_ctx) sf_field_ty) si) clone)))
                     !set si : sn
