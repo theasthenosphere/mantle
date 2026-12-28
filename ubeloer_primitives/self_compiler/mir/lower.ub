@@ -3070,6 +3070,36 @@ pub {struct: FnLowerer}
     {/flow: stmt}
     ~result (call self method_receiver_borrows_local lid)
   {/fn: method_receiver_borrows_local_expr}
+  {fn: mark_method_result_local_ref}
+    {params}
+      @self :: refmutself :
+      @receiver :: &ast::Expr :
+      @method :: &str :
+      @result :: &Place :
+    {/params}
+    @root :: i64 : (call self expr_local_root receiver)
+    {flow: stmt}
+      !kind : if
+      !cond : (and (ge root 0) (call (field result projection) is_empty))
+      {then}
+        {flow: stmt}
+          !kind : if
+          !cond : (call self method_receiver_borrows_local_expr receiver (cast root usize))
+          {then}
+            @rty :: Ty : (call (field self type_ctx) resolve (ref (call self local_ty_at (field result local))))
+            @borrow_method :: bool : (or (or (or (or (fcall str_eq_ub method "as_str") (fcall str_eq_ub method "as_bytes")) (or (fcall str_eq_ub method "as_slice") (fcall str_eq_ub method "as_mut_slice"))) (or (or (or (fcall str_eq_ub method "trim") (fcall str_eq_ub method "trim_start")) (or (fcall str_eq_ub method "trim_end") (fcall str_eq_ub method "strip_prefix"))) (or (or (fcall str_eq_ub method "strip_suffix") (fcall str_eq_ub method "split_at")) (or (fcall str_eq_ub method "split") (fcall str_eq_ub method "rsplit"))))) (or (or (or (or (fcall str_eq_ub method "splitn") (fcall str_eq_ub method "rsplitn")) (or (fcall str_eq_ub method "split_once") (fcall str_eq_ub method "rsplit_once"))) (or (or (fcall str_eq_ub method "lines") (fcall str_eq_ub method "chars")) (or (fcall str_eq_ub method "get") (fcall str_eq_ub method "get_mut")))) (or (or (or (fcall str_eq_ub method "first") (fcall str_eq_ub method "last")) (or (fcall str_eq_ub method "iter") (fcall str_eq_ub method "iter_mut"))) (or (or (fcall str_eq_ub method "keys") (fcall str_eq_ub method "values")) (fcall str_eq_ub method "values_mut")))))
+            {flow: stmt}
+              !kind : if
+              !cond : (or borrow_method (and (match (ref rty) (arm Ty::Infer(_) false) (arm _ true)) (call self ty_may_contain_ref (ref rty) 0)))
+              {then}
+                !do : (call self mark_local_ref (field result local))
+              {/then}
+            {/flow: stmt}
+          {/then}
+        {/flow: stmt}
+      {/then}
+    {/flow: stmt}
+  {/fn: mark_method_result_local_ref}
   {fn: call_is_builtin_aggregate_ctor}
     {params}
       @self :: refself :
@@ -4747,6 +4777,7 @@ pub {struct: FnLowerer}
         !pat : ast::Expr::MethodCall(recv, method, args)
         {body}
           @__mc_res :: Place : (call self lower_method_call recv method args)
+          !do : (call self mark_method_result_local_ref recv (call method as_str) (ref __mc_res))
           {flow: stmt}
             !kind : if
             !cond : (not (call (field self borrow_locals) is_empty))

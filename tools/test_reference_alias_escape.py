@@ -41,6 +41,21 @@ class ReferenceAliasEscape(unittest.TestCase):
             "string-get-range": (
                 "fn bad() -> Option<&str> { let s = String::from(\"hi\"); s.get(0..1) }"
             ),
+            "string-as-bytes": (
+                "fn bad() -> &[u8] { let s = String::from(\"hi\"); s.as_bytes() }"
+            ),
+            "string-trim": (
+                "fn bad() -> &str { let s = String::from(\" hi \"); s.trim() }"
+            ),
+            "string-strip-prefix": (
+                "fn bad() -> &str { let s = String::from(\"hi\"); s.strip_prefix(\"h\").unwrap() }"
+            ),
+            "string-get-full": (
+                "fn bad() -> Option<&str> { let s = String::from(\"hi\"); s.get(..) }"
+            ),
+            "vec-string-get": (
+                "fn bad() -> Option<&String> { let v = vec![String::from(\"hi\")]; v.get(0) }"
+            ),
             "local-array-ref-index": (
                 "fn bad() -> &i32 { let a = [1, 2]; let r = &a; &r[0] }"
             ),
@@ -79,13 +94,14 @@ fn main() -> i32 {
     def test_borrowed_container_borrows_work(self):
         source = """
 fn str_ok(s: &String) -> &str { s.as_str() }
+fn trim_ok(s: &String) -> &str { s.trim() }
 fn get_ok(s: &str) -> Option<&str> { s.get(0..1) }
 fn slice_ok(a: &[i32; 2]) -> &i32 { &a[0] }
 fn main() -> i32 {
     let s = String::from("hi");
     let a = [40, 2];
     let part = get_ok(str_ok(&s));
-    if *slice_ok(&a) == 40 {
+    if *slice_ok(&a) == 40 && trim_ok(&s).len() == 2 {
         match part { Some(v) => if v.len() == 1 { 42 } else { 1 }, None => 1 }
     } else { 1 }
 }
