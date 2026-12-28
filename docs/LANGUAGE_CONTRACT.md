@@ -18,7 +18,8 @@ enums compare discriminants only. Match explicitly to compare payloads.
 Option and Result comparisons and whole-array, tuple, vector and struct
 comparisons are unsupported. Compare individual fields or elements instead.
 The compiler rejects detected whole arrays, tuples, vectors and structs during
-lowering. Projected expressions and inferred types may not carry enough type
+lowering, including covered literals, function results and projections.
+Projected expressions and inferred types may not carry enough type
 information for this check, so this is not a complete type-safety guarantee.
 
 ## Library behavior
