@@ -3860,6 +3860,33 @@ int pc32_c(uint32_t x) { return __builtin_popcount(x); }
             assert MicroopInterpreter().run(crate_c, "pc64_c", [val]) == val.bit_count()
             assert MicroopInterpreter().run(crate_c, "pc32_c", [val]) == (val & 0xFFFFFFFF).bit_count()
 
+    # POPCNT must overwrite all represented flag state, including stale PF/unord.
+    class _StaleFlags(MicroopInterpreter):
+        def _reset(self):
+            super()._reset()
+            self._flags_sign = True
+            self._flags_less = True
+            self._flags_below = True
+            self._flags_unord = True
+
+    flag_fn = lift_function_bytes("pc_flags_clear", bytes.fromhex("f3 48 0f b8 c7 c3"), 0, {}, {}, {})
+    flag_crate = MicroopCrate(
+        name="pcf", target=Target.X86_64Linux,
+        modules=[MicroopModule(name="m", functions=[flag_fn], data_segment=DataSegment(data=b""))],
+    )
+    it = _StaleFlags()
+    assert it.run(flag_crate, "pc_flags_clear", [3]) == 2
+    assert it._flags_zero is False
+    assert it._flags_sign is False
+    assert it._flags_less is False
+    assert it._flags_below is False
+    assert it._flags_unord is False
+    it = _StaleFlags()
+    assert it.run(flag_crate, "pc_flags_clear", [0]) == 0
+    assert it._flags_zero is True
+    assert it._flags_sign is False and it._flags_less is False
+    assert it._flags_below is False and it._flags_unord is False
+
     # Interpreter rejects unsupported widths fail-closed.
     bad_fn = MicroopFn(
         name="bad_pc_width",

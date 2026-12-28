@@ -750,6 +750,7 @@ class MicroopInterpreter:
             self._flags_sign = False
             self._flags_less = False
             self._flags_below = False
+            self._flags_unord = False
             return None
 
         # What: String operations (MOVS/STOS/CMPS/SCAS/LODS). DF=0. Operands:
