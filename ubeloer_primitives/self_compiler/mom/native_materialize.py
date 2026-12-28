@@ -1,0 +1,842 @@
+"""
+Mantle MOM -- Fail-Closed MOM -> Native x86-64 Linux ELF64 Materializer
+=======================================================================
+Materializes a supported subset of a lifted MOM `MicroopCrate` (both
+`Target.X86_64Linux` and `Target.X86_64Windows`) into a standalone native
+Linux x86-64 ELF64 executable for direct host CPU execution.
+
+Scope & boundaries:
+- Generates native x86-64 machine code strictly for the explicitly supported
+  MOM `MicroopKind` subset below. Any unsupported micro-op, operand tag,
+  register index, condition code, or out-of-range branch/call displacement
+  raises `MaterializeError` (fail-closed).
+- Executes on a Linux x86-64 host via a `_start` harness that loads entry
+  arguments in the crate's target ABI (`X86_64Linux` SysV vs `X86_64Windows`
+  Microsoft Win64 + 32-byte shadow space), invokes the materialized entry
+  function natively on the CPU, writes the 8-byte little-endian `RAX` return
+  value to `stdout` (`sys_write`), and exits cleanly (`sys_exit(0)`).
+- Maps the crate's `data_segment` at `GLOBAL_DATA_BASE` (`0x20000000`) in a
+  dedicated RW `PT_LOAD` segment and maps a 4KB RW scratch bank at
+  `SCRATCH_BASE` (`0x21000000`) for virtual lifter scratch GPRs (`GPR16..19`)
+  without touching `RSP` or `RFLAGS`.
+- This proves direct host Linux x86-64 execution of the materialized MOM
+  subset; it does not claim arbitrary Windows/Linux binary compatibility or
+  bare-metal OS execution.
+"""
+
+from __future__ import annotations
+
+import struct
+from typing import Dict, List, Optional, Tuple
+
+from ubeloer_primitives.self_compiler.mom.elf_lifter import GLOBAL_DATA_BASE
+from ubeloer_primitives.self_compiler.mom.microop import (
+    CC_EQ,
+    CC_GE,
+    CC_GT,
+    CC_LE,
+    CC_LT,
+    CC_NE,
+    CC_NP,
+    CC_NZ,
+    CC_P,
+    CC_UGE,
+    CC_UGT,
+    CC_ULE,
+    CC_ULT,
+    CC_Z,
+    Microop,
+    MicroopCrate,
+    MicroopFn,
+    MicroopKind,
+    Operand,
+    PhysReg,
+    RegClass,
+    Target,
+)
+
+CODE_VADDR = 0x400000
+SCRATCH_BASE = 0x21000000  # 4KB RW page: [0..31]=GPR16..19, [32..39]=save R11, [40..47]=save R10, [48..55]=RAX result
+_SAVE_R11_ADDR = SCRATCH_BASE + 32
+_SAVE_R10_ADDR = SCRATCH_BASE + 40
+_RESULT_ADDR = SCRATCH_BASE + 48
+
+_JCC_OP2: Dict[int, int] = {
+    CC_EQ: 0x84,   # JE
+    CC_Z: 0x84,    # JZ
+    CC_NE: 0x85,   # JNE
+    CC_NZ: 0x85,   # JNZ
+    CC_LT: 0x8C,   # JL
+    CC_GE: 0x8D,   # JGE
+    CC_LE: 0x8E,   # JLE
+    CC_GT: 0x8F,   # JG
+    CC_ULT: 0x82,  # JB
+    CC_UGE: 0x83,  # JAE
+    CC_ULE: 0x86,  # JBE
+    CC_UGT: 0x87,  # JA
+    CC_P: 0x8A,    # JP
+    CC_NP: 0x8B,   # JNP
+}
+
+
+class MaterializeError(Exception):
+    """Fail-closed error during MOM -> native x86-64 ELF64 materialization."""
+
+
+def _rex(w: int = 1, r: int = 0, x: int = 0, b: int = 0) -> int:
+    return 0x40 | ((w & 1) << 3) | ((r & 1) << 2) | ((x & 1) << 1) | (b & 1)
+
+
+def _modrm(mod: int, reg: int, rm: int) -> int:
+    return ((mod & 3) << 6) | ((reg & 7) << 3) | (rm & 7)
+
+
+def _sib(scale: int, index: int, base: int) -> int:
+    return ((scale & 3) << 6) | ((index & 7) << 3) | (base & 7)
+
+
+def _fits_i32(val: int) -> bool:
+    return -0x80000000 <= val <= 0x7FFFFFFF
+
+
+def _fits_i8(val: int) -> bool:
+    return -128 <= val <= 127
+
+
+def _u64(val: int) -> int:
+    return val & 0xFFFFFFFFFFFFFFFF
+
+
+def _scratch_addr(idx: int) -> int:
+    if not (16 <= idx <= 19):
+        raise MaterializeError(f"Unsupported virtual scratch register index GPR{idx}")
+    return SCRATCH_BASE + (idx - 16) * 8
+
+
+def _emit_mov_abs32_store(buf: bytearray, addr32: int, hw_reg: int) -> None:
+    """mov qword ptr [abs32], hw_reg  (preserves RSP and RFLAGS)."""
+    buf.append(_rex(w=1, r=(hw_reg >> 3)))
+    buf.append(0x89)
+    buf.append(_modrm(0, hw_reg & 7, 4))
+    buf.append(_sib(0, 4, 5))
+    buf.extend(struct.pack("<I", addr32))
+
+
+def _emit_mov_abs32_load(buf: bytearray, hw_reg: int, addr32: int) -> None:
+    """mov hw_reg, qword ptr [abs32]  (preserves RSP and RFLAGS)."""
+    buf.append(_rex(w=1, r=(hw_reg >> 3)))
+    buf.append(0x8B)
+    buf.append(_modrm(0, hw_reg & 7, 4))
+    buf.append(_sib(0, 4, 5))
+    buf.extend(struct.pack("<I", addr32))
+
+
+def _emit_mov_r64_imm64(buf: bytearray, hw_reg: int, imm: int) -> None:
+    buf.append(_rex(w=1, b=(hw_reg >> 3)))
+    buf.append(0xB8 + (hw_reg & 7))
+    buf.extend(struct.pack("<Q", _u64(imm)))
+
+
+def _emit_mov_r64_r64(buf: bytearray, dst: int, src: int) -> None:
+    if dst == src:
+        return
+    buf.append(_rex(w=1, r=(src >> 3), b=(dst >> 3)))
+    buf.append(0x89)
+    buf.append(_modrm(3, src & 7, dst & 7))
+
+
+def _emit_mem_modrm(buf: bytearray, reg_field: int, base: int, disp: int) -> None:
+    """Emit ModRM (+ optional SIB + disp) for [base + disp]."""
+    if not _fits_i32(disp):
+        raise MaterializeError(f"Memory displacement {disp} out of 32-bit signed range")
+    base_lo = base & 7
+    if disp == 0 and base_lo != 5:
+        mod = 0
+        disp_bytes = b""
+    elif _fits_i8(disp):
+        mod = 1
+        disp_bytes = struct.pack("<b", disp)
+    else:
+        mod = 2
+        disp_bytes = struct.pack("<i", disp)
+    if base_lo == 4:  # RSP / R12 requires SIB
+        buf.append(_modrm(mod, reg_field & 7, 4))
+        buf.append(_sib(0, 4, 4))
+    else:
+        buf.append(_modrm(mod, reg_field & 7, base_lo))
+    buf.extend(disp_bytes)
+
+
+def _check_gpr(op: Operand) -> int:
+    if op.tag != "reg" or not isinstance(op.value, PhysReg) or op.value.cls is not RegClass.GPR:
+        raise MaterializeError(f"Expected GPR operand, got {op!r}")
+    idx = op.value.idx
+    if not (0 <= idx <= 19):
+        raise MaterializeError(f"GPR index out of range: {idx}")
+    return idx
+
+
+def _resolve_regs(
+    buf: bytearray,
+    read_regs: List[int],
+    write_regs: List[int],
+) -> Tuple[Dict[int, int], List[Tuple[int, int]]]:
+    """Map any virtual scratch GPRs (16..19) onto temporary hardware regs (R11/R10),
+    saving/restoring them via SCRATCH_BASE without modifying RSP or RFLAGS.
+
+    Returns (vreg_to_hw, restore_plan) where restore_plan is emitted after the op.
+    """
+    all_virtual: List[int] = []
+    for r in read_regs + write_regs:
+        if r >= 16 and r not in all_virtual:
+            all_virtual.append(r)
+    if not all_virtual:
+        return {}, []
+    if len(all_virtual) > 2:
+        raise MaterializeError(f"Scratch register exhaustion: microop uses {len(all_virtual)} virtual GPRs")
+
+    used_hw = {r for r in read_regs + write_regs if r < 16}
+    # Pick unused temp hardware regs (prefer R11=11, R10=10, then R9=9, R8=8)
+    candidates = [11, 10, 9, 8]
+    chosen: List[int] = []
+    for c in candidates:
+        if c not in used_hw:
+            chosen.append(c)
+            if len(chosen) == len(all_virtual):
+                break
+    if len(chosen) < len(all_virtual):
+        raise MaterializeError("Scratch register exhaustion: no free temporary hardware register")
+
+    save_addrs = [_SAVE_R11_ADDR, _SAVE_R10_ADDR]
+    mapping: Dict[int, int] = {}
+    restore_plan: List[Tuple[int, int]] = []  # (vreg_or_neg, hw_reg)
+    for idx_i, (vreg, hw) in enumerate(zip(all_virtual, chosen)):
+        mapping[vreg] = hw
+        _emit_mov_abs32_store(buf, save_addrs[idx_i], hw)
+        if vreg in read_regs:
+            _emit_mov_abs32_load(buf, hw, _scratch_addr(vreg))
+        restore_plan.append((vreg if vreg in write_regs else -1, hw, save_addrs[idx_i]))
+    return mapping, restore_plan
+
+
+def _finish_regs(buf: bytearray, restore_plan: List[Tuple[int, int, int]]) -> None:
+    for vreg_write, hw, save_addr in reversed(restore_plan):
+        if vreg_write >= 16:
+            _emit_mov_abs32_store(buf, _scratch_addr(vreg_write), hw)
+        _emit_mov_abs32_load(buf, hw, save_addr)
+
+
+def _encode_alu_rr(buf: bytearray, opcode: int, dst: int, src: int) -> None:
+    buf.append(_rex(w=1, r=(src >> 3), b=(dst >> 3)))
+    buf.append(opcode)
+    buf.append(_modrm(3, src & 7, dst & 7))
+
+
+def _encode_alu_ri(buf: bytearray, ext: int, dst: int, imm: int) -> None:
+    if _fits_i8(imm):
+        buf.append(_rex(w=1, b=(dst >> 3)))
+        buf.append(0x83)
+        buf.append(_modrm(3, ext, dst & 7))
+        buf.extend(struct.pack("<b", imm))
+    elif _fits_i32(imm):
+        buf.append(_rex(w=1, b=(dst >> 3)))
+        buf.append(0x81)
+        buf.append(_modrm(3, ext, dst & 7))
+        buf.extend(struct.pack("<i", imm))
+    else:
+        # Load 64-bit imm into temp register via scratch save slot
+        tmp = 11 if dst != 11 else 10
+        _emit_mov_abs32_store(buf, _SAVE_R11_ADDR, tmp)
+        _emit_mov_r64_imm64(buf, tmp, imm)
+        rr_op = {0: 0x01, 4: 0x21, 1: 0x09, 6: 0x31, 5: 0x29, 7: 0x39}[ext]
+        _encode_alu_rr(buf, rr_op, dst, tmp)
+        _emit_mov_abs32_load(buf, tmp, _SAVE_R11_ADDR)
+
+
+def _encode_function(
+    fn: MicroopFn,
+    fn_ids_to_name: Dict[int, str],
+) -> Tuple[bytes, List[Tuple[int, str]]]:
+    """Encode one MOM MicroopFn to native x86-64 bytes.
+
+    Returns (code_bytes, call_fixups) where call_fixups are (rel32_offset, callee_name).
+    """
+    buf = bytearray()
+    mop_offsets: List[int] = []
+    # (rel32_pos_in_buf, target_mop_idx)
+    branch_fixups: List[Tuple[int, int]] = []
+    call_fixups: List[Tuple[int, str]] = []
+
+    for mop_idx, mop in enumerate(fn.microops):
+        mop_offsets.append(len(buf))
+        k = mop.kind
+        ops = mop.operands
+
+        if k is MicroopKind.NOP:
+            buf.append(0x90)
+            continue
+
+        if k is MicroopKind.RET:
+            buf.append(0xC3)
+            continue
+
+        if k is MicroopKind.LOAD_IMM:
+            dst = _check_gpr(ops[0])
+            if ops[1].tag != "imm":
+                raise MaterializeError(f"{fn.name}@{mop_idx}: LOAD_IMM requires imm operand")
+            imm = int(ops[1].value)
+            vmap, rplan = _resolve_regs(buf, [], [dst])
+            _emit_mov_r64_imm64(buf, vmap.get(dst, dst), imm)
+            _finish_regs(buf, rplan)
+            continue
+
+        if k is MicroopKind.MOV_R:
+            dst = _check_gpr(ops[0])
+            src = _check_gpr(ops[1])
+            vmap, rplan = _resolve_regs(buf, [src], [dst])
+            _emit_mov_r64_r64(buf, vmap.get(dst, dst), vmap.get(src, src))
+            _finish_regs(buf, rplan)
+            continue
+
+        if k in (
+            MicroopKind.ADD_R,
+            MicroopKind.SUB_R,
+            MicroopKind.AND_R,
+            MicroopKind.OR_R,
+            MicroopKind.XOR_R,
+        ):
+            rr_map = {
+                MicroopKind.ADD_R: (0x01, 0),
+                MicroopKind.SUB_R: (0x29, 5),
+                MicroopKind.AND_R: (0x21, 4),
+                MicroopKind.OR_R: (0x09, 1),
+                MicroopKind.XOR_R: (0x31, 6),
+            }
+            rr_op, ri_ext = rr_map[k]
+            dst = _check_gpr(ops[0])
+            if ops[1].tag == "reg":
+                src = _check_gpr(ops[1])
+                vmap, rplan = _resolve_regs(buf, [dst, src], [dst])
+                _encode_alu_rr(buf, rr_op, vmap.get(dst, dst), vmap.get(src, src))
+                _finish_regs(buf, rplan)
+            elif ops[1].tag == "imm":
+                imm = int(ops[1].value)
+                vmap, rplan = _resolve_regs(buf, [dst], [dst])
+                _encode_alu_ri(buf, ri_ext, vmap.get(dst, dst), imm)
+                _finish_regs(buf, rplan)
+            else:
+                raise MaterializeError(f"{fn.name}@{mop_idx}: unsupported ALU rhs {ops[1]!r}")
+            continue
+
+        if k is MicroopKind.MUL_R:
+            dst = _check_gpr(ops[0])
+            if ops[1].tag == "reg":
+                src = _check_gpr(ops[1])
+                vmap, rplan = _resolve_regs(buf, [dst, src], [dst])
+                hd, hs = vmap.get(dst, dst), vmap.get(src, src)
+                buf.append(_rex(w=1, r=(hd >> 3), b=(hs >> 3)))
+                buf.extend((0x0F, 0xAF, _modrm(3, hd & 7, hs & 7)))
+                _finish_regs(buf, rplan)
+            elif ops[1].tag == "imm":
+                imm = int(ops[1].value)
+                vmap, rplan = _resolve_regs(buf, [dst], [dst])
+                hd = vmap.get(dst, dst)
+                if _fits_i8(imm):
+                    buf.append(_rex(w=1, r=(hd >> 3), b=(hd >> 3)))
+                    buf.extend((0x6B, _modrm(3, hd & 7, hd & 7)))
+                    buf.extend(struct.pack("<b", imm))
+                elif _fits_i32(imm):
+                    buf.append(_rex(w=1, r=(hd >> 3), b=(hd >> 3)))
+                    buf.extend((0x69, _modrm(3, hd & 7, hd & 7)))
+                    buf.extend(struct.pack("<i", imm))
+                else:
+                    raise MaterializeError(f"{fn.name}@{mop_idx}: MUL_R imm out of 32-bit range")
+                _finish_regs(buf, rplan)
+            else:
+                raise MaterializeError(f"{fn.name}@{mop_idx}: unsupported MUL_R rhs {ops[1]!r}")
+            continue
+
+        if k in (MicroopKind.SHL_R, MicroopKind.SHR_R, MicroopKind.SAR_R):
+            ext = {MicroopKind.SHL_R: 4, MicroopKind.SHR_R: 5, MicroopKind.SAR_R: 7}[k]
+            dst = _check_gpr(ops[0])
+            if ops[1].tag == "imm":
+                cnt = int(ops[1].value) & 0x3F
+                vmap, rplan = _resolve_regs(buf, [dst], [dst])
+                hd = vmap.get(dst, dst)
+                buf.append(_rex(w=1, b=(hd >> 3)))
+                buf.extend((0xC1, _modrm(3, ext, hd & 7), cnt))
+                _finish_regs(buf, rplan)
+            elif ops[1].tag == "reg":
+                src = _check_gpr(ops[1])
+                if src != 1:  # CL
+                    raise MaterializeError(f"{fn.name}@{mop_idx}: register shift count must be RCX/CL")
+                vmap, rplan = _resolve_regs(buf, [dst], [dst])
+                hd = vmap.get(dst, dst)
+                buf.append(_rex(w=1, b=(hd >> 3)))
+                buf.extend((0xD3, _modrm(3, ext, hd & 7)))
+                _finish_regs(buf, rplan)
+            else:
+                raise MaterializeError(f"{fn.name}@{mop_idx}: unsupported shift operand {ops[1]!r}")
+            continue
+
+        if k in (MicroopKind.NEG_R, MicroopKind.BIT_NOT_R):
+            ext = 3 if k is MicroopKind.NEG_R else 2
+            dst = _check_gpr(ops[0])
+            vmap, rplan = _resolve_regs(buf, [dst], [dst])
+            hd = vmap.get(dst, dst)
+            buf.append(_rex(w=1, b=(hd >> 3)))
+            buf.extend((0xF7, _modrm(3, ext, hd & 7)))
+            _finish_regs(buf, rplan)
+            continue
+
+        if k in (MicroopKind.INC_R, MicroopKind.DEC_R):
+            ext = 0 if k is MicroopKind.INC_R else 1
+            dst = _check_gpr(ops[0])
+            vmap, rplan = _resolve_regs(buf, [dst], [dst])
+            hd = vmap.get(dst, dst)
+            buf.append(_rex(w=1, b=(hd >> 3)))
+            buf.extend((0xFF, _modrm(3, ext, hd & 7)))
+            _finish_regs(buf, rplan)
+            continue
+
+        if k is MicroopKind.PUSH_R:
+            src = _check_gpr(ops[0])
+            vmap, rplan = _resolve_regs(buf, [src], [])
+            hs = vmap.get(src, src)
+            if hs >= 8:
+                buf.append(_rex(w=0, b=1))
+            buf.append(0x50 + (hs & 7))
+            _finish_regs(buf, rplan)
+            continue
+
+        if k is MicroopKind.POP_R:
+            dst = _check_gpr(ops[0])
+            vmap, rplan = _resolve_regs(buf, [], [dst])
+            hd = vmap.get(dst, dst)
+            if hd >= 8:
+                buf.append(_rex(w=0, b=1))
+            buf.append(0x58 + (hd & 7))
+            _finish_regs(buf, rplan)
+            continue
+
+        if k is MicroopKind.LOAD_R:
+            dst = _check_gpr(ops[0])
+            mem = ops[1]
+            if mem.tag != "mem":
+                raise MaterializeError(f"{fn.name}@{mop_idx}: LOAD_R requires mem operand")
+            base, disp = mem.value
+            base_idx = base.idx
+            width = int(ops[2].value) if len(ops) >= 3 and ops[2].tag == "imm" else 8
+            vmap, rplan = _resolve_regs(buf, [base_idx], [dst])
+            hd, hb = vmap.get(dst, dst), vmap.get(base_idx, base_idx)
+            if width == 8:
+                buf.append(_rex(w=1, r=(hd >> 3), b=(hb >> 3)))
+                buf.append(0x8B)
+                _emit_mem_modrm(buf, hd, hb, disp)
+            elif width == 4:
+                if hd >= 8 or hb >= 8:
+                    buf.append(_rex(w=0, r=(hd >> 3), b=(hb >> 3)))
+                buf.append(0x8B)
+                _emit_mem_modrm(buf, hd, hb, disp)
+            elif width == 2:
+                buf.append(_rex(w=1, r=(hd >> 3), b=(hb >> 3)))
+                buf.extend((0x0F, 0xB7))  # movzx r64, word ptr [mem]
+                _emit_mem_modrm(buf, hd, hb, disp)
+            elif width == 1:
+                buf.append(_rex(w=1, r=(hd >> 3), b=(hb >> 3)))
+                buf.extend((0x0F, 0xB6))  # movzx r64, byte ptr [mem]
+                _emit_mem_modrm(buf, hd, hb, disp)
+            else:
+                raise MaterializeError(f"{fn.name}@{mop_idx}: unsupported LOAD_R width {width}")
+            _finish_regs(buf, rplan)
+            continue
+
+        if k is MicroopKind.LOAD_BYTE_R:
+            dst = _check_gpr(ops[0])
+            mem = ops[1]
+            if mem.tag != "mem":
+                raise MaterializeError(f"{fn.name}@{mop_idx}: LOAD_BYTE_R requires mem operand")
+            base, disp = mem.value
+            base_idx = base.idx
+            vmap, rplan = _resolve_regs(buf, [base_idx], [dst])
+            hd, hb = vmap.get(dst, dst), vmap.get(base_idx, base_idx)
+            buf.append(_rex(w=1, r=(hd >> 3), b=(hb >> 3)))
+            buf.extend((0x0F, 0xB6))
+            _emit_mem_modrm(buf, hd, hb, disp)
+            _finish_regs(buf, rplan)
+            continue
+
+        if k is MicroopKind.STORE_R:
+            mem = ops[0]
+            if mem.tag != "mem":
+                raise MaterializeError(f"{fn.name}@{mop_idx}: STORE_R requires mem operand")
+            base, disp = mem.value
+            base_idx = base.idx
+            src = _check_gpr(ops[1])
+            width = int(ops[2].value) if len(ops) >= 3 and ops[2].tag == "imm" else 8
+            vmap, rplan = _resolve_regs(buf, [base_idx, src], [])
+            hb, hs = vmap.get(base_idx, base_idx), vmap.get(src, src)
+            if width == 8:
+                buf.append(_rex(w=1, r=(hs >> 3), b=(hb >> 3)))
+                buf.append(0x89)
+                _emit_mem_modrm(buf, hs, hb, disp)
+            elif width == 4:
+                if hs >= 8 or hb >= 8:
+                    buf.append(_rex(w=0, r=(hs >> 3), b=(hb >> 3)))
+                buf.append(0x89)
+                _emit_mem_modrm(buf, hs, hb, disp)
+            elif width == 2:
+                buf.append(0x66)
+                if hs >= 8 or hb >= 8:
+                    buf.append(_rex(w=0, r=(hs >> 3), b=(hb >> 3)))
+                buf.append(0x89)
+                _emit_mem_modrm(buf, hs, hb, disp)
+            elif width == 1:
+                if hs >= 4 or hb >= 8:
+                    buf.append(_rex(w=0, r=(hs >> 3), b=(hb >> 3)))
+                buf.append(0x88)
+                _emit_mem_modrm(buf, hs, hb, disp)
+            else:
+                raise MaterializeError(f"{fn.name}@{mop_idx}: unsupported STORE_R width {width}")
+            _finish_regs(buf, rplan)
+            continue
+
+        if k is MicroopKind.STORE_BYTE_R:
+            mem = ops[0]
+            if mem.tag != "mem":
+                raise MaterializeError(f"{fn.name}@{mop_idx}: STORE_BYTE_R requires mem operand")
+            base, disp = mem.value
+            base_idx = base.idx
+            src = _check_gpr(ops[1])
+            vmap, rplan = _resolve_regs(buf, [base_idx, src], [])
+            hb, hs = vmap.get(base_idx, base_idx), vmap.get(src, src)
+            if hs >= 4 or hb >= 8:
+                buf.append(_rex(w=0, r=(hs >> 3), b=(hb >> 3)))
+            buf.append(0x88)
+            _emit_mem_modrm(buf, hs, hb, disp)
+            _finish_regs(buf, rplan)
+            continue
+
+        if k is MicroopKind.LEA:
+            dst = _check_gpr(ops[0])
+            mem = ops[1]
+            if mem.tag != "mem":
+                raise MaterializeError(f"{fn.name}@{mop_idx}: LEA requires mem operand")
+            base, disp = mem.value
+            base_idx = base.idx
+            vmap, rplan = _resolve_regs(buf, [base_idx], [dst])
+            hd, hb = vmap.get(dst, dst), vmap.get(base_idx, base_idx)
+            buf.append(_rex(w=1, r=(hd >> 3), b=(hb >> 3)))
+            buf.append(0x8D)
+            _emit_mem_modrm(buf, hd, hb, disp)
+            _finish_regs(buf, rplan)
+            continue
+
+        if k is MicroopKind.CMP_R:
+            lhs = _check_gpr(ops[0])
+            width = int(ops[2].value) if len(ops) >= 3 and ops[2].tag == "imm" else 64
+            if width not in (32, 64):
+                raise MaterializeError(f"{fn.name}@{mop_idx}: unsupported CMP_R width {width}")
+            w = 1 if width == 64 else 0
+            if ops[1].tag == "reg":
+                rhs = _check_gpr(ops[1])
+                vmap, rplan = _resolve_regs(buf, [lhs, rhs], [])
+                hl, hr = vmap.get(lhs, lhs), vmap.get(rhs, rhs)
+                if w or hl >= 8 or hr >= 8:
+                    buf.append(_rex(w=w, r=(hr >> 3), b=(hl >> 3)))
+                buf.extend((0x39, _modrm(3, hr & 7, hl & 7)))
+                _finish_regs(buf, rplan)
+            elif ops[1].tag == "imm":
+                imm = int(ops[1].value)
+                vmap, rplan = _resolve_regs(buf, [lhs], [])
+                hl = vmap.get(lhs, lhs)
+                if _fits_i8(imm):
+                    if w or hl >= 8:
+                        buf.append(_rex(w=w, b=(hl >> 3)))
+                    buf.extend((0x83, _modrm(3, 7, hl & 7)))
+                    buf.extend(struct.pack("<b", imm))
+                elif _fits_i32(imm):
+                    if w or hl >= 8:
+                        buf.append(_rex(w=w, b=(hl >> 3)))
+                    buf.extend((0x81, _modrm(3, 7, hl & 7)))
+                    buf.extend(struct.pack("<i", imm))
+                else:
+                    raise MaterializeError(f"{fn.name}@{mop_idx}: CMP_R imm out of 32-bit range")
+                _finish_regs(buf, rplan)
+            else:
+                raise MaterializeError(f"{fn.name}@{mop_idx}: unsupported CMP_R rhs {ops[1]!r}")
+            continue
+
+        if k is MicroopKind.TEST_R:
+            lhs = _check_gpr(ops[0])
+            width = int(ops[2].value) if len(ops) >= 3 and ops[2].tag == "imm" else 64
+            if width not in (32, 64):
+                raise MaterializeError(f"{fn.name}@{mop_idx}: unsupported TEST_R width {width}")
+            w = 1 if width == 64 else 0
+            if ops[1].tag == "reg":
+                rhs = _check_gpr(ops[1])
+                vmap, rplan = _resolve_regs(buf, [lhs, rhs], [])
+                hl, hr = vmap.get(lhs, lhs), vmap.get(rhs, rhs)
+                if w or hl >= 8 or hr >= 8:
+                    buf.append(_rex(w=w, r=(hr >> 3), b=(hl >> 3)))
+                buf.extend((0x85, _modrm(3, hr & 7, hl & 7)))
+                _finish_regs(buf, rplan)
+            elif ops[1].tag == "imm":
+                imm = int(ops[1].value)
+                if not _fits_i32(imm):
+                    raise MaterializeError(f"{fn.name}@{mop_idx}: TEST_R imm out of 32-bit range")
+                vmap, rplan = _resolve_regs(buf, [lhs], [])
+                hl = vmap.get(lhs, lhs)
+                if w or hl >= 8:
+                    buf.append(_rex(w=w, b=(hl >> 3)))
+                buf.extend((0xF7, _modrm(3, 0, hl & 7)))
+                buf.extend(struct.pack("<i", imm))
+                _finish_regs(buf, rplan)
+            else:
+                raise MaterializeError(f"{fn.name}@{mop_idx}: unsupported TEST_R rhs {ops[1]!r}")
+            continue
+
+        if k is MicroopKind.BR:
+            if ops[0].tag != "label":
+                raise MaterializeError(f"{fn.name}@{mop_idx}: BR requires label operand")
+            target_idx = int(ops[0].value)
+            buf.append(0xE9)
+            branch_fixups.append((len(buf), target_idx))
+            buf.extend(b"\x00\x00\x00\x00")
+            continue
+
+        if k is MicroopKind.BR_IF:
+            if ops[0].tag != "label" or ops[1].tag != "cond":
+                raise MaterializeError(f"{fn.name}@{mop_idx}: BR_IF requires (label, cond)")
+            target_idx = int(ops[0].value)
+            cc = int(ops[1].value)
+            op2 = _JCC_OP2.get(cc)
+            if op2 is None:
+                raise MaterializeError(f"{fn.name}@{mop_idx}: unsupported BR_IF cc {cc}")
+            buf.extend((0x0F, op2))
+            branch_fixups.append((len(buf), target_idx))
+            buf.extend(b"\x00\x00\x00\x00")
+            continue
+
+        if k is MicroopKind.CALL_DIRECT:
+            target = ops[0]
+            if target.tag == "fn":
+                if isinstance(target.value, int):
+                    callee = fn_ids_to_name.get(target.value)
+                    if callee is None:
+                        raise MaterializeError(f"{fn.name}@{mop_idx}: unknown CALL_DIRECT fn id {target.value}")
+                else:
+                    callee = str(target.value)
+            else:
+                raise MaterializeError(f"{fn.name}@{mop_idx}: CALL_DIRECT requires fn operand, got {target!r}")
+            buf.append(0xE8)
+            call_fixups.append((len(buf), callee))
+            buf.extend(b"\x00\x00\x00\x00")
+            continue
+
+        raise MaterializeError(f"{fn.name}@{mop_idx}: unsupported MicroopKind {k.name}")
+
+    # Patch intra-function branch targets
+    mop_offsets.append(len(buf))  # sentinel for jump to end
+    for rel_pos, target_idx in branch_fixups:
+        if not (0 <= target_idx < len(mop_offsets)):
+            raise MaterializeError(f"{fn.name}: branch target @{target_idx} out of range")
+        rel = mop_offsets[target_idx] - (rel_pos + 4)
+        if not _fits_i32(rel):
+            raise MaterializeError(f"{fn.name}: branch displacement {rel} out of 32-bit range")
+        struct.pack_into("<i", buf, rel_pos, rel)
+
+    return bytes(buf), call_fixups
+
+
+def _emit_start_harness(
+    target: Target,
+    args: List[int],
+) -> Tuple[bytes, int]:
+    """Emit `_start` ABI harness for Linux SysV or Windows Win64 calling convention.
+
+    Returns (stub_bytes, call_rel32_offset).
+    """
+    buf = bytearray()
+    # Align RSP to 16 bytes (Linux _start enters with RSP % 16 == 0)
+    buf.extend((0x48, 0x83, 0xE4, 0xF0))  # and rsp, -16
+
+    if target is Target.X86_64Linux:
+        reg_order = [7, 6, 2, 1, 8, 9]  # RDI, RSI, RDX, RCX, R8, R9
+        stack_args = args[6:]
+        pad = 8 if (len(stack_args) % 2 == 1) else 0
+        if pad:
+            buf.extend((0x48, 0x83, 0xEC, pad))  # sub rsp, 8
+        for sa in reversed(stack_args):
+            _emit_mov_r64_imm64(buf, 0, sa)
+            buf.append(0x50)  # push rax
+        for reg_idx, val in zip(reg_order, args[:6]):
+            _emit_mov_r64_imm64(buf, reg_idx, val)
+    elif target is Target.X86_64Windows:
+        reg_order = [1, 2, 8, 9]  # RCX, RDX, R8, R9
+        stack_args = args[4:]
+        # Total stack frame before CALL = 32B shadow space + 8*len(stack_args) + align pad
+        total_bytes = 32 + 8 * len(stack_args)
+        if total_bytes % 16 != 0:
+            total_bytes += 8
+        buf.extend((0x48, 0x81, 0xEC))  # sub rsp, imm32
+        buf.extend(struct.pack("<I", total_bytes))
+        for i, sa in enumerate(stack_args):
+            _emit_mov_r64_imm64(buf, 0, sa)
+            # mov [rsp + 32 + 8*i], rax
+            buf.append(_rex(w=1, r=0, b=0))
+            buf.append(0x89)
+            _emit_mem_modrm(buf, 0, 4, 32 + 8 * i)
+        for reg_idx, val in zip(reg_order, args[:4]):
+            _emit_mov_r64_imm64(buf, reg_idx, val)
+    else:
+        raise MaterializeError(f"Unsupported crate target for native materialization: {target}")
+
+    # CALL entry_fn
+    buf.append(0xE8)
+    call_rel32_pos = len(buf)
+    buf.extend(b"\x00\x00\x00\x00")
+
+    # Store 64-bit RAX result at _RESULT_ADDR
+    _emit_mov_abs32_store(buf, _RESULT_ADDR, 0)
+
+    # sys_write(fd=1, buf=_RESULT_ADDR, count=8)
+    _emit_mov_r64_imm64(buf, 0, 1)             # rax = SYS_write
+    _emit_mov_r64_imm64(buf, 7, 1)             # rdi = stdout (1)
+    _emit_mov_r64_imm64(buf, 6, _RESULT_ADDR)  # rsi = &_RESULT_ADDR
+    _emit_mov_r64_imm64(buf, 2, 8)             # rdx = 8 bytes
+    buf.extend((0x0F, 0x05))                   # syscall
+
+    # sys_exit(0)
+    _emit_mov_r64_imm64(buf, 0, 60)            # rax = SYS_exit
+    _emit_mov_r64_imm64(buf, 7, 0)             # rdi = 0
+    buf.extend((0x0F, 0x05))                   # syscall
+
+    return bytes(buf), call_rel32_pos
+
+
+def materialize_crate_to_elf64(
+    crate: MicroopCrate,
+    entry: str,
+    args: Optional[List[int]] = None,
+) -> bytes:
+    """Materialize a supported MOM MicroopCrate into a standalone Linux x86-64 ELF64 binary."""
+    if not crate.modules:
+        raise MaterializeError("MicroopCrate contains no modules")
+    if len(crate.modules) != 1:
+        raise MaterializeError("Multi-module MOM crates are not yet supported by native_materialize")
+    mod = crate.modules[0]
+    fn_ids_to_name = {idx: fn.name for idx, fn in enumerate(mod.functions)}
+    fn_names = {fn.name for fn in mod.functions}
+    if entry not in fn_names:
+        raise MaterializeError(f"Entry function '{entry}' not found in crate")
+
+    call_args = list(args) if args is not None else []
+    start_stub, start_call_pos = _emit_start_harness(crate.target, call_args)
+
+    code_blob = bytearray(start_stub)
+    fn_offsets: Dict[str, int] = {}
+    all_call_fixups: List[Tuple[int, str]] = [(start_call_pos, entry)]
+
+    for fn in mod.functions:
+        # 16-byte align each function
+        pad = (-len(code_blob)) & 15
+        code_blob.extend(b"\x90" * pad)
+        fn_off = len(code_blob)
+        fn_offsets[fn.name] = fn_off
+        fn_bytes, fn_calls = _encode_function(fn, fn_ids_to_name)
+        for rel_off, callee in fn_calls:
+            all_call_fixups.append((fn_off + rel_off, callee))
+        code_blob.extend(fn_bytes)
+
+    # Patch all inter-function CALL_DIRECT rel32 targets
+    for rel_pos, callee in all_call_fixups:
+        target_off = fn_offsets.get(callee)
+        if target_off is None:
+            raise MaterializeError(f"Unresolved CALL_DIRECT target '{callee}'")
+        rel = target_off - (rel_pos + 4)
+        if not _fits_i32(rel):
+            raise MaterializeError(f"CALL_DIRECT displacement {rel} out of 32-bit range")
+        struct.pack_into("<i", code_blob, rel_pos, rel)
+
+    data_bytes = mod.data_segment.data if mod.data_segment else b""
+    has_data = len(data_bytes) > 0
+    phnum = 3 if has_data else 2
+    ehdr_size = 64
+    phdr_size = 56
+    code_file_off = (ehdr_size + phnum * phdr_size + 15) & ~15
+    entry_vaddr = CODE_VADDR + code_file_off
+    code_filesz = code_file_off + len(code_blob)
+
+    # Align data segment file offset to page boundary (0x1000) so p_offset % 0x1000 == p_vaddr % 0x1000
+    data_file_off = (code_filesz + 0xFFF) & ~0xFFF
+
+    elf = bytearray()
+    # ELF64 Header
+    e_ident = b"\x7fELF\x02\x01\x01" + bytes(9)
+    elf.extend(struct.pack(
+        "<16sHHIQQQIHHHHHH",
+        e_ident,
+        2,              # ET_EXEC
+        62,             # EM_X86_64
+        1,              # EV_CURRENT
+        entry_vaddr,    # e_entry
+        ehdr_size,      # e_phoff
+        0,              # e_shoff
+        0,              # e_flags
+        ehdr_size,      # e_ehsize
+        phdr_size,      # e_phentsize
+        phnum,          # e_phnum
+        0, 0, 0,
+    ))
+
+    # PT_LOAD 0: Code segment (R | X)
+    elf.extend(struct.pack(
+        "<IIQQQQQQ",
+        1,              # PT_LOAD
+        5,              # PF_R | PF_X
+        0,              # p_offset
+        CODE_VADDR,     # p_vaddr
+        CODE_VADDR,     # p_paddr
+        code_filesz,    # p_filesz
+        code_filesz,    # p_memsz
+        0x1000,         # p_align
+    ))
+
+    # PT_LOAD 1 (optional): Crate data_segment at GLOBAL_DATA_BASE (R | W)
+    if has_data:
+        data_memsz = (len(data_bytes) + 0xFFF) & ~0xFFF
+        elf.extend(struct.pack(
+            "<IIQQQQQQ",
+            1,                 # PT_LOAD
+            6,                 # PF_R | PF_W
+            data_file_off,     # p_offset
+            GLOBAL_DATA_BASE,  # p_vaddr
+            GLOBAL_DATA_BASE,  # p_paddr
+            len(data_bytes),   # p_filesz
+            data_memsz,        # p_memsz
+            0x1000,            # p_align
+        ))
+
+    # PT_LOAD last: Scratch bank at SCRATCH_BASE (R | W, zero-filled NOBITS)
+    elf.extend(struct.pack(
+        "<IIQQQQQQ",
+        1,              # PT_LOAD
+        6,              # PF_R | PF_W
+        0,              # p_offset
+        SCRATCH_BASE,   # p_vaddr
+        SCRATCH_BASE,   # p_paddr
+        0,              # p_filesz (zero-filled by kernel)
+        0x1000,         # p_memsz (4KB)
+        0x1000,         # p_align
+    ))
+
+    # Pad to code_file_off and append code
+    elf.extend(b"\x00" * (code_file_off - len(elf)))
+    elf.extend(code_blob)
+
+    if has_data:
+        elf.extend(b"\x00" * (data_file_off - len(elf)))
+        elf.extend(data_bytes)
+
+    return bytes(elf)
