@@ -5,4 +5,5 @@ this directory with `sha256sum -c SHA256SUMS`. The checksum detects changes to
 the bundled file; it does not establish the identity of its builder.
 
 The seed accepts a source path and an output path. Run it only on trusted source.
-See the repository README for verification commands.
+See the repository README for verification commands. Promotion cadence and
+fixpoint requirements are documented in `docs/SEED_PROMOTION.md`.
