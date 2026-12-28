@@ -4944,7 +4944,6 @@ pub {struct: LoweringResult}
     {arm} !pat : MicroopKind::StoreLocal ~body : true {/arm}
     {arm} !pat : MicroopKind::Fstore ~body : true {/arm}
     {arm} !pat : MicroopKind::Vstore ~body : true {/arm}
-    {arm} !pat : MicroopKind::AtomicStore ~body : true {/arm}
     {arm} !pat : MicroopKind::CmpR ~body : true {/arm}
     {arm} !pat : MicroopKind::TestR ~body : true {/arm}
     {arm} !pat : MicroopKind::Fcmp ~body : true {/arm}
@@ -4992,6 +4991,9 @@ pub {struct: LoweringResult}
     {arm} !pat : MicroopKind::AtomicCas ~body : true {/arm}
     {arm} !pat : MicroopKind::AtomicFadd ~body : true {/arm}
     {arm} !pat : MicroopKind::AtomicLoad ~body : true {/arm}
+    // Why: x86 AtomicStore encodes `xchg [mem], src`, which writes the old
+    // memory value back into src; clear tracked const/copy state for every GPR.
+    {arm} !pat : MicroopKind::AtomicStore ~body : true {/arm}
     {arm} !pat : MicroopKind::Alloca ~body : true {/arm}
     {arm} !pat : MicroopKind::PopR ~body : true {/arm}
     {arm} !pat : _ ~body : false {/arm}
