@@ -119,6 +119,15 @@ class ReferenceAliasEscape(unittest.TestCase):
             "box-as-ref-return": (
                 "fn bad() -> &i32 { let b = Box::new(42); b.as_ref() }"
             ),
+            "deref-method-as-str-return": (
+                "fn bad() -> &str { let s = String::from(\"hi\"); let r = &s; (*r).as_str() }"
+            ),
+            "deref-method-as-bytes-return": (
+                "fn bad() -> &[u8] { let s = String::from(\"hi\"); let r = &s; (*r).as_bytes() }"
+            ),
+            "option-as-deref-return": (
+                "fn bad() -> Option<&str> { let s = String::from(\"hi\"); let o = Some(s); o.as_deref() }"
+            ),
             "vec-insert-local-ref-index": (
                 "fn bad() -> &i32 { let x = 42; let mut v = Vec::new(); v.insert(0, &x); v[0] }"
             ),
@@ -191,12 +200,17 @@ fn str_slice_ok(s: &String) -> &str { &s[..] }
 // Compile-only controls: as_ref runtime behavior is independent.
 fn str_as_ref_control(s: &String) -> &str { s.as_ref() }
 fn box_as_ref_control(b: &Box<i32>) -> &i32 { b.as_ref() }
+// Compile-only control: deref-of-borrowed-string runtime is independent.
+fn deref_str_control(s: &String) -> &str { (*s).as_str() }
+fn option_as_deref_ok(o: &Option<String>) -> Option<&str> { o.as_deref() }
 fn main() -> i32 {
     let s = String::from("hi");
     let a = [40, 2];
     let v = vec![40, 2];
+    let o = Some(String::from("hi"));
+    let od_ok = match option_as_deref_ok(&o) { Some(p) => p.len() == 2, None => false };
     let part = get_ok(str_ok(&s));
-    if *slice_ok(&a) == 40 && trim_ok(&s).len() == 2 && array_slice_ok(&a)[0] == 40 && vec_slice_ok(&v)[0] == 40 && str_slice_ok(&s).len() == 2 {
+    if *slice_ok(&a) == 40 && trim_ok(&s).len() == 2 && array_slice_ok(&a)[0] == 40 && vec_slice_ok(&v)[0] == 40 && str_slice_ok(&s).len() == 2 && od_ok {
         match part { Some(v) => if v.len() == 1 { 42 } else { 1 }, None => 1 }
     } else { 1 }
 }
