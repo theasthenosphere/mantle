@@ -1102,7 +1102,9 @@ def lift_function_bytes(
 
         # Optional REX prefix (0x40..0x4F)
         rex_w = rex_r = rex_x = rex_b = 0
+        has_rex = False
         if pos < n and 0x40 <= code[pos] <= 0x4F:
+            has_rex = True
             rex = code[pos]
             rex_w = (rex >> 3) & 1
             rex_r = (rex >> 2) & 1
@@ -2276,6 +2278,10 @@ def lift_function_bytes(
             if mod != 3:
                 raise ElfLiftError(
                     f"{fn_name}+0x{insn_off:x}: memory operand in byte shift 0x{op:02x} unsupported"
+                )
+            if not has_rex and rm >= 4:
+                raise ElfLiftError(
+                    f"{fn_name}+0x{insn_off:x}: no-REX high-byte shift rm={rm} (AH/CH/DH/BH) unsupported"
                 )
             shift_map = {4: MicroopKind.SHL_R, 5: MicroopKind.SHR_R, 7: MicroopKind.SAR_R}
             if subop not in shift_map:

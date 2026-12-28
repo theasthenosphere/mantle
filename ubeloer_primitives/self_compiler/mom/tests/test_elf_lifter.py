@@ -3244,6 +3244,12 @@ def test_subword_shift_parity() -> None:
         ("byte_shift_mem", bytes.fromhex("c0 27 03 c3")),
         ("word_shift_mem", bytes.fromhex("66 c1 27 03 c3")),
         ("byte_shift_bad_subop", bytes.fromhex("c0 f0 03 c3")),
+        # No-REX rm=4..7 byte shifts encode AH/CH/DH/BH high-byte forms.
+        ("shl_ah_no_rex", bytes.fromhex("d0 e4 c3")),
+        ("shr_ch_no_rex", bytes.fromhex("d0 ed c3")),
+        ("sar_dh_no_rex", bytes.fromhex("d0 fe c3")),
+        ("shl_bh_no_rex", bytes.fromhex("c0 e7 03 c3")),
+        ("cl_shl_ch_no_rex", bytes.fromhex("d2 e5 c3")),
     ):
         try:
             lift_function_bytes(label, raw, 0, {}, {}, {})
@@ -3268,6 +3274,14 @@ def test_subword_shift_parity() -> None:
                 emit(f"{op}{sfx}_cl", [
                     "mov %rdi, %rax", "mov %rsi, %rcx", f"{op}{sfx} %cl, {reg}",
                 ])
+        # REX-prefixed rm=4..7 are low-byte SPL/BPL/SIL/DIL, not AH/CH/DH/BH.
+        emit("shl_dil_imm", ["shlb $3, %dil", "mov %rdi, %rax"])
+        emit("shr_dil_imm", ["shrb $3, %dil", "mov %rdi, %rax"])
+        emit("sar_dil_imm", ["sarb $3, %dil", "mov %rdi, %rax"])
+        emit("shl_r12b_imm", [
+            "push %r12", "mov %rdi, %r12", "shlb $3, %r12b",
+            "mov %r12, %rax", "pop %r12",
+        ])
         lines.extend([".section .note.GNU-stack,\"\",@progbits", ""])
         return "\n".join(lines)
 
@@ -3312,6 +3326,14 @@ void bf_set(struct BF *p, int i, unsigned v) {
                         exp = fn(val, cnt) & 0xFFFFFFFFFFFFFFFF
                         got = MicroopInterpreter().run(crate, name, [val, cnt]) & 0xFFFFFFFFFFFFFFFF
                         assert got == exp, f"{name}({val:#x},{cnt}) {got:#x} != {exp:#x}"
+        for name in ("shl_dil_imm", "shr_dil_imm", "sar_dil_imm", "shl_r12b_imm"):
+            fn = getattr(lib, name)
+            fn.argtypes = [ctypes.c_uint64]
+            fn.restype = ctypes.c_uint64
+            for val in vals:
+                exp = fn(val) & 0xFFFFFFFFFFFFFFFF
+                got = MicroopInterpreter().run(crate, name, [val]) & 0xFFFFFFFFFFFFFFFF
+                assert got == exp, f"{name}({val:#x}) {got:#x} != {exp:#x}"
 
         bf_path = root / "bf.c"
         bf_path.write_text(bitfield_c)
