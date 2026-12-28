@@ -4993,6 +4993,35 @@ pub {struct: FnLowerer}
   {/fn: eqne_place_is_enum}
   // Option and Result equality does not have a reliable lowering path.
   // User enums retain the documented discriminant comparison semantics.
+  {fn: ty_is_option_or_result}
+    {params}
+      @self :: refself :
+      @ty :: &Ty :
+    {/params}
+    @ret :: bool :
+    {flow: result}
+      !kind : iflet
+      !pat : Ty::Ref(_, inner, _)
+      !scrut : ty
+      {then}
+        ~result (call self ty_is_option_or_result inner)
+      {/then}
+      {else}
+        {flow: result}
+          !kind : match
+          !scrut : ty
+          {arm}
+            !pat : Ty::Path(name, _)
+            ~body : (or (fcall str_eq_ub (call name as_str) "Option") (fcall str_eq_ub (call name as_str) "Result"))
+          {/arm}
+          {arm}
+            !pat : _
+            ~body : false
+          {/arm}
+        {/flow: result}
+      {/else}
+    {/flow: result}
+  {/fn: ty_is_option_or_result}
   {fn: eqne_place_needs_structural_compare}
     {params}
       @self :: refself :
@@ -5005,12 +5034,35 @@ pub {struct: FnLowerer}
       !scrut : p
       {then}
         @lt (call self local_ty_at (field pl local))
-        @name (fcall extract_type_name (ref lt))
-        !return : (or (fcall str_eq_ub (call name as_str) "Option") (fcall str_eq_ub (call name as_str) "Result"))
+        !return : (call self ty_is_option_or_result (ref lt))
       {/then}
     {/flow: stmt}
     ~result false
   {/fn: eqne_place_needs_structural_compare}
+  // Rvalue Option/Result expressions (references, parens, blocks, ifs, calls
+  // whose place temp loses the resolved generic type) are checked from their
+  // inferred expression type, peeling references at every level.
+  {fn: eqne_operand_needs_structural_compare}
+    {params}
+      @self :: refmutself :
+      @e :: &ast::Expr :
+    {/params}
+    @ret :: bool :
+    {flow: stmt}
+      !kind : if
+      !cond : (match e
+        (arm ast::Expr::Path(_) true)
+        (arm ast::Expr::Field(_, _) true)
+        (arm ast::Expr::Index(_, _) true)
+        (arm _ false))
+      {then}
+        !return : false
+      {/then}
+    {/flow: stmt}
+    @(raw_ty _) (fcall infer_expr e (refmut (field self type_ctx)) None)
+    @ty :: Ty : (call (field self type_ctx) resolve (ref raw_ty))
+    ~result (call self ty_is_option_or_result (ref ty))
+  {/fn: eqne_operand_needs_structural_compare}
   // Peel references so &[T; N], &(T, U), &Vec<T>, and &Struct fail closed with
   // their by-value forms while scalar/String/enum referents stay comparable.
   {fn: ty_is_unsupported_aggregate}
@@ -7096,7 +7148,7 @@ pub {struct: FnLowerer}
         {/flow: stmt}
         {flow: stmt}
           !kind : if
-          !cond : (or (call self eqne_place_needs_structural_compare (ref lhs_place)) (call self eqne_place_needs_structural_compare (ref rhs_place)))
+          !cond : (or (or (call self eqne_place_needs_structural_compare (ref lhs_place)) (call self eqne_place_needs_structural_compare (ref rhs_place))) (or (call self eqne_operand_needs_structural_compare lhs) (call self eqne_operand_needs_structural_compare rhs)))
           {then}
             !do : (mac eprintln "ubeloer: error: Option and Result equality is unsupported; use match")
             !do : (mac eprintln "  while lowering {}" (field self current_fn_name))

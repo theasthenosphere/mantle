@@ -3878,6 +3878,16 @@ pub {fn: infer_expr}
           !return : ty
         {/then}
       {/flow: stmt}
+      // Built-in Option None constructor: infer it as Option<T> so bindings and
+      // references retain the structural type even without an annotation.
+      {flow: stmt}
+        !kind : if
+        !cond : (and (eq (call (field path segments) len) 1) (fcall ti_str_eq (call name as_str) "None"))
+        {then}
+          @none_inner :: Ty : (call ctx fresh_infer)
+          !return : (fcall Ty::Path (fcall String::from "Option") (new GenericArgs args (mac vec none_inner)))
+        {/then}
+      {/flow: stmt}
       @fn_resolved :: String : (fcall ti_resolve_fn_name ctx (ref raw_first))
       {flow: stmt}
         !kind : iflet
@@ -4487,6 +4497,23 @@ pub {fn: ti_lookup_field_ty}
     {/arm}
   {/flow: result}
 {/fn: resolve_generic_intrinsic}
+{fn: infer_first_arg_ty}
+  {params}
+    @args :: &Vec<ast::Expr> :
+    @ctx :: &mut TypeContext :
+  {/params}
+  @ret :: Ty :
+  {flow: result}
+    !kind : if
+    !cond : (ge (call args len) 1)
+    {then}
+      ~result (field (fcall infer_expr (ref (index args 0)) ctx None) 0)
+    {/then}
+    {else}
+      ~result (call ctx fresh_infer)
+    {/else}
+  {/flow: result}
+{/fn: infer_first_arg_ty}
 {fn: infer_call}
   {params}
     @func :: &ast::Expr :
@@ -4499,6 +4526,34 @@ pub {fn: ti_lookup_field_ty}
     !pat : ast::Expr::Path(refbind path)
     !scrut : func
     {then}
+      // Built-in Option/Result constructors: give bare Some/Ok/Err calls their
+      // structural enum type so unannotated bindings and references retain it.
+      {flow: stmt}
+        !kind : if
+        !cond : (and (eq (call (field path segments) len) 1) (fcall ti_str_eq (call (field (index (field path segments) 0) ident) as_str) "Some"))
+        {then}
+          @some_ty :: Ty : (fcall infer_first_arg_ty args ctx)
+          !return : (fcall Ty::Path (fcall String::from "Option") (new GenericArgs args (mac vec some_ty)))
+        {/then}
+      {/flow: stmt}
+      {flow: stmt}
+        !kind : if
+        !cond : (and (eq (call (field path segments) len) 1) (fcall ti_str_eq (call (field (index (field path segments) 0) ident) as_str) "Ok"))
+        {then}
+          @ok_ty :: Ty : (fcall infer_first_arg_ty args ctx)
+          @ok_err :: Ty : (call ctx fresh_infer)
+          !return : (fcall Ty::Path (fcall String::from "Result") (new GenericArgs args (mac vec ok_ty ok_err)))
+        {/then}
+      {/flow: stmt}
+      {flow: stmt}
+        !kind : if
+        !cond : (and (eq (call (field path segments) len) 1) (fcall ti_str_eq (call (field (index (field path segments) 0) ident) as_str) "Err"))
+        {then}
+          @err_ok :: Ty : (call ctx fresh_infer)
+          @err_ty :: Ty : (fcall infer_first_arg_ty args ctx)
+          !return : (fcall Ty::Path (fcall String::from "Result") (new GenericArgs args (mac vec err_ok err_ty)))
+        {/then}
+      {/flow: stmt}
       {flow: stmt}
         !kind : if
         !cond : (gt (call (field path segments) len) 1)
