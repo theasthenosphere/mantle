@@ -3376,6 +3376,130 @@ void bf_set(struct BF *p, int i, unsigned v) {
     print("subword_shift_parity: PASS (byte/word SHL/SHR/SAR imm/CL + bitfield parity + fail-closed)")
 
 
+
+def test_wide_mul_parity() -> None:
+    """Lift/interpret one-operand MUL/IMUL (F7 /4,/5) 32/64-bit register/memory forms."""
+    import ctypes
+    from ubeloer_primitives.self_compiler.mom.microop import MicroopKind
+
+    for label, raw in (
+        ("mul8", bytes.fromhex("f6 e0 c3")),
+        ("imul8", bytes.fromhex("f6 e8 c3")),
+        ("mul16", bytes.fromhex("66 f7 e0 c3")),
+        ("imul16", bytes.fromhex("66 f7 e8 c3")),
+    ):
+        try:
+            lift_function_bytes(label, raw, 0, {}, {}, {})
+        except ElfLiftError:
+            continue
+        raise AssertionError(f"expected ElfLiftError for {label}")
+
+    asm_lines = [".text"]
+
+    def _emit_asm(name, body):
+        asm_lines.extend([f".globl {name}", f".type {name},@function", f"{name}:"])
+        asm_lines.extend("  " + line for line in body)
+        asm_lines.extend(["  ret", f".size {name},.-{name}"])
+
+    _emit_asm("mul64_lo", ["mov %rdi, %rax", "mulq %rsi"])
+    _emit_asm("mul64_hi", ["mov %rdi, %rax", "mulq %rsi", "mov %rdx, %rax"])
+    _emit_asm("imul64_lo", ["mov %rdi, %rax", "imulq %rsi"])
+    _emit_asm("imul64_hi", ["mov %rdi, %rax", "imulq %rsi", "mov %rdx, %rax"])
+    _emit_asm("mul64_mem_hi", ["mov %rdi, %rax", "mulq (%rsi)", "mov %rdx, %rax"])
+    _emit_asm("imul64_mem_hi", ["mov %rdi, %rax", "imulq (%rsi)", "mov %rdx, %rax"])
+    _emit_asm("mul32_lo", ["mov %edi, %eax", "mull %esi"])
+    _emit_asm("mul32_hi", ["mov %edi, %eax", "mull %esi", "mov %edx, %eax"])
+    _emit_asm("imul32_lo", ["mov %edi, %eax", "imull %esi"])
+    _emit_asm("imul32_hi", ["mov %edi, %eax", "imull %esi", "mov %edx, %eax"])
+    asm_lines.append("")
+    asm = "\n".join(asm_lines)
+    mulhi_c = r"""
+#include <stdint.h>
+uint64_t mulhi(uint64_t a, uint64_t b) {
+    return (uint64_t)(((__uint128_t)a * b) >> 64);
+}
+"""
+    with tempfile.TemporaryDirectory(prefix="mom_wide_mul_") as td:
+        root = pathlib.Path(td)
+        asm_path = root / "mul.s"
+        asm_path.write_text(asm)
+        asm_o = root / "mul.o"
+        asm_so = root / "mul.so"
+        subprocess.run(["gcc", "-c", str(asm_path), "-o", str(asm_o)], check=True)
+        subprocess.run(["gcc", "-shared", str(asm_o), "-o", str(asm_so)], check=True)
+        crate = lift_elf64_to_mom(asm_o.read_bytes(), module_name="wide_mul")
+        kinds = {m.kind for mod in crate.modules for fn in mod.functions for m in fn.microops}
+        assert MicroopKind.MUL_WIDE in kinds and MicroopKind.IMUL_WIDE in kinds
+        lib = ctypes.CDLL(str(asm_so))
+
+        vals64 = (
+            0, 1, 2, 3, 0xFFFFFFFF, 0x100000000,
+            0x7FFFFFFFFFFFFFFF, 0x8000000000000000,
+            0xFFFFFFFFFFFFFFFF, 0x123456789ABCDEF0,
+            0xFEDCBA9876543210,
+        )
+        for name in ("mul64_lo", "mul64_hi", "imul64_lo", "imul64_hi"):
+            fn = getattr(lib, name)
+            fn.argtypes = [ctypes.c_uint64, ctypes.c_uint64]
+            fn.restype = ctypes.c_uint64
+            pairs = ((a, b) for a in vals64 for b in vals64) if name.startswith("mul64_lo") else [
+                (a, b) for a in vals64[:8] for b in vals64[:8]
+            ]
+            for a, b in pairs:
+                exp = fn(a, b) & 0xFFFFFFFFFFFFFFFF
+                got = MicroopInterpreter().run(crate, name, [a, b]) & 0xFFFFFFFFFFFFFFFF
+                assert got == exp, f"{name}({a:#x},{b:#x}) {got:#x} != {exp:#x}"
+
+        class _Buf(MicroopInterpreter):
+            def __init__(self, b):
+                super().__init__()
+                self.b = b
+
+            def _reset(self):
+                super()._reset()
+                self._stack[4096:4096 + len(self.b)] = self.b
+
+        for name in ("mul64_mem_hi", "imul64_mem_hi"):
+            fn = getattr(lib, name)
+            fn.argtypes = [ctypes.c_uint64, ctypes.c_uint64]
+            fn.restype = ctypes.c_uint64
+            for a in vals64:
+                for b in (0, 1, 0xFFFFFFFFFFFFFFFF, 0x8000000000000000, 0x123456789ABCDEF0):
+                    arr = (ctypes.c_uint64 * 1)(b)
+                    exp = fn(a, ctypes.addressof(arr)) & 0xFFFFFFFFFFFFFFFF
+                    it = _Buf(struct.pack("<Q", b))
+                    got = it.run(crate, name, [a, 4096]) & 0xFFFFFFFFFFFFFFFF
+                    assert got == exp, f"{name}({a:#x},{b:#x}) {got:#x} != {exp:#x}"
+
+        vals32 = (0, 1, 2, 0x7FFFFFFF, 0x80000000, 0xFFFFFFFF, 0x12345678, 0x9ABCDEF0)
+        for name in ("mul32_lo", "mul32_hi", "imul32_lo", "imul32_hi"):
+            fn = getattr(lib, name)
+            fn.argtypes = [ctypes.c_uint32, ctypes.c_uint32]
+            fn.restype = ctypes.c_uint32
+            for a in vals32:
+                for b in vals32:
+                    exp = fn(a, b) & 0xFFFFFFFF
+                    got = MicroopInterpreter().run(crate, name, [a, b]) & 0xFFFFFFFF
+                    assert got == exp, f"{name}({a:#x},{b:#x}) {got:#x} != {exp:#x}"
+
+        c_path = root / "mulhi.c"
+        c_path.write_text(mulhi_c)
+        c_o = root / "mulhi.o"
+        subprocess.run([
+            "gcc", "-O2", "-fno-asynchronous-unwind-tables", "-fno-stack-protector",
+            "-fno-pic", "-c", str(c_path), "-o", str(c_o),
+        ], check=True)
+        crate_c = lift_elf64_to_mom(c_o.read_bytes(), module_name="mulhi")
+        kinds_c = {m.kind for mod in crate_c.modules for fn in mod.functions for m in fn.microops}
+        assert MicroopKind.MUL_WIDE in kinds_c
+        for a in vals64:
+            for b in (0, 1, 0xFFFFFFFFFFFFFFFF, 0x8000000000000000):
+                exp = ((a * b) >> 64) & 0xFFFFFFFFFFFFFFFF
+                got = MicroopInterpreter().run(crate_c, "mulhi", [a, b]) & 0xFFFFFFFFFFFFFFFF
+                assert got == exp, f"mulhi({a:#x},{b:#x}) {got:#x} != {exp:#x}"
+
+    print("wide_mul_parity: PASS (F7 /4,/5 32/64 reg/mem + GCC mulhi + fail-closed)")
+
 def test_dead_alu_flag_cmp_pruning() -> None:
     """Dead synthetic ALU flag CMPs are pruned; live ones stay and branch correctly."""
     from ubeloer_primitives.self_compiler.mom.elf_lifter import _SYNTH_FLAGS_COMMENT

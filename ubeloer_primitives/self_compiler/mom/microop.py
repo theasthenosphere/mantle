@@ -267,6 +267,13 @@ class MicroopKind(IntEnum):
     STRING_SCAS = 0x9A
     STRING_LODS = 0x9B
 
+    # What: One-operand wide multiply (x86 MUL/IMUL r/m), lifted-only.
+    #       Operands: [src_reg, width_bytes (4 or 8)]. Implicit accumulator
+    #       RAX/EAX times src -> RDX:RAX (or EDX:EAX, both zero-extended),
+    #       with CF/OF-style overflow reflected in _flags_below.
+    MUL_WIDE = 0x9C
+    IMUL_WIDE = 0x9D
+
 
 # =============================================================================
 # SECTION 4 -- Microop Operand

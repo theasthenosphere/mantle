@@ -2424,6 +2424,17 @@ def lift_function_bytes(
                     [Operand.reg(RAX), Operand.reg(divisor), Operand.reg(_GPRS[2]), Operand.imm(width)],
                 ))
                 continue
+            if subop in (4, 5):
+                if mod == 3:
+                    operand = _GPRS[rm | (rex_b << 3)]
+                else:
+                    base, index, scale, disp, pos = _decode_mem(pos, mod, rm, rex_b, rex_x, insn_off)
+                    eff_base, eff_disp = _emit_mem_addr_begin(mops, base, index, scale, disp)
+                    operand = _SCRATCH_VAL
+                    mops.append(Microop(MicroopKind.LOAD_R, _load_mem_ops(operand, eff_base, eff_disp, 8 if rex_w else 4)))
+                mul_kind = MicroopKind.MUL_WIDE if subop == 4 else MicroopKind.IMUL_WIDE
+                mops.append(Microop(mul_kind, [Operand.reg(operand), Operand.imm(8 if rex_w else 4)]))
+                continue
             width_bits = 64 if rex_w else 32
             if subop in (0, 1):
                 base = index = None

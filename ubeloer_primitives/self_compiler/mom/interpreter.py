@@ -453,6 +453,28 @@ class MicroopInterpreter:
             return self._binary_gpr(ops, lambda a, b: a - b)
         if k == MicroopKind.MUL_R:
             return self._binary_gpr(ops, lambda a, b: a * b)
+        if k in (MicroopKind.MUL_WIDE, MicroopKind.IMUL_WIDE):
+            src = self._resolve_reg(ops[0])
+            width = ops[1].value if len(ops) >= 2 and ops[1].tag == "imm" else 8
+            bits = width * 8
+            mask = (1 << bits) - 1
+            sign_bit = 1 << (bits - 1)
+            a = self._read_gpr(RAX) & mask
+            b = self._read_gpr(src) & mask
+            if k == MicroopKind.MUL_WIDE:
+                prod = a * b
+                carry = prod > mask
+            else:
+                sa = a - (1 << bits) if a >= sign_bit else a
+                sb = b - (1 << bits) if b >= sign_bit else b
+                prod = sa * sb
+                carry = prod < -sign_bit or prod > sign_bit - 1
+            lo = prod & mask
+            hi = (prod >> bits) & mask
+            self._write_gpr(RAX, lo)
+            self._write_gpr(RDX, hi)
+            self._flags_below = bool(carry)
+            return None
         if k == MicroopKind.DIV_R:
             dst = self._resolve_reg(ops[0])
             divisor_reg = self._resolve_reg(ops[1])
