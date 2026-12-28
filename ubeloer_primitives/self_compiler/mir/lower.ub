@@ -5045,7 +5045,7 @@ pub {struct: FnLowerer}
           {/arm}
           {arm}
             !pat : Ty::Path(name, _args)
-            ~body : (fcall str_eq_ub (call name as_str) "Vec")
+            ~body : (or (fcall str_eq_ub (call name as_str) "Vec") (call (field self type_ctx) struct_fields_contains (ref name)))
           {/arm}
           {arm}
             !pat : _
