@@ -20,7 +20,10 @@ from ubeloer_primitives.self_compiler.mom.dropin_runner import (
     lift_dropin_binary,
     run_dropin_crate,
 )
+from ubeloer_primitives.self_compiler.mom.elf_lifter import lift_function_bytes
 from ubeloer_primitives.self_compiler.mom.microop import (
+    CC_EQ,
+    CC_NE,
     DataSegment,
     Microop,
     MicroopCrate,
@@ -33,6 +36,9 @@ from ubeloer_primitives.self_compiler.mom.microop import (
     Target,
 )
 from ubeloer_primitives.self_compiler.mom.native_materialize import (
+    CODE_VADDR,
+    FS_TLS_BASE,
+    GS_TLS_BASE,
     MaterializeError,
     materialize_crate_to_elf64,
 )
@@ -194,6 +200,127 @@ class NativeMaterializeTests(unittest.TestCase):
         oracle = run_dropin_crate(crate, "vreg_imm64", [])
         native = _run_materialized_native(crate, "vreg_imm64", [])
         self.assertEqual(native, oracle)
+
+    def test_flag_inert_shl_and_alu_preserve_prior_cmp_flags(self) -> None:
+        """Regression for OpenCode review blocker #1: SHL_R / ALU ops are flag-inert
+        in the MOM oracle and must preserve prior CMP_R/TEST_R flags natively."""
+        # Exact OpenCode repro: cmp rdi, 1; shl rdi, 1; je +6; mov eax, 2; ret; mov eax, 1; ret
+        repro_code = bytes.fromhex("4883ff0148d1e77406b802000000c3b801000000c3")
+        fn = lift_function_bytes(
+            fn_name="repro_shl_flags",
+            code=repro_code,
+            fn_section_offset=0,
+            fn_ids_by_name={"repro_shl_flags": 0},
+            fn_ids_by_section_off={0: 0},
+            relocs_by_sec_off={},
+            data_sym_addrs={},
+        )
+        mod = MicroopModule(name="m", functions=[fn], data_segment=DataSegment(data=b""))
+        crate = MicroopCrate(name="c", target=Target.X86_64Linux, modules=[mod])
+        for arg, expected in ((1, 1), (2, 2), (0, 2)):
+            oracle = run_dropin_crate(crate, "repro_shl_flags", [arg])
+            native = _run_materialized_native(crate, "repro_shl_flags", [arg])
+            self.assertEqual(oracle, expected)
+            self.assertEqual(native, oracle, f"flag preservation mismatch for arg={arg}")
+
+        # Also verify RSP SUB_R/ADD_R (lowered via flag-inert LEA) + XOR_R preserve live flags
+        rax = Operand.reg(PhysReg(RegClass.GPR, 0))
+        rdi = Operand.reg(PhysReg(RegClass.GPR, 7))
+        rsp = Operand.reg(PhysReg(RegClass.GPR, 4))
+        mops = [
+            Microop(MicroopKind.CMP_R, [rdi, Operand.imm(7), Operand.imm(64)]),
+            Microop(MicroopKind.SUB_R, [rsp, Operand.imm(16)]),
+            Microop(MicroopKind.XOR_R, [rdi, Operand.imm(0xFF)]),
+            Microop(MicroopKind.ADD_R, [rsp, Operand.imm(16)]),
+            Microop(MicroopKind.BR_IF, [Operand.label(7), Operand.cond(CC_EQ)]),
+            Microop(MicroopKind.LOAD_IMM, [rax, Operand.imm(99)]),
+            Microop(MicroopKind.RET, []),
+            Microop(MicroopKind.LOAD_IMM, [rax, Operand.imm(42)]),
+            Microop(MicroopKind.RET, []),
+        ]
+        fn2 = MicroopFn(name="rsp_flags", microops=mops)
+        crate2 = MicroopCrate(
+            name="c2", target=Target.X86_64Linux,
+            modules=[MicroopModule(name="m", functions=[fn2], data_segment=DataSegment(data=b""))],
+        )
+        for arg in (7, 8):
+            self.assertEqual(
+                _run_materialized_native(crate2, "rsp_flags", [arg]),
+                run_dropin_crate(crate2, "rsp_flags", [arg]),
+            )
+
+    def test_explicit_data_segment_data_base_honored_and_overlap_rejected(self) -> None:
+        """Regression for OpenCode review blocker #2: honor DataSegment.data_base
+        (both page-aligned and non-page-aligned ET_EXEC vaddrs) and reject overlaps."""
+        rax = Operand.reg(PhysReg(RegClass.GPR, 0))
+        rdi = Operand.reg(PhysReg(RegClass.GPR, 7))
+        r8 = Operand.reg(PhysReg(RegClass.GPR, 8))
+        for custom_base in (0x601000, 0x402120):
+            with self.subTest(data_base=hex(custom_base)):
+                ds = DataSegment(data=struct.pack("<q", 1000))
+                ds.data_base = custom_base
+                mops = [
+                    Microop(MicroopKind.LOAD_IMM, [r8, Operand.imm(custom_base)]),
+                    Microop(MicroopKind.LOAD_R, [rax, Operand.mem(PhysReg(RegClass.GPR, 8), 0), Operand.imm(8)]),
+                    Microop(MicroopKind.ADD_R, [rax, rdi]),
+                    Microop(MicroopKind.STORE_R, [Operand.mem(PhysReg(RegClass.GPR, 8), 0), rax, Operand.imm(8)]),
+                    Microop(MicroopKind.LOAD_R, [rax, Operand.mem(PhysReg(RegClass.GPR, 8), 0), Operand.imm(8)]),
+                    Microop(MicroopKind.RET, []),
+                ]
+                fn = MicroopFn(name="et_exec_data", microops=mops)
+                crate = MicroopCrate(
+                    name="et_exec", target=Target.X86_64Linux,
+                    modules=[MicroopModule(name="m", functions=[fn], data_segment=ds)],
+                )
+                self.assertEqual(_run_materialized_native(crate, "et_exec_data", [23]), 1023)
+
+        # Overlapping data_base with CODE_VADDR or FS_TLS_BASE must fail closed
+        for bad_base in (CODE_VADDR, FS_TLS_BASE):
+            ds_bad = DataSegment(data=struct.pack("<q", 1))
+            ds_bad.data_base = bad_base
+            fn_noop = MicroopFn(name="f", microops=[Microop(MicroopKind.RET, [])])
+            crate_bad = MicroopCrate(
+                name="bad", target=Target.X86_64Linux,
+                modules=[MicroopModule(name="m", functions=[fn_noop], data_segment=ds_bad)],
+            )
+            with self.assertRaisesRegex(MaterializeError, "overlaps"):
+                materialize_crate_to_elf64(crate_bad, "f")
+
+    def test_fs_and_gs_tls_stack_canary_materialization(self) -> None:
+        """Regression for OpenCode review blocker #3: synthetic FS_TLS_BASE and
+        GS_TLS_BASE zero-initialized pages support lifted stack-canary sequences."""
+        rax = Operand.reg(PhysReg(RegClass.GPR, 0))
+        rdi = Operand.reg(PhysReg(RegClass.GPR, 7))
+        rsp = Operand.reg(PhysReg(RegClass.GPR, 4))
+        g16 = Operand.reg(PhysReg(RegClass.GPR, 16))
+        g17 = Operand.reg(PhysReg(RegClass.GPR, 17))
+        mops = [
+            Microop(MicroopKind.SUB_R, [rsp, Operand.imm(16)]),
+            # Prologue: read stack canary from [FS_TLS_BASE + 0x28] (zero-initialized) -> [rsp+8]
+            Microop(MicroopKind.LOAD_IMM, [g16, Operand.imm(FS_TLS_BASE)]),
+            Microop(MicroopKind.LOAD_R, [g17, Operand.mem(PhysReg(RegClass.GPR, 16), 0x28), Operand.imm(8)]),
+            Microop(MicroopKind.STORE_R, [Operand.mem(PhysReg(RegClass.GPR, 4), 8), g17, Operand.imm(8)]),
+            # Body: write rdi into [GS_TLS_BASE + 0x10] and read it back into rax
+            Microop(MicroopKind.LOAD_IMM, [g16, Operand.imm(GS_TLS_BASE)]),
+            Microop(MicroopKind.STORE_R, [Operand.mem(PhysReg(RegClass.GPR, 16), 0x10), rdi, Operand.imm(8)]),
+            Microop(MicroopKind.LOAD_R, [rax, Operand.mem(PhysReg(RegClass.GPR, 16), 0x10), Operand.imm(8)]),
+            # Epilogue: verify [rsp+8] == [FS_TLS_BASE + 0x28]
+            Microop(MicroopKind.LOAD_IMM, [g16, Operand.imm(FS_TLS_BASE)]),
+            Microop(MicroopKind.LOAD_R, [g17, Operand.mem(PhysReg(RegClass.GPR, 16), 0x28), Operand.imm(8)]),
+            Microop(MicroopKind.LOAD_R, [g16, Operand.mem(PhysReg(RegClass.GPR, 4), 8), Operand.imm(8)]),
+            Microop(MicroopKind.CMP_R, [g16, g17, Operand.imm(64)]),
+            Microop(MicroopKind.ADD_R, [rsp, Operand.imm(16)]),
+            Microop(MicroopKind.BR_IF, [Operand.label(14), Operand.cond(CC_NE)]),
+            Microop(MicroopKind.RET, []),
+            Microop(MicroopKind.LOAD_IMM, [rax, Operand.imm(-1)]),
+            Microop(MicroopKind.RET, []),
+        ]
+        fn = MicroopFn(name="canary_fn", microops=mops)
+        crate = MicroopCrate(
+            name="tls_canary", target=Target.X86_64Linux,
+            modules=[MicroopModule(name="m", functions=[fn], data_segment=DataSegment(data=b""))],
+        )
+        self.assertEqual(_run_materialized_native(crate, "canary_fn", [77]), 77)
 
     def test_fail_closed_on_unsupported_microop_and_missing_entry(self) -> None:
         fn = MicroopFn(name="bad", microops=[Microop(kind=MicroopKind.FADD, operands=[])])

@@ -29,6 +29,7 @@ from __future__ import annotations
 import struct
 from typing import Dict, List, Optional, Tuple
 
+from ubeloer_primitives.self_compiler.mom import microop as _microop_mod
 from ubeloer_primitives.self_compiler.mom.elf_lifter import GLOBAL_DATA_BASE
 from ubeloer_primitives.self_compiler.mom.microop import (
     CC_EQ,
@@ -55,7 +56,9 @@ from ubeloer_primitives.self_compiler.mom.microop import (
     Target,
 )
 
-CODE_VADDR = 0x400000
+# Place materialized code at 0x10000000 so standard linked Linux ET_EXEC
+# data segments (typically 0x402000..0x602000) never collide with code.
+CODE_VADDR = 0x10000000
 # 4KB RW scratch page layout (all slots strictly disjoint):
 #   [0..31]  GPR16..GPR19 virtual scratch registers
 #   [32..39] _SAVE_VREG0_ADDR (owned exclusively by _resolve_regs slot 0)
@@ -67,6 +70,25 @@ _SAVE_VREG0_ADDR = SCRATCH_BASE + 32
 _SAVE_VREG1_ADDR = SCRATCH_BASE + 40
 _SAVE_IMM_TMP_ADDR = SCRATCH_BASE + 48
 _RESULT_ADDR = SCRATCH_BASE + 56
+
+FS_TLS_BASE = int(getattr(_microop_mod, "FS_TLS_BASE", 0x30000000))
+GS_TLS_BASE = int(getattr(_microop_mod, "GS_TLS_BASE", 0x30100000))
+TLS_REGION_SIZE = int(getattr(_microop_mod, "TLS_REGION_SIZE", 0x1000))
+
+_FLAG_CLOBBERING_KINDS = frozenset({
+    MicroopKind.ADD_R,
+    MicroopKind.SUB_R,
+    MicroopKind.MUL_R,
+    MicroopKind.AND_R,
+    MicroopKind.OR_R,
+    MicroopKind.XOR_R,
+    MicroopKind.SHL_R,
+    MicroopKind.SHR_R,
+    MicroopKind.SAR_R,
+    MicroopKind.NEG_R,
+    MicroopKind.INC_R,
+    MicroopKind.DEC_R,
+})
 
 _JCC_OP2: Dict[int, int] = {
     CC_EQ: 0x84,   # JE
@@ -261,6 +283,49 @@ def _encode_alu_ri(buf: bytearray, ext: int, dst: int, imm: int) -> None:
         _emit_mov_abs32_load(buf, tmp, _SAVE_IMM_TMP_ADDR)
 
 
+def _compute_flags_live_after(mops: List[Microop]) -> List[bool]:
+    """Backward dataflow liveness for MOM condition flags.
+
+    In the MOM oracle, only CMP_R/TEST_R write flags and BR_IF reads flags;
+    ALU/shift/inc/dec/neg ops are flag-inert. Returns `live_after[i]` = True
+    iff hardware flags must be preserved across microop `i`.
+    """
+    n = len(mops)
+    live_in = [False] * n
+    live_out = [False] * n
+    changed = True
+    while changed:
+        changed = False
+        for i in range(n - 1, -1, -1):
+            k = mops[i].kind
+            ops = mops[i].operands
+            if k is MicroopKind.RET:
+                out_v = False
+            elif k is MicroopKind.BR:
+                tgt = int(ops[0].value) if ops and ops[0].tag == "label" else -1
+                out_v = live_in[tgt] if 0 <= tgt < n else False
+            elif k is MicroopKind.BR_IF:
+                tgt = int(ops[0].value) if ops and ops[0].tag == "label" else -1
+                fall = live_in[i + 1] if i + 1 < n else False
+                taken = live_in[tgt] if 0 <= tgt < n else False
+                out_v = fall or taken
+            else:
+                out_v = live_in[i + 1] if i + 1 < n else False
+
+            if k is MicroopKind.BR_IF:
+                in_v = True
+            elif k in (MicroopKind.CMP_R, MicroopKind.TEST_R, MicroopKind.CALL_DIRECT, MicroopKind.RET):
+                in_v = False
+            else:
+                in_v = out_v
+
+            if out_v != live_out[i] or in_v != live_in[i]:
+                live_out[i] = out_v
+                live_in[i] = in_v
+                changed = True
+    return live_out
+
+
 def _encode_function(
     fn: MicroopFn,
     fn_ids_to_name: Dict[int, str],
@@ -274,11 +339,32 @@ def _encode_function(
     # (rel32_pos_in_buf, target_mop_idx)
     branch_fixups: List[Tuple[int, int]] = []
     call_fixups: List[Tuple[int, str]] = []
+    flags_live_after = _compute_flags_live_after(fn.microops)
 
     for mop_idx, mop in enumerate(fn.microops):
         mop_offsets.append(len(buf))
         k = mop.kind
         ops = mop.operands
+
+        # Preserve hardware RFLAGS across flag-inert MOM ALU/shift/inc/dec/neg ops
+        # whenever a subsequent BR_IF can observe the prior CMP_R/TEST_R flags.
+        preserve_flags = (k in _FLAG_CLOBBERING_KINDS) and flags_live_after[mop_idx]
+        if preserve_flags:
+            dst_idx = _check_gpr(ops[0])
+            if dst_idx == 4:  # RSP
+                if k in (MicroopKind.ADD_R, MicroopKind.SUB_R) and len(ops) >= 2 and ops[1].tag == "imm":
+                    imm_val = int(ops[1].value)
+                    disp = imm_val if k is MicroopKind.ADD_R else -imm_val
+                    if _fits_i32(disp):
+                        # LEA RSP, [RSP + disp] is 100% flag-inert on x86-64.
+                        buf.append(_rex(w=1, r=0, b=0))
+                        buf.append(0x8D)
+                        _emit_mem_modrm(buf, 4, 4, disp)
+                        continue
+                raise MaterializeError(
+                    f"{fn.name}@{mop_idx}: cannot preserve live flags across {k.name} mutating RSP"
+                )
+            buf.append(0x9C)  # PUSHFQ
 
         if k is MicroopKind.NOP:
             buf.append(0x90)
@@ -334,6 +420,8 @@ def _encode_function(
                 _finish_regs(buf, rplan)
             else:
                 raise MaterializeError(f"{fn.name}@{mop_idx}: unsupported ALU rhs {ops[1]!r}")
+            if preserve_flags:
+                buf.append(0x9D)  # POPFQ
             continue
 
         if k is MicroopKind.MUL_R:
@@ -362,6 +450,8 @@ def _encode_function(
                 _finish_regs(buf, rplan)
             else:
                 raise MaterializeError(f"{fn.name}@{mop_idx}: unsupported MUL_R rhs {ops[1]!r}")
+            if preserve_flags:
+                buf.append(0x9D)  # POPFQ
             continue
 
         if k in (MicroopKind.SHL_R, MicroopKind.SHR_R, MicroopKind.SAR_R):
@@ -385,6 +475,8 @@ def _encode_function(
                 _finish_regs(buf, rplan)
             else:
                 raise MaterializeError(f"{fn.name}@{mop_idx}: unsupported shift operand {ops[1]!r}")
+            if preserve_flags:
+                buf.append(0x9D)  # POPFQ
             continue
 
         if k in (MicroopKind.NEG_R, MicroopKind.BIT_NOT_R):
@@ -395,6 +487,8 @@ def _encode_function(
             buf.append(_rex(w=1, b=(hd >> 3)))
             buf.extend((0xF7, _modrm(3, ext, hd & 7)))
             _finish_regs(buf, rplan)
+            if preserve_flags:
+                buf.append(0x9D)  # POPFQ
             continue
 
         if k in (MicroopKind.INC_R, MicroopKind.DEC_R):
@@ -405,6 +499,8 @@ def _encode_function(
             buf.append(_rex(w=1, b=(hd >> 3)))
             buf.extend((0xFF, _modrm(3, ext, hd & 7)))
             _finish_regs(buf, rplan)
+            if preserve_flags:
+                buf.append(0x9D)  # POPFQ
             continue
 
         if k is MicroopKind.PUSH_R:
@@ -769,15 +865,39 @@ def materialize_crate_to_elf64(
 
     data_bytes = mod.data_segment.data if mod.data_segment else b""
     has_data = len(data_bytes) > 0
-    phnum = 3 if has_data else 2
+    explicit_base = getattr(mod.data_segment, "data_base", None) if mod.data_segment else None
+    data_vaddr = int(explicit_base) if explicit_base is not None else GLOBAL_DATA_BASE
+
+    # Program headers: Code RX, [optional Data RW], Scratch RW, FS TLS RW, GS TLS RW
+    phnum = 5 if has_data else 4
     ehdr_size = 64
     phdr_size = 56
     code_file_off = (ehdr_size + phnum * phdr_size + 15) & ~15
     entry_vaddr = CODE_VADDR + code_file_off
     code_filesz = code_file_off + len(code_blob)
+    code_page_end = (CODE_VADDR + code_filesz + 0xFFF) & ~0xFFF
 
-    # Align data segment file offset to page boundary (0x1000) so p_offset % 0x1000 == p_vaddr % 0x1000
-    data_file_off = (code_filesz + 0xFFF) & ~0xFFF
+    # Validate data_vaddr bounds and ensure zero page-level overlap with fixed segments
+    if has_data:
+        if data_vaddr < 0x10000 or data_vaddr + len(data_bytes) > 0x7FFF00000000:
+            raise MaterializeError(f"DataSegment.data_base 0x{data_vaddr:x} out of user-space bounds")
+        d_start = data_vaddr & ~0xFFF
+        d_end = (data_vaddr + len(data_bytes) + 0xFFF) & ~0xFFF
+        reserved = [
+            ("code", CODE_VADDR, code_page_end),
+            ("scratch", SCRATCH_BASE, SCRATCH_BASE + 0x1000),
+            ("fs_tls", FS_TLS_BASE, FS_TLS_BASE + TLS_REGION_SIZE),
+            ("gs_tls", GS_TLS_BASE, GS_TLS_BASE + TLS_REGION_SIZE),
+        ]
+        for seg_name, r_start, r_end in reserved:
+            if d_start < r_end and r_start < d_end:
+                raise MaterializeError(
+                    f"DataSegment.data_base 0x{data_vaddr:x}..0x{data_vaddr + len(data_bytes):x} "
+                    f"overlaps {seg_name} segment 0x{r_start:x}..0x{r_end:x}"
+                )
+
+    # Align data segment file offset so p_offset % 0x1000 == p_vaddr % 0x1000
+    data_file_off = ((code_filesz + 0xFFF) & ~0xFFF) + (data_vaddr & 0xFFF)
 
     elf = bytearray()
     # ELF64 Header
@@ -811,22 +931,21 @@ def materialize_crate_to_elf64(
         0x1000,         # p_align
     ))
 
-    # PT_LOAD 1 (optional): Crate data_segment at GLOBAL_DATA_BASE (R | W)
+    # PT_LOAD 1 (optional): Crate data_segment at data_vaddr (R | W)
     if has_data:
-        data_memsz = (len(data_bytes) + 0xFFF) & ~0xFFF
         elf.extend(struct.pack(
             "<IIQQQQQQ",
             1,                 # PT_LOAD
             6,                 # PF_R | PF_W
             data_file_off,     # p_offset
-            GLOBAL_DATA_BASE,  # p_vaddr
-            GLOBAL_DATA_BASE,  # p_paddr
+            data_vaddr,        # p_vaddr
+            data_vaddr,        # p_paddr
             len(data_bytes),   # p_filesz
-            data_memsz,        # p_memsz
+            len(data_bytes),   # p_memsz
             0x1000,            # p_align
         ))
 
-    # PT_LOAD last: Scratch bank at SCRATCH_BASE (R | W, zero-filled NOBITS)
+    # PT_LOAD: Scratch bank at SCRATCH_BASE (R | W, zero-filled NOBITS)
     elf.extend(struct.pack(
         "<IIQQQQQQ",
         1,              # PT_LOAD
@@ -838,6 +957,20 @@ def materialize_crate_to_elf64(
         0x1000,         # p_memsz (4KB)
         0x1000,         # p_align
     ))
+
+    # PT_LOAD: Synthetic FS_TLS_BASE and GS_TLS_BASE pages (R | W, zero-filled NOBITS)
+    for tls_base in (FS_TLS_BASE, GS_TLS_BASE):
+        elf.extend(struct.pack(
+            "<IIQQQQQQ",
+            1,                # PT_LOAD
+            6,                # PF_R | PF_W
+            0,                # p_offset
+            tls_base,         # p_vaddr
+            tls_base,         # p_paddr
+            0,                # p_filesz (zero-filled by kernel)
+            TLS_REGION_SIZE,  # p_memsz
+            0x1000,           # p_align
+        ))
 
     # Pad to code_file_off and append code
     elf.extend(b"\x00" * (code_file_off - len(elf)))
