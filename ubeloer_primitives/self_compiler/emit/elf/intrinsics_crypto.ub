@@ -11,6 +11,10 @@
 //     __ubeloer_aesimc (InvMixColumns for equivalent-inverse-cipher keys)
 //   scalar CRC32C (crc=rdi, val=rsi -> updated crc zero-extended in rax; SSE4.2):
 //     __ubeloer_crc32c_u8, _u16, _u32, _u64
+//   branchless constant-time mask/select helpers (baseline x86-64):
+//     __ubeloer_ct_select64(a=rdi, b=rsi, mask=rdx) -> mask ? a : b (per bit)
+//     __ubeloer_ct_eq_mask64(a=rdi, b=rsi) -> all-ones if equal else 0
+//     __ubeloer_ct_eq_mask16/_32(a_ptr=rdi, b_ptr=rsi) -> all-ones if 16/32 bytes equal else 0
 {fn: emit_crypto_intrinsic_bodies}
   {params}
     @text_data :: &mut Vec<u8> :
@@ -79,4 +83,22 @@
   //   crc32c_u64: mov rax,rdi ; crc32 rax,rsi    48 89 F8  F2 48 0F 38 F1 C6
   !do : (fcall emit_os_intrinsic_one (refmut text_data) (refmut fn_offsets) "__ubeloer_crc32c_u64"
          (mac vec (cast 72 u8) (cast 137 u8) (cast 248 u8) (cast 242 u8) (cast 72 u8) (cast 15 u8) (cast 56 u8) (cast 241 u8) (cast 198 u8)))
+  // Branchless constant-time crypto helpers (baseline x86-64, no data-dependent jumps).
+  //   ct_select64: b ^ ((a ^ b) & mask) -> mask all-ones picks a, 0 picks b.
+  //   48 89 F8  48 31 F0  48 21 D0  48 31 F0
+  !do : (fcall emit_os_intrinsic_one (refmut text_data) (refmut fn_offsets) "__ubeloer_ct_select64"
+         (mac vec (cast 72 u8) (cast 137 u8) (cast 248 u8) (cast 72 u8) (cast 49 u8) (cast 240 u8) (cast 72 u8) (cast 33 u8) (cast 208 u8) (cast 72 u8) (cast 49 u8) (cast 240 u8)))
+  //   ct_eq_mask64: diff=a^b ; neg diff (CF=diff!=0) ; sbb rax,rax ; not -> all-ones iff equal.
+  //   48 89 F8  48 31 F0  48 F7 D8  48 19 C0  48 F7 D0
+  !do : (fcall emit_os_intrinsic_one (refmut text_data) (refmut fn_offsets) "__ubeloer_ct_eq_mask64"
+         (mac vec (cast 72 u8) (cast 137 u8) (cast 248 u8) (cast 72 u8) (cast 49 u8) (cast 240 u8) (cast 72 u8) (cast 247 u8) (cast 216 u8) (cast 72 u8) (cast 25 u8) (cast 192 u8) (cast 72 u8) (cast 247 u8) (cast 208 u8)))
+  //   ct_eq_mask16: xor/or two 64-bit words ; neg ; sbb ; not ; all-ones iff 16 bytes equal.
+  //   48 8B 07 48 33 06 48 8B 4F 08 48 33 4E 08 48 09 C8 48 F7 D8 48 19 C0 48 F7 D0
+  !do : (fcall emit_os_intrinsic_one (refmut text_data) (refmut fn_offsets) "__ubeloer_ct_eq_mask16"
+         (mac vec (cast 72 u8) (cast 139 u8) (cast 7 u8) (cast 72 u8) (cast 51 u8) (cast 6 u8) (cast 72 u8) (cast 139 u8) (cast 79 u8) (cast 8 u8) (cast 72 u8) (cast 51 u8) (cast 78 u8) (cast 8 u8) (cast 72 u8) (cast 9 u8) (cast 200 u8) (cast 72 u8) (cast 247 u8) (cast 216 u8) (cast 72 u8) (cast 25 u8) (cast 192 u8) (cast 72 u8) (cast 247 u8) (cast 208 u8)))
+  //   ct_eq_mask32: same over four 64-bit words (32 bytes).
+  //   48 8B 07 48 33 06 48 8B 4F 08 48 33 4E 08 48 09 C8 48 8B 4F 10 48 33 4E 10
+  //   48 09 C8 48 8B 4F 18 48 33 4E 18 48 09 C8 48 F7 D8 48 19 C0 48 F7 D0
+  !do : (fcall emit_os_intrinsic_one (refmut text_data) (refmut fn_offsets) "__ubeloer_ct_eq_mask32"
+         (mac vec (cast 72 u8) (cast 139 u8) (cast 7 u8) (cast 72 u8) (cast 51 u8) (cast 6 u8) (cast 72 u8) (cast 139 u8) (cast 79 u8) (cast 8 u8) (cast 72 u8) (cast 51 u8) (cast 78 u8) (cast 8 u8) (cast 72 u8) (cast 9 u8) (cast 200 u8) (cast 72 u8) (cast 139 u8) (cast 79 u8) (cast 16 u8) (cast 72 u8) (cast 51 u8) (cast 78 u8) (cast 16 u8) (cast 72 u8) (cast 9 u8) (cast 200 u8) (cast 72 u8) (cast 139 u8) (cast 79 u8) (cast 24 u8) (cast 72 u8) (cast 51 u8) (cast 78 u8) (cast 24 u8) (cast 72 u8) (cast 9 u8) (cast 200 u8) (cast 72 u8) (cast 247 u8) (cast 216 u8) (cast 72 u8) (cast 25 u8) (cast 192 u8) (cast 72 u8) (cast 247 u8) (cast 208 u8)))
 {/fn: emit_crypto_intrinsic_bodies}
