@@ -96,6 +96,10 @@ pub {struct: CodegenError}
       !pat : BinOp::Ge
       ~body : Opcode::Ge
     {/arm}
+    {arm}
+      !pat : _
+      ~body : Opcode::Add
+    {/arm}
   {/flow: result}
 {/fn: binop_to_opcode}
 {fn: binop_to_unsigned_aware_opcode}

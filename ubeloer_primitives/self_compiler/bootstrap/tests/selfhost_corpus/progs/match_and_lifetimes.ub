@@ -1,0 +1,35 @@
+enum Color {
+    Red,
+    Blue,
+}
+
+fn pick_a<'a, 'b>(x: &'a i32, _y: &'b i32) -> &'a i32 {
+    x
+}
+
+fn pick_outlives<'a, 'b: 'a>(_x: &'a i32, y: &'b i32) -> &'a i32 {
+    y
+}
+
+fn ref_color(c: &Color) -> i32 {
+    match c {
+        Color::Red => 10,
+        Color::Blue => 20,
+    }
+}
+
+fn main() -> i32 {
+    let a: i32 = 11;
+    let b: i32 = 9;
+    let v1 = *pick_a(&a, &b); // 11
+    let v2 = *pick_outlives(&a, &b); // 9
+    let c = Color::Blue;
+    let v3 = ref_color(&c); // 20
+    let flag = false;
+    let v4 = match c {
+        Color::Red if flag => 1,
+        Color::Red => 5,
+        Color::Blue => 2,
+    }; // 2
+    v1 + v2 + v3 + v4 // 11 + 9 + 20 + 2 = 42
+}

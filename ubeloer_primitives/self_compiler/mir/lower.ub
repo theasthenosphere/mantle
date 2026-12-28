@@ -1605,6 +1605,11 @@ pub {struct: FnLowerer}
   @uam_partial_lids :: Vec<LocalId> :
   @uam_partial_fields :: Vec<String> :
   @uam_in_field_base :: bool :
+  @fn_ret_lifetime :: String :
+  @fn_param_lt_lids :: Vec<LocalId> :
+  @fn_param_lt_names :: Vec<String> :
+  @fn_lt_outlives_sub :: Vec<String> :
+  @fn_lt_outlives_sup :: Vec<String> :
   @uam_diverged :: bool :
   @rebind_mode :: bool :
   @moved_locals :: Vec<LocalId> :
@@ -1616,7 +1621,7 @@ pub {struct: FnLowerer}
       @type_ctx :: TypeContext :
     {/params}
     @ret :: FnLowerer :
-    ~result (new FnLowerer body (new MirBody locals (fcall Vec::new) basic_blocks (fcall Vec::new) arg_count 0 return_local 0) current_block 0 type_ctx type_ctx loop_stack (fcall Vec::new) current_loop_label (fcall String::new) loop_result_stack (fcall Vec::new) name_to_local (fcall HashMap::new) local_names (fcall Vec::new) local_name_ids (fcall Vec::new) self_type_name (fcall String::new) as_bytes_locals (fcall Vec::new) scalar_get_float_locals (fcall Vec::new) inferred_vec_local_ids (fcall Vec::new) inferred_vec_elem_tys (fcall Vec::new) closure_queue (fcall Vec::new) current_fn_name (fcall String::new) slice_u8_locals (fcall Vec::new) slice_qword_locals (fcall Vec::new) slice_qword_local_lens (fcall Vec::new) bytepacked_vec_locals (fcall Vec::new) cap_var_locals (fcall Vec::new) cap_var_names (fcall Vec::new) cap_var_ncaps (fcall Vec::new) i128_lo_locals (fcall Vec::new) i128_hi_locals (fcall Vec::new) uninit_local_ids (fcall Vec::new) uninit_cleared_ids (fcall Vec::new) borrow_roots (fcall Vec::new) borrow_locals (fcall Vec::new) borrow_is_mut (fcall Vec::new) borrow_mut_ep (fcall Vec::new) borrow_sh_ep (fcall Vec::new) borrow_mut_ep_ids (fcall Vec::new) borrow_mut_ep_vals (fcall Vec::new) borrow_mut_ep_kinds (fcall Vec::new) borrow_sh_ep_ids (fcall Vec::new) borrow_sh_ep_vals (fcall Vec::new) local_ref_locals (fcall Vec::new) self_is_ref false uam_moved (fcall Vec::new) uam_ref_bindings (fcall Vec::new) uam_partial_lids (fcall Vec::new) uam_partial_fields (fcall Vec::new) uam_in_field_base false uam_diverged false rebind_mode false moved_locals (fcall Vec::new) loop_scope_marks (fcall Vec::new))
+    ~result (new FnLowerer body (new MirBody locals (fcall Vec::new) basic_blocks (fcall Vec::new) arg_count 0 return_local 0) current_block 0 type_ctx type_ctx loop_stack (fcall Vec::new) current_loop_label (fcall String::new) loop_result_stack (fcall Vec::new) name_to_local (fcall HashMap::new) local_names (fcall Vec::new) local_name_ids (fcall Vec::new) self_type_name (fcall String::new) as_bytes_locals (fcall Vec::new) scalar_get_float_locals (fcall Vec::new) inferred_vec_local_ids (fcall Vec::new) inferred_vec_elem_tys (fcall Vec::new) closure_queue (fcall Vec::new) current_fn_name (fcall String::new) slice_u8_locals (fcall Vec::new) slice_qword_locals (fcall Vec::new) slice_qword_local_lens (fcall Vec::new) bytepacked_vec_locals (fcall Vec::new) cap_var_locals (fcall Vec::new) cap_var_names (fcall Vec::new) cap_var_ncaps (fcall Vec::new) i128_lo_locals (fcall Vec::new) i128_hi_locals (fcall Vec::new) uninit_local_ids (fcall Vec::new) uninit_cleared_ids (fcall Vec::new) borrow_roots (fcall Vec::new) borrow_locals (fcall Vec::new) borrow_is_mut (fcall Vec::new) borrow_mut_ep (fcall Vec::new) borrow_sh_ep (fcall Vec::new) borrow_mut_ep_ids (fcall Vec::new) borrow_mut_ep_vals (fcall Vec::new) borrow_mut_ep_kinds (fcall Vec::new) borrow_sh_ep_ids (fcall Vec::new) borrow_sh_ep_vals (fcall Vec::new) local_ref_locals (fcall Vec::new) self_is_ref false uam_moved (fcall Vec::new) uam_ref_bindings (fcall Vec::new) uam_partial_lids (fcall Vec::new) uam_partial_fields (fcall Vec::new) uam_in_field_base false fn_ret_lifetime (fcall String::new) fn_param_lt_lids (fcall Vec::new) fn_param_lt_names (fcall Vec::new) fn_lt_outlives_sub (fcall Vec::new) fn_lt_outlives_sup (fcall Vec::new) uam_diverged false rebind_mode false moved_locals (fcall Vec::new) loop_scope_marks (fcall Vec::new))
   {/fn: new}
   pub {fn: set_self_type_name}
     {params}
@@ -1700,6 +1705,86 @@ pub {struct: FnLowerer}
       {/body}
     {/flow: stmt}
     !set (field (field self body) arg_count) : (call param_pairs len)
+    // Wave MAT-4: capture named return/parameter lifetimes and outlives bounds for E0623.
+    {flow: stmt}
+      !kind : iflet
+      !pat : Some(rt_ast)
+      !scrut : (call (field item_fn ret_type) as_deref)
+      {then}
+        {flow: stmt}
+          !kind : iflet
+          !pat : ast::Type::Ref(_, _, Some(rlt))
+          !scrut : rt_ast
+          {then}
+            {flow: stmt}
+              !kind : if
+              !cond : (and (not (fcall str_eq_ub (call rlt as_str) "static")) (and (not (fcall str_eq_ub (call rlt as_str) "'static")) (and (not (fcall str_eq_ub (call rlt as_str) "_")) (and (not (fcall str_eq_ub (call rlt as_str) "'_")) (not (call rlt is_empty))))))
+              {then}
+                !set (field self fn_ret_lifetime) : (call rlt clone)
+                @lgi :: usize : 0
+                @lgn :: usize : (call (field (field item_fn generics) lifetime_params) len)
+                {flow: stmt}
+                  !kind : while
+                  !cond : (lt lgi lgn)
+                  {body}
+                    @lbi :: usize : 0
+                    @lbn :: usize : (call (field (index (field (field item_fn generics) lifetime_params) lgi) bounds) len)
+                    {flow: stmt}
+                      !kind : while
+                      !cond : (lt lbi lbn)
+                      {body}
+                        !do : (call (field self fn_lt_outlives_sub) push (call (field (index (field (field item_fn generics) lifetime_params) lgi) name) clone))
+                        !do : (call (field self fn_lt_outlives_sup) push (call (index (field (index (field (field item_fn generics) lifetime_params) lgi) bounds) lbi) clone))
+                        !set lbi : (add lbi 1)
+                      {/body}
+                    {/flow: stmt}
+                    !set lgi : (add lgi 1)
+                  {/body}
+                {/flow: stmt}
+                @lpi :: usize : 0
+                {flow: stmt}
+                  !kind : while
+                  !cond : (lt lpi (call (field item_fn params) len))
+                  {body}
+                    @lp_ast :: &ast::Param : (ref (index (field item_fn params) lpi))
+                    {flow: stmt}
+                      !kind : iflet
+                      !pat : Some(pty_ast)
+                      !scrut : (call (field lp_ast ty) as_deref)
+                      {then}
+                        {flow: stmt}
+                          !kind : iflet
+                          !pat : ast::Type::Ref(_, _, Some(plt))
+                          !scrut : pty_ast
+                          {then}
+                            {flow: stmt}
+                              !kind : if
+                              !cond : (and (not (fcall str_eq_ub (call plt as_str) "static")) (and (not (fcall str_eq_ub (call plt as_str) "'static")) (and (not (fcall str_eq_ub (call plt as_str) "_")) (and (not (fcall str_eq_ub (call plt as_str) "'_")) (not (call plt is_empty))))))
+                              {then}
+                                @plid :: i64 : (call self lookup_local (call (field lp_ast name) as_str))
+                                {flow: stmt}
+                                  !kind : if
+                                  !cond : (ge plid 0)
+                                  {then}
+                                    !do : (call (field self fn_param_lt_lids) push (cast plid usize))
+                                    !do : (call (field self fn_param_lt_names) push (call plt clone))
+                                  {/then}
+                                {/flow: stmt}
+                              {/then}
+                            {/flow: stmt}
+                          {/then}
+                        {/flow: stmt}
+                      {/then}
+                    {/flow: stmt}
+                    !set lpi : (add lpi 1)
+                  {/body}
+                {/flow: stmt}
+              {/then}
+            {/flow: stmt}
+          {/then}
+        {/flow: stmt}
+      {/then}
+    {/flow: stmt}
     @entry (call self new_block)
     !set (field self current_block) : entry
     {flow: stmt}
@@ -1752,6 +1837,7 @@ pub {struct: FnLowerer}
                 @__ft_rty :: Ty : (call (field self type_ctx) resolve (ref (call self local_ty_at 0)))
                 !do : (call self uam_check_move_out_of_ref (ref (deref (deref fn_tail))) (ref __ft_rty))
                 !do : (call self uam_maybe_move_field_expr (ref (deref (deref fn_tail))) (ref __ft_rty))
+                !do : (call self lt_check_return_expr (ref (deref (deref fn_tail))))
               {/then}
             {/flow: stmt}
             !do : (call self push_stmt (field self current_block) (fcall Statement::Assign (new Place local 0 projection (fcall Vec::new)) (fcall Rvalue::Use (fcall Operand::Copy rp))))
@@ -3090,6 +3176,74 @@ pub {struct: FnLowerer}
       {/then}
     {/flow: stmt}
   {/fn: uam_maybe_move_field_expr}
+  {fn: lt_check_return_expr}
+    {params}
+      @self :: refself :
+      @expr :: &ast::Expr :
+    {/params}
+    {flow: stmt}
+      !kind : if
+      !cond : (not (call (field self fn_ret_lifetime) is_empty))
+      {then}
+        @rlid :: i64 : (call self expr_local_root expr)
+        {flow: stmt}
+          !kind : if
+          !cond : (ge rlid 0)
+          {then}
+            @ulid :: usize : (cast rlid usize)
+            @i :: usize : 0
+            @n :: usize : (call (field self fn_param_lt_lids) len)
+            {flow: stmt}
+              !kind : while
+              !cond : (lt i n)
+              {body}
+                {flow: stmt}
+                  !kind : if
+                  !cond : (eq (index (field self fn_param_lt_lids) i) ulid)
+                  {then}
+                    @plt :: &str : (call (index (field self fn_param_lt_names) i) as_str)
+                    @rlt :: &str : (call (field self fn_ret_lifetime) as_str)
+                    {flow: stmt}
+                      !kind : if
+                      !cond : (not (fcall str_eq_ub plt rlt))
+                      {then}
+                        @ok_outlives :: bool : false
+                        @oi :: usize : 0
+                        @on :: usize : (call (field self fn_lt_outlives_sub) len)
+                        {flow: stmt}
+                          !kind : while
+                          !cond : (lt oi on)
+                          {body}
+                            {flow: stmt}
+                              !kind : if
+                              !cond : (and (fcall str_eq_ub (call (index (field self fn_lt_outlives_sub) oi) as_str) plt) (fcall str_eq_ub (call (index (field self fn_lt_outlives_sup) oi) as_str) rlt))
+                              {then}
+                                !set ok_outlives : true
+                              {/then}
+                            {/flow: stmt}
+                            !set oi : (add oi 1)
+                          {/body}
+                        {/flow: stmt}
+                        {flow: stmt}
+                          !kind : if
+                          !cond : (not ok_outlives)
+                          {then}
+                            !do : (mac eprintln "ubeloer: error[E0623]: lifetime mismatch: returned reference has incompatible lifetime")
+                            !do : (fcall exit_group 86)
+                          {/then}
+                        {/flow: stmt}
+                      {/then}
+                    {/flow: stmt}
+                  {/then}
+                {/flow: stmt}
+                !set i : (add i 1)
+              {/body}
+            {/flow: stmt}
+          {/then}
+        {/flow: stmt}
+      {/then}
+    {/flow: stmt}
+  {/fn: lt_check_return_expr}
   {fn: uam_check_use}
     {params}
       @self :: refself :
@@ -36888,24 +37042,19 @@ pub {struct: FnLowerer}
     @me_opt_none :: bool : false
     @me_res_ok :: bool : false
     @me_res_err :: bool : false
+    @me_seen_variants :: Vec<String> : (fcall Vec::new)
     {flow: stmt}
       !kind : for
       !pat : marm
       !iter : arms
       {body}
+        @me_has_guard :: bool : (call (field marm guard) is_some)
         @me_k :: i64 : (match (ref (field marm pattern)) (arm ast::Pattern::Wildcard 1) (arm ast::Pattern::Ident(_, _, _, None) 1) (arm ast::Pattern::Path(_) 2) (arm ast::Pattern::TupleStruct(_, _) 2) (arm ast::Pattern::Lit(_) 4) (arm _ 3))
         {flow: stmt}
           !kind : if
-          !cond : (eq me_k 1)
+          !cond : (and (not me_has_guard) (eq me_k 1))
           {then}
             !set me_catchall : true
-          {/then}
-        {/flow: stmt}
-        {flow: stmt}
-          !kind : if
-          !cond : (eq me_k 2)
-          {then}
-            !set me_covered : (add me_covered 1)
           {/then}
         {/flow: stmt}
         {flow: stmt}
@@ -36934,6 +37083,48 @@ pub {struct: FnLowerer}
             ~body : (fcall String::new)
           {/arm}
         {/flow: me_vname}
+        {flow: stmt}
+          !kind : if
+          !cond : (and (not me_has_guard) (eq me_k 2))
+          {then}
+            @me_dup :: bool : false
+            {flow: stmt}
+              !kind : if
+              !cond : (not (call me_vname is_empty))
+              {then}
+                @svi :: usize : 0
+                {flow: stmt}
+                  !kind : while
+                  !cond : (lt svi (call me_seen_variants len))
+                  {body}
+                    {flow: stmt}
+                      !kind : if
+                      !cond : (fcall str_eq_ub (call (index me_seen_variants svi) as_str) (call me_vname as_str))
+                      {then}
+                        !set me_dup : true
+                      {/then}
+                    {/flow: stmt}
+                    !set svi : (add svi 1)
+                  {/body}
+                {/flow: stmt}
+                {flow: stmt}
+                  !kind : if
+                  !cond : (not me_dup)
+                  {then}
+                    !do : (call me_seen_variants push (call me_vname clone))
+                  {/then}
+                {/flow: stmt}
+              {/then}
+            {/flow: stmt}
+            {flow: stmt}
+              !kind : if
+              !cond : (not me_dup)
+              {then}
+                !set me_covered : (add me_covered 1)
+              {/then}
+            {/flow: stmt}
+          {/then}
+        {/flow: stmt}
         // Flags are set UNCONDITIONALLY here; the shadow guard is applied once, per FAMILY,
         // at the check site below. It must NOT be applied per-name here — see the note there.
         {flow: stmt}
@@ -37088,11 +37279,37 @@ pub {struct: FnLowerer}
             !do : (fcall exit_group 75)
           {/then}
         {/flow: stmt}
-        @(me_sty _) (fcall infer_expr scrutinee (refmut (field self type_ctx)) None)
+        @(me_sty_raw _) (fcall infer_expr scrutinee (refmut (field self type_ctx)) None)
+        @me_sty :: Ty : (call (field self type_ctx) resolve (ref me_sty_raw))
+        @me_blid :: i64 : (call self expr_bare_local scrutinee)
+        {flow: stmt}
+          !kind : if
+          !cond : (ge me_blid 0)
+          {then}
+            @me_lty :: Ty : (call (field self type_ctx) resolve (ref (call self local_ty_at (cast me_blid usize))))
+            @me_lty_is_enum_like :: bool : (match (ref me_lty) (arm Ty::Path(_, _) true) (arm Ty::Ref(_, _, _) true) (arm _ false))
+            {flow: stmt}
+              !kind : if
+              !cond : me_lty_is_enum_like
+              {then}
+                !set me_sty : me_lty
+              {/then}
+            {/flow: stmt}
+          {/then}
+        {/flow: stmt}
+        @me_sty_peeled :: Ty : (call me_sty clone)
+        {flow: stmt}
+          !kind : iflet
+          !pat : Ty::Ref(_, inner_r, _)
+          !scrut : (ref me_sty)
+          {then}
+            !set me_sty_peeled : (call (deref (deref inner_r)) clone)
+          {/then}
+        {/flow: stmt}
         {flow: stmt}
           !kind : iflet
           !pat : Ty::Path(me_ename, _)
-          !scrut : (ref me_sty)
+          !scrut : (ref me_sty_peeled)
           {then}
             {flow: stmt}
               !kind : iflet
@@ -37104,6 +37321,7 @@ pub {struct: FnLowerer}
                   !cond : (lt me_covered (call me_vars len))
                   {then}
                     !do : (mac eprintln "ubeloer: error[E0004]: non-exhaustive match: some cases are not covered")
+                    !do : (mac eprintln "  while lowering {}" (field self current_fn_name))
                     !do : (fcall exit_group 75)
                   {/then}
                 {/flow: stmt}
@@ -39257,6 +39475,7 @@ pub {struct: FnLowerer}
             @__lr_rty :: Ty : (call (field self type_ctx) resolve (ref (call self local_ty_at 0)))
             !do : (call self uam_check_move_out_of_ref val_expr (ref __lr_rty))
             !do : (call self uam_maybe_move_field_expr val_expr (ref __lr_rty))
+            !do : (call self lt_check_return_expr val_expr)
             !do : (call self push_stmt (field self current_block) (fcall Statement::Assign (new Place local 0 projection (fcall Vec::new)) (fcall Rvalue::Use (fcall Operand::Copy rp))))
             {flow: stmt}
               !kind : if

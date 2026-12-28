@@ -3224,3 +3224,4 @@ nll_match_and_peephole	42
 closure_capture_nll	42
 
 partial_move_disjoint_borrow	42
+match_and_lifetimes	42

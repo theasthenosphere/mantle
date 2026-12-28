@@ -1,0 +1,13 @@
+enum Color {
+    Red,
+    Blue,
+}
+
+fn main() -> i32 {
+    let c = Color::Red;
+    let flag = false;
+    match c {
+        Color::Red if flag => 1,
+        Color::Blue => 2,
+    }
+}

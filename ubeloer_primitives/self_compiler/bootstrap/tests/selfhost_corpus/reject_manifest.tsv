@@ -165,3 +165,8 @@ move-own_partial_whole_use	reject	move-own	E0382: use of partially moved struct 
 borrow-alias_same_field_mut2	reject	borrow-alias	E0499: two simultaneous mutable borrows of the same struct field
 borrow-alias_same_field_sh_mut	reject	borrow-alias	E0502: mutable borrow of struct field while shared borrow of same field is live
 borrow-alias_same_field_write	reject	borrow-alias	E0506: write to struct field while shared borrow of same field is live
+match_dup_variant_nonexh	reject	exhaust	E0004: duplicate enum variant arm does not cover missing variant
+match_guarded_nonexh	reject	exhaust	E0004: guarded match arm does not guarantee variant coverage
+match_ref_enum_nonexh	reject	exhaust	E0004: non-exhaustive match on &Enum reference scrutinee
+lifetime_mismatch_tail	reject	borrow-alias	E0623: returned tail reference has incompatible named lifetime 'b for &'a
+lifetime_mismatch_return	reject	borrow-alias	E0623: explicit return reference has incompatible named lifetime 'b for &'a

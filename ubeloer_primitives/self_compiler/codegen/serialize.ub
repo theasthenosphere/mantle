@@ -706,6 +706,10 @@ pub {fn: write_ubc_bytes}
       !pat : Opcode::Deref
       ~body : 305
     {/arm}
+    {arm}
+      !pat : _
+      ~body : 0
+    {/arm}
   {/flow: result}
 {/fn: opcode_to_u16}
 {fn: write_instruction}
