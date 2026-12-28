@@ -8751,6 +8751,110 @@ pub {fn: ti_validate_trait_impl_assoc_types}
             !pat : Some(tr)
             !scrut : found_trait
             {then}
+              // Wave MAT-1: validate trait method completeness (E0046), unknown impl methods (E0407),
+              // and parameter count mismatches (E0050) for ALL trait impls.
+              {flow: stmt}
+                !kind : for
+                !pat : ts
+                !iter : (ref (field tr items))
+                {body}
+                  {flow: stmt}
+                    !kind : iflet
+                    !pat : ast::Item::Fn(tfn)
+                    !scrut : ts
+                    {then}
+                      {flow: stmt}
+                        !kind : if
+                        !cond : (call (field tfn body) is_none)
+                        {then}
+                          @found_m :: bool : false
+                          {flow: stmt}
+                            !kind : for
+                            !pat : isub
+                            !iter : (ref (field im items))
+                            {body}
+                              {flow: stmt}
+                                !kind : iflet
+                                !pat : ast::Item::Fn(ifn)
+                                !scrut : isub
+                                {then}
+                                  {flow: stmt}
+                                    !kind : if
+                                    !cond : (fcall ti_str_eq (call (field tfn name) as_str) (call (field ifn name) as_str))
+                                    {then}
+                                      !set found_m : true
+                                    {/then}
+                                  {/flow: stmt}
+                                {/then}
+                              {/flow: stmt}
+                            {/body}
+                          {/flow: stmt}
+                          {flow: stmt}
+                            !kind : if
+                            !cond : (not found_m)
+                            {then}
+                              !do : (mac eprintln "ubeloer: error[E0046]: not all trait items implemented, missing required method")
+                              !do : (fcall exit_group 70)
+                            {/then}
+                          {/flow: stmt}
+                        {/then}
+                      {/flow: stmt}
+                    {/then}
+                  {/flow: stmt}
+                {/body}
+              {/flow: stmt}
+              {flow: stmt}
+                !kind : for
+                !pat : isub
+                !iter : (ref (field im items))
+                {body}
+                  {flow: stmt}
+                    !kind : iflet
+                    !pat : ast::Item::Fn(ifn)
+                    !scrut : isub
+                    {then}
+                      @in_trait :: bool : false
+                      {flow: stmt}
+                        !kind : for
+                        !pat : ts
+                        !iter : (ref (field tr items))
+                        {body}
+                          {flow: stmt}
+                            !kind : iflet
+                            !pat : ast::Item::Fn(tfn)
+                            !scrut : ts
+                            {then}
+                              {flow: stmt}
+                                !kind : if
+                                !cond : (fcall ti_str_eq (call (field tfn name) as_str) (call (field ifn name) as_str))
+                                {then}
+                                  !set in_trait : true
+                                  {flow: stmt}
+                                    !kind : if
+                                    !cond : (ne (call (field tfn params) len) (call (field ifn params) len))
+                                    {then}
+                                      !do : (mac eprintln "ubeloer: error[E0050]: method has wrong number of parameters for trait")
+                                      !do : (fcall exit_group 70)
+                                    {/then}
+                                  {/flow: stmt}
+                                {/then}
+                              {/flow: stmt}
+                            {/then}
+                          {/flow: stmt}
+                        {/body}
+                      {/flow: stmt}
+                      {flow: stmt}
+                        !kind : if
+                        !cond : (not in_trait)
+                        {then}
+                          !do : (mac eprintln "ubeloer: error[E0407]: method is not a member of trait")
+                          !do : (fcall exit_group 70)
+                        {/then}
+                      {/flow: stmt}
+                    {/then}
+                  {/flow: stmt}
+                {/body}
+              {/flow: stmt}
               @has_any_assoc :: bool : false
               {flow: stmt}
                 !kind : for
@@ -8782,56 +8886,63 @@ pub {fn: ti_validate_trait_impl_assoc_types}
                   {/flow: stmt}
                 {/body}
               {/flow: stmt}
+              @check_sig_types :: bool : (or has_any_assoc (and (call (field (field tr generics) type_params) is_empty) (call (field (field im generics) type_params) is_empty)))
               {flow: stmt}
                 !kind : if
-                !cond : (not has_any_assoc)
+                !cond : has_any_assoc
                 {then}
-                  !continue
+                  {flow: stmt}
+                    !kind : for
+                    !pat : isub
+                    !iter : (ref (field im items))
+                    {body}
+                      {flow: stmt}
+                        !kind : iflet
+                        !pat : ast::Item::Type(it)
+                        !scrut : isub
+                        {then}
+                          {flow: stmt}
+                            !kind : if
+                            !cond : (not (fcall ti_trait_has_assoc_type tr (call (field it name) as_str)))
+                            {then}
+                              !do : (mac eprintln "ubeloer: error[E0437]: type is not a member of trait")
+                              !do : (fcall exit_group 70)
+                            {/then}
+                          {/flow: stmt}
+                        {/then}
+                      {/flow: stmt}
+                    {/body}
+                  {/flow: stmt}
+                  {flow: stmt}
+                    !kind : for
+                    !pat : ts
+                    !iter : (ref (field tr items))
+                    {body}
+                      {flow: stmt}
+                        !kind : iflet
+                        !pat : ast::Item::Type(tt)
+                        !scrut : ts
+                        {then}
+                          {flow: stmt}
+                            !kind : if
+                            !cond : (and (call (field tt ty) is_none) (call (fcall ti_find_impl_assoc_type im (call (field tt name) as_str)) is_none))
+                            {then}
+                              !do : (mac eprintln "ubeloer: error[E0046]: not all trait items implemented, missing associated type")
+                              !do : (fcall exit_group 70)
+                            {/then}
+                          {/flow: stmt}
+                        {/then}
+                      {/flow: stmt}
+                    {/body}
+                  {/flow: stmt}
                 {/then}
               {/flow: stmt}
               {flow: stmt}
-                !kind : for
-                !pat : isub
-                !iter : (ref (field im items))
-                {body}
-                  {flow: stmt}
-                    !kind : iflet
-                    !pat : ast::Item::Type(it)
-                    !scrut : isub
-                    {then}
-                      {flow: stmt}
-                        !kind : if
-                        !cond : (not (fcall ti_trait_has_assoc_type tr (call (field it name) as_str)))
-                        {then}
-                          !do : (mac eprintln "ubeloer: error[E0437]: type is not a member of trait")
-                          !do : (fcall exit_group 70)
-                        {/then}
-                      {/flow: stmt}
-                    {/then}
-                  {/flow: stmt}
-                {/body}
-              {/flow: stmt}
-              {flow: stmt}
-                !kind : for
-                !pat : ts
-                !iter : (ref (field tr items))
-                {body}
-                  {flow: stmt}
-                    !kind : iflet
-                    !pat : ast::Item::Type(tt)
-                    !scrut : ts
-                    {then}
-                      {flow: stmt}
-                        !kind : if
-                        !cond : (and (call (field tt ty) is_none) (call (fcall ti_find_impl_assoc_type im (call (field tt name) as_str)) is_none))
-                        {then}
-                          !do : (mac eprintln "ubeloer: error[E0046]: not all trait items implemented, missing associated type")
-                          !do : (fcall exit_group 70)
-                        {/then}
-                      {/flow: stmt}
-                    {/then}
-                  {/flow: stmt}
-                {/body}
+                !kind : if
+                !cond : (not check_sig_types)
+                {then}
+                  !continue
+                {/then}
               {/flow: stmt}
               {flow: stmt}
                 !kind : for
@@ -8843,6 +8954,13 @@ pub {fn: ti_validate_trait_impl_assoc_types}
                     !pat : ast::Item::Fn(tfn)
                     !scrut : ts
                     {then}
+                      {flow: stmt}
+                        !kind : if
+                        !cond : (and (not has_any_assoc) (not (call (field (field tfn generics) type_params) is_empty)))
+                        {then}
+                          !continue
+                        {/then}
+                      {/flow: stmt}
                       {flow: stmt}
                         !kind : for
                         !pat : isub

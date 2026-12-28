@@ -1,0 +1,17 @@
+trait Greeter {
+    fn hello(&self) -> i32;
+    fn bye(&self) -> i32;
+}
+
+struct Bot {}
+
+impl Greeter for Bot {
+    fn hello(&self) -> i32 {
+        1
+    }
+}
+
+fn main() -> i32 {
+    let b = Bot {};
+    b.hello()
+}

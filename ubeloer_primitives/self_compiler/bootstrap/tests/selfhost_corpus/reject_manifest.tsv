@@ -152,3 +152,7 @@ borrow-alias_read_mut	reject	borrow-alias	E0503: reading variable directly while
 move-own_vec_index	reject	move-own	E0507: cannot move out of index of non-Copy Vec<String>
 move-own_ref_field	reject	move-own	E0507: cannot move out of field behind shared reference
 move-own_match_scrut	reject	move-own	E0382: use of moved String after by-value match arm binding
+trait_missing_method	reject	type	E0046: trait declares required method without default body, but impl omits it
+trait_unknown_method	reject	type	E0407: impl defines method not declared on the trait
+trait_param_count_mismatch	reject	type	E0050: impl method parameter count differs from trait declaration
+trait_method_ret_mismatch	reject	type	E0308: non-generic trait impl method return type differs from trait declaration

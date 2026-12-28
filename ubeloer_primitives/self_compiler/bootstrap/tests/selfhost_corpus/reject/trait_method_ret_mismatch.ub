@@ -1,0 +1,18 @@
+trait Measurable {
+    fn size(&self) -> i32;
+}
+
+struct Boxed {
+    n: i32,
+}
+
+impl Measurable for Boxed {
+    fn size(&self) -> bool {
+        true
+    }
+}
+
+fn main() -> i32 {
+    let b = Boxed { n: 4 };
+    if b.size() { 1 } else { 0 }
+}

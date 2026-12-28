@@ -1,0 +1,19 @@
+trait Greeter {
+    fn hello(&self) -> i32;
+}
+
+struct Bot {}
+
+impl Greeter for Bot {
+    fn hello(&self) -> i32 {
+        1
+    }
+    fn not_in_trait(&self) -> i32 {
+        2
+    }
+}
+
+fn main() -> i32 {
+    let b = Bot {};
+    b.hello()
+}
