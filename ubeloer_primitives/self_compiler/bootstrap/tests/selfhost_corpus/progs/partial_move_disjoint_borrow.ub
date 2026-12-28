@@ -1,0 +1,44 @@
+struct Pair {
+    a: String,
+    b: String,
+}
+
+struct Point {
+    x: i32,
+    y: i32,
+}
+
+fn sum_pair(p: Pair) -> i32 {
+    (p.a.len() + p.b.len()) as i32
+}
+
+fn main() -> i32 {
+    // 1. Move p.a, still read p.b, then reinit p.a and pass whole p
+    let mut p = Pair {
+        a: String::from("hello"),
+        b: String::from("world"),
+    };
+    let moved_a = p.a;
+    let blen = p.b.len() as i32; // 5
+    p.a = String::from("hi");
+    let total = sum_pair(p); // 2 + 5 = 7
+
+    // 2. Disjoint &mut field borrows
+    let mut q = Point { x: 10, y: 20 };
+    let rx = &mut q.x;
+    let ry = &mut q.y;
+    *rx = *rx + 5; // 15
+    *ry = *ry + 3; // 23
+    let dsum = *rx + *ry; // 38
+
+    // 3. Write disjoint field while other field is shared-borrowed
+    let rqx = &q.x;
+    q.y = 4;
+    let qsum = *rqx + q.y; // 15 + 4 = 19
+
+    if moved_a.len() == 5 && blen == 5 && total == 7 && dsum == 38 && qsum == 19 {
+        42
+    } else {
+        1
+    }
+}

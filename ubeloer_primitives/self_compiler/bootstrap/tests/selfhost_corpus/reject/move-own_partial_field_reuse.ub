@@ -1,0 +1,14 @@
+struct Pair {
+    a: String,
+    b: String,
+}
+
+fn main() -> i32 {
+    let p = Pair {
+        a: String::from("one"),
+        b: String::from("two"),
+    };
+    let _x = p.a;
+    let _y = p.a;
+    0
+}

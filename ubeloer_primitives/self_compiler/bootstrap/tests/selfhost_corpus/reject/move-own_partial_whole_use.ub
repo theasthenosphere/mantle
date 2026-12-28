@@ -1,0 +1,17 @@
+struct Pair {
+    a: String,
+    b: String,
+}
+
+fn consume(p: Pair) -> i32 {
+    p.b.len() as i32
+}
+
+fn main() -> i32 {
+    let p = Pair {
+        a: String::from("one"),
+        b: String::from("two"),
+    };
+    let _x = p.a;
+    consume(p)
+}

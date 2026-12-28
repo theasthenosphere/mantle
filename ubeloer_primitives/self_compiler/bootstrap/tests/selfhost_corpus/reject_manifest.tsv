@@ -160,3 +160,8 @@ move-own_closure_move_use	reject	move-own	E0382: use of moved String after move 
 move-own_closure_capture_moved	reject	move-own	E0382: closure captures String that was already moved
 borrow-alias_closure_mutate_captured	reject	borrow-alias	E0506: mutating variable captured by live non-move closure before calling closure
 borrow-alias_closure_move_captured	reject	borrow-alias	E0505: moving String captured by live non-move closure before calling closure
+move-own_partial_field_reuse	reject	move-own	E0382: reuse of already moved struct field
+move-own_partial_whole_use	reject	move-own	E0382: use of partially moved struct value
+borrow-alias_same_field_mut2	reject	borrow-alias	E0499: two simultaneous mutable borrows of the same struct field
+borrow-alias_same_field_sh_mut	reject	borrow-alias	E0502: mutable borrow of struct field while shared borrow of same field is live
+borrow-alias_same_field_write	reject	borrow-alias	E0506: write to struct field while shared borrow of same field is live

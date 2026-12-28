@@ -3220,3 +3220,4 @@ nll_match_and_peephole	42	memory	regression-twin		Disjoint match borrow epochs, 
 
 closure_capture_nll	42	closures	regression-twin		Closure capture ownership: move closure on Copy leaves original usable, NLL mutation after last closure call, shared String reads while closure live
 
+partial_move_disjoint_borrow	42	memory	regression-twin		Partial field move with sibling read and field reinit, plus disjoint &mut field borrows and disjoint field writes
