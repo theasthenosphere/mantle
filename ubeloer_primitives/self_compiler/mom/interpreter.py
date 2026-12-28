@@ -10,7 +10,7 @@ Why:  This proves the bytecode -> microop lowering preserves semantics.
       this is a testing tool only.
 
 Execution model:
-    - Physical register array (16 GPR + 16 XMM + flags)
+    - Physical register array (16 GPR + 4 lifter scratch + 16 XMM + flags)
     - Stack (byte array with RSP tracking)
     - Data segment (read-only memory for constants)
     - Call stack for function invocations
@@ -42,6 +42,14 @@ from ubeloer_primitives.self_compiler.mom.microop import (
     CC_EQ, CC_NE, CC_LT, CC_GT, CC_LE, CC_GE, CC_Z, CC_NZ,
     RAX, RCX, RDX, RBX, RSP, RBP, RSI, RDI,
 )
+
+_MASK64 = 0xFFFFFFFFFFFFFFFF
+
+
+def _to_i64(value: int) -> int:
+    """What: Normalize a 64-bit GPR value to signed two's complement."""
+    value &= _MASK64
+    return value - (1 << 64) if value >= (1 << 63) else value
 
 
 # =============================================================================
@@ -76,10 +84,12 @@ class MicroopInterpreter:
 
     MAX_STEPS = 500_000  # What: Safety limit.
     STACK_SIZE = 65536   # What: 64KB stack.
+    DATA_BASE = 0x20000000   # What: Synthetic mapped base for lifted ELF data/rodata/bss.
+    DATA_STRIDE = 0x01000000
 
     def __init__(self) -> None:
-        # What: 16 architectural GPRs (0..15) + 2 lifter scratch GPRs (16..17) + 16 XMM registers.
-        self._gprs: List[int] = [0] * 18
+        # What: 16 architectural GPRs (0..15) + 4 lifter scratch GPRs (16..19) + 16 XMM registers.
+        self._gprs: List[int] = [0] * 20
         self._xmms: List[float] = [0.0] * 16
         # What: Condition flags: (zero, sign, overflow, carry).
         self._flags_zero: bool = False
@@ -129,22 +139,30 @@ class MicroopInterpreter:
 
         fn, mod_name = self._fn_table[entry]
 
-        # What: Initialize stack pointer.
-        self._gprs[RSP.idx] = self.STACK_SIZE - 8  # What: Leave room for alignment.
-        self._gprs[RBP.idx] = self._gprs[RSP.idx]
-
         # What: Load arguments per System V calling convention.
+        # Why:  First six integer args go in GPRs; the rest live on the stack
+        #       above the (emulated) return address slot at [RSP].
         arg_regs = [RDI.idx, RSI.idx, RDX.idx, RCX.idx, 8, 9]  # R8=8, R9=9
+        stack_args = args[6:] if len(args) > 6 else []
+        caller_rsp = self.STACK_SIZE - 8 - 8 * len(stack_args)
+        # What: Keep entry RSP 8 mod 16 like a real post-CALL stack pointer.
+        misalign = (caller_rsp - 8) % 16
+        if misalign:
+            caller_rsp -= misalign
+        self._gprs[RSP.idx] = caller_rsp
+        self._gprs[RBP.idx] = caller_rsp
         for i, arg in enumerate(args):
             if i < 6:
-                self._gprs[arg_regs[i]] = arg
+                self._gprs[arg_regs[i]] = _to_i64(arg)
+            else:
+                self._write_stack(caller_rsp + 8 + 8 * (i - 6), _to_i64(arg))
 
         # What: Execute the entry function.
         return self._execute_fn(fn, mod_name)
 
     def _reset(self) -> None:
         """What: Reset interpreter state."""
-        self._gprs = [0] * 18
+        self._gprs = [0] * 20
         self._xmms = [0.0] * 16
         self._flags_zero = False
         self._flags_sign = False
@@ -163,8 +181,12 @@ class MicroopInterpreter:
 
     def _load_crate(self, crate: MicroopCrate) -> None:
         """What: Load all modules and functions into the function table."""
-        for mod in crate.modules:
+        for mod_idx, mod in enumerate(crate.modules):
             self._data_segments[mod.name] = mod.data_segment.data
+            data = mod.data_segment.data
+            if data:
+                base = self.DATA_BASE + mod_idx * self.DATA_STRIDE
+                self._heap[base] = bytearray(data)
             for fn_idx, fn in enumerate(mod.functions):
                 self._fn_table[fn.name] = (fn, mod.name)
                 self._fn_by_idx[fn_idx] = (fn, mod.name)
@@ -194,7 +216,13 @@ class MicroopInterpreter:
                         return_mop_idx=pc + 1,
                         saved_rbp=self._gprs[RBP.idx],
                     ))
+                    # What: Emulate CALL pushing a return address so callees see
+                    #       stack arguments at [rbp+16], [rbp+24], ...
+                    ret_rsp = self._gprs[RSP.idx] - 8
+                    self._gprs[RSP.idx] = ret_rsp
+                    self._write_stack(ret_rsp, 0)
                     ret_val = self._execute_fn(callee_fn, callee_mod)
+                    self._gprs[RSP.idx] += 8
                     self._gprs[RAX.idx] = ret_val
                     frame = self._call_stack.pop()
                     pc = pc + 1
@@ -252,8 +280,22 @@ class MicroopInterpreter:
                 base_reg, offset = ops[1].value
                 addr = self._read_gpr(base_reg) + offset
                 width_bytes = ops[2].value if len(ops) >= 3 and ops[2].tag == "imm" else 8
-                val = self._read_mem32(addr) if width_bytes == 4 else self._read_mem(addr)
+                if width_bytes == 2:
+                    val = self._read_mem16(addr)
+                elif width_bytes == 4:
+                    val = self._read_mem32(addr)
+                else:
+                    val = self._read_mem(addr)
                 self._write_gpr(dst, val)
+            return None
+
+        # What: Load a single byte, zero-extended into a GPR.
+        if k == MicroopKind.LOAD_BYTE_R:
+            dst = self._resolve_reg(ops[0])
+            if len(ops) > 1 and ops[1].tag == "mem":
+                base_reg, offset = ops[1].value
+                addr = self._read_gpr(base_reg) + offset
+                self._write_gpr(dst, self._read_mem_byte(addr))
             return None
 
         # What: Store to memory.
@@ -263,10 +305,21 @@ class MicroopInterpreter:
                 addr = self._read_gpr(base_reg) + offset
                 src = self._resolve_reg(ops[1])
                 width_bytes = ops[2].value if len(ops) >= 3 and ops[2].tag == "imm" else 8
-                if width_bytes == 4:
+                if width_bytes == 2:
+                    self._write_mem16(addr, self._read_gpr(src))
+                elif width_bytes == 4:
                     self._write_mem32(addr, self._read_gpr(src))
                 else:
                     self._write_mem(addr, self._read_gpr(src))
+            return None
+
+        # What: Store the low byte of a GPR to memory (upper bytes untouched).
+        if k == MicroopKind.STORE_BYTE_R:
+            if len(ops) >= 2 and ops[0].tag == "mem":
+                base_reg, offset = ops[0].value
+                addr = self._read_gpr(base_reg) + offset
+                src = self._resolve_reg(ops[1])
+                self._write_mem_byte(addr, self._read_gpr(src))
             return None
 
         # What: LEA (load effective address).
@@ -468,7 +521,7 @@ class MicroopInterpreter:
         if k == MicroopKind.SHL_R:
             return self._binary_gpr(ops, lambda a, b: a << (b & 63))
         if k == MicroopKind.SHR_R:
-            return self._binary_gpr(ops, lambda a, b: a >> (b & 63))
+            return self._binary_gpr(ops, lambda a, b: (a & _MASK64) >> (b & 63))
         if k == MicroopKind.SAR_R:
             return self._binary_gpr(ops, lambda a, b: a >> (b & 63))
 
@@ -545,6 +598,8 @@ class MicroopInterpreter:
 
         # What: Call direct.
         if k == MicroopKind.CALL_DIRECT:
+            if len(ops) > 0 and ops[0].tag == "sym":
+                return self._dispatch_runtime_shim(ops[0].value)
             fn_id = ops[0].value if ops[0].tag == "fn" else ops[0].value
             # What: Look up by index first, then by name.
             if fn_id in self._fn_by_idx:
@@ -622,11 +677,11 @@ class MicroopInterpreter:
         return 0
 
     def _write_gpr(self, reg: PhysReg, val: int) -> None:
-        """What: Write a GPR value."""
+        """What: Write a GPR value (64-bit two's-complement wrap)."""
         if reg.cls == RegClass.GPR and 0 <= reg.idx < len(self._gprs):
-            self._gprs[reg.idx] = val
+            self._gprs[reg.idx] = _to_i64(val)
         elif reg.cls == RegClass.STACK:
-            self._locals[reg.idx] = val
+            self._locals[reg.idx] = _to_i64(val)
 
     def _read_data(self, data: bytes, offset: int) -> int:
         """What: Read an i64 from the data segment."""
@@ -669,12 +724,58 @@ class MicroopInterpreter:
                 return struct.unpack("<I", partial)[0]
         return 0
 
+    def _read_mem16(self, addr: int) -> int:
+        """What: Read 2 bytes (unsigned 16-bit load) from stack or heap memory."""
+        if 0 <= addr and addr + 2 <= len(self._stack):
+            return struct.unpack("<H", self._stack[addr:addr + 2])[0]
+        for base, buf in self._heap.items():
+            if base <= addr < base + len(buf):
+                offset = addr - base
+                if offset + 2 <= len(buf):
+                    return struct.unpack("<H", buf[offset:offset + 2])[0]
+                b0 = buf[offset] if offset < len(buf) else 0
+                b1 = buf[offset + 1] if offset + 1 < len(buf) else 0
+                return b0 | (b1 << 8)
+        return 0
+
+    def _read_mem_byte(self, addr: int) -> int:
+        """What: Read 1 byte from stack or heap memory (zero-extended)."""
+        if 0 <= addr < len(self._stack):
+            return self._stack[addr]
+        for base, buf in self._heap.items():
+            if base <= addr < base + len(buf):
+                return buf[addr - base]
+        return 0
+
+    def _dispatch_runtime_shim(self, symbol: str) -> None:
+        """What: Handle compiler runtime symbols kept symbolic by the ELF lifter.
+
+        Why:  Relocatable .o files call __ubeloer_alloc for heap-backed array
+              literals/structs and __panic_oob on bounds failures. The oracle
+              implements the allocator via its simulated heap and traps loudly
+              if an out-of-bounds path is actually reached.
+        """
+        if symbol == "__ubeloer_alloc":
+            size = self._read_gpr(RDI) & 0xFFFFFFFFFFFFFFFF
+            align = self._read_gpr(RSI) & 0xFFFFFFFFFFFFFFFF
+            if align < 8 or (align & (align - 1)) != 0:
+                align = 8
+            addr = (self._next_heap_addr + align - 1) & ~(align - 1)
+            alloc_size = max(size, 8)
+            self._heap[addr] = bytearray(alloc_size)
+            self._next_heap_addr = addr + alloc_size
+            self._write_gpr(RAX, addr)
+            return
+        if symbol == "__panic_oob":
+            raise MicroopRuntimeError("out-of-bounds panic (__panic_oob)")
+        raise MicroopRuntimeError(f"unsupported runtime shim symbol '{symbol}'")
+
     def _write_mem(self, addr: int, val: int) -> None:
         """What: Write 8 bytes to stack or heap memory."""
         if 0 <= addr and addr + 8 <= len(self._stack):
             self._write_stack(addr, val)
             return
-        packed = struct.pack("<q", val)
+        packed = struct.pack("<Q", val & 0xFFFFFFFFFFFFFFFF)
         for base, buf in self._heap.items():
             if base <= addr < base + len(buf):
                 offset = addr - base
@@ -708,6 +809,31 @@ class MicroopInterpreter:
                 for i, b in enumerate(packed):
                     if offset + i < len(buf):
                         buf[offset + i] = b
+                return
+
+    def _write_mem_byte(self, addr: int, val: int) -> None:
+        """What: Write the low 8 bits to one byte of stack or heap memory."""
+        byte = val & 0xFF
+        if 0 <= addr < len(self._stack):
+            self._stack[addr] = byte
+            return
+        for base, buf in self._heap.items():
+            if base <= addr < base + len(buf):
+                buf[addr - base] = byte
+                return
+
+    def _write_mem16(self, addr: int, val: int) -> None:
+        """What: Write 2 bytes (little-endian 16-bit store) to stack or heap memory."""
+        packed = struct.pack("<H", val & 0xFFFF)
+        if 0 <= addr and addr + 2 <= len(self._stack):
+            self._stack[addr:addr + 2] = packed
+            return
+        for base, buf in self._heap.items():
+            if base <= addr < base + len(buf):
+                offset = addr - base
+                for i, byte in enumerate(packed):
+                    if offset + i < len(buf):
+                        buf[offset + i] = byte
                 return
 
     def _binary_gpr(self, ops, func) -> None:
@@ -767,6 +893,12 @@ class MicroopInterpreter:
             return self._flags_unord                               # CC_P
         elif cc == 13:
             return not self._flags_unord                           # CC_NP
+        # What: Sign condition codes for the Python x86-64 lifter (JS/JNS,
+        #       CMOVS/CMOVNS, SETS/SETNS), which observes SF directly.
+        elif cc == 14:
+            return self._flags_sign                                # CC_S
+        elif cc == 15:
+            return not self._flags_sign                            # CC_NS
         return False
 
     def _handle_syscall(self) -> Optional[Any]:

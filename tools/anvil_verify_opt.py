@@ -141,7 +141,19 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument("--compiler", type=Path, default=None, help="Anvil compiler path")
     parser.add_argument("--baseline", type=Path, default=None, help="Optional baseline compiler for A/B delta")
     parser.add_argument("--json", action="store_true", help="Emit JSON report")
-    args = parser.parse_args(argv)
+    raw_argv = list(sys.argv[1:] if argv is None else argv)
+    fixed_argv: List[str] = []
+    i = 0
+    while i < len(raw_argv):
+        if raw_argv[i] == "--case" and i + 1 < len(raw_argv):
+            nxt = raw_argv[i + 1]
+            if nxt.startswith("-") and not nxt.startswith("--"):
+                fixed_argv.append("--case=" + nxt)
+                i += 2
+                continue
+        fixed_argv.append(raw_argv[i])
+        i += 1
+    args = parser.parse_args(fixed_argv)
 
     cases: List[Tuple[List[int], int]] = []
     for raw in args.case:

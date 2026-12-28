@@ -7,6 +7,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import unittest
 
 _REPO_ROOT = pathlib.Path(__file__).resolve().parents[4]
 if str(_REPO_ROOT) not in sys.path:
@@ -752,6 +753,1037 @@ test_inc_dec_ops:
     print("o1_o2_sib_nop_and_inc_dec: PASS (-O1/-O2 scan_excl_u32 + 66/2E 0F 1F + 0xFF INC/DEC)")
 
 
+def test_o2_bool_movsx_bswap_and_cmov_parity() -> None:
+    """Verify -O1/-O2 SETcc, MOVSX, CMOVS, and BSWAP parity against native."""
+    import ctypes
+
+    c_src = r"""
+#include <stdint.h>
+#include <stdbool.h>
+
+bool cmp_eq(int64_t a, int64_t b) { return a == b; }
+bool cmp_lt_u(uint64_t a, uint64_t b) { return a < b; }
+bool cmp_ge_s(int64_t a, int64_t b) { return a >= b; }
+bool cmp_ne8(uint8_t a, uint8_t b) { return a != b; }
+int64_t sext8(int8_t x) { return (int64_t)x; }
+int64_t sext16(int16_t x) { return (int64_t)x; }
+uint64_t zext8(uint8_t x) { return (uint64_t)x; }
+uint32_t zext16(uint16_t x) { return (uint32_t)x; }
+int64_t mix_sx(uint32_t x) { return (int64_t)(int32_t)x + (int64_t)(int8_t)x; }
+int32_t bswap32(int32_t x) { return __builtin_bswap32(x); }
+int64_t bswap64(int64_t x) { return __builtin_bswap64(x); }
+int64_t abs64(int64_t x) { return x < 0 ? -x : x; }
+int64_t minmax(int64_t a, int64_t b) { return a < b ? a : b; }
+int64_t cond_set(int64_t a, int64_t b) { return a < b ? 100 : 200; }
+"""
+
+    i64, u64 = ctypes.c_int64, ctypes.c_uint64
+    i32, u32 = ctypes.c_int32, ctypes.c_uint32
+    i16, u16 = ctypes.c_int16, ctypes.c_uint16
+    i8, u8 = ctypes.c_int8, ctypes.c_uint8
+    bool_t = ctypes.c_bool
+    specs = [
+        ("cmp_eq", [i64, i64], bool_t, [(1, 1), (1, 2), (-1, -1), (0, 0), (-1, 1)]),
+        ("cmp_lt_u", [u64, u64], bool_t, [(1, 2), (2, 1), (0, 0), ((1 << 64) - 1, 0), (1 << 63, (1 << 63) - 1)]),
+        ("cmp_ge_s", [i64, i64], bool_t, [(1, 2), (2, 1), (0, 0), (-5, -2), (-2, -5)]),
+        ("cmp_ne8", [u8, u8], bool_t, [(1, 2), (2, 2), (0, 255), (127, 128)]),
+        ("sext8", [i8], i64, [(-128,), (-1,), (0,), (127,)]),
+        ("sext16", [i16], i64, [(-32768,), (-1,), (0,), (32767,)]),
+        ("zext8", [u8], u64, [(0,), (128,), (255,)]),
+        ("zext16", [u16], u32, [(0,), (32768,), (65535,)]),
+        ("mix_sx", [u32], i64, [(0,), (1,), (0xFFFFFFFF,), (0x80000000,), (0x12345678,)]),
+        ("bswap32", [i32], i32, [(0,), (1,), (0x01020304,), (-1,), (0x12345678,)]),
+        ("bswap64", [i64], i64, [(0,), (1,), (0x0102030405060708,), (-1,), (0x7F01020304050607,)]),
+        ("abs64", [i64], i64, [(0,), (1,), (-1,), (-12345,), (12345,)]),
+        ("minmax", [i64, i64], i64, [(1, 2), (2, 1), (-1, 1), (-2, -5)]),
+        ("cond_set", [i64, i64], i64, [(1, 2), (2, 1), (0, 0), (-1, 1)]),
+    ]
+
+    def _norm_result(got: int, rtype) -> int:
+        bits = ctypes.sizeof(rtype) * 8
+        mask = (1 << bits) - 1
+        val = int(got) & mask
+        if rtype is ctypes.c_bool:
+            return val & 0xFF
+        if rtype in (i8, i16, i32, i64):
+            sign = 1 << (bits - 1)
+            if val >= sign:
+                val -= 1 << bits
+        return val
+
+    with tempfile.TemporaryDirectory(prefix="mom_o2_ops_") as td:
+        root = pathlib.Path(td)
+        c_path = root / "ops.c"
+        so_path = root / "ops.so"
+        c_path.write_text(c_src)
+        subprocess.run(["gcc", "-O2", "-shared", "-fPIC", str(c_path), "-o", str(so_path)], check=True)
+        lib = ctypes.CDLL(str(so_path))
+
+        for opt in ("-O1", "-O2"):
+            obj_path = root / f"ops_{opt[1:]}.o"
+            subprocess.run(
+                ["gcc", opt, "-fno-pic", "-fno-asynchronous-unwind-tables", "-fno-stack-protector", "-c", str(c_path), "-o", str(obj_path)],
+                check=True,
+            )
+            crate = lift_elf64_to_mom(obj_path.read_bytes(), module_name=f"ops_{opt[1:]}")
+            interp = MicroopInterpreter()
+            for name, argtypes, rtype, cases in specs:
+                fn = getattr(lib, name)
+                fn.argtypes = argtypes
+                fn.restype = rtype
+                for args in cases:
+                    native = fn(*args)
+                    if isinstance(native, bool):
+                        native = int(native)
+                    got = interp.run(crate, name, list(args))
+                    got_norm = _norm_result(got, rtype)
+                    assert got_norm == native, (
+                        f"{opt} {name}{args}: MOM={got_norm} != native={native}"
+                    )
+
+    print("o2_bool_movsx_bswap_and_cmov_parity: PASS (-O1/-O2, 14 functions)")
+
+
+def test_byte_memory_setcc_and_byte_alu_parity() -> None:
+    """Verify byte MOV/ALU/TEST/SETcc, MOVSX/MOVZX memory and BSWAP via direct asm."""
+    import ctypes
+
+    asm_src = r"""
+.text
+.globl byte_store_imm
+.type byte_store_imm,@function
+byte_store_imm:
+    movb $0x5A, (%rdi)
+    ret
+.size byte_store_imm,.-byte_store_imm
+
+.globl byte_store_reg
+.type byte_store_reg,@function
+byte_store_reg:
+    movb %sil, (%rdi)
+    ret
+.size byte_store_reg,.-byte_store_reg
+
+.globl byte_load_zext
+.type byte_load_zext,@function
+byte_load_zext:
+    movzbl (%rdi), %eax
+    ret
+.size byte_load_zext,.-byte_load_zext
+
+.globl byte_load_sx
+.type byte_load_sx,@function
+byte_load_sx:
+    movsbl (%rdi), %eax
+    ret
+.size byte_load_sx,.-byte_load_sx
+
+.globl byte_index_zext
+.type byte_index_zext,@function
+byte_index_zext:
+    movzbl (%rdi,%rsi), %eax
+    ret
+.size byte_index_zext,.-byte_index_zext
+
+.globl byte_index_sx
+.type byte_index_sx,@function
+byte_index_sx:
+    movsbl (%rdi,%rsi), %eax
+    ret
+.size byte_index_sx,.-byte_index_sx
+
+.globl word_index_zext
+.type word_index_zext,@function
+word_index_zext:
+    movzwl (%rdi,%rsi,2), %eax
+    ret
+.size word_index_zext,.-word_index_zext
+
+.globl word_load_sx
+.type word_load_sx,@function
+word_load_sx:
+    movswl (%rdi), %eax
+    ret
+.size word_load_sx,.-word_load_sx
+
+.globl byte_alu_mem
+.type byte_alu_mem,@function
+byte_alu_mem:
+    addb $1, (%rdi)
+    subb %sil, (%rdi)
+    xorb $0xAA, (%rdi)
+    ret
+.size byte_alu_mem,.-byte_alu_mem
+
+.globl byte_cmp_setcc_mem
+.type byte_cmp_setcc_mem,@function
+byte_cmp_setcc_mem:
+    cmpb %sil, (%rdi)
+    sete (%rdi)
+    ret
+.size byte_cmp_setcc_mem,.-byte_cmp_setcc_mem
+
+.globl setcc_upper_preserve
+.type setcc_upper_preserve,@function
+setcc_upper_preserve:
+    movabs $0x1122334455667700, %rax
+    cmpb %sil, %dil
+    sete %al
+    ret
+.size setcc_upper_preserve,.-setcc_upper_preserve
+
+.globl mov_byte_imm_upper
+.type mov_byte_imm_upper,@function
+mov_byte_imm_upper:
+    movabs $0x1122334455667700, %rax
+    movb $0x7F, %al
+    ret
+.size mov_byte_imm_upper,.-mov_byte_imm_upper
+
+.globl test_mem_byte
+.type test_mem_byte,@function
+test_mem_byte:
+    testb $0x0F, (%rdi)
+    setne %al
+    ret
+.size test_mem_byte,.-test_mem_byte
+
+.globl neg_byte_mem
+.type neg_byte_mem,@function
+neg_byte_mem:
+    negb (%rdi)
+    setl %al
+    ret
+.size neg_byte_mem,.-neg_byte_mem
+
+.globl not_byte_mem
+.type not_byte_mem,@function
+not_byte_mem:
+    notb (%rdi)
+    ret
+.size not_byte_mem,.-not_byte_mem
+
+.globl mov_byte_imm_mem
+.type mov_byte_imm_mem,@function
+mov_byte_imm_mem:
+    movb $0x33, (%rdi)
+    ret
+.size mov_byte_imm_mem,.-mov_byte_imm_mem
+
+.globl cmovs_mem_index
+.type cmovs_mem_index,@function
+cmovs_mem_index:
+    movq %rdx, %rax
+    testq %rsi, %rsi
+    cmovs (%rdi,%rcx,8), %rax
+    ret
+.size cmovs_mem_index,.-cmovs_mem_index
+
+.globl tzcnt64_raw
+.type tzcnt64_raw,@function
+tzcnt64_raw:
+    .byte 0xf3, 0x48, 0x0f, 0xbc, 0xc7
+    ret
+.size tzcnt64_raw,.-tzcnt64_raw
+
+.globl lzcnt64_raw
+.type lzcnt64_raw,@function
+lzcnt64_raw:
+    .byte 0xf3, 0x48, 0x0f, 0xbd, 0xc7
+    ret
+.size lzcnt64_raw,.-lzcnt64_raw
+
+.globl bsf64_raw
+.type bsf64_raw,@function
+bsf64_raw:
+    .byte 0x48, 0x0f, 0xbc, 0xc7
+    ret
+.size bsf64_raw,.-bsf64_raw
+
+.globl bsr64_raw
+.type bsr64_raw,@function
+bsr64_raw:
+    .byte 0x48, 0x0f, 0xbd, 0xc7
+    ret
+.size bsr64_raw,.-bsr64_raw
+.section .note.GNU-stack,"",@progbits
+"""
+    with tempfile.TemporaryDirectory(prefix="mom_byteasm_") as td:
+        root = pathlib.Path(td)
+        s_path = root / "byte.S"
+        o_path = root / "byte.o"
+        so_path = root / "byte.so"
+        s_path.write_text(asm_src)
+        subprocess.run(["gcc", "-c", str(s_path), "-o", str(o_path)], check=True)
+        subprocess.run(["gcc", "-shared", "-fPIC", str(s_path), "-o", str(so_path)], check=True)
+        crate = lift_elf64_to_mom(o_path.read_bytes(), module_name="byteasm")
+        lib = ctypes.CDLL(str(so_path))
+        b = ctypes.c_uint8
+        u32 = ctypes.c_uint32
+        i32 = ctypes.c_int32
+        u64 = ctypes.c_uint64
+
+        class _BufInterp(MicroopInterpreter):
+            def __init__(self, buf: bytes) -> None:
+                super().__init__()
+                self._buf = buf
+
+            def _reset(self) -> None:
+                super()._reset()
+                self._stack[4096:4096 + len(self._buf)] = self._buf
+
+        def native_buf(buf: bytes):
+            arr = (ctypes.c_uint8 * max(len(buf), 1))(*buf)
+            return arr
+
+        # store imm / store reg
+        fn = lib.byte_store_imm
+        fn.argtypes = [ctypes.c_void_p]
+        fn.restype = None
+        arr = native_buf(b"\x00\x00")
+        fn(arr)
+        assert bytes(arr[:2]) == b"\x5a\x00"
+        interp = _BufInterp(b"\x00\x00")
+        interp.run(crate, "byte_store_imm", [4096])
+        assert bytes(interp._stack[4096:4098]) == b"\x5a\x00"
+
+        fn = lib.byte_store_reg
+        fn.argtypes = [ctypes.c_void_p, b]
+        fn.restype = None
+        arr = native_buf(b"\x00\x00")
+        fn(arr, 0xAB)
+        assert bytes(arr[:2]) == b"\xab\x00"
+        interp = _BufInterp(b"\x00\x00")
+        interp.run(crate, "byte_store_reg", [4096, 0xAB])
+        assert bytes(interp._stack[4096:4098]) == b"\xab\x00"
+
+        # byte/word loads with/without SIB
+        fn = lib.byte_load_zext
+        fn.argtypes = [ctypes.c_void_p]
+        fn.restype = u32
+        arr = native_buf(b"\x80\x7f")
+        assert fn(arr) == 0x80
+        interp = _BufInterp(b"\x80\x7f")
+        assert interp.run(crate, "byte_load_zext", [4096]) == 0x80
+
+        fn = lib.byte_load_sx
+        fn.argtypes = [ctypes.c_void_p]
+        fn.restype = i32
+        assert fn(arr) == -128
+        interp = _BufInterp(b"\x80\x7f")
+        got = interp.run(crate, "byte_load_sx", [4096]) & 0xFFFFFFFF
+        assert (got - (1 << 32) if got >= (1 << 31) else got) == -128
+
+        fn = lib.byte_index_zext
+        fn.argtypes = [ctypes.c_void_p, ctypes.c_int64]
+        fn.restype = u32
+        buf = b"\x11\x22\xff"
+        arr = native_buf(buf)
+        for idx, exp in ((0, 0x11), (2, 0xFF)):
+            assert fn(arr, idx) == exp
+            interp = _BufInterp(buf)
+            assert interp.run(crate, "byte_index_zext", [4096, idx]) == exp
+
+        fn = lib.byte_index_sx
+        fn.argtypes = [ctypes.c_void_p, ctypes.c_int64]
+        fn.restype = i32
+        for idx, exp in ((0, 0x11), (2, -1)):
+            assert fn(arr, idx) == exp
+            interp = _BufInterp(buf)
+            got = interp.run(crate, "byte_index_sx", [4096, idx]) & 0xFFFFFFFF
+            assert (got - (1 << 32) if got >= (1 << 31) else got) == exp
+
+        fn = lib.word_index_zext
+        fn.argtypes = [ctypes.c_void_p, ctypes.c_int64]
+        fn.restype = u32
+        bufw = b"\x01\x02\x03\x80"
+        arrw = native_buf(bufw)
+        for idx, exp in ((0, 0x0201), (1, 0x8003)):
+            assert fn(arrw, idx) == exp
+            interp = _BufInterp(bufw)
+            assert interp.run(crate, "word_index_zext", [4096, idx]) == exp
+
+        fn = lib.word_load_sx
+        fn.argtypes = [ctypes.c_void_p]
+        fn.restype = i32
+        arrw2 = native_buf(b"\x00\x80")
+        assert fn(arrw2) == -32768
+        interp = _BufInterp(b"\x00\x80")
+        got = interp.run(crate, "word_load_sx", [4096]) & 0xFFFFFFFF
+        assert (got - (1 << 32) if got >= (1 << 31) else got) == -32768
+
+        # byte ALU memory
+        fn = lib.byte_alu_mem
+        fn.argtypes = [ctypes.c_void_p, b]
+        fn.restype = None
+        arr = native_buf(b"\x0a\x55")
+        fn(arr, 3)
+        assert bytes(arr[:2]) == bytes([((10 + 1 - 3) & 0xFF) ^ 0xAA, 0x55])
+        interp = _BufInterp(b"\x0a\x55")
+        interp.run(crate, "byte_alu_mem", [4096, 3])
+        assert bytes(interp._stack[4096:4098]) == bytes(arr[:2])
+
+        # CMP mem, r8 + SETE mem
+        fn = lib.byte_cmp_setcc_mem
+        fn.argtypes = [ctypes.c_void_p, b]
+        fn.restype = None
+        for val in (0, 5, 7):
+            arr = native_buf(bytes([val]))
+            fn(arr, 5)
+            exp = bytes(arr[:1])
+            interp = _BufInterp(bytes([val]))
+            interp.run(crate, "byte_cmp_setcc_mem", [4096, 5])
+            assert bytes(interp._stack[4096:4097]) == exp
+
+        # SETcc reg preserves upper 56 bits
+        fn = lib.setcc_upper_preserve
+        fn.argtypes = [ctypes.c_uint8, ctypes.c_uint8]
+        fn.restype = u64
+        for a, bb in ((1, 1), (1, 2), (0x80, 0x80)):
+            exp = fn(a, bb)
+            got = interp.run(crate, "setcc_upper_preserve", [a, bb])
+            assert got == exp, f"setcc_upper_preserve({a},{bb}): {hex(got)} != {hex(exp)}"
+
+        fn = lib.mov_byte_imm_upper
+        fn.argtypes = []
+        fn.restype = u64
+        assert fn() == 0x112233445566777F
+        got = interp.run(crate, "mov_byte_imm_upper", [])
+        assert got == 0x112233445566777F
+
+        # TEST mem byte / NEG mem byte / NOT mem byte
+        fn = lib.test_mem_byte
+        fn.argtypes = [ctypes.c_void_p]
+        fn.restype = b
+        for val in (0x00, 0x10, 0x01, 0xFF):
+            arr = native_buf(bytes([val]))
+            exp = fn(arr)
+            interp = _BufInterp(bytes([val]))
+            got = interp.run(crate, "test_mem_byte", [4096]) & 0xFF
+            assert got == exp, f"test_mem_byte({val:#x}): {got} != {exp}"
+
+        fn = lib.not_byte_mem
+        fn.argtypes = [ctypes.c_void_p]
+        fn.restype = None
+        arr = native_buf(bytes([0x0F]))
+        fn(arr)
+        assert bytes(arr[:1]) == b"\xf0"
+        interp = _BufInterp(bytes([0x0F]))
+        interp.run(crate, "not_byte_mem", [4096])
+        assert bytes(interp._stack[4096:4097]) == b"\xf0"
+
+        fn = lib.neg_byte_mem
+        fn.argtypes = [ctypes.c_void_p]
+        fn.restype = b
+        for val in (0x01, 0xFF):
+            arr = native_buf(bytes([val]))
+            exp = fn(arr)
+            exp_mem = bytes(arr[:1])
+            interp = _BufInterp(bytes([val]))
+            got = interp.run(crate, "neg_byte_mem", [4096]) & 0xFF
+            assert got == exp, f"neg_byte_mem flag({val:#x}): {got} != {exp}"
+            assert bytes(interp._stack[4096:4097]) == exp_mem
+
+        fn = lib.mov_byte_imm_mem
+        fn.argtypes = [ctypes.c_void_p]
+        fn.restype = None
+        arr = native_buf(b"\x00")
+        fn(arr)
+        assert bytes(arr[:1]) == b"\x33"
+        interp = _BufInterp(b"\x00")
+        interp.run(crate, "mov_byte_imm_mem", [4096])
+        assert bytes(interp._stack[4096:4097]) == b"\x33"
+
+        # Conditional move with an indexed memory operand + SIGN condition.
+        fn = lib.cmovs_mem_index
+        fn.argtypes = [ctypes.c_void_p, ctypes.c_int64, ctypes.c_int64, ctypes.c_int64]
+        fn.restype = ctypes.c_int64
+        vals = (-7, 0, 42, -99)
+        arrq = (ctypes.c_int64 * len(vals))(*vals)
+        for flag, idx, exp in ((-1, 0, -7), (-1, 3, -99), (0, 0, 777), (1, 2, 777)):
+            assert fn(arrq, flag, 777, idx) == exp
+            raw = b"".join(int(v).to_bytes(8, "little", signed=True) for v in vals)
+
+            class _QInterp(MicroopInterpreter):
+                def __init__(self) -> None:
+                    super().__init__()
+                    self._raw = raw
+
+                def _reset(self) -> None:
+                    super()._reset()
+                    self._stack[4096:4096 + len(self._raw)] = self._raw
+
+            interp = _QInterp()
+            got = interp.run(crate, "cmovs_mem_index", [4096, flag, 777, idx])
+            assert got == exp, f"cmovs_mem_index(flag={flag}, idx={idx}): {got} != {exp}"
+
+        # TZCNT/LZCNT/BSF/BSR 64-bit bit scans (raw encodings exercise F3 prefix).
+        scan_vals = (1, 2, 0x80, 0x8000000000000000, 0xFFFFFFFFFFFFFFFF)
+        for name, fn_name in (("tzcnt64_raw", "tzcnt64_raw"), ("lzcnt64_raw", "lzcnt64_raw"),
+                              ("bsf64_raw", "bsf64_raw"), ("bsr64_raw", "bsr64_raw")):
+            fn = getattr(lib, fn_name)
+            fn.argtypes = [ctypes.c_uint64]
+            fn.restype = ctypes.c_int64
+            for val in scan_vals:
+                exp = fn(val)
+                got = interp.run(crate, name, [val])
+                assert got == exp, f"{name}({val:#x}): {got} != {exp}"
+        # TZCNT/LZCNT define zero -> 64; interpreter matches.
+        for name in ("tzcnt64_raw", "lzcnt64_raw"):
+            got = interp.run(crate, name, [0])
+            assert got == 64, f"{name}(0) = {got}, expected 64"
+
+    print("byte_memory_setcc_and_byte_alu_parity: PASS (byte ALU/MOV/TEST/SETcc/MOVSX/MOVZX + CMOVS indexed memory + bit scans)")
+
+
+def test_rip_relative_globals_data_rodata_bss_parity() -> None:
+    """Verify RIP-relative + absolute disp32 globals (.data/.bss/.rodata) across -O0/-O1/-O2."""
+    import ctypes
+
+    c_src = r"""
+#include <stdint.h>
+int64_t g_data = 0x1122334455667788LL;
+int64_t g_bss;
+int16_t g_short;
+const char g_msg[] = "mantle-rodata";
+const char *g_ptr = g_msg;
+
+int64_t get_data(void) { return g_data; }
+int64_t set_data(int64_t v) { g_data = v; return g_data; }
+int64_t data_add(int64_t v) { g_data += v; return g_data; }
+int64_t roundtrip_bss(int64_t v) { g_bss = v; return g_bss; }
+int64_t bss_rmw(int64_t start, int64_t delta) { g_bss = start; g_bss += delta; return g_bss; }
+const char *get_ptr(void) { return g_ptr; }
+int ptr_first(void) { return (unsigned char)g_ptr[0]; }
+int msg_byte(int i) { return (unsigned char)g_msg[i]; }
+int byte_at(int i) { return ((unsigned char *)&g_data)[i]; }
+int64_t byte_roundtrip(uint8_t v) {
+    *(volatile uint8_t *)&g_data = v;
+    return *(volatile uint8_t *)&g_data;
+}
+int32_t short_rmw(int32_t start, int16_t delta) {
+    g_short = (int16_t)start;
+    g_short = (int16_t)(g_short + delta);
+    return (int32_t)g_short;
+}
+"""
+    INIT = 0x1122334455667788
+
+    def _signed64(v: int) -> int:
+        v &= 0xFFFFFFFFFFFFFFFF
+        return v - (1 << 64) if v >= (1 << 63) else v
+
+    def _signed32(v: int) -> int:
+        v &= 0xFFFFFFFF
+        return v - (1 << 32) if v >= (1 << 31) else v
+
+    with tempfile.TemporaryDirectory(prefix="mom_rip_globals_") as td:
+        root = pathlib.Path(td)
+        c_path = root / "globals.c"
+        so_path = root / "globals.so"
+        c_path.write_text(c_src)
+        subprocess.run(["gcc", "-O2", "-shared", "-fPIC", str(c_path), "-o", str(so_path)], check=True)
+        lib = ctypes.CDLL(str(so_path))
+        i64, i32, i16 = ctypes.c_int64, ctypes.c_int32, ctypes.c_int16
+        lib.get_data.restype = i64
+        lib.set_data.argtypes = [i64]
+        lib.set_data.restype = i64
+        lib.data_add.argtypes = [i64]
+        lib.data_add.restype = i64
+        lib.roundtrip_bss.argtypes = [i64]
+        lib.roundtrip_bss.restype = i64
+        lib.bss_rmw.argtypes = [i64, i64]
+        lib.bss_rmw.restype = i64
+        lib.get_ptr.restype = ctypes.c_void_p
+        lib.ptr_first.restype = ctypes.c_int
+        lib.msg_byte.argtypes = [ctypes.c_int]
+        lib.msg_byte.restype = ctypes.c_int
+        lib.byte_at.argtypes = [ctypes.c_int]
+        lib.byte_at.restype = ctypes.c_int
+        lib.byte_roundtrip.argtypes = [ctypes.c_uint8]
+        lib.byte_roundtrip.restype = i64
+        lib.short_rmw.argtypes = [i32, i16]
+        lib.short_rmw.restype = i32
+
+        for opt in ("-O0", "-O1", "-O2"):
+            obj_path = root / f"globals_{opt[1:]}.o"
+            subprocess.run(
+                ["gcc", opt, "-fno-pic", "-fno-asynchronous-unwind-tables", "-fno-stack-protector", "-c", str(c_path), "-o", str(obj_path)],
+                check=True,
+            )
+            crate = lift_elf64_to_mom(obj_path.read_bytes(), module_name=f"globals_{opt[1:]}")
+            interp = MicroopInterpreter()
+
+            # .data load / store / RIP-relative RMW
+            lib.set_data(INIT)
+            assert interp.run(crate, "get_data", []) == lib.get_data()
+            for v in (0, 5, -1, 0x123456789):
+                assert interp.run(crate, "set_data", [v]) == lib.set_data(v) == v
+            for v in (1, -5, 0x100, 0x8000000000000000 - INIT):
+                lib.set_data(INIT)
+                exp = lib.data_add(v)
+                got = _signed64(interp.run(crate, "data_add", [v]))
+                assert got == exp, f"{opt} data_add({v}): {got} != {exp}"
+
+            # .bss zero + store/round-trip/RMW
+            assert interp.run(crate, "roundtrip_bss", [0]) == lib.roundtrip_bss(0) == 0
+            for v in (0, 5, -1, 0x123456789):
+                exp = lib.roundtrip_bss(v)
+                got = interp.run(crate, "roundtrip_bss", [v])
+                assert got == exp, f"{opt} roundtrip_bss({v}): {got} != {exp}"
+            for start, delta in ((0, 5), (100, -30), (-7, 7)):
+                exp = lib.bss_rmw(start, delta)
+                got = interp.run(crate, "bss_rmw", [start, delta])
+                assert got == exp, f"{opt} bss_rmw({start},{delta}): {got} != {exp}"
+
+            # .rodata string via .data pointer initializer (R_X86_64_64 data reloc)
+            msg = b"mantle-rodata"
+            native_ptr = lib.get_ptr()
+            assert native_ptr
+            ptr = interp.run(crate, "get_ptr", [])
+            assert ptr != 0, f"{opt} get_ptr returned NULL"
+            for i, ch in enumerate(msg):
+                assert interp._read_mem_byte(ptr + i) == ch, f"{opt} data pointer byte {i}"
+            assert interp.run(crate, "ptr_first", []) == lib.ptr_first() == msg[0]
+            for i in range(len(msg)):
+                assert interp.run(crate, "msg_byte", [i]) == lib.msg_byte(i), f"{opt} msg_byte({i})"
+
+            # byte access to global .data (absolute disp32 relocation at -O0, RIP at -O2)
+            lib.set_data(INIT)
+            for i in range(8):
+                exp = lib.byte_at(i)
+                got = interp.run(crate, "byte_at", [i])
+                assert got == exp, f"{opt} byte_at({i}): {got} != {exp}"
+            for v in (0, 0x42, 0xAB, 0xFF):
+                assert interp.run(crate, "byte_roundtrip", [v]) == lib.byte_roundtrip(v) == v
+
+            # 16-bit global store/add path (0x66 word prefix where emitted)
+            for start, delta in ((0, 1), (32000, 1000), (-32768, -1), (123, -200)):
+                exp = lib.short_rmw(start, delta)
+                got = _signed32(interp.run(crate, "short_rmw", [start, delta]))
+                assert got == exp, f"{opt} short_rmw({start},{delta}): {got} != {exp}"
+
+    print("rip_relative_globals_data_rodata_bss_parity: PASS (-O0/-O1/-O2)")
+
+
+def test_0x66_word_prefix_parity() -> None:
+    """Verify 0x66 16-bit word MOV/ALU/TEST/INC/DEC/NOT/NEG with upper-bit preservation."""
+    import ctypes
+
+    asm_src = r"""
+.text
+.globl w_add_mem
+.type w_add_mem,@function
+w_add_mem:
+    addw %si, (%rdi)
+    ret
+.size w_add_mem,.-w_add_mem
+.globl w_sub_mem
+.type w_sub_mem,@function
+w_sub_mem:
+    subw %si, (%rdi)
+    ret
+.size w_sub_mem,.-w_sub_mem
+.globl w_and_mem
+.type w_and_mem,@function
+w_and_mem:
+    andw %si, (%rdi)
+    ret
+.size w_and_mem,.-w_and_mem
+.globl w_or_mem
+.type w_or_mem,@function
+w_or_mem:
+    orw %si, (%rdi)
+    ret
+.size w_or_mem,.-w_or_mem
+.globl w_xor_mem
+.type w_xor_mem,@function
+w_xor_mem:
+    xorw %si, (%rdi)
+    ret
+.size w_xor_mem,.-w_xor_mem
+.globl w_inc_mem
+.type w_inc_mem,@function
+w_inc_mem:
+    incw (%rdi)
+    ret
+.size w_inc_mem,.-w_inc_mem
+.globl w_dec_mem
+.type w_dec_mem,@function
+w_dec_mem:
+    decw (%rdi)
+    ret
+.size w_dec_mem,.-w_dec_mem
+.globl w_not_mem
+.type w_not_mem,@function
+w_not_mem:
+    notw (%rdi)
+    ret
+.size w_not_mem,.-w_not_mem
+.globl w_neg_mem
+.type w_neg_mem,@function
+w_neg_mem:
+    negw (%rdi)
+    ret
+.size w_neg_mem,.-w_neg_mem
+.globl w_add_imm_mem
+.type w_add_imm_mem,@function
+w_add_imm_mem:
+    addw $0x1234, (%rdi)
+    ret
+.size w_add_imm_mem,.-w_add_imm_mem
+.globl w_cmp_lt
+.type w_cmp_lt,@function
+w_cmp_lt:
+    xorl %eax, %eax
+    cmpw %si, (%rdi)
+    setl %al
+    ret
+.size w_cmp_lt,.-w_cmp_lt
+.globl w_test_nonzero
+.type w_test_nonzero,@function
+w_test_nonzero:
+    xorl %eax, %eax
+    testw $0x00FF, (%rdi)
+    setne %al
+    ret
+.size w_test_nonzero,.-w_test_nonzero
+.globl w_mov_preserve
+.type w_mov_preserve,@function
+w_mov_preserve:
+    movabsq $0x1122334455667788, %rax
+    movw %di, %ax
+    ret
+.size w_mov_preserve,.-w_mov_preserve
+.globl w_mov_imm_preserve
+.type w_mov_imm_preserve,@function
+w_mov_imm_preserve:
+    movabsq $0x1122334455667788, %rax
+    movw $0xABCD, %ax
+    ret
+.size w_mov_imm_preserve,.-w_mov_imm_preserve
+.globl w_store_mem
+.type w_store_mem,@function
+w_store_mem:
+    movw $0x1234, (%rdi)
+    ret
+.size w_store_mem,.-w_store_mem
+.globl w_load_preserve
+.type w_load_preserve,@function
+w_load_preserve:
+    movabsq $0x1122334455667788, %rax
+    movw (%rdi), %ax
+    ret
+.size w_load_preserve,.-w_load_preserve
+.section .note.GNU-stack,"",@progbits
+"""
+    with tempfile.TemporaryDirectory(prefix="mom_word16_") as td:
+        root = pathlib.Path(td)
+        s_path = root / "w16.S"
+        o_path = root / "w16.o"
+        so_path = root / "w16.so"
+        s_path.write_text(asm_src)
+        subprocess.run(["gcc", "-c", str(s_path), "-o", str(o_path)], check=True)
+        subprocess.run(["gcc", "-shared", "-fPIC", str(s_path), "-o", str(so_path)], check=True)
+        crate = lift_elf64_to_mom(o_path.read_bytes(), module_name="w16")
+        lib = ctypes.CDLL(str(so_path))
+
+        class _BufInterp(MicroopInterpreter):
+            def __init__(self, buf: bytes) -> None:
+                super().__init__()
+                self._buf = buf
+
+            def _reset(self) -> None:
+                super()._reset()
+                self._stack[4096:4096 + len(self._buf)] = self._buf
+
+        def _check_mem(name: str, initial: int, arg: int) -> None:
+            fn = getattr(lib, name)
+            fn.argtypes = [ctypes.POINTER(ctypes.c_uint16), ctypes.c_uint16]
+            fn.restype = None
+            arr = (ctypes.c_uint16 * 2)(initial, 0x2211)
+            fn(arr, arg)
+            exp = bytes(arr)
+            interp = _BufInterp(initial.to_bytes(2, "little") + b"\x11\x22")
+            interp.run(crate, name, [4096, arg])
+            got = bytes(interp._stack[4096:4100])
+            assert got == exp, f"{name}({initial:#x},{arg:#x}): {got.hex()} != {exp.hex()}"
+            assert got[2:4] == b"\x11\x22", f"{name} clobbered neighbor"
+
+        for name, initial, arg in (
+            ("w_add_mem", 0x7FFF, 2),
+            ("w_sub_mem", 0x0001, 2),
+            ("w_and_mem", 0x1234, 0x0FF0),
+            ("w_or_mem", 0x1200, 0x0034),
+            ("w_xor_mem", 0xFFFF, 0x00FF),
+            ("w_inc_mem", 0xFFFF, 0),
+            ("w_dec_mem", 0x0000, 0),
+            ("w_not_mem", 0x1234, 0),
+            ("w_neg_mem", 0x0001, 0),
+            ("w_add_imm_mem", 0x1000, 0),
+            ("w_store_mem", 0, 0),
+        ):
+            _check_mem(name, initial, arg)
+
+        # cmpw signed flags
+        fn = lib.w_cmp_lt
+        fn.argtypes = [ctypes.POINTER(ctypes.c_uint16), ctypes.c_uint16]
+        fn.restype = ctypes.c_int32
+        for pv, sv in ((0xFFFF, 0), (0, 0xFFFF), (5, 7), (7, 5), (0x8000, 0x7FFF), (0x7FFF, 0x8000)):
+            arr = (ctypes.c_uint16 * 1)(pv)
+            exp = fn(arr, sv)
+            got = _BufInterp(pv.to_bytes(2, "little")).run(crate, "w_cmp_lt", [4096, sv])
+            assert got == exp, f"w_cmp_lt({pv:#x},{sv:#x}): {got} != {exp}"
+
+        # testw imm16 flags
+        fn = lib.w_test_nonzero
+        fn.argtypes = [ctypes.POINTER(ctypes.c_uint16)]
+        fn.restype = ctypes.c_int32
+        for pv in (0, 1, 0x00FF, 0x0100, 0xFF00, 0xFFFF):
+            arr = (ctypes.c_uint16 * 1)(pv)
+            exp = fn(arr)
+            got = _BufInterp(pv.to_bytes(2, "little")).run(crate, "w_test_nonzero", [4096])
+            assert got == exp, f"w_test_nonzero({pv:#x}): {got} != {exp}"
+
+        # 16-bit register writes preserve upper 48 bits (unlike 32-bit writes)
+        upper = 0x1122334455660000
+        fn = lib.w_mov_preserve
+        fn.argtypes = [ctypes.c_uint16]
+        fn.restype = ctypes.c_uint64
+        for v in (0, 1, 0xABCD, 0xFFFF):
+            exp = fn(v)
+            got = MicroopInterpreter().run(crate, "w_mov_preserve", [v])
+            assert got == exp, f"w_mov_preserve({v:#x}): {got:#x} != {exp:#x}"
+        fn = lib.w_mov_imm_preserve
+        fn.argtypes = []
+        fn.restype = ctypes.c_uint64
+        exp = fn()
+        got = MicroopInterpreter().run(crate, "w_mov_imm_preserve", [])
+        assert got == exp == upper | 0xABCD, f"w_mov_imm_preserve: {got:#x} != {exp:#x}"
+
+        fn = lib.w_load_preserve
+        fn.argtypes = [ctypes.POINTER(ctypes.c_uint16)]
+        fn.restype = ctypes.c_uint64
+        arr = (ctypes.c_uint16 * 1)(0xABCD)
+        exp = fn(arr)
+        got = _BufInterp(b"\xcd\xab").run(crate, "w_load_preserve", [4096])
+        assert got == exp == upper | 0xABCD, f"w_load_preserve: {got:#x} != {exp:#x}"
+
+        interp = _BufInterp(b"\x00\x00\x11\x22")
+        interp.run(crate, "w_store_mem", [4096])
+        assert bytes(interp._stack[4096:4100]) == b"\x34\x12\x11\x22"
+
+    print("0x66_word_prefix_parity: PASS (16-bit MOV/ALU/TEST/INC/DEC/NOT/NEG)")
+
+
+def test_runtime_shim_calls_and_unknown_symbol_fail_closed() -> None:
+    """Verify __ubeloer_alloc/__panic_oob shims lift+run; unknown CALL still rejects."""
+    from ubeloer_primitives.self_compiler.mom.interpreter import MicroopRuntimeError
+
+    asm_shim = r"""
+.text
+.globl shim_alloc_roundtrip
+.type shim_alloc_roundtrip,@function
+shim_alloc_roundtrip:
+    pushq %rbp
+    movq %rsp, %rbp
+    pushq %rbx
+    movq %rdi, %rbx
+    movl $24, %edi
+    movl $8, %esi
+    call __ubeloer_alloc
+    movq %rbx, (%rax)
+    movq 8(%rax), %rcx
+    addq %rcx, (%rax)
+    movq (%rax), %rax
+    popq %rbx
+    popq %rbp
+    ret
+.size shim_alloc_roundtrip,.-shim_alloc_roundtrip
+
+.globl shim_oob_panic
+.type shim_oob_panic,@function
+shim_oob_panic:
+    pushq %rbp
+    movq %rsp, %rbp
+    call __panic_oob
+    xorl %eax, %eax
+    popq %rbp
+    ret
+.size shim_oob_panic,.-shim_oob_panic
+.section .note.GNU-stack,"",@progbits
+"""
+    asm_unknown = r"""
+.text
+.globl shim_unknown_call
+.type shim_unknown_call,@function
+shim_unknown_call:
+    call __definitely_not_a_runtime_symbol
+    ret
+.size shim_unknown_call,.-shim_unknown_call
+.section .note.GNU-stack,"",@progbits
+"""
+    with tempfile.TemporaryDirectory(prefix="mom_shim_") as td:
+        root = pathlib.Path(td)
+        s_path = root / "shim.S"
+        o_path = root / "shim.o"
+        s_path.write_text(asm_shim)
+        subprocess.run(["gcc", "-c", str(s_path), "-o", str(o_path)], check=True)
+        crate = lift_elf64_to_mom(o_path.read_bytes(), module_name="shim")
+        interp = MicroopInterpreter()
+        for value in (0, 42, -7, 0x1122334455667788):
+            got = interp.run(crate, "shim_alloc_roundtrip", [value])
+            assert got == value, f"shim_alloc_roundtrip({value}): {got} != {value}"
+        # __ubeloer_alloc returns zeroed heap memory, so the second qword adds 0;
+        # verify the allocation is writable and independent across runs.
+        got = interp.run(crate, "shim_alloc_roundtrip", [123])
+        assert got == 123
+        try:
+            interp.run(crate, "shim_oob_panic", [])
+        except MicroopRuntimeError as exc:
+            assert "__panic_oob" in str(exc)
+        else:
+            raise AssertionError("__panic_oob shim did not trap")
+
+        bad_s = root / "bad.S"
+        bad_o = root / "bad.o"
+        bad_s.write_text(asm_unknown)
+        subprocess.run(["gcc", "-c", str(bad_s), "-o", str(bad_o)], check=True)
+        try:
+            lift_elf64_to_mom(bad_o.read_bytes(), module_name="badshim")
+        except ElfLiftError as exc:
+            assert "__definitely_not_a_runtime_symbol" in str(exc)
+        else:
+            raise AssertionError("unknown unresolved CALL must still fail closed")
+
+    print("runtime_shim_calls_and_unknown_symbol_fail_closed: PASS")
+
+
+def test_rodata_abs64_text_relocation() -> None:
+    """Verify movabs imm64 R_X86_64_64 data relocations (Mantle __data_segment refs)."""
+    asm_src = r"""
+.section .rodata
+.Lstrconst:
+    .asciz "mantle-const"
+.text
+.globl load_const_ptr
+.type load_const_ptr,@function
+load_const_ptr:
+    movabsq $.Lstrconst, %rax
+    ret
+.size load_const_ptr,.-load_const_ptr
+.globl load_const_first
+.type load_const_first,@function
+load_const_first:
+    movabsq $.Lstrconst, %rax
+    movzbl (%rax), %eax
+    ret
+.size load_const_first,.-load_const_first
+.globl load_const_at
+.type load_const_at,@function
+load_const_at:
+    movabsq $.Lstrconst, %rax
+    addq %rdi, %rax
+    movzbl (%rax), %eax
+    ret
+.size load_const_at,.-load_const_at
+.section .note.GNU-stack,"",@progbits
+"""
+    with tempfile.TemporaryDirectory(prefix="mom_rodata64_") as td:
+        root = pathlib.Path(td)
+        s_path = root / "ro64.S"
+        o_path = root / "ro64.o"
+        s_path.write_text(asm_src)
+        subprocess.run(["gcc", "-c", str(s_path), "-o", str(o_path)], check=True)
+        crate = lift_elf64_to_mom(o_path.read_bytes(), module_name="ro64")
+        interp = MicroopInterpreter()
+        text = b"mantle-const"
+        ptr = interp.run(crate, "load_const_ptr", [])
+        assert ptr >= 0x20000000, f"expected synthetic data pointer, got {ptr:#x}"
+        for i, ch in enumerate(text):
+            assert interp.run(crate, "load_const_at", [i]) == ch
+        assert interp.run(crate, "load_const_first", []) == ord("m")
+        for i, ch in enumerate(text):
+            assert interp._read_mem_byte(ptr + i) == ch
+        assert interp._read_mem_byte(ptr + len(text)) == 0
+
+    print("rodata_abs64_text_relocation: PASS")
+
+
+def test_relocatable_o_static_mut_data_initializers() -> None:
+    """Verify relocatable .o non-zero static mut initializers land in .data and lift cleanly (MAT-7)."""
+    src = (
+        "static mut SEED: i64 = 12345;\n"
+        "static mut NEG: i64 = -7;\n"
+        "static mut ZERO: i64 = 0;\n"
+        "fn get_seed() -> i64 { SEED }\n"
+        "fn sum_statics() -> i64 { SEED + NEG + ZERO }\n"
+        "fn bump_seed(delta: i64) -> i64 { SEED = SEED + delta; SEED }\n"
+        "fn main() -> i32 { (get_seed() + sum_statics() + bump_seed(5)) as i32 }\n"
+    )
+    override = os.environ.get("MANTLE_OPT_COMPILER") or os.environ.get("UBELOER_TEST_COMPILER")
+    latest = pathlib.Path("/tmp/mantle_ms/latest_seed")
+    active_compiler = True
+    if override:
+        compiler = pathlib.Path(override)
+    elif latest.is_file():
+        compiler = latest
+    else:
+        active_compiler = False
+        rel = (_REPO_ROOT / "ubeloer_primitives/self_compiler/tools/CURRENT_SEED").read_text().strip()
+        compiler = (_REPO_ROOT / "ubeloer_primitives/self_compiler" / rel).resolve()
+
+    with tempfile.TemporaryDirectory(prefix="mom_static_data_") as td:
+        root = pathlib.Path(td)
+        src_path = root / "static_data.ub"
+        obj_path = root / "static_data.o"
+        src_path.write_text(src)
+        r = subprocess.run(
+            [str(compiler), str(src_path), str(obj_path)],
+            capture_output=True, text=True,
+        )
+        assert r.returncode == 0, f"compiler failed ({r.returncode}): {r.stderr}\n{r.stdout}"
+        raw = obj_path.read_bytes()
+        obj = parse_elf64(raw)
+        data_sec = obj.sections_by_name.get(".data")
+        bss_sec = obj.sections_by_name.get(".bss")
+        if data_sec is None:
+            if not active_compiler:
+                raise unittest.SkipTest(
+                    "fallback repo seed predates MAT-7 .data emission; "
+                    "active /tmp/mantle_ms/latest_seed does live verification"
+                )
+            raise AssertionError("compiler did not emit .data for non-zero static mut initializers")
+        syms = {s.name: s for s in obj.symbols if s.name}
+        for name, value in (("SEED", 12345), ("NEG", -7)):
+            sym = syms[name]
+            assert sym.st_shndx == data_sec.index, (
+                f"{name} symbol not in .data (shndx={sym.st_shndx}, data={data_sec.index})"
+            )
+            off = sym.st_value
+            assert data_sec.data[off:off + 8] == struct.pack("<q", value), (
+                f"{name} .data bytes {data_sec.data[off:off + 8]!r} != {struct.pack('<q', value)!r}"
+            )
+        assert bss_sec is not None, "expected zero static mut ZERO to stay in .bss"
+        zero = syms["ZERO"]
+        assert zero.st_shndx == bss_sec.index, (
+            f"ZERO should be in .bss (shndx={zero.st_shndx}, bss={bss_sec.index})"
+        )
+        assert bss_sec.sh_size >= 8
+
+        crate = lift_elf64_to_mom(raw, module_name="static_mut_data")
+        blob = crate.modules[0].data_segment.data
+        assert struct.pack("<q", 12345) in blob
+        assert struct.pack("<q", -7) in blob
+        interp = MicroopInterpreter()
+        assert interp.run(crate, "get_seed", []) == 12345
+        assert interp.run(crate, "sum_statics", []) == 12345 - 7
+        assert interp.run(crate, "bump_seed", [5]) == 12350
+        assert interp.run(crate, "main", []) == 37033
+
+    print("relocatable_o_static_mut_data_initializers: PASS (MAT-7 .data/.bss split + lift)")
+
+
 if __name__ == "__main__":
     test_differential_native_vs_mom()
     test_adversarial_fail_closed()
@@ -760,4 +1792,11 @@ if __name__ == "__main__":
     test_32bit_width_and_movsxd_parity()
     test_32bit_mem_cmp_and_unsigned_flags()
     test_o1_o2_sib_nop_and_inc_dec()
+    test_o2_bool_movsx_bswap_and_cmov_parity()
+    test_byte_memory_setcc_and_byte_alu_parity()
+    test_rip_relative_globals_data_rodata_bss_parity()
+    test_0x66_word_prefix_parity()
+    test_runtime_shim_calls_and_unknown_symbol_fail_closed()
+    test_rodata_abs64_text_relocation()
+    test_relocatable_o_static_mut_data_initializers()
     print("ALL MOM ELF LIFTER TESTS PASSED!")

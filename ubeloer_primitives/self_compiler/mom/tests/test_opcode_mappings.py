@@ -61,10 +61,13 @@ class TestOpcodeMappingCoverage:
             assert opcode in OPCODE_MAP, f"Base opcode {opcode.name} not in OPCODE_MAP"
 
     def test_base_opcode_count(self):
-        """What: There are exactly 76 base opcodes (< 0x100) in the enum.
-        Why:  Pass 2.24q6 added STORE_EXTERN (0x8A): 75 -> 76."""
+        """What: There are exactly 95 base opcodes (< 0x100) in the enum.
+        Why:  The enum grew from 76 with the PRINT/PUTS/EPRINT/EPUTS,
+              extern-static, aggregate, and ownership-era base opcodes; keep
+              this exact count check as the regression guard for accidental
+              enum removals/renumbering."""
         base_count = len([op for op in Opcode if op.value < 0x100])
-        assert base_count == 76, f"Expected 76 base opcodes, got {base_count}"
+        assert base_count == 95, f"Expected 95 base opcodes, got {base_count}"
 
     def test_vec_get_mapped(self):
         """What: VEC_GET (0x112) extension opcode is mapped (Pass 2.22 B4 fix)."""
@@ -483,15 +486,15 @@ class TestMiscMapping:
         assert len(mops) == 1
 
     def test_print(self, default_ctx):
-        """What: PRINT emits NOP (deferred)."""
+        """What: PRINT(int_reg) emits the int-to-string + write syscall sequence."""
         mops = map_instruction(
-            Instruction(Opcode.PRINT, ()), default_ctx)
+            Instruction(Opcode.PRINT, (1,)), default_ctx)
         assert len(mops) >= 1
 
     def test_puts(self, default_ctx):
-        """What: PUTS emits NOP (deferred)."""
+        """What: PUTS(buf_reg, len_reg) emits the write syscall sequence."""
         mops = map_instruction(
-            Instruction(Opcode.PUTS, ()), default_ctx)
+            Instruction(Opcode.PUTS, (1, 2)), default_ctx)
         assert len(mops) >= 1
 
     def test_mod_load(self, default_ctx):
