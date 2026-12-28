@@ -1575,6 +1575,89 @@ w_load_preserve:
     print("0x66_word_prefix_parity: PASS (16-bit MOV/ALU/TEST/INC/DEC/NOT/NEG)")
 
 
+def test_runtime_shim_calls_and_unknown_symbol_fail_closed() -> None:
+    """Verify __ubeloer_alloc/__panic_oob shims lift+run; unknown CALL still rejects."""
+    from ubeloer_primitives.self_compiler.mom.interpreter import MicroopRuntimeError
+
+    asm_shim = r"""
+.text
+.globl shim_alloc_roundtrip
+.type shim_alloc_roundtrip,@function
+shim_alloc_roundtrip:
+    pushq %rbp
+    movq %rsp, %rbp
+    pushq %rbx
+    movq %rdi, %rbx
+    movl $24, %edi
+    movl $8, %esi
+    call __ubeloer_alloc
+    movq %rbx, (%rax)
+    movq 8(%rax), %rcx
+    addq %rcx, (%rax)
+    movq (%rax), %rax
+    popq %rbx
+    popq %rbp
+    ret
+.size shim_alloc_roundtrip,.-shim_alloc_roundtrip
+
+.globl shim_oob_panic
+.type shim_oob_panic,@function
+shim_oob_panic:
+    pushq %rbp
+    movq %rsp, %rbp
+    call __panic_oob
+    xorl %eax, %eax
+    popq %rbp
+    ret
+.size shim_oob_panic,.-shim_oob_panic
+.section .note.GNU-stack,"",@progbits
+"""
+    asm_unknown = r"""
+.text
+.globl shim_unknown_call
+.type shim_unknown_call,@function
+shim_unknown_call:
+    call __definitely_not_a_runtime_symbol
+    ret
+.size shim_unknown_call,.-shim_unknown_call
+.section .note.GNU-stack,"",@progbits
+"""
+    with tempfile.TemporaryDirectory(prefix="mom_shim_") as td:
+        root = pathlib.Path(td)
+        s_path = root / "shim.S"
+        o_path = root / "shim.o"
+        s_path.write_text(asm_shim)
+        subprocess.run(["gcc", "-c", str(s_path), "-o", str(o_path)], check=True)
+        crate = lift_elf64_to_mom(o_path.read_bytes(), module_name="shim")
+        interp = MicroopInterpreter()
+        for value in (0, 42, -7, 0x1122334455667788):
+            got = interp.run(crate, "shim_alloc_roundtrip", [value])
+            assert got == value, f"shim_alloc_roundtrip({value}): {got} != {value}"
+        # __ubeloer_alloc returns zeroed heap memory, so the second qword adds 0;
+        # verify the allocation is writable and independent across runs.
+        got = interp.run(crate, "shim_alloc_roundtrip", [123])
+        assert got == 123
+        try:
+            interp.run(crate, "shim_oob_panic", [])
+        except MicroopRuntimeError as exc:
+            assert "__panic_oob" in str(exc)
+        else:
+            raise AssertionError("__panic_oob shim did not trap")
+
+        bad_s = root / "bad.S"
+        bad_o = root / "bad.o"
+        bad_s.write_text(asm_unknown)
+        subprocess.run(["gcc", "-c", str(bad_s), "-o", str(bad_o)], check=True)
+        try:
+            lift_elf64_to_mom(bad_o.read_bytes(), module_name="badshim")
+        except ElfLiftError as exc:
+            assert "__definitely_not_a_runtime_symbol" in str(exc)
+        else:
+            raise AssertionError("unknown unresolved CALL must still fail closed")
+
+    print("runtime_shim_calls_and_unknown_symbol_fail_closed: PASS")
+
+
 def test_rodata_abs64_text_relocation() -> None:
     """Verify movabs imm64 R_X86_64_64 data relocations (Mantle __data_segment refs)."""
     asm_src = r"""
@@ -1638,5 +1721,6 @@ if __name__ == "__main__":
     test_byte_memory_setcc_and_byte_alu_parity()
     test_rip_relative_globals_data_rodata_bss_parity()
     test_0x66_word_prefix_parity()
+    test_runtime_shim_calls_and_unknown_symbol_fail_closed()
     test_rodata_abs64_text_relocation()
     print("ALL MOM ELF LIFTER TESTS PASSED!")

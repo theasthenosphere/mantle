@@ -13,10 +13,10 @@ seed during the optimization campaign), else the repo seed from CURRENT_SEED.
 Override with MANTLE_OPT_COMPILER or UBELOER_TEST_COMPILER.
 
 CLI:
-  python3 tools/test_opt_closed_loop.py [--compiler PATH]
-  python3 tools/test_opt_closed_loop.py --compare BASELINE OPT
+  python3 tools/test_opt_closed_loop.py [--compiler PATH] [--ext .ub|.sigil]
+  python3 tools/test_opt_closed_loop.py --compare BASELINE OPT [--ext .ub|.sigil]
 
-`--compare` runs all 5 suites against two compiler binaries, asserts identical
+`--compare` runs all 8 suites against two compiler binaries, asserts identical
 function outputs across every case, and prints a before/after table of .text
 bytes, lifted microops, and dynamic MOM interpreter steps.
 """
@@ -24,6 +24,7 @@ bytes, lifted microops, and dynamic MOM interpreter steps.
 from __future__ import annotations
 
 import argparse
+import math
 import os
 from pathlib import Path
 import subprocess
@@ -184,6 +185,116 @@ fn main() -> i32 {
 }
 """
 
+PROGRAM_ARRAYS_STRUCTS = r"""
+struct Pair { x: i64, y: i64 }
+struct Buf { a: [i64; 4], tag: i64 }
+
+fn pair_sum(p: Pair) -> i64 { p.x + p.y }
+fn pair_sum_const() -> i64 { pair_sum(Pair { x: 8, y: 9 }) }
+
+fn struct_copy_update(x: i64) -> i64 {
+    let p = Pair { x: 1, y: 2 };
+    let mut q = Pair { x: p.x, y: p.y };
+    q.x = x;
+    p.x * 1000 + q.x * 100 + p.y * 10 + q.y
+}
+
+fn struct_array_copy(x: i64, idx: i64) -> i64 {
+    let mut arr: [Pair; 2] = [Pair { x: 1, y: 2 }, Pair { x: 3, y: 4 }];
+    let i = idx & 1;
+    let mut c = Pair { x: arr[i].x, y: arr[i].y };
+    c.x = x;
+    arr[i].y = x + 10;
+    arr[i].x * 1000 + c.x * 100 + arr[i].y * 10 + c.y
+}
+
+fn array_index_test(idx: i64) -> i64 {
+    let a: [i64; 4] = [10, 20, 30, 40];
+    a[idx & 3]
+}
+
+fn array_mutate_roundtrip(x: i64, idx: i64) -> i64 {
+    let mut a: [i64; 4] = [1, 2, 3, 4];
+    let i = idx & 3;
+    a[i] = x;
+    a[0] + a[1] + a[2] + a[3]
+}
+
+fn struct_field_update(x: i64, y: i64) -> i64 {
+    let mut p = Pair { x: 5, y: 7 };
+    p.x = x;
+    p.y = y;
+    p.x * 100 + p.y
+}
+
+fn buf_arr_field(v: i64, idx: i64) -> i64 {
+    let mut b = Buf { a: [10, 20, 30, 40], tag: 3 };
+    let i = idx & 3;
+    b.a[i] = v;
+    b.a[0] + b.a[1] + b.a[2] + b.a[3] + b.tag
+}
+
+fn main() -> i32 {
+    (array_index_test(2)
+        + array_mutate_roundtrip(10, 1)
+        + struct_copy_update(9)
+        + struct_array_copy(5, 1)
+        + struct_field_update(4, 6)
+        + pair_sum_const()
+        + buf_arr_field(50, 2)) as i32
+}
+"""
+
+PROGRAM_RECURSION = r"""
+fn fib(n: i64) -> i64 {
+    if n <= 1 { return n; }
+    fib(n - 1) + fib(n - 2)
+}
+
+fn gcd(a: i64, b: i64) -> i64 {
+    if b == 0 { return a; }
+    gcd(b, a % b)
+}
+
+fn sum_sq(n: i64) -> i64 {
+    if n <= 0 { return 0; }
+    n * n + sum_sq(n - 1)
+}
+
+fn call_chain(a: i64, b: i64) -> i64 {
+    fib(a) + gcd(a, b) * 10 + sum_sq(b)
+}
+
+fn main() -> i32 {
+    ((fib(10) + gcd(1071, 462) + sum_sq(5) + call_chain(7, 12)) & 127) as i32
+}
+"""
+
+PROGRAM_SHIFTS = r"""
+fn shl_s(a: i64, k: i64) -> i64 { a << (k & 63) }
+fn shr_s(a: i64, k: i64) -> i64 { a >> (k & 63) }
+fn shl_u(a: u64, k: u64) -> u64 { a << (k & 63) }
+fn shr_u(a: u64, k: u64) -> u64 { a >> (k & 63) }
+fn wrap_add(a: i64, b: i64) -> i64 { a.wrapping_add(b) }
+fn wrap_sub(a: i64, b: i64) -> i64 { a.wrapping_sub(b) }
+fn wrap_mul(a: i64, b: i64) -> i64 { a.wrapping_mul(b) }
+fn rotl_u(a: u64, k: u64) -> u64 {
+    let s = k & 63;
+    (a << s) | (a >> ((64 - s) & 63))
+}
+fn wrap_add32(a: i32, b: i32) -> i32 { a.wrapping_add(b) }
+fn shr_s32(a: i32, k: i32) -> i32 { a >> (k & 31) }
+
+fn main() -> i32 {
+    let a = shr_s(-16, 2) + shl_s(3, 4);
+    let b = (shr_u(18446744073709551615, 4) & 127) as i64;
+    let c = wrap_add(9223372036854775807, 1);
+    let d = wrap_sub(-9223372036854775808, 1);
+    let e = wrap_mul(3037000500, 3037000500);
+    ((a + b + ((c ^ d) & 15) + ((e >> 16) & 15)) & 127) as i32
+}
+"""
+
 PROGRAM_WIDTHS = r"""
 fn mix16(a: i16, b: i16) -> i32 {
     let c: i16 = a + b;
@@ -238,6 +349,74 @@ def _expected_bitmix(x: int, y: int) -> int:
     b = (x | y) << 2
     c = (b >> 1) ^ a
     return _s64((c ^ ((x * 3) & ((1 << 64) - 1))) + _trunc_div(y, 3))
+
+
+_ARRAY_BASE = [10, 20, 30, 40]
+
+
+def _expected_array_index(idx: int) -> int:
+    return _ARRAY_BASE[idx & 3]
+
+
+def _expected_array_mutate_roundtrip(x: int, idx: int) -> int:
+    return sum([1, 2, 3, 4]) - [1, 2, 3, 4][idx & 3] + x
+
+
+def _expected_struct_copy_update(x: int) -> int:
+    return 1 * 1000 + x * 100 + 2 * 10 + 2
+
+
+def _expected_struct_array_copy(x: int, idx: int) -> int:
+    i = idx & 1
+    base_x, base_y = [1, 3][i], [2, 4][i]
+    return base_x * 1000 + x * 100 + (x + 10) * 10 + base_y
+
+
+def _expected_struct_field_update(x: int, y: int) -> int:
+    return x * 100 + y
+
+
+def _expected_buf_arr_field(v: int, idx: int) -> int:
+    return sum(_ARRAY_BASE) - _ARRAY_BASE[idx & 3] + v + 3
+
+
+def _expected_arrays_main() -> int:
+    return (
+        _expected_array_index(2)
+        + _expected_array_mutate_roundtrip(10, 1)
+        + _expected_struct_copy_update(9)
+        + _expected_struct_array_copy(5, 1)
+        + _expected_struct_field_update(4, 6)
+        + 17
+        + _expected_buf_arr_field(50, 2)
+    )
+
+
+def _fib(n: int) -> int:
+    return n if n <= 1 else _fib(n - 1) + _fib(n - 2)
+
+
+def _sum_sq(n: int) -> int:
+    return sum(i * i for i in range(1, n + 1))
+
+
+def _call_chain(a: int, b: int) -> int:
+    return _fib(a) + math.gcd(a, b) * 10 + _sum_sq(b)
+
+
+def _rotl_u(a: int, k: int) -> int:
+    a = _u64(a)
+    s = k & 63
+    return a if s == 0 else _u64((a << s) | (a >> (64 - s)))
+
+
+def _expected_shifts_main() -> int:
+    a = -4 + 48  # shr_s(-16, 2) + shl_s(3, 4)
+    b = _u64((1 << 64) - 1) >> 4 & 127
+    c = _s64((1 << 63) - 1 + 1)
+    d = _s64(-(1 << 63) - 1)
+    e = _s64(3037000500 * 3037000500)
+    return (a + b + ((c ^ d) & 15) + ((e >> 16) & 15)) & 127
 
 
 def _programs() -> List[Dict[str, Any]]:
@@ -388,6 +567,157 @@ def _programs() -> List[Dict[str, Any]]:
                 "main": ("i32", [([], 21 - 5 + 60)]),
             },
         },
+        {
+            "name": "arrays_structs",
+            "source": PROGRAM_ARRAYS_STRUCTS,
+            "main_exit": _expected_arrays_main(),
+            "functions": {
+                "pair_sum_const": ("i64", [([], 17)]),
+                "struct_copy_update": (
+                    "i64",
+                    [([x], _expected_struct_copy_update(x)) for x in (9, 0, -5)],
+                ),
+                "struct_array_copy": (
+                    "i64",
+                    [
+                        ([x, i], _expected_struct_array_copy(x, i))
+                        for x, i in ((5, 1), (-3, 0), (7, 2), (11, -1))
+                    ],
+                ),
+                "array_index_test": (
+                    "i64",
+                    [([i], _expected_array_index(i)) for i in (0, 1, 2, 3, 4, -1)],
+                ),
+                "array_mutate_roundtrip": (
+                    "i64",
+                    [
+                        ([x, i], _expected_array_mutate_roundtrip(x, i))
+                        for x, i in ((10, 1), (-5, 3), (0, 0), (123, 7))
+                    ],
+                ),
+                "struct_field_update": (
+                    "i64",
+                    [
+                        ([x, y], _expected_struct_field_update(x, y))
+                        for x, y in ((4, 6), (-7, 9), (0, 0), (100, -25))
+                    ],
+                ),
+                "buf_arr_field": (
+                    "i64",
+                    [
+                        ([v, i], _expected_buf_arr_field(v, i))
+                        for v, i in ((50, 2), (0, 0), (100, 3), (-7, 5))
+                    ],
+                ),
+                "main": ("i32", [([], _expected_arrays_main())]),
+            },
+        },
+        {
+            "name": "recursion_calls",
+            "source": PROGRAM_RECURSION,
+            "main_exit": (_fib(10) + math.gcd(1071, 462) + _sum_sq(5) + _call_chain(7, 12)) & 127,
+            "functions": {
+                "fib": ("i64", [([n], _fib(n)) for n in (0, 1, 2, 7, 10, 12)]),
+                "gcd": (
+                    "i64",
+                    [
+                        ([a, b], math.gcd(a, b))
+                        for a, b in ((1071, 462), (48, 18), (17, 5), (0, 5))
+                    ],
+                ),
+                "sum_sq": ("i64", [([n], _sum_sq(n)) for n in (0, 1, 5, 12, 20)]),
+                "call_chain": (
+                    "i64",
+                    [
+                        ([a, b], _call_chain(a, b))
+                        for a, b in ((7, 12), (1, 1), (5, 5), (0, 3))
+                    ],
+                ),
+                "main": (
+                    "i32",
+                    [([], (_fib(10) + math.gcd(1071, 462) + _sum_sq(5) + _call_chain(7, 12)) & 127)],
+                ),
+            },
+        },
+        {
+            "name": "shift_overflow",
+            "source": PROGRAM_SHIFTS,
+            "main_exit": _expected_shifts_main(),
+            "functions": {
+                "shl_s": (
+                    "i64",
+                    [
+                        ([a, k], _s64(a << (k & 63)))
+                        for a, k in ((3, 4), (-1, 1), (1, 63), (0x1234, 8), (-255, 4))
+                    ],
+                ),
+                "shr_s": (
+                    "i64",
+                    [
+                        ([a, k], _s64(a) >> (k & 63))
+                        for a, k in ((-16, 2), (-9, 1), (1024, 3), (-1, 63))
+                    ],
+                ),
+                "shl_u": (
+                    "u64",
+                    [
+                        ([a, k], _u64(_u64(a) << (k & 63)))
+                        for a, k in (((1 << 63) + 1, 1), ((1 << 64) - 1, 4), (1, 63))
+                    ],
+                ),
+                "shr_u": (
+                    "u64",
+                    [
+                        ([a, k], _u64(a) >> (k & 63))
+                        for a, k in (((1 << 64) - 1, 4), ((1 << 63) + 8, 3), (0, 5))
+                    ],
+                ),
+                "wrap_add": (
+                    "i64",
+                    [
+                        ([a, b], _s64(a + b))
+                        for a, b in (((1 << 63) - 1, 1), (5, 7), ((1 << 63) - 1, (1 << 63) - 1))
+                    ],
+                ),
+                "wrap_sub": (
+                    "i64",
+                    [
+                        ([a, b], _s64(a - b))
+                        for a, b in ((-(1 << 63), 1), (0, 1), ((1 << 63) - 1, -(1 << 63)))
+                    ],
+                ),
+                "wrap_mul": (
+                    "i64",
+                    [
+                        ([a, b], _s64(a * b))
+                        for a, b in ((3037000500, 3037000500), (1234567, 7654321), (-2, 3))
+                    ],
+                ),
+                "rotl_u": (
+                    "u64",
+                    [
+                        ([a, k], _rotl_u(a, k))
+                        for a, k in ((0x8000000000000001, 1), (0x123456789ABCDEF0, 0),
+                                     (1, 63), (0x0123456789ABCDEF, 8))
+                    ],
+                ),
+                "wrap_add32": (
+                    "i32",
+                    [
+                        ([a, b], _s32(a + b))
+                        for a, b in (((1 << 31) - 1, 1), (-5, 3), (100, 200))
+                    ],
+                ),
+                "shr_s32": (
+                    "i32",
+                    [
+                        ([a, k], _s32(_s32(a) >> (k & 31)))
+                        for a, k in ((-(1 << 31), 31), (-16, 2), (1024, 2))
+                    ],
+                ),
+                "main": ("i32", [([], _expected_shifts_main())]),
+            },
+        },
     ]
 
 
@@ -403,15 +733,25 @@ def _normalize(kind: str, value: int) -> int:
     raise ValueError(f"unknown result kind {kind}")
 
 
-def run_closed_loop_suite(compiler: Path) -> Tuple[List[Dict[str, Any]], bool]:
+def _normalize_ext(ext: str) -> str:
+    ext = ext.strip()
+    if not ext:
+        return ".ub"
+    return ext if ext.startswith(".") else "." + ext
+
+
+def run_closed_loop_suite(
+    compiler: Path, source_ext: str = ".ub",
+) -> Tuple[List[Dict[str, Any]], bool]:
     """Compile/lift/verify every program; return (per-program reports, all_ok)."""
     reports: List[Dict[str, Any]] = []
     all_ok = True
+    source_ext = _normalize_ext(source_ext)
 
     with tempfile.TemporaryDirectory(prefix="mantle-opt-closed-loop-") as td:
         root = Path(td)
         for prog in _programs():
-            src = root / f"{prog['name']}.ub"
+            src = root / f"{prog['name']}{source_ext}"
             obj_path = root / f"{prog['name']}.o"
             exe_path = root / f"{prog['name']}.bin"
             src.write_text(prog["source"])
@@ -588,6 +928,12 @@ def _print_compare_table(
 
 
 class OptClosedLoopTests(unittest.TestCase):
+    def test_normalize_ext(self) -> None:
+        self.assertEqual(_normalize_ext(".ub"), ".ub")
+        self.assertEqual(_normalize_ext(".sigil"), ".sigil")
+        self.assertEqual(_normalize_ext("sigil"), ".sigil")
+        self.assertEqual(_normalize_ext(""), ".ub")
+
     def test_compare_suite_outputs_detects_mismatch(self) -> None:
         base = [{"name": "p", "outputs": [
             {"fn": "f", "args": [1], "kind": "i64", "value": 7},
@@ -630,14 +976,20 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--compiler", type=Path, default=None, help="Compiler path for a single-suite run")
     parser.add_argument(
+        "--ext",
+        default=".ub",
+        help="Source file extension for generated programs (default: .ub; e.g. .sigil)",
+    )
+    parser.add_argument(
         "--compare",
         nargs=2,
         metavar=("BASELINE", "OPT"),
         type=Path,
         default=None,
-        help="Run the 5-suite suite against BASELINE and OPT, assert identical outputs, print before/after table",
+        help="Run the full suite against BASELINE and OPT, assert identical outputs, print before/after table",
     )
     args = parser.parse_args(argv)
+    source_ext = _normalize_ext(args.ext)
 
     if args.compare is not None:
         baseline, opt = args.compare
@@ -645,8 +997,8 @@ def main(argv: Optional[List[str]] = None) -> int:
             if not path.is_file():
                 print(f"ERROR: {label} compiler not found: {path}", file=sys.stderr)
                 return 2
-        base_reports, base_ok = run_closed_loop_suite(baseline)
-        opt_reports, opt_ok = run_closed_loop_suite(opt)
+        base_reports, base_ok = run_closed_loop_suite(baseline, source_ext)
+        opt_reports, opt_ok = run_closed_loop_suite(opt, source_ext)
         diffs = compare_suite_outputs(base_reports, opt_reports)
         print("OPT closed-loop COMPARE")
         print(f"  baseline = {baseline}")
@@ -671,8 +1023,8 @@ def main(argv: Optional[List[str]] = None) -> int:
     if not compiler.is_file():
         print(f"ERROR: compiler not found: {compiler}", file=sys.stderr)
         return 2
-    reports, all_ok = run_closed_loop_suite(compiler)
-    print(f"OPT closed-loop suite compiler={compiler}")
+    reports, all_ok = run_closed_loop_suite(compiler, source_ext)
+    print(f"OPT closed-loop suite compiler={compiler} ext={source_ext}")
     for r in reports:
         status = "PASS" if r["ok"] else "FAIL"
         print(
@@ -682,6 +1034,14 @@ def main(argv: Optional[List[str]] = None) -> int:
         )
         for mm in r["mismatches"]:
             print(f"    MISMATCH {mm}", file=sys.stderr)
+    total_cases = sum(r["cases_checked"] for r in reports)
+    total_text = sum(r["text_bytes"] for r in reports)
+    total_mops = sum(r["lifted_microops"] for r in reports)
+    total_steps = sum(r["total_dynamic_steps"] for r in reports)
+    print(
+        f"SUMMARY: programs={len(reports)} cases={total_cases} text={total_text}B "
+        f"microops={total_mops} steps={total_steps} status={'PASS' if all_ok else 'FAIL'}"
+    )
     return 0 if all_ok else 1
 
 

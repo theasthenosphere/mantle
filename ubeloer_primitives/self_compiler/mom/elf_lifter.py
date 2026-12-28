@@ -64,6 +64,11 @@ R_X86_64_32S = 11
 #       MicroopInterpreter heap. Shared convention with mom/interpreter.py.
 GLOBAL_DATA_BASE = 0x20000000
 
+# What: Compiler runtime symbols that the correctness oracle shims. Calls to
+#       these remain symbolic CALL_DIRECT operands and are handled by
+#       MicroopInterpreter instead of failing object lifting.
+RUNTIME_SHIM_SYMBOLS = frozenset({"__ubeloer_alloc", "__panic_oob"})
+
 # x86-64 hardware reg index (0..15) -> MOM PhysReg(RegClass.GPR, idx)
 # Hardware encoding: 0=RAX, 1=RCX, 2=RDX, 3=RBX, 4=RSP, 5=RBP, 6=RSI, 7=RDI, 8..15=R8..R15
 # Matches MOM PhysReg GPR indices 1:1.
@@ -1231,6 +1236,11 @@ def lift_function_bytes(
                 rl = relocs_by_sec_off[rel_sec_off]
                 if rl.r_type not in (R_X86_64_PC32, R_X86_64_PLT32):
                     raise ElfLiftError(f"{fn_name}+0x{insn_off:x}: unsupported CALL reloc type {rl.r_type}")
+                if rl.sym_name in RUNTIME_SHIM_SYMBOLS:
+                    # Keep the symbol name; MicroopInterpreter handles the
+                    # runtime shim (heap alloc / OOB trap) for the oracle.
+                    mops.append(Microop(MicroopKind.CALL_DIRECT, [Operand.sym_ref(rl.sym_name)]))
+                    continue
                 if rl.sym_name not in fn_ids_by_name:
                     raise ElfLiftError(f"{fn_name}+0x{insn_off:x}: unresolved CALL target symbol '{rl.sym_name}'")
                 callee_id = fn_ids_by_name[rl.sym_name]

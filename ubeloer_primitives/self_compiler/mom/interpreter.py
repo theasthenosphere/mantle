@@ -576,6 +576,8 @@ class MicroopInterpreter:
 
         # What: Call direct.
         if k == MicroopKind.CALL_DIRECT:
+            if len(ops) > 0 and ops[0].tag == "sym":
+                return self._dispatch_runtime_shim(ops[0].value)
             fn_id = ops[0].value if ops[0].tag == "fn" else ops[0].value
             # What: Look up by index first, then by name.
             if fn_id in self._fn_by_idx:
@@ -722,6 +724,29 @@ class MicroopInterpreter:
             if base <= addr < base + len(buf):
                 return buf[addr - base]
         return 0
+
+    def _dispatch_runtime_shim(self, symbol: str) -> None:
+        """What: Handle compiler runtime symbols kept symbolic by the ELF lifter.
+
+        Why:  Relocatable .o files call __ubeloer_alloc for heap-backed array
+              literals/structs and __panic_oob on bounds failures. The oracle
+              implements the allocator via its simulated heap and traps loudly
+              if an out-of-bounds path is actually reached.
+        """
+        if symbol == "__ubeloer_alloc":
+            size = self._read_gpr(RDI) & 0xFFFFFFFFFFFFFFFF
+            align = self._read_gpr(RSI) & 0xFFFFFFFFFFFFFFFF
+            if align < 8 or (align & (align - 1)) != 0:
+                align = 8
+            addr = (self._next_heap_addr + align - 1) & ~(align - 1)
+            alloc_size = max(size, 8)
+            self._heap[addr] = bytearray(alloc_size)
+            self._next_heap_addr = addr + alloc_size
+            self._write_gpr(RAX, addr)
+            return
+        if symbol == "__panic_oob":
+            raise MicroopRuntimeError("out-of-bounds panic (__panic_oob)")
+        raise MicroopRuntimeError(f"unsupported runtime shim symbol '{symbol}'")
 
     def _write_mem(self, addr: int, val: int) -> None:
         """What: Write 8 bytes to stack or heap memory."""
