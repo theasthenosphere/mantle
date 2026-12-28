@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import argparse
 from collections import deque
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 import hashlib
 import json
@@ -38,7 +39,7 @@ if str(Path(__file__).resolve().parent) not in sys.path:
 
 from ubeloer_compile import default_compiler
 
-CACHE_SCHEMA_VERSION = 1
+CACHE_SCHEMA_VERSION = 2
 DEFAULT_CACHE_DIR = ROOT / ".anvil_cache"
 
 _IDENT_RE = re.compile(r"\b[A-Za-z_][A-Za-z0-9_]*\b")
@@ -491,25 +492,42 @@ def find_affected_tests(
     return affected
 
 
-def load_cache(cache_file: Path, compiler_sha: str) -> Dict[str, dict]:
+def _load_cache_entry(cache_file: Path, compiler_sha: str) -> Optional[dict]:
     if not cache_file.is_file():
-        return {}
+        return None
     try:
         data = json.loads(cache_file.read_text(encoding="utf-8"))
+        if not isinstance(data, dict):
+            return None
         if data.get("schema_version") != CACHE_SCHEMA_VERSION:
-            return {}
+            return None
         if data.get("compiler_sha256") != compiler_sha:
-            return {}
-        return data.get("defs", {})
+            return None
+        if not isinstance(data.get("defs"), dict):
+            return None
+        return data
     except (OSError, json.JSONDecodeError, ValueError):
-        return {}
+        return None
 
 
-def save_cache(cache_file: Path, compiler_sha: str, defs: List[DefRecord]) -> None:
+def load_cache(cache_file: Path, compiler_sha: str) -> Dict[str, dict]:
+    entry = _load_cache_entry(cache_file, compiler_sha)
+    return entry["defs"] if entry is not None else {}
+
+
+def save_cache(
+    cache_file: Path,
+    compiler_sha: str,
+    defs: List[DefRecord],
+    file_hashes: Optional[Dict[str, str]] = None,
+    supports_native_check: Optional[bool] = None,
+) -> None:
     cache_file.parent.mkdir(parents=True, exist_ok=True)
     payload = {
         "schema_version": CACHE_SCHEMA_VERSION,
         "compiler_sha256": compiler_sha,
+        "supports_native_check": supports_native_check,
+        "files": file_hashes if file_hashes is not None else {},
         "defs": {
             d.def_id: {
                 "name": d.name,
@@ -523,7 +541,7 @@ def save_cache(cache_file: Path, compiler_sha: str, defs: List[DefRecord]) -> No
         },
     }
     tmp = cache_file.with_suffix(".tmp")
-    tmp.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    tmp.write_text(json.dumps(payload, separators=(",", ":"), sort_keys=True) + "\n", encoding="utf-8")
     os.replace(tmp, cache_file)
 
 
@@ -536,12 +554,56 @@ def check_sources(
     bundle_mode: bool = False,
     timeout: int = 120,
     test_files: Optional[List[Path]] = None,
+    jobs: int = 0,
 ) -> dict:
     """Run incremental definition-aware check across `sources`."""
     t0 = time.monotonic()
     compiler_sha = _sha256_file(compiler)
-    use_native_check = probe_supports_native_check(compiler)
-    prev_defs = {} if force else load_cache(cache_file, compiler_sha)
+    cache_entry = None if force else _load_cache_entry(cache_file, compiler_sha)
+
+    rel_root_resolved = rel_root.resolve() if rel_root else None
+    file_map = {
+        (str(s.resolve().relative_to(rel_root_resolved)) if rel_root_resolved else str(s.resolve())): s
+        for s in sources
+    }
+    file_hashes = {rel_path: _sha256_file(src_path) for rel_path, src_path in sorted(file_map.items())}
+
+    cached_probe = (
+        cache_entry.get("supports_native_check")
+        if cache_entry is not None and isinstance(cache_entry.get("supports_native_check"), bool)
+        else None
+    )
+
+    # Content-verified fast path: if compiler SHA-256 and every source file SHA-256
+    # match the cache, skip re-parsing, dep-graph rebuild, compiler probing, and
+    # redundant cache writes while preserving exact output contract.
+    if (
+        cache_entry is not None
+        and cached_probe is not None
+        and cache_entry.get("files") == file_hashes
+        and cache_entry["defs"]
+    ):
+        total_defs = len(cache_entry["defs"])
+        elapsed_ms = int((time.monotonic() - t0) * 1000)
+        return {
+            "ok": True,
+            "compiler": str(compiler),
+            "compiler_sha256": compiler_sha,
+            "check_mode": "native-check" if cached_probe else "fallback-compile",
+            "total_defs": total_defs,
+            "cached_defs": total_defs,
+            "body_dirty_defs": [],
+            "sig_dirty_defs": [],
+            "invalidated_callers": [],
+            "files_checked": [],
+            "files_skipped": sorted(file_map.keys()),
+            "affected_tests": [],
+            "errors": [],
+            "elapsed_ms": elapsed_ms,
+        }
+
+    use_native_check = cached_probe if cached_probe is not None else probe_supports_native_check(compiler)
+    prev_defs = cache_entry["defs"] if cache_entry is not None else {}
 
     curr_defs: List[DefRecord] = []
     for src in sources:
@@ -551,10 +613,6 @@ def check_sources(
     all_dirty = body_dirty | sig_dirty | invalidated_callers
 
     dirty_files = {d.file for d in curr_defs if d.def_id in all_dirty}
-    file_map = {
-        (str(s.resolve().relative_to(rel_root.resolve())) if rel_root else str(s.resolve())): s
-        for s in sources
-    }
 
     checked_files: List[str] = []
     skipped_files: List[str] = []
@@ -583,17 +641,39 @@ def check_sources(
         else:
             skipped_files = sorted(file_map.keys())
     else:
+        dirty_items: List[Tuple[str, Path]] = []
         for rel_path, src_path in sorted(file_map.items()):
             if rel_path not in dirty_files:
                 skipped_files.append(rel_path)
-                continue
-            rc, out, err = run_anvil_check_on_file(compiler, src_path, use_native_check, timeout=timeout)
+            else:
+                dirty_items.append((rel_path, src_path))
+        max_workers = jobs if jobs > 0 else min(os.cpu_count() or 1, 8)
+        if len(dirty_items) > 1 and max_workers > 1:
+            with ThreadPoolExecutor(max_workers=min(max_workers, len(dirty_items))) as pool:
+                results = list(
+                    pool.map(
+                        lambda item: (item[0], run_anvil_check_on_file(compiler, item[1], use_native_check, timeout=timeout)),
+                        dirty_items,
+                    )
+                )
+        else:
+            results = [
+                (rel_path, run_anvil_check_on_file(compiler, src_path, use_native_check, timeout=timeout))
+                for rel_path, src_path in dirty_items
+            ]
+        for rel_path, (rc, out, err) in results:
             checked_files.append(rel_path)
             if rc != 0:
                 errors.append({"file": rel_path, "exit_code": rc, "stderr": err.strip()})
 
     if not errors:
-        save_cache(cache_file, compiler_sha, curr_defs)
+        save_cache(
+            cache_file,
+            compiler_sha,
+            curr_defs,
+            file_hashes=file_hashes,
+            supports_native_check=use_native_check,
+        )
 
     affected_tests = (
         [str(p) for p in find_affected_tests(all_dirty, curr_defs, test_files, rel_root=rel_root)]
@@ -628,6 +708,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument("--cache-dir", type=Path, default=DEFAULT_CACHE_DIR, help="Incremental cache directory")
     parser.add_argument("--force", action="store_true", help="Ignore existing cache and re-check everything")
     parser.add_argument("--timeout", type=int, default=120, help="Per-check timeout in seconds")
+    parser.add_argument("-j", "--jobs", type=int, default=0, help="Parallel worker count for multi-file checks (0=auto)")
     parser.add_argument("--test-dir", type=Path, default=None, help="Report tests affected by dirty definitions")
     parser.add_argument("--json", action="store_true", help="Emit structured JSON report")
     args = parser.parse_args(argv)
@@ -664,6 +745,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         bundle_mode=bundle_mode,
         timeout=args.timeout,
         test_files=test_files,
+        jobs=args.jobs,
     )
 
     if args.json:

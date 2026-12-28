@@ -2,9 +2,11 @@
 """Unit and integration tests for tools/anvil_check.py (definition-level incremental check)."""
 
 from pathlib import Path
+import json
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 TOOLS_DIR = Path(__file__).resolve().parent
 if str(TOOLS_DIR) not in sys.path:
@@ -136,6 +138,60 @@ class AnvilCheckTests(unittest.TestCase):
             self.assertEqual(r2["body_dirty_defs"], ["mod.ub::fn::helper"])
             self.assertEqual(r2["invalidated_callers"], [])
             self.assertEqual(r2["affected_tests"], [str(t1)])
+
+    def test_warm_fast_path_skips_parse_and_probe_and_invalidates_on_edit(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="anvil-check-fp-") as td:
+            root = Path(td)
+            f = root / "app.sigil"
+            f.write_text("fn main() -> i32 { 7 }\n", encoding="utf-8")
+            compiler = default_compiler()
+            cache = root / "cache.json"
+
+            r1 = anvil_check.check_sources([f], compiler, cache, rel_root=root)
+            self.assertTrue(r1["ok"], r1)
+            self.assertEqual(r1["files_checked"], ["app.sigil"])
+
+            # Warm hit must not re-parse or re-probe the compiler subprocess.
+            with patch.object(anvil_check, "extract_definitions", side_effect=AssertionError("should skip parse")), \
+                 patch.object(anvil_check, "probe_supports_native_check", side_effect=AssertionError("should skip probe")):
+                r2 = anvil_check.check_sources([f], compiler, cache, rel_root=root)
+            self.assertTrue(r2["ok"])
+            self.assertEqual(r2["total_defs"], 1)
+            self.assertEqual(r2["cached_defs"], 1)
+            self.assertEqual(r2["files_checked"], [])
+            self.assertEqual(r2["files_skipped"], ["app.sigil"])
+
+            # Content edit of identical byte length must still invalidate fast path.
+            f.write_text("fn main() -> i32 { 8 }\n", encoding="utf-8")
+            r3 = anvil_check.check_sources([f], compiler, cache, rel_root=root)
+            self.assertTrue(r3["ok"])
+            self.assertEqual(r3["body_dirty_defs"], ["app.sigil::fn::main"])
+            self.assertEqual(r3["files_checked"], ["app.sigil"])
+
+    def test_parallel_multi_file_check_deterministic_and_v1_cache_fail_closed(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="anvil-check-par-") as td:
+            root = Path(td)
+            files = []
+            for i in range(6):
+                p = root / f"m{i}.sigil"
+                p.write_text(f"fn main() -> i32 {{ {i} }}\n", encoding="utf-8")
+                files.append(p)
+            compiler = default_compiler()
+            cache = root / "cache.json"
+            # Seed a stale schema_version=1 cache; must fail closed and check all files.
+            cache.write_text(json.dumps({"schema_version": 1, "compiler_sha256": anvil_check._sha256_file(compiler), "defs": {}}))
+
+            r_par = anvil_check.check_sources(files, compiler, cache, rel_root=root, jobs=4)
+            self.assertTrue(r_par["ok"], r_par)
+            self.assertEqual(r_par["files_checked"], [f"m{i}.sigil" for i in range(6)])
+            self.assertEqual(r_par["cached_defs"], 0)
+            self.assertEqual(json.loads(cache.read_text())["schema_version"], anvil_check.CACHE_SCHEMA_VERSION)
+
+            # Introducing an error in one file preserves deterministic error order and doesn't poison cache.
+            (root / "m2.sigil").write_text("fn main() -> i32 { let s = String::from(\"x\"); let t = s; s.len() as i32 }\n", encoding="utf-8")
+            r_err = anvil_check.check_sources(files, compiler, cache, rel_root=root, jobs=4)
+            self.assertFalse(r_err["ok"])
+            self.assertEqual([e["file"] for e in r_err["errors"]], ["m2.sigil"])
 
 
 if __name__ == "__main__":
