@@ -1,0 +1,12 @@
+// Fields with the same name can have different types and offsets.
+// Casts of projected float fields must use the receiver's actual type.
+struct RangeFirst { value: i32, tail: i32 }
+struct RangeSecond { head: i32, value: f64, tail: i32 }
+struct RangeOuter { first: RangeFirst, second: RangeSecond }
+fn main() -> i32 {
+    let x = RangeOuter {
+        first: RangeFirst { value: 5, tail: 7 },
+        second: RangeSecond { head: 11, value: 13.0, tail: 17 }
+    };
+    x.first.value + x.first.tail + (x.second.value as i32) + x.second.tail
+}

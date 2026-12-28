@@ -14,6 +14,7 @@ case "${1:-}" in
     python3 tools/test_ubeloer_compile.py
     python3 tools/test_ubeloer_build.py
     python3 tools/test_language_contract.py
+    python3 tools/test_integer_inference.py --compiler ubeloer_primitives/self_compiler/bootstrap/seeds/rc2.seed
     ;;
   *) echo "Usage: bash tools/ci_check.sh inventory|proof" >&2; exit 2 ;;
 esac

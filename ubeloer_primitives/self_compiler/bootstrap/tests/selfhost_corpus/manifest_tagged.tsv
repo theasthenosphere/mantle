@@ -3224,3 +3224,4 @@ partial_move_disjoint_borrow	42	memory	regression-twin		Partial field move with 
 match_and_lifetimes	42	control-flow	regression-twin		Exhaustive &Enum match, guarded+unguarded match arms, and named lifetime 'a/'b: 'a outlives return checks
 explicit_drop_semantics	42	memory	regression-twin		Explicit drop(x) and std::mem::drop(x) run Drop::drop immediately without double-drop, allow reinit after drop, and allow Copy no-op drop
 supertrait_and_labels	42	control-flow	regression-twin		Valid supertrait impl (trait Sub: Base) with both Base and Sub implemented, plus valid labeled outer loop break/continue
+struct_range_lookup	42	types-traits	regression-twin		projected fields with shared names and distinct types

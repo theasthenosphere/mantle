@@ -40341,7 +40341,9 @@ pub {struct: FnLowerer}
         {/flow: result}
       {/else}
     {/flow: base_src_is_float}
-    @src_is_float (or base_src_is_float deref_cast_float)
+    // A field name can occur in multiple structs with different types.
+    // Prefer the resolved expression type for a cast of a field.
+    @src_is_float :: bool : (match eff_inner (arm ast::Expr::Field(_, _) (match (ref inner_ty) (arm Ty::Float(_) true) (arm Ty::Int(_) false) (arm Ty::UInt(_) false) (arm _ (or base_src_is_float deref_cast_float)))) (arm _ (or base_src_is_float deref_cast_float)))
     {flow: tgt_is_float}
       !kind : match
       !scrut : (ref resolved_target)
@@ -42680,6 +42682,64 @@ pub {struct: FnLowerer}
                     {then}
                       !do : (call self uam_check_move_out_of_ref __let_init_e (ref resolved_ty))
                       !do : (call self uam_maybe_move_field_expr __let_init_e (ref resolved_ty))
+                    {/then}
+                  {/flow: stmt}
+                {/then}
+              {/flow: stmt}
+            {/then}
+          {/flow: stmt}
+          // Bitwise and shift results retain the left operand's integer type.
+          // In particular, an inferred local must preserve unsignedness so a
+          // subsequent right shift emits SHR instead of SAR.
+          {flow: stmt}
+            !kind : if
+            !cond : (call ty_ann is_none)
+            {then}
+              {flow: stmt}
+                !kind : iflet
+                !pat : Some(bit_init)
+                !scrut : (call init as_deref)
+                {then}
+                  {flow: stmt}
+                    !kind : iflet
+                    !pat : ast::Expr::Binary(bit_op, bit_lhs, _bit_rhs)
+                    !scrut : bit_init
+                    {then}
+                      @is_bit :: bool : (match bit_op (arm ast::BinOp::BitAnd true) (arm ast::BinOp::BitOr true) (arm ast::BinOp::BitXor true) (arm ast::BinOp::Shl true) (arm ast::BinOp::Shr true) (arm _ false))
+                      {flow: stmt}
+                        !kind : if
+                        !cond : is_bit
+                        {then}
+                          {flow: stmt}
+                            !kind : iflet
+                            !pat : ast::Expr::Path(bit_path)
+                            !scrut : (ref (deref (deref bit_lhs)))
+                            {then}
+                              {flow: stmt}
+                                !kind : if
+                                !cond : (eq (call (field bit_path segments) len) 1)
+                                {then}
+                                  @bit_id (call self lookup_local (call (field (index (field bit_path segments) 0) ident) as_str))
+                                  {flow: stmt}
+                                    !kind : if
+                                    !cond : (ge bit_id 0)
+                                    {then}
+                                      @bit_ty (call (field self type_ctx) resolve (ref (call self local_ty_at (cast bit_id usize))))
+                                      {flow: stmt}
+                                        !kind : if
+                                        !cond : (fcall mir_ty_is_integer (ref bit_ty))
+                                        {then}
+                                          !set resolved_ty : bit_ty
+                                        {/then}
+                                      {/flow: stmt}
+                                    {/then}
+                                  {/flow: stmt}
+                                {/then}
+                              {/flow: stmt}
+                            {/then}
+                          {/flow: stmt}
+                        {/then}
+                      {/flow: stmt}
                     {/then}
                   {/flow: stmt}
                 {/then}
