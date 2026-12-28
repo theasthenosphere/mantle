@@ -280,6 +280,14 @@ class MicroopKind(IntEnum):
     ROL_R = 0x9E
     ROR_R = 0x9F
 
+    # What: Bit test/modify (x86 BT/BTS/BTR/BTC register/imm forms), lifted-only.
+    #       Operands: [dst_reg, bit_index (imm8 or reg), width_bytes (4|8)].
+    #       Sets CF in _flags_below; BTS/BTR/BTC modify the selected bit.
+    BT_R = 0xA0
+    BTS_R = 0xA1
+    BTR_R = 0xA2
+    BTC_R = 0xA3
+
 
 # =============================================================================
 # SECTION 4 -- Microop Operand

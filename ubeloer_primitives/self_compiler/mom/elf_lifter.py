@@ -1623,6 +1623,52 @@ def lift_function_bytes(
                     else:
                         _emit_bit_scan(mops, dst, t1, width, trailing=False, bsr_style=True)
                 continue
+            # Bit test/modify: BT/BTS/BTR/BTC r/m, r (0F A3/AB/B3/BB) and imm8 forms (0F BA /4../7).
+            if op2 in (0xA3, 0xAB, 0xB3, 0xBB):
+                if pos >= n:
+                    raise ElfLiftError(f"{fn_name}+0x{insn_off:x}: truncated bit-test ModRM")
+                modrm = code[pos]
+                pos += 1
+                mod, reg_f, rm = (modrm >> 6) & 3, (modrm >> 3) & 7, modrm & 7
+                if mod != 3:
+                    raise ElfLiftError(
+                        f"{fn_name}+0x{insn_off:x}: memory operand in bit test/op 0F {op2:02x} unsupported"
+                    )
+                kind = {
+                    0xA3: MicroopKind.BT_R, 0xAB: MicroopKind.BTS_R,
+                    0xB3: MicroopKind.BTR_R, 0xBB: MicroopKind.BTC_R,
+                }[op2]
+                dst = _GPRS[rm | (rex_b << 3)]
+                bit_reg = _GPRS[reg_f | (rex_r << 3)]
+                mops.append(Microop(
+                    kind, [Operand.reg(dst), Operand.reg(bit_reg), Operand.imm(8 if rex_w else 4)],
+                ))
+                continue
+            if op2 == 0xBA:
+                if pos >= n:
+                    raise ElfLiftError(f"{fn_name}+0x{insn_off:x}: truncated bit-test imm ModRM")
+                modrm = code[pos]
+                pos += 1
+                mod, subop, rm = (modrm >> 6) & 3, (modrm >> 3) & 7, modrm & 7
+                if mod != 3:
+                    raise ElfLiftError(
+                        f"{fn_name}+0x{insn_off:x}: memory operand in bit test/op 0F BA unsupported"
+                    )
+                if subop not in (4, 5, 6, 7):
+                    raise ElfLiftError(f"{fn_name}+0x{insn_off:x}: unsupported 0F BA /{subop}")
+                if pos >= n:
+                    raise ElfLiftError(f"{fn_name}+0x{insn_off:x}: truncated 0F BA imm8")
+                bit_imm = code[pos]
+                pos += 1
+                kind = {
+                    4: MicroopKind.BT_R, 5: MicroopKind.BTS_R,
+                    6: MicroopKind.BTR_R, 7: MicroopKind.BTC_R,
+                }[subop]
+                dst = _GPRS[rm | (rex_b << 3)]
+                mops.append(Microop(
+                    kind, [Operand.reg(dst), Operand.imm(bit_imm), Operand.imm(8 if rex_w else 4)],
+                ))
+                continue
             # CMOVcc r, r/m (0F 40..4F)
             if 0x40 <= op2 <= 0x4F:
                 cc_key = op2 & 0xF

@@ -3616,6 +3616,106 @@ uint8_t rotr8(uint8_t x, unsigned n) { n &= 7; return (uint8_t)((x >> n) | (x <<
     print("rotate_parity: PASS (ROL/ROR x 8/16/32/64 imm/CL + GCC rotates + fail-closed)")
 
 
+def test_bitops_parity() -> None:
+    """Lift/interpret BT/BTS/BTR/BTC register and imm8 forms at 32/64-bit."""
+    import ctypes
+    from ubeloer_primitives.self_compiler.mom.microop import MicroopKind
+
+    for label, raw in (
+        ("bt_mem", bytes.fromhex("0f a3 07 c3")),
+        ("bt_imm_mem", bytes.fromhex("0f ba 27 01 c3")),
+        ("bt_imm_bad_subop", bytes.fromhex("0f ba c0 01 c3")),
+        ("bt_word_66", bytes.fromhex("66 0f a3 f8 c3")),
+    ):
+        try:
+            lift_function_bytes(label, raw, 0, {}, {}, {})
+        except ElfLiftError:
+            continue
+        raise AssertionError(f"expected ElfLiftError for {label}")
+
+    asm_lines = [".text"]
+
+    def emit(name, body):
+        asm_lines.extend([f".globl {name}", f".type {name},@function", f"{name}:"])
+        asm_lines.extend("  " + line for line in body)
+        asm_lines.extend(["  ret", f".size {name},.-{name}"])
+
+    for bits, sfx, reg, bit_reg in (
+        (32, "l", "%eax", "%esi"),
+        (64, "q", "%rax", "%rsi"),
+    ):
+        for op in ("bt", "bts", "btr", "btc"):
+            if bits == 64:
+                emit(f"{op}64_reg_cf", [f"{op}{sfx} %rsi, %rdi", "setc %al", "movzbl %al, %eax"])
+                emit(f"{op}64_reg_val", ["mov %rdi, %rax", f"{op}{sfx} %rsi, %rax"])
+                emit(f"{op}64_imm_cf", [f"{op}{sfx} $13, %rdi", "setc %al", "movzbl %al, %eax"])
+                emit(f"{op}64_imm_val", ["mov %rdi, %rax", f"{op}{sfx} $13, %rax"])
+            else:
+                emit(f"{op}32_reg_cf", [f"{op}{sfx} %esi, %edi", "setc %al", "movzbl %al, %eax"])
+                emit(f"{op}32_reg_val", ["mov %edi, %eax", f"{op}{sfx} %esi, %eax"])
+                emit(f"{op}32_imm_cf", [f"{op}{sfx} $7, %edi", "setc %al", "movzbl %al, %eax"])
+                emit(f"{op}32_imm_val", ["mov %edi, %eax", f"{op}{sfx} $7, %eax"])
+    asm_lines.append("")
+    asm = "\n".join(asm_lines)
+
+    bit_c = r"""
+#include <stdint.h>
+int bitops(uint64_t x, int i) {
+    uint64_t t = x & (1ULL << i);
+    return t != 0;
+}
+"""
+    with tempfile.TemporaryDirectory(prefix="mom_bitops_") as td:
+        root = pathlib.Path(td)
+        asm_path = root / "bits.s"
+        asm_path.write_text(asm)
+        asm_o = root / "bits.o"
+        asm_so = root / "bits.so"
+        subprocess.run(["gcc", "-c", str(asm_path), "-o", str(asm_o)], check=True)
+        subprocess.run(["gcc", "-shared", str(asm_o), "-o", str(asm_so)], check=True)
+        crate = lift_elf64_to_mom(asm_o.read_bytes(), module_name="bits")
+        kinds = {m.kind for mod in crate.modules for fn in mod.functions for m in fn.microops}
+        for kind in (MicroopKind.BT_R, MicroopKind.BTS_R, MicroopKind.BTR_R, MicroopKind.BTC_R):
+            assert kind in kinds
+        lib = ctypes.CDLL(str(asm_so))
+        vals = (0, 1, 0x80, 0xFF, 0x123456789ABCDEF0, 0xFFFFFFFFFFFFFFFF,
+                0x80000000, 0x7FFFFFFF, 0x8000000000000000)
+        for bits in (32, 64):
+            mask = (1 << bits) - 1
+            for op in ("bt", "bts", "btr", "btc"):
+                for suffix, use_cl in (("reg_cf", True), ("reg_val", True),
+                                       ("imm_cf", False), ("imm_val", False)):
+                    name = f"{op}{bits}_{suffix}"
+                    fn = getattr(lib, name)
+                    fn.argtypes = [ctypes.c_uint64] * (2 if use_cl else 1)
+                    fn.restype = ctypes.c_uint64
+                    bit_indices = (0, 1, 7, 13, 31, 32, 63, 64, 65) if use_cl else (0,)
+                    for val in vals:
+                        for idx in bit_indices:
+                            args_native = (val, idx) if use_cl else (val,)
+                            exp = fn(*args_native) & mask
+                            got = MicroopInterpreter().run(crate, name, list(args_native)) & mask
+                            assert got == exp, f"{name}({val:#x},{idx}) {got:#x} != {exp:#x}"
+
+        c_path = root / "bit.c"
+        c_path.write_text(bit_c)
+        c_o = root / "bit_c.o"
+        subprocess.run([
+            "gcc", "-O2", "-fno-asynchronous-unwind-tables", "-fno-stack-protector",
+            "-fno-pic", "-c", str(c_path), "-o", str(c_o),
+        ], check=True)
+        crate_c = lift_elf64_to_mom(c_o.read_bytes(), module_name="bit_c")
+        kinds_c = {m.kind for mod in crate_c.modules for fn in mod.functions for m in fn.microops}
+        assert MicroopKind.BT_R in kinds_c
+        for val in vals:
+            for idx in (0, 1, 7, 13, 31, 32, 63, 64, 65):
+                exp = (val >> (idx & 63)) & 1
+                got = MicroopInterpreter().run(crate_c, "bitops", [val, idx])
+                assert got == exp, f"bitops({val:#x},{idx}) {got} != {exp}"
+
+    print("bitops_parity: PASS (BT/BTS/BTR/BTC 32/64 reg/imm + GCC bitops + fail-closed)")
+
+
 def test_dead_alu_flag_cmp_pruning() -> None:
     """Dead synthetic ALU flag CMPs are pruned; live ones stay and branch correctly."""
     from ubeloer_primitives.self_compiler.mom.elf_lifter import _SYNTH_FLAGS_COMMENT

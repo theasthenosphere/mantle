@@ -704,6 +704,36 @@ class MicroopInterpreter:
                 self._write_gpr(dst, result)
             return None
 
+        # What: Bit test/modify (`bt`/`bts`/`btr`/`btc` register/imm forms).
+        if k in (MicroopKind.BT_R, MicroopKind.BTS_R, MicroopKind.BTR_R, MicroopKind.BTC_R):
+            dst = self._resolve_reg(ops[0])
+            if len(ops) >= 2 and ops[1].tag == "imm":
+                raw_bit = ops[1].value
+            elif len(ops) >= 2:
+                raw_bit = self._read_gpr(self._resolve_reg(ops[1]))
+            else:
+                raw_bit = 0
+            width = ops[2].value if len(ops) >= 3 and ops[2].tag == "imm" else 8
+            bits = width * 8
+            mask = (1 << bits) - 1
+            bit = raw_bit & (bits - 1)
+            cur = self._read_gpr(dst) & mask
+            cf = bool((cur >> bit) & 1)
+            if k != MicroopKind.BT_R:
+                if k == MicroopKind.BTS_R:
+                    new = cur | (1 << bit)
+                elif k == MicroopKind.BTR_R:
+                    new = cur & (~(1 << bit) & mask)
+                else:
+                    new = cur ^ (1 << bit)
+                if width in (1, 2):
+                    full = self._read_gpr(dst) & _MASK64
+                    self._write_gpr(dst, (full & ~mask) | (new & mask))
+                else:
+                    self._write_gpr(dst, new & mask)
+            self._flags_below = cf
+            return None
+
         # What: String operations (MOVS/STOS/CMPS/SCAS/LODS). DF=0. Operands:
         #       [width_bytes, mode] where mode 0=non-REP, 1=REP/REPE, 2=REPNE.
         if k in (
