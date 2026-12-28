@@ -1,0 +1,52 @@
+#!/usr/bin/env python3
+"""Exercise short/long x86 branches with varying forward and backward spans."""
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import tempfile
+import unittest
+
+from ubeloer_compile import default_compiler
+
+COMPILER = Path(os.environ.get("UBELOER_TEST_COMPILER", default_compiler()))
+
+
+class BranchRelaxation(unittest.TestCase):
+    def compile_case(self, root, count):
+        source = (
+            "fn main() -> i32 { let mut i: i64 = 0; let mut acc: i64 = 0; "
+            "while i < 5 { if i % 2 == 0 { "
+            + "acc = acc + 3; " * count
+            + "} else { acc = acc - 2; } i = i + 1; } (acc % 251) as i32 }"
+        )
+        src, exe = root / f"case-{count}.ub", root / f"case-{count}"
+        src.write_text(source)
+        subprocess.run([str(COMPILER), str(src), str(exe)], check=True,
+                       capture_output=True, timeout=30)
+        return exe
+
+    def test_branch_spans_preserve_execution(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            for count in (0, 1, 4, 8, 10, 12, 14, 16, 24, 32, 64):
+                with self.subTest(count=count):
+                    exe = self.compile_case(Path(tmp), count)
+                    value = 9 * count - 4
+                    remainder = value % 251 if value >= 0 else -((-value) % 251)
+                    result = subprocess.run([str(exe)], capture_output=True, timeout=10)
+                    self.assertEqual(result.returncode, remainder & 255)
+                    self.assertEqual(result.stdout, b"")
+                    self.assertEqual(result.stderr, b"")
+
+    @unittest.skipUnless(shutil.which("objdump"), "objdump unavailable")
+    def test_both_branch_encodings_are_emitted(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            exe = self.compile_case(Path(tmp), 32)
+            disassembly = subprocess.check_output(["objdump", "-d", str(exe)], text=True)
+            self.assertRegex(disassembly, r"(?m)^\s*[0-9a-f]+:\s+(?:eb|7[0-9a-f])\s")
+            self.assertRegex(disassembly, r"(?m)^\s*[0-9a-f]+:\s+(?:e9|0f 8[0-9a-f])\s")
+
+
+if __name__ == "__main__":
+    unittest.main()
