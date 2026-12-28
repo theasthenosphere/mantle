@@ -34,6 +34,9 @@ from .microop import (
 _CC_S = 14
 _CC_NS = 15
 
+# x86 string instructions: MOVS/STOS/CMPS/SCAS/LODS (byte/word/dword/qword forms).
+_STRING_OPCODES = frozenset({0xA4, 0xA5, 0xA6, 0xA7, 0xAA, 0xAB, 0xAC, 0xAD, 0xAE, 0xAF})
+
 
 class ElfLiftError(Exception):
     """Fail-closed error raised on malformed ELF input or unsupported x86-64 instructions."""
@@ -958,17 +961,20 @@ def lift_function_bytes(
             pos += 2
             continue
 
-        # Optional 0x66 (data16) / 0x2E (CS segment override) prefixes
-        # (only accepted for multi-byte alignment NOPs like `66 66 2e 0f 1f ...`; rejected elsewhere)
+        # Optional 0x66 (data16) / 0x2E (CS segment override) / F2 / F3 (rep) / F0 (lock) prefixes
+        # (0x66/0x2E accepted for alignment NOPs; F2/F3 for string ops; F0 for locked atomics)
         has_66 = False
         has_2e = False
+        has_f2 = False
         has_f3 = False
         has_lock = False
-        while pos < n and code[pos] in (0x66, 0x2E, 0xF3, 0xF0):
+        while pos < n and code[pos] in (0x66, 0x2E, 0xF2, 0xF3, 0xF0):
             if code[pos] == 0x66:
                 has_66 = True
             elif code[pos] == 0x2E:
                 has_2e = True
+            elif code[pos] == 0xF2:
+                has_f2 = True
             elif code[pos] == 0xF3:
                 has_f3 = True
             else:
@@ -1007,7 +1013,7 @@ def lift_function_bytes(
 
         if has_2e:
             raise ElfLiftError(f"{fn_name}+0x{insn_off:x}: unsupported 0x2e prefix before opcode 0x{op:02x}")
-        if has_66:
+        if has_66 and op not in _STRING_OPCODES:
             _WORD_ALU_RM_R = {
                 0x01: MicroopKind.ADD_R,
                 0x09: MicroopKind.OR_R,
@@ -1225,8 +1231,14 @@ def lift_function_bytes(
                             _emit_alu_flags_cmp(mops, tmp, 16)
                     continue
                 raise ElfLiftError(f"{fn_name}+0x{insn_off:x}: unsupported 0x66 0xF7 /{reg_f}")
-        if has_f3 and op != 0x0F:
+        if has_f2 and has_f3:
+            raise ElfLiftError(
+                f"{fn_name}+0x{insn_off:x}: unsupported combined 0xf2/0xf3 prefixes before opcode 0x{op:02x}"
+            )
+        if has_f3 and op != 0x0F and op not in _STRING_OPCODES:
             raise ElfLiftError(f"{fn_name}+0x{insn_off:x}: unsupported 0xf3 prefix before opcode 0x{op:02x}")
+        if has_f2 and op not in _STRING_OPCODES:
+            raise ElfLiftError(f"{fn_name}+0x{insn_off:x}: unsupported 0xf2 prefix before opcode 0x{op:02x}")
         if has_lock:
             if op == 0x0F:
                 if pos >= n or code[pos] not in (0xB1, 0xC1):
@@ -1238,6 +1250,39 @@ def lift_function_bytes(
                 raise ElfLiftError(
                     f"{fn_name}+0x{insn_off:x}: unsupported 0xf0 lock prefix before opcode 0x{op:02x}"
                 )
+
+        # String instructions (implicit RSI/RDI/RCX/RAX; DF=0).
+        if op in _STRING_OPCODES:
+            if has_66 and rex_w:
+                raise ElfLiftError(
+                    f"{fn_name}+0x{insn_off:x}: unsupported 0x66+REX.W prefix before string opcode 0x{op:02x}"
+                )
+            if op in (0xA5, 0xA7, 0xAB, 0xAD, 0xAF):
+                width = 2 if has_66 else (8 if rex_w else 4)
+            else:
+                width = 1
+            if op in (0xA4, 0xA5):
+                kind = MicroopKind.STRING_MOVS
+            elif op in (0xAA, 0xAB):
+                kind = MicroopKind.STRING_STOS
+            elif op in (0xA6, 0xA7):
+                kind = MicroopKind.STRING_CMPS
+            elif op in (0xAE, 0xAF):
+                kind = MicroopKind.STRING_SCAS
+            else:
+                kind = MicroopKind.STRING_LODS
+            if has_f2:
+                if kind not in (MicroopKind.STRING_CMPS, MicroopKind.STRING_SCAS):
+                    raise ElfLiftError(
+                        f"{fn_name}+0x{insn_off:x}: unsupported 0xf2 repne prefix before string opcode 0x{op:02x}"
+                    )
+                mode = 2
+            elif has_f3:
+                mode = 1
+            else:
+                mode = 0
+            mops.append(Microop(kind, [Operand.imm(width), Operand.imm(mode)]))
+            continue
 
         # Single-byte NOP
         if op == 0x90:

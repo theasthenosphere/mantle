@@ -647,6 +647,109 @@ class MicroopInterpreter:
             self._flags_less = sign != overflow
             return None
 
+        # What: String operations (MOVS/STOS/CMPS/SCAS/LODS). DF=0. Operands:
+        #       [width_bytes, mode] where mode 0=non-REP, 1=REP/REPE, 2=REPNE.
+        if k in (
+            MicroopKind.STRING_MOVS, MicroopKind.STRING_STOS,
+            MicroopKind.STRING_CMPS, MicroopKind.STRING_SCAS,
+            MicroopKind.STRING_LODS,
+        ):
+            width = ops[0].value if len(ops) > 0 and ops[0].tag == "imm" else 1
+            mode = ops[1].value if len(ops) > 1 and ops[1].tag == "imm" else 0
+            if width not in (1, 2, 4, 8):
+                raise MicroopRuntimeError(f"unsupported string-op width {width}")
+            rsi = self._read_gpr(RSI) & _MASK64
+            rdi = self._read_gpr(RDI) & _MASK64
+
+            if k == MicroopKind.STRING_MOVS:
+                count = (self._read_gpr(RCX) & _MASK64) if mode == 1 else 1
+                if count > self.MAX_STEPS:
+                    raise MicroopRuntimeError(f"REP count {count} exceeds interpreter step limit")
+                for _ in range(count):
+                    self._write_mem_width(rdi, width, self._read_mem_width(rsi, width))
+                    rsi = (rsi + width) & _MASK64
+                    rdi = (rdi + width) & _MASK64
+                self._write_gpr(RSI, rsi)
+                self._write_gpr(RDI, rdi)
+                if mode == 1:
+                    self._write_gpr(RCX, 0)
+                return None
+
+            if k == MicroopKind.STRING_STOS:
+                count = (self._read_gpr(RCX) & _MASK64) if mode == 1 else 1
+                if count > self.MAX_STEPS:
+                    raise MicroopRuntimeError(f"REP count {count} exceeds interpreter step limit")
+                val = self._read_gpr(RAX) & ((1 << (8 * width)) - 1)
+                for _ in range(count):
+                    self._write_mem_width(rdi, width, val)
+                    rdi = (rdi + width) & _MASK64
+                self._write_gpr(RDI, rdi)
+                if mode == 1:
+                    self._write_gpr(RCX, 0)
+                return None
+
+            if k == MicroopKind.STRING_LODS:
+                count = (self._read_gpr(RCX) & _MASK64) if mode == 1 else 1
+                if count > self.MAX_STEPS:
+                    raise MicroopRuntimeError(f"REP count {count} exceeds interpreter step limit")
+                for _ in range(count):
+                    val = self._read_mem_width(rsi, width)
+                    if width in (4, 8):
+                        self._write_gpr(RAX, val)  # 32-bit write zero-extends RAX
+                    elif width == 2:
+                        cur = self._read_gpr(RAX) & _MASK64
+                        self._write_gpr(RAX, (cur & ~0xFFFF) | (val & 0xFFFF))
+                    else:
+                        cur = self._read_gpr(RAX) & _MASK64
+                        self._write_gpr(RAX, (cur & ~0xFF) | (val & 0xFF))
+                    rsi = (rsi + width) & _MASK64
+                self._write_gpr(RSI, rsi)
+                if mode == 1:
+                    self._write_gpr(RCX, 0)
+                return None
+
+            if k == MicroopKind.STRING_CMPS:
+                count = (self._read_gpr(RCX) & _MASK64) if mode in (1, 2) else 1
+                if count > self.MAX_STEPS:
+                    raise MicroopRuntimeError(f"REP count {count} exceeds interpreter step limit")
+                done = 0
+                while done < count:
+                    a = self._read_mem_width(rsi, width)
+                    b = self._read_mem_width(rdi, width)
+                    self._set_cmp_flags_width(a, b, width)
+                    rsi = (rsi + width) & _MASK64
+                    rdi = (rdi + width) & _MASK64
+                    done += 1
+                    if mode == 1 and not self._flags_zero:
+                        break
+                    if mode == 2 and self._flags_zero:
+                        break
+                self._write_gpr(RSI, rsi)
+                self._write_gpr(RDI, rdi)
+                if mode in (1, 2):
+                    self._write_gpr(RCX, count - done)
+                return None
+
+            # STRING_SCAS: compare accumulator (AL/AX/EAX/RAX) with [RDI].
+            count = (self._read_gpr(RCX) & _MASK64) if mode in (1, 2) else 1
+            if count > self.MAX_STEPS:
+                raise MicroopRuntimeError(f"REP count {count} exceeds interpreter step limit")
+            acc = self._read_gpr(RAX) & ((1 << (8 * width)) - 1)
+            done = 0
+            while done < count:
+                b = self._read_mem_width(rdi, width)
+                self._set_cmp_flags_width(acc, b, width)
+                rdi = (rdi + width) & _MASK64
+                done += 1
+                if mode == 1 and not self._flags_zero:
+                    break
+                if mode == 2 and self._flags_zero:
+                    break
+            self._write_gpr(RDI, rdi)
+            if mode in (1, 2):
+                self._write_gpr(RCX, count - done)
+            return None
+
         # What: Compare.
         if k == MicroopKind.CMP_R:
             l = self._resolve_reg(ops[0])
@@ -868,6 +971,41 @@ class MicroopInterpreter:
             if base <= addr < base + len(buf):
                 return buf[addr - base]
         return 0
+
+    def _read_mem_width(self, addr: int, width: int) -> int:
+        """What: Read 1/2/4/8 little-endian bytes (unsigned, zero-extended)."""
+        if width == 1:
+            return self._read_mem_byte(addr)
+        if width == 2:
+            return self._read_mem16(addr)
+        if width == 4:
+            return self._read_mem32(addr)
+        return self._read_mem(addr) & _MASK64
+
+    def _write_mem_width(self, addr: int, width: int, val: int) -> None:
+        """What: Write 1/2/4/8 little-endian bytes from the low bits of val."""
+        if width == 1:
+            self._write_mem_byte(addr, val)
+        elif width == 2:
+            self._write_mem16(addr, val)
+        elif width == 4:
+            self._write_mem32(addr, val)
+        else:
+            self._write_mem(addr, val)
+
+    def _set_cmp_flags_width(self, a: int, b: int, width: int) -> None:
+        """What: Set CMP-style flags for a - b at 8/16/32/64-bit width."""
+        bits = width * 8
+        mask = (1 << bits) - 1
+        sign_bit = 1 << (bits - 1)
+        ua = a & mask
+        ub = b & mask
+        sa = ua - (1 << bits) if ua >= sign_bit else ua
+        sb = ub - (1 << bits) if ub >= sign_bit else ub
+        self._flags_zero = (ua == ub)
+        self._flags_sign = (((ua - ub) & mask) & sign_bit) != 0
+        self._flags_less = (sa < sb)
+        self._flags_below = (ua < ub)
 
     def _dispatch_runtime_shim(self, symbol: str) -> None:
         """What: Handle compiler runtime symbols kept symbolic by the ELF lifter.

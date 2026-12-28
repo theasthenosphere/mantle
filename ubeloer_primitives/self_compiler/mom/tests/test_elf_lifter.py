@@ -2545,6 +2545,305 @@ shrd_cl_flags:
     print("shld_shrd_parity: PASS (-O0/-O1/-O2 64/32-bit + flags + fail-closed)")
 
 
+def test_string_ops_rep_parity() -> None:
+    """Lift/interpret MOVS/STOS/CMPS/SCAS/LODS (REP/REPNE/non-REP, 1/2/4/8 bytes)."""
+    import ctypes
+    from ubeloer_primitives.self_compiler.mom.microop import MicroopKind
+
+    # Unsupported string forms stay fail-closed.
+    for label, raw in (
+        ("repne_movsb", bytes.fromhex("f2 a4 c3")),
+        ("repne_stosq", bytes.fromhex("f2 48 ab c3")),
+        ("repne_lodsq", bytes.fromhex("f2 48 ad c3")),
+        ("lock_movsb", bytes.fromhex("f0 a4 c3")),
+        ("f2_nop", bytes.fromhex("f2 90 c3")),
+        ("f3_f2_movsb", bytes.fromhex("f3 f2 a4 c3")),
+        ("movsw_rexw", bytes.fromhex("66 48 a5 c3")),
+    ):
+        try:
+            lift_function_bytes(label, raw, 0, {}, {}, {})
+        except ElfLiftError:
+            continue
+        raise AssertionError(f"expected ElfLiftError for {label}")
+
+    suffix = {1: "b", 2: "w", 4: "l", 8: "q"}
+    mask_for = {1: 0xFF, 2: 0xFFFF, 4: 0xFFFFFFFF, 8: 0xFFFFFFFFFFFFFFFF}
+
+    def _pack(vals, width):
+        fmt = {1: "<B", 2: "<H", 4: "<I", 8: "<Q"}[width]
+        return b"".join(struct.pack(fmt, v & mask_for[width]) for v in vals)
+
+    def _asm():
+        lines = [".text"]
+
+        def emit(name, body):
+            lines.extend([
+                f".globl {name}", f".type {name},@function", f"{name}:",
+            ])
+            lines.extend("  " + line for line in body)
+            lines.extend(["  ret", f".size {name},.-{name}"])
+
+        def flag_store(base):
+            return [
+                "setb %al", "movzbl %al, %eax", f"mov %rax, {base}(%r8)",
+                "sete %al", "movzbl %al, %eax", f"mov %rax, {base + 8}(%r8)",
+                "sets %al", "movzbl %al, %eax", f"mov %rax, {base + 16}(%r8)",
+                "setl %al", "movzbl %al, %eax", f"mov %rax, {base + 24}(%r8)",
+            ]
+
+        for w, sfx in suffix.items():
+            for prefix, fn_prefix in (("rep ", "rep_"), ("", "")):
+                emit(f"{fn_prefix}movs_{sfx}", [
+                    "mov %rdx, %r8", "cmp %r8, %r8", f"{prefix}movs{sfx}",
+                    "mov %rsi, 0(%r8)", "mov %rdi, 8(%r8)", "mov %rcx, 16(%r8)",
+                ] + flag_store(24))
+                emit(f"{fn_prefix}stos_{sfx}", [
+                    "mov %rdx, %r8", "mov %rsi, %rax", "cmp %r8, %r8",
+                    f"{prefix}stos{sfx}", "mov %rdi, 0(%r8)", "mov %rcx, 8(%r8)",
+                ] + flag_store(16))
+                emit(f"{fn_prefix}lods_{sfx}", [
+                    "mov %rdx, %r8", "mov %rdi, %rax", "cmp %r8, %r8",
+                    f"{prefix}lods{sfx}", "mov %rax, 0(%r8)", "mov %rsi, 8(%r8)",
+                    "mov %rcx, 16(%r8)",
+                ] + flag_store(24))
+                emit(f"{fn_prefix}cmps_{sfx}", [
+                    "mov %rdx, %r8", "cmp %r8, %r8", f"{prefix}cmps{sfx}",
+                    "mov %rsi, 0(%r8)", "mov %rdi, 8(%r8)", "mov %rcx, 16(%r8)",
+                ] + flag_store(24))
+                emit(f"{fn_prefix}scas_{sfx}", [
+                    "mov %rdx, %r8", "mov %rdi, %rax", "mov %rsi, %rdi",
+                    "cmp %r8, %r8", f"{prefix}scas{sfx}", "mov %rdi, 0(%r8)",
+                    "mov %rcx, 8(%r8)",
+                ] + flag_store(16))
+                # REPNE (F2) is valid only for CMPS/SCAS.
+                if fn_prefix == "":
+                    emit(f"repne_cmps_{sfx}", [
+                        "mov %rdx, %r8", "cmp %r8, %r8", f"repne cmps{sfx}",
+                        "mov %rsi, 0(%r8)", "mov %rdi, 8(%r8)", "mov %rcx, 16(%r8)",
+                    ] + flag_store(24))
+                    emit(f"repne_scas_{sfx}", [
+                        "mov %rdx, %r8", "mov %rdi, %rax", "mov %rsi, %rdi",
+                        "cmp %r8, %r8", f"repne scas{sfx}", "mov %rdi, 0(%r8)",
+                        "mov %rcx, 8(%r8)",
+                    ] + flag_store(16))
+        lines.extend([".section .note.GNU-stack,\"\",@progbits", ""])
+        return "\n".join(lines)
+
+    c_src = r"""
+#include <stdint.h>
+void copy_bytes(void *d, const void *s, unsigned long n) { __builtin_memcpy(d, s, n); }
+void fill_bytes(void *d, int v, unsigned long n) { __builtin_memset(d, v, n); }
+"""
+
+    SRC, DST, OUT, SRC_B = 4096, 4096 + 256, 4096 + 512, 4096 + 768
+    BUFSZ = 8192
+
+    class _BufInterp(MicroopInterpreter):
+        def __init__(self, buf: bytes) -> None:
+            super().__init__()
+            self._buf = buf
+
+        def _reset(self) -> None:
+            super()._reset()
+            self._stack[0:len(self._buf)] = self._buf
+
+    with tempfile.TemporaryDirectory(prefix="mom_string_") as td:
+        root = pathlib.Path(td)
+        asm_path = root / "strings.s"
+        asm_path.write_text(_asm())
+        asm_o = root / "strings.o"
+        asm_so = root / "strings.so"
+        subprocess.run(["gcc", "-c", str(asm_path), "-o", str(asm_o)], check=True)
+        subprocess.run(["gcc", "-shared", str(asm_o), "-o", str(asm_so)], check=True)
+        crate = lift_elf64_to_mom(asm_o.read_bytes(), module_name="strings")
+        kinds = {m.kind for mod in crate.modules for fn in mod.functions for m in fn.microops}
+        for kind in (
+            MicroopKind.STRING_MOVS, MicroopKind.STRING_STOS, MicroopKind.STRING_CMPS,
+            MicroopKind.STRING_SCAS, MicroopKind.STRING_LODS,
+        ):
+            assert kind in kinds, f"missing lifted {kind.name}"
+        lib = ctypes.CDLL(str(asm_so))
+
+        for w, sfx in suffix.items():
+            src_vals = [0x11 + i * 3 for i in range(12)]
+            src_data = _pack(src_vals, w)
+            # --- MOVS (REP + non-REP) ---
+            for fn_name, reps in ((f"rep_movs_{sfx}", True), (f"movs_{sfx}", False)):
+                for n in (0, 1, 3):
+                    dst_init = bytes([0x5A]) * 96
+                    buf = bytearray(BUFSZ)
+                    buf[SRC:SRC + len(src_data)] = src_data
+                    buf[DST:DST + len(dst_init)] = dst_init
+                    src_arr = (ctypes.c_ubyte * 128)()
+                    dst_arr = (ctypes.c_ubyte * 128)()
+                    ctypes.memmove(ctypes.addressof(src_arr), src_data, len(src_data))
+                    ctypes.memmove(ctypes.addressof(dst_arr), dst_init, len(dst_init))
+                    out = (ctypes.c_uint64 * 7)()
+                    fn = getattr(lib, fn_name)
+                    fn.argtypes = [ctypes.c_uint64] * 4
+                    fn.restype = None
+                    fn(ctypes.addressof(dst_arr), ctypes.addressof(src_arr), ctypes.addressof(out), n)
+                    exp_out = tuple(out[i] for i in range(7))
+                    it = _BufInterp(bytes(buf))
+                    it.run(crate, fn_name, [DST, SRC, OUT, n])
+                    got = struct.unpack("<7Q", bytes(it._stack[OUT:OUT + 56]))
+                    assert bytes(it._stack[DST:DST + len(dst_init)]) == bytes(dst_arr)[:len(dst_init)], (
+                        f"{fn_name} w={w} n={n} dst mismatch"
+                    )
+                    assert got[2] == exp_out[2], f"{fn_name} n={n} rcx {got} {exp_out}"
+                    assert got[3:] == exp_out[3:], f"{fn_name} n={n} flags {got} {exp_out}"
+                    assert (got[0] - SRC) == (exp_out[0] - ctypes.addressof(src_arr))
+                    assert (got[1] - DST) == (exp_out[1] - ctypes.addressof(dst_arr))
+                    if not reps:
+                        assert got[2] == n, f"{fn_name} non-rep must preserve RCX"
+                        assert bytes(dst_arr)[:w] == _pack([src_vals[0]], w)
+            # --- STOS ---
+            for fn_name, reps in ((f"rep_stos_{sfx}", True), (f"stos_{sfx}", False)):
+                for n in (0, 1, 4):
+                    fill = 0x1122334455667788 ^ (w * 0x0101010101010101)
+                    dst_init = bytes([0x5A]) * 96
+                    dst_arr = (ctypes.c_ubyte * 128)()
+                    ctypes.memmove(ctypes.addressof(dst_arr), dst_init, len(dst_init))
+                    out = (ctypes.c_uint64 * 6)()
+                    fn = getattr(lib, fn_name)
+                    fn.argtypes = [ctypes.c_uint64] * 4
+                    fn.restype = None
+                    fn(ctypes.addressof(dst_arr), fill, ctypes.addressof(out), n)
+                    buf = bytearray(BUFSZ)
+                    buf[DST:DST + len(dst_init)] = dst_init
+                    it = _BufInterp(bytes(buf))
+                    it.run(crate, fn_name, [DST, fill, OUT, n])
+                    got = struct.unpack("<6Q", bytes(it._stack[OUT:OUT + 48]))
+                    exp = tuple(out[i] for i in range(6))
+                    assert bytes(it._stack[DST:DST + len(dst_init)]) == bytes(dst_arr)[:len(dst_init)], (
+                        f"{fn_name} w={w} n={n} dst mismatch"
+                    )
+                    assert got[1] == exp[1], f"{fn_name} n={n} rcx {got} {exp}"
+                    assert got[2:] == exp[2:], f"{fn_name} n={n} flags {got} {exp}"
+                    assert (got[0] - DST) == (exp[0] - ctypes.addressof(dst_arr))
+                    if not reps:
+                        assert got[1] == n
+            # --- LODS ---
+            for fn_name, reps in ((f"rep_lods_{sfx}", True), (f"lods_{sfx}", False)):
+                for n in (0, 1, 3):
+                    init_rax = 0x1122334455667788
+                    src_arr = (ctypes.c_ubyte * 128)()
+                    ctypes.memmove(ctypes.addressof(src_arr), src_data, len(src_data))
+                    out = (ctypes.c_uint64 * 7)()
+                    fn = getattr(lib, fn_name)
+                    fn.argtypes = [ctypes.c_uint64] * 4
+                    fn.restype = None
+                    fn(init_rax, ctypes.addressof(src_arr), ctypes.addressof(out), n)
+                    buf = bytearray(BUFSZ)
+                    buf[SRC:SRC + len(src_data)] = src_data
+                    it = _BufInterp(bytes(buf))
+                    it.run(crate, fn_name, [init_rax, SRC, OUT, n])
+                    got = struct.unpack("<7Q", bytes(it._stack[OUT:OUT + 56]))
+                    exp = tuple(out[i] for i in range(7))
+                    exp = (exp[0] & 0xFFFFFFFFFFFFFFFF,) + exp[1:]
+                    got = (got[0] & 0xFFFFFFFFFFFFFFFF,) + got[1:]
+                    assert got[0] == exp[0], f"{fn_name} w={w} n={n} rax {got[0]:#x} {exp[0]:#x}"
+                    assert got[2] == exp[2] and got[3:] == exp[3:], f"{fn_name} {got} {exp}"
+                    assert (got[1] - SRC) == (exp[1] - ctypes.addressof(src_arr))
+                    if not reps:
+                        assert got[2] == n
+            # --- CMPS / SCAS ---
+            a_vals = [10 + i for i in range(5)]
+            for tricky in (
+                (a_vals, list(a_vals), 5, "all_equal"),
+                ([10, 11, 12, 13], [10, 11, 99, 13], 4, "diff_mid"),
+                ([10, 11, 12, 13], [99, 11, 12, 13], 4, "diff_first"),
+            ):
+                a_vals_t, b_vals_t, n, tag = tricky
+                a_bytes = _pack(a_vals_t, w)
+                b_bytes = _pack(b_vals_t, w)
+                for fn_name in (f"rep_cmps_{sfx}", f"repne_cmps_{sfx}", f"cmps_{sfx}"):
+                    a_arr = (ctypes.c_ubyte * 128)()
+                    b_arr = (ctypes.c_ubyte * 128)()
+                    ctypes.memmove(ctypes.addressof(a_arr), a_bytes, len(a_bytes))
+                    ctypes.memmove(ctypes.addressof(b_arr), b_bytes, len(b_bytes))
+                    out = (ctypes.c_uint64 * 7)()
+                    fn = getattr(lib, fn_name)
+                    fn.argtypes = [ctypes.c_uint64] * 4
+                    fn.restype = None
+                    fn(ctypes.addressof(b_arr), ctypes.addressof(a_arr), ctypes.addressof(out), n)
+                    buf = bytearray(BUFSZ)
+                    buf[SRC:SRC + len(a_bytes)] = a_bytes
+                    buf[SRC_B:SRC_B + len(b_bytes)] = b_bytes
+                    it = _BufInterp(bytes(buf))
+                    it.run(crate, fn_name, [SRC_B, SRC, OUT, n])
+                    got = struct.unpack("<7Q", bytes(it._stack[OUT:OUT + 56]))
+                    exp = tuple(out[i] for i in range(7))
+                    assert got[2] == exp[2], f"{fn_name} w={w} {tag} rcx {got} {exp}"
+                    assert got[3:] == exp[3:], f"{fn_name} w={w} {tag} flags {got} {exp}"
+                    assert (got[0] - SRC) == (exp[0] - ctypes.addressof(a_arr))
+                    assert (got[1] - SRC_B) == (exp[1] - ctypes.addressof(b_arr))
+            scas_cases = (
+                ([10, 11, 12, 13], 10, 4, "match_first"),
+                ([10, 11, 12, 13], 12, 4, "match_mid"),
+                ([10, 11, 12, 13], 99, 4, "match_none"),
+            )
+            for vals, accum, n, tag in scas_cases:
+                data = _pack(vals, w)
+                for fn_name in (f"rep_scas_{sfx}", f"repne_scas_{sfx}", f"scas_{sfx}"):
+                    arr = (ctypes.c_ubyte * 128)()
+                    ctypes.memmove(ctypes.addressof(arr), data, len(data))
+                    out = (ctypes.c_uint64 * 6)()
+                    fn = getattr(lib, fn_name)
+                    fn.argtypes = [ctypes.c_uint64] * 4
+                    fn.restype = None
+                    fn(accum, ctypes.addressof(arr), ctypes.addressof(out), n)
+                    buf = bytearray(BUFSZ)
+                    buf[SRC:SRC + len(data)] = data
+                    it = _BufInterp(bytes(buf))
+                    it.run(crate, fn_name, [accum, SRC, OUT, n])
+                    got = struct.unpack("<6Q", bytes(it._stack[OUT:OUT + 48]))
+                    exp = tuple(out[i] for i in range(6))
+                    assert got[1] == exp[1], f"{fn_name} w={w} {tag} rcx {got} {exp}"
+                    assert got[2:] == exp[2:], f"{fn_name} w={w} {tag} flags {got} {exp}"
+                    assert (got[0] - SRC) == (exp[0] - ctypes.addressof(arr))
+
+        # GCC -O0/-O1/-O2 rep_byte differential for REP MOVS/STOS.
+        c_path = root / "repmin.c"
+        c_path.write_text(c_src)
+        for opt in ("-O0", "-O1", "-O2"):
+            o_path = root / ("repmin%s.o" % opt)
+            so_path = root / ("repmin%s.so" % opt)
+            subprocess.run([
+                "gcc", opt, "-mstringop-strategy=rep_byte",
+                "-fno-asynchronous-unwind-tables", "-fno-stack-protector",
+                "-fno-pic", "-c", str(c_path), "-o", str(o_path),
+            ], check=True)
+            subprocess.run([
+                "gcc", opt, "-mstringop-strategy=rep_byte",
+                "-shared", "-fPIC", str(c_path), "-o", str(so_path),
+            ], check=True)
+            crate_c = lift_elf64_to_mom(o_path.read_bytes(), module_name=f"repmin_{opt}")
+            kinds_c = {m.kind for mod in crate_c.modules for fn in mod.functions for m in fn.microops}
+            for kind in (MicroopKind.STRING_MOVS, MicroopKind.STRING_STOS):
+                assert kind in kinds_c, f"{opt}: missing lifted {kind.name}"
+            libc = ctypes.CDLL(str(so_path))
+            libc.copy_bytes.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_uint64]
+            libc.fill_bytes.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_uint64]
+            for n in (0, 1, 7, 64):
+                pat = bytes((i * 37 + 5) & 0xFF for i in range(64))
+                dst_native = (ctypes.c_ubyte * 64)()
+                src_native = (ctypes.c_ubyte * 64).from_buffer_copy(pat)
+                libc.copy_bytes(ctypes.addressof(dst_native), ctypes.addressof(src_native), n)
+                buf = bytearray(BUFSZ)
+                buf[SRC:SRC + 64] = pat
+                it = _BufInterp(bytes(buf))
+                it.run(crate_c, "copy_bytes", [DST, SRC, n])
+                assert bytes(dst_native) == bytes(it._stack[DST:DST + 64]), f"{opt} copy n={n}"
+                fill_native = (ctypes.c_ubyte * 64)()
+                libc.fill_bytes(ctypes.addressof(fill_native), 0xAB, n)
+                it = _BufInterp(bytes(BUFSZ))
+                it.run(crate_c, "fill_bytes", [DST, 0xAB, n])
+                assert bytes(fill_native) == bytes(it._stack[DST:DST + 64]), f"{opt} fill n={n}"
+
+    print("string_ops_rep_parity: PASS (MOVS/STOS/CMPS/SCAS/LODS x 1/2/4/8 + REP/REPNE/non-REP)")
+
+
 def test_dead_alu_flag_cmp_pruning() -> None:
     """Dead synthetic ALU flag CMPs are pruned; live ones stay and branch correctly."""
     from ubeloer_primitives.self_compiler.mom.elf_lifter import _SYNTH_FLAGS_COMMENT

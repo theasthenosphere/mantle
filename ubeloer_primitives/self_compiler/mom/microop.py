@@ -249,6 +249,17 @@ class MicroopKind(IntEnum):
     SHLD_R = 0x95
     SHRD_R = 0x96
 
+    # What: x86 string instructions (MOVS/STOS/CMPS/SCAS/LODS), lifted-only.
+    #       Operands: [width_bytes (1/2/4/8), mode]. mode=0 single non-REP op,
+    #       mode=1 REP/REPE, mode=2 REPNE (CMPS/SCAS only). Implicit DF=0:
+    #       RSI/RDI advance by +width; RSI/RDI/RCX/RAX are the architectural
+    #       registers; memory operands are implicit.
+    STRING_MOVS = 0x97
+    STRING_STOS = 0x98
+    STRING_CMPS = 0x99
+    STRING_SCAS = 0x9A
+    STRING_LODS = 0x9B
+
 
 # =============================================================================
 # SECTION 4 -- Microop Operand
