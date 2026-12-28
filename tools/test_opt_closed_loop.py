@@ -16,7 +16,7 @@ CLI:
   python3 tools/test_opt_closed_loop.py [--compiler PATH] [--ext .ub|.sigil]
   python3 tools/test_opt_closed_loop.py --compare BASELINE OPT [--ext .ub|.sigil]
 
-`--compare` runs all 19 suites against two compiler binaries, asserts identical
+`--compare` runs all 21 suites against two compiler binaries, asserts identical
 function outputs across every case, and prints a before/after table of .text
 bytes, lifted microops, and dynamic MOM interpreter steps.
 """
@@ -894,6 +894,158 @@ fn main() -> i32 {
 }
 """
 
+PROGRAM_JSON_NUM_SCAN = r"""
+fn json_byte(data: u64, pos: i64) -> i64 {
+    if pos < 0 { return 0; }
+    if pos >= 8 { return 0; }
+    let sh = ((pos & 7) * 8) as u64;
+    ((data >> sh) & 255u64) as i64
+}
+
+fn json_int_scan(data: u64, pos: i64, nbytes: i64) -> i64 {
+    if pos < 0 { return -1; }
+    if pos >= nbytes { return -1; }
+    let mut p = pos;
+    let mut neg: i64 = 0;
+    let b = json_byte(data, p);
+    if b == 45 {
+        neg = 1;
+        p = p + 1;
+        if p >= nbytes { return -1; }
+    }
+    let first = json_byte(data, p);
+    if first < 48 { return -1; }
+    if first > 57 { return -1; }
+    if first == 48 {
+        p = p + 1;
+        if p < nbytes {
+            let nx = json_byte(data, p);
+            if nx >= 48 { if nx <= 57 { return -1; } }
+        }
+        let consumed0 = p - pos;
+        return consumed0 << 32;
+    }
+    let mut val: i64 = 0;
+    while p < nbytes {
+        let d = json_byte(data, p);
+        if d < 48 { break; }
+        if d > 57 { break; }
+        val = val * 10 + (d - 48);
+        p = p + 1;
+    }
+    let consumed = p - pos;
+    if consumed <= 0 { return -1; }
+    if neg != 0 { val = -val; }
+    (consumed << 32) | (val & 4294967295)
+}
+
+fn json_hex_val(ch: i64) -> i64 {
+    let c = ch & 255;
+    if c >= 48 { if c <= 57 { return c - 48; } }
+    if c >= 65 { if c <= 70 { return c - 65 + 10; } }
+    if c >= 97 { if c <= 102 { return c - 97 + 10; } }
+    -1
+}
+
+fn json_escape_scan(data: u64, pos: i64, nbytes: i64) -> i64 {
+    if pos < 0 { return -1; }
+    if pos + 1 >= nbytes { return -1; }
+    let b0 = json_byte(data, pos);
+    if b0 != 92 { return -1; }
+    let b1 = json_byte(data, pos + 1);
+    if b1 == 117 {
+        if pos + 6 > nbytes { return -1; }
+        let h0 = json_hex_val(json_byte(data, pos + 2));
+        let h1 = json_hex_val(json_byte(data, pos + 3));
+        let h2 = json_hex_val(json_byte(data, pos + 4));
+        let h3 = json_hex_val(json_byte(data, pos + 5));
+        if h0 < 0 { return -1; }
+        if h1 < 0 { return -1; }
+        if h2 < 0 { return -1; }
+        if h3 < 0 { return -1; }
+        return 6;
+    }
+    if b1 == 34 { return 2; }
+    if b1 == 92 { return 2; }
+    if b1 == 47 { return 2; }
+    if b1 == 98 { return 2; }
+    if b1 == 102 { return 2; }
+    if b1 == 110 { return 2; }
+    if b1 == 114 { return 2; }
+    if b1 == 116 { return 2; }
+    -1
+}
+
+fn main() -> i32 {
+    let n = json_int_scan(858927405u64, 0, 4);
+    let e1 = json_escape_scan(28252u64, 0, 8);
+    let e2 = json_escape_scan(53078836475228u64, 0, 8);
+    ((((n >> 32) * 7) + (n & 255) + e1 * 3 + e2 * 5) & 127) as i32
+}
+"""
+
+PROGRAM_FIXED_SOFTMAX_WEIGHT = r"""
+fn q16_exp2_frac(f: i64) -> i64 {
+    let x = f & 65535;
+    let seg = (x >> 14) & 3;
+    let t = x - (seg << 14);
+    let mut ylo: i64 = 65536;
+    let mut yhi: i64 = 77936;
+    if seg == 1 { ylo = 77936; yhi = 92682; }
+    if seg == 2 { ylo = 92682; yhi = 110218; }
+    if seg == 3 { ylo = 110218; yhi = 131072; }
+    ylo + (((yhi - ylo) * t) >> 16)
+}
+
+fn q16_exp2(x: i64) -> i64 {
+    let mut n = x >> 16;
+    if n > 15 { n = 15; }
+    if n < -16 { n = -16; }
+    let f = x & 65535;
+    let mut r = q16_exp2_frac(f);
+    if n >= 0 {
+        let mut k: i64 = 0;
+        while k < n {
+            r = r << 1;
+            k = k + 1;
+        }
+    } else {
+        let mut k: i64 = 0;
+        while k > n {
+            r = r >> 1;
+            k = k - 1;
+        }
+    }
+    r
+}
+
+fn q16_mul(a: i64, b: i64) -> i64 {
+    (a * b) >> 16
+}
+
+fn softmax_weighted4(s0: i64, s1: i64, s2: i64, s3: i64, v0: i64, v1: i64, v2: i64, v3: i64) -> i64 {
+    let mut mx = s0;
+    if s1 > mx { mx = s1; }
+    if s2 > mx { mx = s2; }
+    if s3 > mx { mx = s3; }
+    let w0 = q16_exp2(s0 - mx);
+    let w1 = q16_exp2(s1 - mx);
+    let w2 = q16_exp2(s2 - mx);
+    let w3 = q16_exp2(s3 - mx);
+    let denom = w0 + w1 + w2 + w3;
+    if denom <= 0 { return 0; }
+    let num = q16_mul(w0, v0) + q16_mul(w1, v1) + q16_mul(w2, v2) + q16_mul(w3, v3);
+    (num << 16) / denom
+}
+
+fn main() -> i32 {
+    let e = q16_exp2(65536);
+    let w = softmax_weighted4(0, 65536, -65536, 32768, 65536, 131072, 262144, 32768);
+    let m = q16_mul(98304, 65536);
+    ((e + w + m) & 127) as i32
+}
+"""
+
 PROGRAM_WIDTHS = r"""
 fn mix16(a: i16, b: i16) -> i32 {
     let c: i16 = a + b;
@@ -1604,6 +1756,138 @@ def _expected_sha256_main() -> int:
         ^ _ch32(e, f, g) ^ _maj32(a, b, c)
     ) & 127
     return ((r & 127) + ((r >> 32) & 127) + mix) & 127
+
+
+def _json_byte(data: int, pos: int) -> int:
+    pos = _s64(pos)
+    if pos < 0 or pos >= 8:
+        return 0
+    return (_u64(data) >> ((pos & 7) * 8)) & 255
+
+
+def _json_int_scan(data: int, pos: int, nbytes: int) -> int:
+    pos, nbytes = _s64(pos), _s64(nbytes)
+    if pos < 0 or pos >= nbytes:
+        return -1
+    p = pos
+    neg = 0
+    b = _json_byte(data, p)
+    if b == 45:
+        neg = 1
+        p += 1
+        if p >= nbytes:
+            return -1
+    first = _json_byte(data, p)
+    if first < 48 or first > 57:
+        return -1
+    if first == 48:
+        p += 1
+        if p < nbytes:
+            nx = _json_byte(data, p)
+            if 48 <= nx <= 57:
+                return -1
+        return _s64((p - pos) << 32)
+    val = 0
+    while p < nbytes:
+        d = _json_byte(data, p)
+        if d < 48 or d > 57:
+            break
+        val = _s64(val * 10 + (d - 48))
+        p += 1
+    consumed = p - pos
+    if consumed <= 0:
+        return -1
+    if neg:
+        val = _s64(-val)
+    return _s64((consumed << 32) | (val & 0xFFFFFFFF))
+
+
+def _json_hex_val(ch: int) -> int:
+    c = _s64(ch) & 255
+    if 48 <= c <= 57:
+        return c - 48
+    if 65 <= c <= 70:
+        return c - 65 + 10
+    if 97 <= c <= 102:
+        return c - 97 + 10
+    return -1
+
+
+def _json_escape_scan(data: int, pos: int, nbytes: int) -> int:
+    pos, nbytes = _s64(pos), _s64(nbytes)
+    if pos < 0 or pos + 1 >= nbytes:
+        return -1
+    if _json_byte(data, pos) != 92:
+        return -1
+    b1 = _json_byte(data, pos + 1)
+    if b1 == 117:
+        if pos + 6 > nbytes:
+            return -1
+        hs = [_json_hex_val(_json_byte(data, pos + 2 + k)) for k in range(4)]
+        if any(h < 0 for h in hs):
+            return -1
+        return 6
+    if b1 in (34, 92, 47, 98, 102, 110, 114, 116):
+        return 2
+    return -1
+
+
+def _expected_json_main() -> int:
+    n = _json_int_scan(858927405, 0, 4)
+    e1 = _json_escape_scan(28252, 0, 8)
+    e2 = _json_escape_scan(53078836475228, 0, 8)
+    return (((n >> 32) * 7) + (n & 255) + e1 * 3 + e2 * 5) & 127
+
+
+_Q16_Y = (65536, 77936, 92682, 110218, 131072)
+
+
+def _q16_exp2_frac(f: int) -> int:
+    x = _s64(f) & 65535
+    seg = (x >> 14) & 3
+    t = x - (seg << 14)
+    ylo, yhi = _Q16_Y[seg], _Q16_Y[seg + 1]
+    return _s64(ylo + (((yhi - ylo) * t) >> 16))
+
+
+def _q16_exp2(x: int) -> int:
+    x = _s64(x)
+    n = x >> 16
+    if n > 15:
+        n = 15
+    if n < -16:
+        n = -16
+    r = _q16_exp2_frac(x & 65535)
+    if n >= 0:
+        for _ in range(n):
+            r = _s64(r << 1)
+    else:
+        for _ in range(-n):
+            r = r >> 1
+    return _s64(r)
+
+
+def _q16_mul(a: int, b: int) -> int:
+    return _s64(_s64(_s64(a) * _s64(b)) >> 16)
+
+
+def _softmax_weighted4(s0: int, s1: int, s2: int, s3: int, v0: int, v1: int, v2: int, v3: int) -> int:
+    ss = [_s64(v) for v in (s0, s1, s2, s3)]
+    vs = [_s64(v) for v in (v0, v1, v2, v3)]
+    mx = max(ss)
+    ws = [_q16_exp2(s - mx) for s in ss]
+    denom = _s64(sum(ws))
+    if denom <= 0:
+        return 0
+    num = _s64(sum(_q16_mul(w, v) for w, v in zip(ws, vs)))
+    return _trunc_div(_s64(num << 16), denom)
+
+
+def _expected_softmax_main() -> int:
+    e = _q16_exp2(65536)
+    w = _softmax_weighted4(0, 65536, -65536, 32768, 65536, 131072, 262144, 32768)
+    m = _q16_mul(98304, 65536)
+    return (e + w + m) & 127
 
 
 def _expected_shifts_main() -> int:
@@ -2540,6 +2824,119 @@ def _programs() -> List[Dict[str, Any]]:
                     ],
                 ),
                 "main": ("i32", [([], _expected_sha256_main())]),
+            },
+        },
+        {
+            "name": "json_num_scan",
+            "source": PROGRAM_JSON_NUM_SCAN,
+            "main_exit": _expected_json_main(),
+            "functions": {
+                "json_byte": (
+                    "i64",
+                    [
+                        ([d, p], _json_byte(d, p))
+                        for d, p in (
+                            (_pack_bytes([65, 66, 67]), 0),
+                            (_pack_bytes([65, 66, 67]), 2),
+                            (0, 7), (0, -1), (0, 8),
+                        )
+                    ],
+                ),
+                "json_int_scan": (
+                    "i64",
+                    [
+                        ([_pack_bytes(bs), pos, nbytes], _json_int_scan(_pack_bytes(bs), pos, nbytes))
+                        for bs, pos, nbytes in (
+                            ([49, 50, 51], 0, 3), ([45, 52, 50], 0, 3), ([48], 0, 1),
+                            ([45, 48], 0, 2), ([48, 49], 0, 2), ([45, 48, 49], 0, 3),
+                            ([49, 50, 51, 97, 98, 99], 0, 6), ([32, 49, 50], 0, 3),
+                            ([43, 49, 50], 0, 3), ([45, 45, 49], 0, 3), ([45], 1, 1),
+                            ([48, 120, 49, 48], 0, 4), ([57, 57, 57, 57, 57, 57, 57], 0, 7),
+                            ([49, 50], 1, 2), ([49, 50], 2, 2),
+                            ([57, 56, 55, 54, 53, 52, 51], 2, 7),
+                            ([45, 49, 50, 51], 1, 4),
+                        )
+                    ],
+                ),
+                "json_hex_val": (
+                    "i64",
+                    [([c], _json_hex_val(c)) for c in (48, 57, 65, 70, 97, 102, 47, 58, 71, 103, 0, 255)],
+                ),
+                "json_escape_scan": (
+                    "i64",
+                    [
+                        ([_pack_bytes(bs), pos, nbytes], _json_escape_scan(_pack_bytes(bs), pos, nbytes))
+                        for bs, pos, nbytes in (
+                            ([0x5C, 0x6E], 0, 2), ([0x5C, 0x22], 0, 2), ([0x5C, 0x5C], 0, 2),
+                            ([0x5C, 0x2F], 0, 2), ([0x5C, 0x62], 0, 2), ([0x5C, 0x66], 0, 2),
+                            ([0x5C, 0x72], 0, 2), ([0x5C, 0x74], 0, 2),
+                            ([0x5C, 0x75, 0x31, 0x61, 0x46, 0x30], 0, 6),
+                            ([0x5C, 0x75, 0x30, 0x30, 0x30, 0x30], 0, 6),
+                            ([0x5C, 0x75, 0x46, 0x46, 0x46, 0x46], 0, 6),
+                            ([0x5C, 0x75, 0x31, 0x32, 0x47, 0x34], 0, 6),
+                            ([0x5C, 0x75, 0x31, 0x32], 0, 6),
+                            ([0x5C, 0x78], 0, 2), ([0x78], 0, 1), ([0x5C], 0, 1),
+                            ([0x61, 0x5C, 0x6E, 0x62], 0, 4),
+                            ([0x61, 0x5C, 0x6E, 0x62], 1, 4),
+                            ([0x61, 0x5C, 0x6E, 0x62], 2, 4),
+                        )
+                    ],
+                ),
+                "main": ("i32", [([], _expected_json_main())]),
+            },
+        },
+        {
+            "name": "fixed_softmax_weight",
+            "source": PROGRAM_FIXED_SOFTMAX_WEIGHT,
+            "main_exit": _expected_softmax_main(),
+            "functions": {
+                "q16_exp2_frac": (
+                    "i64",
+                    [
+                        ([f], _q16_exp2_frac(f))
+                        for f in (0, 1, 16383, 16384, 32767, 32768, 49151, 49152, 65535, 65536, -1)
+                    ],
+                ),
+                "q16_exp2": (
+                    "i64",
+                    [
+                        ([x], _q16_exp2(x))
+                        for x in (
+                            0, 65536, -65536, 32768, -32768, 16384, 49152, 98304,
+                            -98304, 131072, -131072, 2 * 65536, -3 * 65536 + 8192,
+                            15 * 65536, -16 * 65536, 20 * 65536,
+                        )
+                    ],
+                ),
+                "q16_mul": (
+                    "i64",
+                    [
+                        ([a, b], _q16_mul(a, b))
+                        for a, b in (
+                            (65536, 65536), (32768, 32768), (-98304, 65536),
+                            (98304, -32768), (1, 65536), (65535, 65535),
+                            (0, 12345), (-1, 65536), (123456, 654321), (65536 * 3, 65536 * 4),
+                        )
+                    ],
+                ),
+                "softmax_weighted4": (
+                    "i64",
+                    [
+                        ([s0, s1, s2, s3, v0, v1, v2, v3],
+                         _softmax_weighted4(s0, s1, s2, s3, v0, v1, v2, v3))
+                        for s0, s1, s2, s3, v0, v1, v2, v3 in (
+                            (0, 65536, -65536, 32768, 65536, 131072, 262144, 32768),
+                            (0, 0, 0, 0, 65536, 65536, 65536, 65536),
+                            (65536, 65536, 65536, 65536, 65536, -65536, 131072, 0),
+                            (0, 131072, -131072, 196608, -98304, 65536, 0, -65536),
+                            (-65536, -32768, 0, 32768, 65536, 32767, -16384, 98304),
+                            (262144, 0, -262144, 131072, 100000, 200000, 300000, 400000),
+                            (0, 1, 2, 3, 65536, 65536, 65536, 65536),
+                            (196608, 196608, -196608, -196608, 0, 65536, 131072, 196608),
+                        )
+                    ],
+                ),
+                "main": ("i32", [([], _expected_softmax_main())]),
             },
         },
     ]

@@ -1710,6 +1710,135 @@ load_const_at:
     print("rodata_abs64_text_relocation: PASS")
 
 
+def test_compact_load_imm_encodings() -> None:
+    """Verify compact x86-64 LoadImm encodings lift to exact 64-bit LOAD_IMM on all GPRs."""
+    asm_src = r"""
+.text
+.globl mov_r32_small
+.type mov_r32_small,@function
+mov_r32_small:
+    .byte 0xB8, 0x78, 0x56, 0x34, 0x12
+    ret
+.size mov_r32_small,.-mov_r32_small
+
+.globl mov_r32_hi_bit
+.type mov_r32_hi_bit,@function
+mov_r32_hi_bit:
+    .byte 0xB8, 0x00, 0x00, 0x00, 0x80
+    ret
+.size mov_r32_hi_bit,.-mov_r32_hi_bit
+
+.globl mov_r8d_allones
+.type mov_r8d_allones,@function
+mov_r8d_allones:
+    .byte 0x41, 0xB8, 0xFF, 0xFF, 0xFF, 0xFF
+    movq %r8, %rax
+    ret
+.size mov_r8d_allones,.-mov_r8d_allones
+
+.globl mov_r12d_hi
+.type mov_r12d_hi,@function
+mov_r12d_hi:
+    .byte 0x41, 0xBC, 0x00, 0x00, 0x00, 0x80
+    movq %r12, %rax
+    ret
+.size mov_r12d_hi,.-mov_r12d_hi
+
+.globl mov_r13d_small
+.type mov_r13d_small,@function
+mov_r13d_small:
+    .byte 0x41, 0xBD, 0x2A, 0x00, 0x00, 0x00
+    movq %r13, %rax
+    ret
+.size mov_r13d_small,.-mov_r13d_small
+
+.globl mov_r15d_imm
+.type mov_r15d_imm,@function
+mov_r15d_imm:
+    .byte 0x41, 0xBF, 0x01, 0x02, 0x03, 0x04
+    movq %r15, %rax
+    ret
+.size mov_r15d_imm,.-mov_r15d_imm
+
+.globl mov_c7_neg
+.type mov_c7_neg,@function
+mov_c7_neg:
+    .byte 0x48, 0xC7, 0xC0, 0xF9, 0xFF, 0xFF, 0xFF
+    ret
+.size mov_c7_neg,.-mov_c7_neg
+
+.globl mov_c7_pos
+.type mov_c7_pos,@function
+mov_c7_pos:
+    .byte 0x48, 0xC7, 0xC0, 0xFF, 0xFF, 0xFF, 0x7F
+    ret
+.size mov_c7_pos,.-mov_c7_pos
+
+.globl mov_c7_min
+.type mov_c7_min,@function
+mov_c7_min:
+    .byte 0x49, 0xC7, 0xC0, 0x00, 0x00, 0x00, 0x80
+    movq %r8, %rax
+    ret
+.size mov_c7_min,.-mov_c7_min
+
+.globl mov_c7_r9_neg
+.type mov_c7_r9_neg,@function
+mov_c7_r9_neg:
+    .byte 0x49, 0xC7, 0xC1, 0xFF, 0xFF, 0xFF, 0xFF
+    movq %r9, %rax
+    ret
+.size mov_c7_r9_neg,.-mov_c7_r9_neg
+
+.globl mov_c7_r15_neg1
+.type mov_c7_r15_neg1,@function
+mov_c7_r15_neg1:
+    .byte 0x49, 0xC7, 0xC7, 0xFF, 0xFF, 0xFF, 0xFF
+    movq %r15, %rax
+    ret
+.size mov_c7_r15_neg1,.-mov_c7_r15_neg1
+.section .note.GNU-stack,"",@progbits
+"""
+    with tempfile.TemporaryDirectory(prefix="mom_compact_imm_") as td:
+        root = pathlib.Path(td)
+        s_path = root / "compact_imm.S"
+        o_path = root / "compact_imm.o"
+        s_path.write_text(asm_src)
+        subprocess.run(["gcc", "-c", str(s_path), "-o", str(o_path)], check=True)
+        crate = lift_elf64_to_mom(o_path.read_bytes(), module_name="compact_imm")
+        fn_map = {fn.name: fn for mod in crate.modules for fn in mod.functions}
+        # (function, low GPR hardware index, expected 64-bit LOAD_IMM, expected return)
+        cases = (
+            ("mov_r32_small", 0, 0x12345678, 0x12345678),
+            ("mov_r32_hi_bit", 0, 0x80000000, 0x80000000),
+            ("mov_r8d_allones", 8, 0xFFFFFFFF, 0xFFFFFFFF),
+            ("mov_r12d_hi", 12, 0x80000000, 0x80000000),
+            ("mov_r13d_small", 13, 42, 42),
+            ("mov_r15d_imm", 15, 0x04030201, 0x04030201),
+            ("mov_c7_neg", 0, -7, -7),
+            ("mov_c7_pos", 0, 0x7FFFFFFF, 0x7FFFFFFF),
+            ("mov_c7_min", 8, -2147483648, -2147483648),
+            ("mov_c7_r9_neg", 9, -1, -1),
+            ("mov_c7_r15_neg1", 15, -1, -1),
+        )
+        for fn_name, reg_idx, expected_imm, expected_ret in cases:
+            fn = fn_map[fn_name]
+            load_imms = [m for m in fn.microops if m.kind.name == "LOAD_IMM"]
+            assert len(load_imms) == 1, f"{fn_name}: expected one LOAD_IMM, got {len(load_imms)}"
+            opreg = load_imms[0].operands[0]
+            opimm = load_imms[0].operands[1]
+            assert opreg.tag == "reg" and opreg.value.idx == reg_idx, (
+                f"{fn_name}: dest reg {opreg.value.idx} != {reg_idx}"
+            )
+            assert opimm.tag == "imm" and opimm.value == expected_imm, (
+                f"{fn_name}: imm {opimm.value!r} != {expected_imm!r}"
+            )
+            got = MicroopInterpreter().run(crate, fn_name, [])
+            assert got == expected_ret, f"{fn_name}: ret {got!r} != {expected_ret!r}"
+
+    print("compact_load_imm_encodings: PASS (mov r32 imm32 zero-extend + C7 /0 imm32 sign-extend)")
+
+
 def test_relocatable_o_static_mut_data_initializers() -> None:
     """Verify relocatable .o non-zero static mut initializers land in .data and lift cleanly (MAT-7)."""
     src = (
@@ -1798,5 +1927,6 @@ if __name__ == "__main__":
     test_0x66_word_prefix_parity()
     test_runtime_shim_calls_and_unknown_symbol_fail_closed()
     test_rodata_abs64_text_relocation()
+    test_compact_load_imm_encodings()
     test_relocatable_o_static_mut_data_initializers()
     print("ALL MOM ELF LIFTER TESTS PASSED!")
