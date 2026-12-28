@@ -10,7 +10,7 @@ Why:  This proves the bytecode -> microop lowering preserves semantics.
       this is a testing tool only.
 
 Execution model:
-    - Physical register array (16 GPR + 16 XMM + flags)
+    - Physical register array (16 GPR + 4 lifter scratch + 16 XMM + flags)
     - Stack (byte array with RSP tracking)
     - Data segment (read-only memory for constants)
     - Call stack for function invocations
@@ -78,8 +78,8 @@ class MicroopInterpreter:
     STACK_SIZE = 65536   # What: 64KB stack.
 
     def __init__(self) -> None:
-        # What: 16 architectural GPRs (0..15) + 2 lifter scratch GPRs (16..17) + 16 XMM registers.
-        self._gprs: List[int] = [0] * 18
+        # What: 16 architectural GPRs (0..15) + 4 lifter scratch GPRs (16..19) + 16 XMM registers.
+        self._gprs: List[int] = [0] * 20
         self._xmms: List[float] = [0.0] * 16
         # What: Condition flags: (zero, sign, overflow, carry).
         self._flags_zero: bool = False
@@ -144,7 +144,7 @@ class MicroopInterpreter:
 
     def _reset(self) -> None:
         """What: Reset interpreter state."""
-        self._gprs = [0] * 18
+        self._gprs = [0] * 20
         self._xmms = [0.0] * 16
         self._flags_zero = False
         self._flags_sign = False
@@ -252,8 +252,22 @@ class MicroopInterpreter:
                 base_reg, offset = ops[1].value
                 addr = self._read_gpr(base_reg) + offset
                 width_bytes = ops[2].value if len(ops) >= 3 and ops[2].tag == "imm" else 8
-                val = self._read_mem32(addr) if width_bytes == 4 else self._read_mem(addr)
+                if width_bytes == 2:
+                    val = self._read_mem16(addr)
+                elif width_bytes == 4:
+                    val = self._read_mem32(addr)
+                else:
+                    val = self._read_mem(addr)
                 self._write_gpr(dst, val)
+            return None
+
+        # What: Load a single byte, zero-extended into a GPR.
+        if k == MicroopKind.LOAD_BYTE_R:
+            dst = self._resolve_reg(ops[0])
+            if len(ops) > 1 and ops[1].tag == "mem":
+                base_reg, offset = ops[1].value
+                addr = self._read_gpr(base_reg) + offset
+                self._write_gpr(dst, self._read_mem_byte(addr))
             return None
 
         # What: Store to memory.
@@ -267,6 +281,15 @@ class MicroopInterpreter:
                     self._write_mem32(addr, self._read_gpr(src))
                 else:
                     self._write_mem(addr, self._read_gpr(src))
+            return None
+
+        # What: Store the low byte of a GPR to memory (upper bytes untouched).
+        if k == MicroopKind.STORE_BYTE_R:
+            if len(ops) >= 2 and ops[0].tag == "mem":
+                base_reg, offset = ops[0].value
+                addr = self._read_gpr(base_reg) + offset
+                src = self._resolve_reg(ops[1])
+                self._write_mem_byte(addr, self._read_gpr(src))
             return None
 
         # What: LEA (load effective address).
@@ -669,6 +692,29 @@ class MicroopInterpreter:
                 return struct.unpack("<I", partial)[0]
         return 0
 
+    def _read_mem16(self, addr: int) -> int:
+        """What: Read 2 bytes (unsigned 16-bit load) from stack or heap memory."""
+        if 0 <= addr and addr + 2 <= len(self._stack):
+            return struct.unpack("<H", self._stack[addr:addr + 2])[0]
+        for base, buf in self._heap.items():
+            if base <= addr < base + len(buf):
+                offset = addr - base
+                if offset + 2 <= len(buf):
+                    return struct.unpack("<H", buf[offset:offset + 2])[0]
+                b0 = buf[offset] if offset < len(buf) else 0
+                b1 = buf[offset + 1] if offset + 1 < len(buf) else 0
+                return b0 | (b1 << 8)
+        return 0
+
+    def _read_mem_byte(self, addr: int) -> int:
+        """What: Read 1 byte from stack or heap memory (zero-extended)."""
+        if 0 <= addr < len(self._stack):
+            return self._stack[addr]
+        for base, buf in self._heap.items():
+            if base <= addr < base + len(buf):
+                return buf[addr - base]
+        return 0
+
     def _write_mem(self, addr: int, val: int) -> None:
         """What: Write 8 bytes to stack or heap memory."""
         if 0 <= addr and addr + 8 <= len(self._stack):
@@ -708,6 +754,17 @@ class MicroopInterpreter:
                 for i, b in enumerate(packed):
                     if offset + i < len(buf):
                         buf[offset + i] = b
+                return
+
+    def _write_mem_byte(self, addr: int, val: int) -> None:
+        """What: Write the low 8 bits to one byte of stack or heap memory."""
+        byte = val & 0xFF
+        if 0 <= addr < len(self._stack):
+            self._stack[addr] = byte
+            return
+        for base, buf in self._heap.items():
+            if base <= addr < base + len(buf):
+                buf[addr - base] = byte
                 return
 
     def _binary_gpr(self, ops, func) -> None:
@@ -767,6 +824,12 @@ class MicroopInterpreter:
             return self._flags_unord                               # CC_P
         elif cc == 13:
             return not self._flags_unord                           # CC_NP
+        # What: Sign condition codes for the Python x86-64 lifter (JS/JNS,
+        #       CMOVS/CMOVNS, SETS/SETNS), which observes SF directly.
+        elif cc == 14:
+            return self._flags_sign                                # CC_S
+        elif cc == 15:
+            return not self._flags_sign                            # CC_NS
         return False
 
     def _handle_syscall(self) -> Optional[Any]:
