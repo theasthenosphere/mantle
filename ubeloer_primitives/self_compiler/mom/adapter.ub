@@ -2122,10 +2122,8 @@ pub {struct: LoweringResult}
     @bc_module :: &BytecodeModule :
     @const_offsets :: &HashMap<usize, usize> :
     @module_fn_names :: &HashMap<i64, String> :
-    @int_const_offsets :: &Vec<usize> :
-    @int_const_values :: &Vec<i64> :
-    @fnaddr_const_offsets :: &Vec<usize> :
-    @fnaddr_const_names :: &Vec<String> :
+    @int_const_map :: &HashMap<usize, i64> :
+    @fnaddr_const_map :: &HashMap<usize, String> :
     @target :: Target :
   {/params}
   @ret :: LoweringResult :
@@ -2252,50 +2250,38 @@ pub {struct: LoweringResult}
                 !pat : MopOperand::DataRef(off)
                 !scrut : (ref (index (field mop operands) 1))
                 {then}
-                  @k :: usize : 0
                   {flow: stmt}
-                    !kind : while
-                    !cond : (lt k (call int_const_offsets len))
-                    {body}
-                      {flow: result}
-                        !kind : if
-                        !cond : (eq (index int_const_offsets k) (deref off))
-                        {then}
-                          !set new_imm : (index int_const_values k)
-                          !set do_subst : true
-                          !set k : (call int_const_offsets len)
-                        {/then}
-                        {else}
-                          !set k : (add k 1)
-                        {/else}
-                      {/flow: result}
-                    {/body}
-                  {/flow: stmt}
-                  {flow: result}
-                    !kind : if
-                    !cond : (not do_subst)
-                    {then}
-                      @fk :: usize : 0
-                      {flow: result}
-                        !kind : while
-                        !cond : (lt fk (call fnaddr_const_offsets len))
-                        {body}
-                          {flow: result}
-                            !kind : if
-                            !cond : (eq (index fnaddr_const_offsets fk) (deref off))
-                            {then}
-                              !set fnaddr_name : (call (index fnaddr_const_names fk) clone)
+                    !kind : match
+                    !scrut : (call int_const_map get off)
+                    {arm}
+                      !pat : Some(iv)
+                      {body}
+                        !set new_imm : (deref iv)
+                        !set do_subst : true
+                      {/body}
+                    {/arm}
+                    {arm}
+                      !pat : None
+                      {body}
+                        {flow: stmt}
+                          !kind : match
+                          !scrut : (call fnaddr_const_map get off)
+                          {arm}
+                            !pat : Some(fnm)
+                            {body}
+                              !set fnaddr_name : (call fnm clone)
                               !set do_fnaddr : true
-                              !set fk : (call fnaddr_const_offsets len)
-                            {/then}
-                            {else}
-                              !set fk : (add fk 1)
-                            {/else}
-                          {/flow: result}
-                        {/body}
-                      {/flow: result}
-                    {/then}
-                  {/flow: result}
+                            {/body}
+                          {/arm}
+                          {arm}
+                            !pat : None
+                            {body}
+                            {/body}
+                          {/arm}
+                        {/flow: stmt}
+                      {/body}
+                    {/arm}
+                  {/flow: stmt}
                 {/then}
               {/flow: result}
             {/then}
@@ -2769,6 +2755,40 @@ pub {struct: LoweringResult}
   @fnaddr_const_offsets :: Vec<usize> : (fcall Vec::new)
   @fnaddr_const_names :: Vec<String> : (fcall Vec::new)
   !do : (fcall collect_const_tables bc_module (ref const_offsets) (refmut int_const_offsets) (refmut int_const_values) (refmut fnaddr_const_offsets) (refmut fnaddr_const_names))
+  @int_const_map :: HashMap<usize, i64> : (fcall HashMap::new)
+  @ici :: usize : 0
+  {flow: stmt}
+    !kind : while
+    !cond : (lt ici (call int_const_offsets len))
+    {body}
+      @icoff :: usize : (index int_const_offsets ici)
+      {flow: stmt}
+        !kind : if
+        !cond : (not (call int_const_map contains_key (ref icoff)))
+        {then}
+          !do : (call int_const_map insert icoff (index int_const_values ici))
+        {/then}
+      {/flow: stmt}
+      !set ici : (add ici 1)
+    {/body}
+  {/flow: stmt}
+  @fnaddr_const_map :: HashMap<usize, String> : (fcall HashMap::new)
+  @fci :: usize : 0
+  {flow: stmt}
+    !kind : while
+    !cond : (lt fci (call fnaddr_const_offsets len))
+    {body}
+      @fcoff :: usize : (index fnaddr_const_offsets fci)
+      {flow: stmt}
+        !kind : if
+        !cond : (not (call fnaddr_const_map contains_key (ref fcoff)))
+        {then}
+          !do : (call fnaddr_const_map insert fcoff (call (index fnaddr_const_names fci) clone))
+        {/then}
+      {/flow: stmt}
+      !set fci : (add fci 1)
+    {/body}
+  {/flow: stmt}
   {flow: stmt}
     !kind : for
     !pat : fn_idx
@@ -2782,7 +2802,7 @@ pub {struct: LoweringResult}
           !continue
         {/then}
       {/flow: stmt}
-      @result (fcall lower_function bc_fn bc_module (ref const_offsets) (ref module_fn_names) (ref int_const_offsets) (ref int_const_values) (ref fnaddr_const_offsets) (ref fnaddr_const_names) target)
+      @result (fcall lower_function bc_fn bc_module (ref const_offsets) (ref module_fn_names) (ref int_const_map) (ref fnaddr_const_map) target)
       {flow: stmt}
         !kind : for
         !pat : mop_idx
