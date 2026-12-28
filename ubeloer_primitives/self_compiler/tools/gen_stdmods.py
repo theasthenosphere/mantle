@@ -33,6 +33,7 @@ modules = [
     ("json", "ub_stdmod_json_src"),
     ("regex", "ub_stdmod_regex_src"),
     ("alloc", "ub_stdmod_alloc_src"),
+    ("chacha20", "ub_stdmod_chacha20_src"),
 ]
 
 parts = [

@@ -1,0 +1,134 @@
+// std::chacha20 -- RFC 8439 ChaCha20 block and stream XOR in native Mantle.
+//
+// Pure scalar u32 arithmetic; no C-compiled blobs, no ISA-specific bodies.
+// Addresses are raw little-endian byte buffers:
+//   block(key_addr, nonce_addr, counter, out_addr) -> 64-byte block
+//   xor(key_addr, nonce_addr, counter, in_addr, out_addr, len) -> stream XOR
+// Attached on demand when a program mentions `std::chacha20`.
+
+fn __ubc20_load8(addr: usize) -> u32 {
+    let p: &u8 = addr as &u8;
+    (*p) as u32
+}
+
+fn __ubc20_store8(addr: usize, v: u32) {
+    let p: &mut u8 = addr as &mut u8;
+    *p = (v & 255u32) as u8;
+}
+
+fn __ubc20_load32(addr: usize) -> u32 {
+    __ubc20_load8(addr)
+        | (__ubc20_load8(addr + 1) << 8)
+        | (__ubc20_load8(addr + 2) << 16)
+        | (__ubc20_load8(addr + 3) << 24)
+}
+
+fn __ubc20_store32(addr: usize, v: u32) {
+    __ubc20_store8(addr, v & 255u32);
+    __ubc20_store8(addr + 1, (v >> 8) & 255u32);
+    __ubc20_store8(addr + 2, (v >> 16) & 255u32);
+    __ubc20_store8(addr + 3, (v >> 24) & 255u32);
+}
+
+fn __ubc20_rol(v: u32, n: u32) -> u32 {
+    (v << n) | (v >> (32u32 - n))
+}
+
+fn __ubc20_qr(x: &mut [u32; 16], a: usize, b: usize, c: usize, d: usize) {
+    let mut xa: u32 = x[a];
+    let mut xb: u32 = x[b];
+    let mut xc: u32 = x[c];
+    let mut xd: u32 = x[d];
+    xa = xa.wrapping_add(xb);
+    xd = __ubc20_rol(xd ^ xa, 16);
+    xc = xc.wrapping_add(xd);
+    xb = __ubc20_rol(xb ^ xc, 12);
+    xa = xa.wrapping_add(xb);
+    xd = __ubc20_rol(xd ^ xa, 8);
+    xc = xc.wrapping_add(xd);
+    xb = __ubc20_rol(xb ^ xc, 7);
+    x[a] = xa;
+    x[b] = xb;
+    x[c] = xc;
+    x[d] = xd;
+}
+
+fn __ubc20_words(key_addr: usize, nonce_addr: usize, counter: u32) -> [u32; 16] {
+    let mut st: [u32; 16] = [0; 16];
+    st[0] = 0x61707865u32;
+    st[1] = 0x3320646eu32;
+    st[2] = 0x79622d32u32;
+    st[3] = 0x6b206574u32;
+    let mut i: usize = 0;
+    while i < 8 {
+        st[4 + i] = __ubc20_load32(key_addr + i * 4);
+        i = i + 1;
+    }
+    st[12] = counter;
+    i = 0;
+    while i < 3 {
+        st[13 + i] = __ubc20_load32(nonce_addr + i * 4);
+        i = i + 1;
+    }
+    let mut x: [u32; 16] = [0; 16];
+    i = 0;
+    while i < 16 {
+        x[i] = st[i];
+        i = i + 1;
+    }
+    let mut round: usize = 0;
+    while round < 10 {
+        __ubc20_qr(&mut x, 0, 4, 8, 12);
+        __ubc20_qr(&mut x, 1, 5, 9, 13);
+        __ubc20_qr(&mut x, 2, 6, 10, 14);
+        __ubc20_qr(&mut x, 3, 7, 11, 15);
+        __ubc20_qr(&mut x, 0, 5, 10, 15);
+        __ubc20_qr(&mut x, 1, 6, 11, 12);
+        __ubc20_qr(&mut x, 2, 7, 8, 13);
+        __ubc20_qr(&mut x, 3, 4, 9, 14);
+        round = round + 1;
+    }
+    i = 0;
+    while i < 16 {
+        x[i] = x[i].wrapping_add(st[i]);
+        i = i + 1;
+    }
+    x
+}
+
+pub fn block(key_addr: usize, nonce_addr: usize, counter: u32, out_addr: usize) {
+    let words: [u32; 16] = __ubc20_words(key_addr, nonce_addr, counter);
+    let mut i: usize = 0;
+    while i < 16 {
+        __ubc20_store32(out_addr + i * 4, words[i]);
+        i = i + 1;
+    }
+}
+
+pub fn xor(key_addr: usize, nonce_addr: usize, counter: u32, in_addr: usize, out_addr: usize, len: usize) {
+    let mut ctr: u32 = counter;
+    let mut src: usize = in_addr;
+    let mut dst: usize = out_addr;
+    let mut rem: usize = len;
+    while rem > 0 {
+        let words: [u32; 16] = __ubc20_words(key_addr, nonce_addr, ctr);
+        ctr = ctr.wrapping_add(1);
+        let mut n: usize = rem;
+        if n > 64 {
+            n = 64;
+        }
+        let mut i: usize = 0;
+        while i < n {
+            let w: u32 = words[i >> 2];
+            let shift: u32 = ((i & 3) * 8) as u32;
+            let ks: u32 = (w >> shift) & 255u32;
+            let sp: &u8 = (src + i) as &u8;
+            let dp: &mut u8 = (dst + i) as &mut u8;
+            *dp = (((*sp) as u32) ^ ks) as u8;
+            i = i + 1;
+        }
+        src = src + n;
+        dst = dst + n;
+        rem = rem - n;
+    }
+}

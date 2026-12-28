@@ -1871,6 +1871,13 @@ pub {fn: stdmod_scan_tokens}
                   !set flags : (bitor flags 16)
                 {/then}
               {/flow: stmt}
+              {flow: stmt}
+                !kind : if
+                !cond : (fcall modidx_tok_is_ident (ref (index tokens i2)) "chacha20")
+                {then}
+                  !set flags : (bitor flags 32)
+                {/then}
+              {/flow: stmt}
             {/then}
           {/flow: stmt}
         {/then}
@@ -1992,6 +1999,13 @@ pub {fn: stdmod_attach_modules}
     !cond : (ne (bitand flags 16) 0)
     {then}
       !do : (fcall stdmod_attach_one cr "std::alloc" (fcall ub_stdmod_alloc_src))
+    {/then}
+  {/flow: stmt}
+  {flow: stmt}
+    !kind : if
+    !cond : (ne (bitand flags 32) 0)
+    {then}
+      !do : (fcall stdmod_attach_one cr "std::chacha20" (fcall ub_stdmod_chacha20_src))
     {/then}
   {/flow: stmt}
 {/fn: stdmod_attach_modules}

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check ChaCha20 64-byte block intrinsic against RFC 8439 section 2.3.2."""
+"""Check native Mantle std::chacha20::block against RFC 8439 section 2.3.2."""
 import os
 from pathlib import Path
 import subprocess
@@ -25,7 +25,7 @@ fn main() -> i32 {
   __ubeloer_volatile_write32(page + 32, 0x09000000);
   __ubeloer_volatile_write32(page + 36, 0x4A000000);
   __ubeloer_volatile_write32(page + 40, 0);
-  __ubeloer_chacha20_block(page, page + 32, 1, page + 64);
+  std::chacha20::block(page, page + 32, 1, page + 64);
   if __ubeloer_volatile_read64(page + 64) != 0x15593BD1E4E7F110 { return 1; }
   if __ubeloer_volatile_read64(page + 72) != 0xC47120A31FDD0F50 { return 2; }
   if __ubeloer_volatile_read64(page + 80) != 0x0368C033C7F4D1C7 { return 3; }
