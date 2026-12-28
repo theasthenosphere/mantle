@@ -1128,9 +1128,7 @@ pub {struct: EncodedFn}
 {/struct: EncodedFn}
 {fn: compute_label_offsets}
   {params}
-    @microops :: &Vec<Microop> :
-    @short :: &Vec<usize> :
-    @fn_names :: Option<&HashMap<usize, String>> :
+    @sizes :: &Vec<usize> :
   {/params}
   @ret :: Vec<usize> :
   @label_offsets :: Vec<usize> : (fcall Vec::new)
@@ -1138,12 +1136,10 @@ pub {struct: EncodedFn}
   @i :: usize : 0
   {flow: stmt}
     !kind : while
-    !cond : (lt i (call microops len))
+    !cond : (lt i (call sizes len))
     {body}
       !do : (call label_offsets push offset)
-      @sf :: bool : (ne (index short i) 0)
-      @encoded :: EncodedMicroop : (fcall encode_microop (ref (index microops i)) (ref label_offsets) offset fn_names sf)
-      !set offset : (add offset (call (field encoded bytes) len))
+      !set offset : (add offset (index sizes i))
       !set i : (add i 1)
     {/body}
   {/flow: stmt}
@@ -1165,19 +1161,25 @@ pub {fn: encode_fn}
     {/then}
   {/flow: stmt}
   @total :: usize : (call microops len)
-  // Branch widths relax monotonically: once a branch fits rel8 it never needs
-  // to grow again because any later shortening only reduces its displacement.
-  @short :: Vec<usize> : (fcall Vec::new)
+  // Cache each microop's current encoded width once; relaxation only updates
+  // branch widths in this bounded per-function table instead of re-encoding
+  // every microop for each layout round.
+  @sizes :: Vec<usize> : (fcall Vec::new)
+  @no_labels :: Vec<usize> : (fcall Vec::new)
   @si :: usize : 0
   {flow: stmt}
     !kind : while
     !cond : (lt si total)
     {body}
-      !do : (call short push 0)
+      @sm (ref (index microops si))
+      @senc :: EncodedMicroop : (fcall encode_microop sm (ref no_labels) 0 fn_names false)
+      !do : (call sizes push (call (field senc bytes) len))
       !set si : (add si 1)
     {/body}
   {/flow: stmt}
-  @label_offsets :: Vec<usize> : (fcall compute_label_offsets microops (ref short) fn_names)
+  // Branch widths relax monotonically: once a branch fits rel8 it never needs
+  // to grow again because any later shortening only reduces its displacement.
+  @label_offsets :: Vec<usize> : (fcall compute_label_offsets (ref sizes))
   @changed :: bool : true
   @rounds :: usize : 0
   {flow: stmt}
@@ -1195,7 +1197,7 @@ pub {fn: encode_fn}
           @b_shortable :: bool : (match (field bm kind) (arm MicroopKind::Br true) (arm MicroopKind::BrIf true) (arm _ false))
           {flow: stmt}
             !kind : if
-            !cond : (and b_shortable (eq (index short bj) 0))
+            !cond : (and b_shortable (gt (index sizes bj) 2))
             {then}
               @bt :: usize : (fcall get_label_x86 (ref (index (field bm operands) 0)))
               @bt_byte :: usize : (fcall lookup_label_offset (ref label_offsets) bt)
@@ -1203,14 +1205,14 @@ pub {fn: encode_fn}
               // A forward target moves with this branch's own shrink.
               // Its prospective displacement is relative to the current long
               // instruction end. Backward targets stay at their current offset.
-              @b_long_size :: usize : (match (field bm kind) (arm MicroopKind::Br 5) (arm _ 6))
+              @b_long_size :: usize : (index sizes bj)
               @b_end :: usize : (if (gt bt bj) (add b_base b_long_size) (add b_base 2))
               @b_disp :: i64 : (sub (cast bt_byte i64) (cast b_end i64))
               {flow: stmt}
                 !kind : if
                 !cond : (and (ge b_disp (neg 128)) (le b_disp 127))
                 {then}
-                  !set (index short bj) : 1
+                  !set (index sizes bj) : 2
                   !set changed : true
                 {/then}
               {/flow: stmt}
@@ -1223,7 +1225,7 @@ pub {fn: encode_fn}
         !kind : if
         !cond : changed
         {then}
-          !set label_offsets : (fcall compute_label_offsets microops (ref short) fn_names)
+          !set label_offsets : (fcall compute_label_offsets (ref sizes))
         {/then}
       {/flow: stmt}
     {/body}
@@ -1236,7 +1238,7 @@ pub {fn: encode_fn}
     !cond : (lt i total)
     {body}
       @cur_offset :: usize : (index label_offsets i)
-      @sf_i :: bool : (ne (index short i) 0)
+      @sf_i :: bool : (eq (index sizes i) 2)
       @encoded :: EncodedMicroop : (fcall encode_microop (ref (index microops i)) (ref label_offsets) cur_offset fn_names sf_i)
       !do : (fcall I::push_all (refmut result) (ref (field encoded bytes)))
       {flow: stmt}
