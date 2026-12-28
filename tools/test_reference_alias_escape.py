@@ -92,6 +92,12 @@ class ReferenceAliasEscape(unittest.TestCase):
             "vec-pop-local-ref": (
                 "fn bad() -> &i32 { let x = 42; let v = vec![&x]; v.pop().unwrap() }"
             ),
+            "closure-return-local-ref": (
+                "fn bad() -> &i32 { let x = 42; let f = |y: &i32| y; f(&x) }"
+            ),
+            "closure-alias-return-local-ref": (
+                "fn bad() -> &i32 { let x = 42; let f = |y: &i32| y; let g = f; g(&x) }"
+            ),
         }
         with tempfile.TemporaryDirectory() as tmp:
             for name, source in cases.items():
@@ -109,12 +115,14 @@ fn unwrap_ok(x: &i32) -> &i32 { let o = Some(x); o.unwrap() }
 fn question_ok(x: &i32) -> Option<&i32> { let o = Some(x); Some(o?) }
 fn pair_ok(x: &i32) -> (&i32, i32) { (x, 1) }
 fn vec_ok(v: &Vec<&i32>) -> &i32 { v.get(0).unwrap() }
+fn closure_ok(x: &i32) -> &i32 { let f = |y: &i32| y; f(x) }
+fn closure_scalar_ok(x: &i32) -> i32 { let f = |y: &i32| *y; f(x) }
 fn main() -> i32 {
     let x = 42;
     let (p, n) = pair_ok(&x);
     let q = match question_ok(&x) { Some(v) => *v, None => 0 };
     let vec = vec![&x];
-    if *cast_ok(&x) + *unwrap_ok(&x) + *p + q + *vec_ok(&vec) + n == 211 {
+    if *cast_ok(&x) + *unwrap_ok(&x) + *p + q + *vec_ok(&vec) + n + *closure_ok(&x) + closure_scalar_ok(&x) == 295 {
         42
     } else { 1 }
 }
