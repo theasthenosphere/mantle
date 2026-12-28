@@ -23641,10 +23641,11 @@ pub {fn: crate_to_elf_executable}
     !do : (fcall emit_os_intrinsic_one (refmut text_data) (refmut fn_offsets) "__ubeloer_fmaddsd"
            (mac vec (cast 242 u8) (cast 15 u8) (cast 16 u8) (cast 7 u8) (cast 242 u8) (cast 15 u8) (cast 16 u8) (cast 14 u8) (cast 242 u8) (cast 15 u8) (cast 16 u8) (cast 18 u8) (cast 196 u8) (cast 226 u8) (cast 233 u8) (cast 153 u8) (cast 193 u8) (cast 242 u8) (cast 15 u8) (cast 17 u8) (cast 1 u8) (cast 195 u8)))
 {/fn: emit_atomic_intrinsic_bodies}
-// Hardware crypto intrinsic bodies. AES-NI single-block helpers over 16-byte
-// buffers; callers must feature-gate on CPUID AES bit before raw calls.
-//   binary (state_ptr=rdi, round_key_ptr=rsi, out_ptr=rdx):
+// Hardware crypto intrinsic bodies. AES-NI / PCLMULQDQ helpers over 16-byte
+// buffers; callers must feature-gate on CPUID AES/PCLMULQDQ before raw calls.
+//   binary (a_ptr=rdi, b_ptr=rsi, out_ptr=rdx):
 //     __ubeloer_aesenc, __ubeloer_aesenclast, __ubeloer_aesdec, __ubeloer_aesdeclast
+//     __ubeloer_pclmulqdq00 / 01 / 10 / 11 (carryless 64x64->128, see imm notes)
 //   unary (in_rk_ptr=rdi, out_ptr=rsi):
 //     __ubeloer_aesimc (InvMixColumns for equivalent-inverse-cipher keys)
 {fn: emit_crypto_intrinsic_bodies}
@@ -23669,6 +23670,18 @@ pub {fn: crate_to_elf_executable}
   //   F3 0F 6F 07  66 0F 38 DB C0  F3 0F 7F 06
   !do : (fcall emit_os_intrinsic_one (refmut text_data) (refmut fn_offsets) "__ubeloer_aesimc"
          (mac vec (cast 243 u8) (cast 15 u8) (cast 111 u8) (cast 7 u8) (cast 102 u8) (cast 15 u8) (cast 56 u8) (cast 219 u8) (cast 192 u8) (cast 243 u8) (cast 15 u8) (cast 127 u8) (cast 6 u8)))
+  // PCLMULQDQ carryless 64x64->128 multiply variants (binary pointer ABI):
+  // imm8 bit0 picks high/low half of a, bit4 picks high/low half of b.
+  //   pclmulqdq00 = a.lo*b.lo, 01 = a.hi*b.lo, 10 = a.lo*b.hi, 11 = a.hi*b.hi.
+  //   F3 0F 6F 07  F3 0F 6F 0E  66 0F 3A 44 C1 imm  F3 0F 7F 02
+  !do : (fcall emit_os_intrinsic_one (refmut text_data) (refmut fn_offsets) "__ubeloer_pclmulqdq00"
+         (mac vec (cast 243 u8) (cast 15 u8) (cast 111 u8) (cast 7 u8) (cast 243 u8) (cast 15 u8) (cast 111 u8) (cast 14 u8) (cast 102 u8) (cast 15 u8) (cast 58 u8) (cast 68 u8) (cast 193 u8) (cast 0 u8) (cast 243 u8) (cast 15 u8) (cast 127 u8) (cast 2 u8)))
+  !do : (fcall emit_os_intrinsic_one (refmut text_data) (refmut fn_offsets) "__ubeloer_pclmulqdq01"
+         (mac vec (cast 243 u8) (cast 15 u8) (cast 111 u8) (cast 7 u8) (cast 243 u8) (cast 15 u8) (cast 111 u8) (cast 14 u8) (cast 102 u8) (cast 15 u8) (cast 58 u8) (cast 68 u8) (cast 193 u8) (cast 1 u8) (cast 243 u8) (cast 15 u8) (cast 127 u8) (cast 2 u8)))
+  !do : (fcall emit_os_intrinsic_one (refmut text_data) (refmut fn_offsets) "__ubeloer_pclmulqdq10"
+         (mac vec (cast 243 u8) (cast 15 u8) (cast 111 u8) (cast 7 u8) (cast 243 u8) (cast 15 u8) (cast 111 u8) (cast 14 u8) (cast 102 u8) (cast 15 u8) (cast 58 u8) (cast 68 u8) (cast 193 u8) (cast 16 u8) (cast 243 u8) (cast 15 u8) (cast 127 u8) (cast 2 u8)))
+  !do : (fcall emit_os_intrinsic_one (refmut text_data) (refmut fn_offsets) "__ubeloer_pclmulqdq11"
+         (mac vec (cast 243 u8) (cast 15 u8) (cast 111 u8) (cast 7 u8) (cast 243 u8) (cast 15 u8) (cast 111 u8) (cast 14 u8) (cast 102 u8) (cast 15 u8) (cast 58 u8) (cast 68 u8) (cast 193 u8) (cast 17 u8) (cast 243 u8) (cast 15 u8) (cast 127 u8) (cast 2 u8)))
 {/fn: emit_crypto_intrinsic_bodies}
 // __ubeloer_vdot_f64(a_ptr, b_ptr, pair_count, out_ptr) — full-N dot product.
 // out[0] := Σ_i (a[2i]*b[2i] + a[2i+1]*b[2i+1]) over pair_count packed pairs.
