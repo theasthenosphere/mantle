@@ -66,6 +66,7 @@ CODE_VADDR = 0x10000000
 #   [48..55]   _SAVE_IMM_TMP_ADDR (owned exclusively by _encode_alu_ri >i32 imm temp)
 #   [56..63]   _RESULT_ADDR (owned exclusively by _start return-value writeback)
 #   [64..71]   _SAVE_RSP_ADDR (owned exclusively by red-zone-safe flag save/restore)
+#   [72..79]   _SAVE_RCX_ADDR (owned exclusively by non-RCX rotate count save/restore)
 #   [120..127] _FLAGS_SLOT_ADDR (dedicated 8-byte flag save slot; _FLAGS_STACK_TOP = +128)
 SCRATCH_BASE = 0x21000000
 _SAVE_VREG0_ADDR = SCRATCH_BASE + 32
@@ -73,6 +74,7 @@ _SAVE_VREG1_ADDR = SCRATCH_BASE + 40
 _SAVE_IMM_TMP_ADDR = SCRATCH_BASE + 48
 _RESULT_ADDR = SCRATCH_BASE + 56
 _SAVE_RSP_ADDR = SCRATCH_BASE + 64
+_SAVE_RCX_ADDR = SCRATCH_BASE + 72
 _FLAGS_SLOT_ADDR = SCRATCH_BASE + 120
 _FLAGS_STACK_TOP = SCRATCH_BASE + 128
 
@@ -90,6 +92,8 @@ _FLAG_CLOBBERING_KINDS = frozenset({
     MicroopKind.SHL_R,
     MicroopKind.SHR_R,
     MicroopKind.SAR_R,
+    MicroopKind.ROL_R,
+    MicroopKind.ROR_R,
     MicroopKind.NEG_R,
     MicroopKind.INC_R,
     MicroopKind.DEC_R,
@@ -350,6 +354,50 @@ def _emit_restore_flags_redzone_safe(buf: bytearray) -> None:
     _emit_mov_abs32_load(buf, 4, _SAVE_RSP_ADDR)         # mov rsp, [_SAVE_RSP_ADDR]
 
 
+def _emit_rotate_imm(buf: bytearray, ext: int, hd: int, width: int, cnt: int) -> None:
+    """Emit ROL (ext=0) / ROR (ext=1) r{8,16,32,64}, imm8."""
+    if width == 8:
+        buf.append(_rex(w=1, b=(hd >> 3)))
+        buf.extend((0xC1, _modrm(3, ext, hd & 7), cnt & 0xFF))
+    elif width == 4:
+        if hd >= 8:
+            buf.append(_rex(w=0, b=1))
+        buf.extend((0xC1, _modrm(3, ext, hd & 7), cnt & 0xFF))
+    elif width == 2:
+        buf.append(0x66)
+        if hd >= 8:
+            buf.append(_rex(w=0, b=1))
+        buf.extend((0xC1, _modrm(3, ext, hd & 7), cnt & 0xFF))
+    elif width == 1:
+        if hd >= 4:
+            buf.append(_rex(w=0, b=(hd >> 3)))
+        buf.extend((0xC0, _modrm(3, ext, hd & 7), cnt & 0xFF))
+    else:
+        raise MaterializeError(f"Unsupported rotate width: {width}")
+
+
+def _emit_rotate_cl(buf: bytearray, ext: int, hd: int, width: int) -> None:
+    """Emit ROL (ext=0) / ROR (ext=1) r{8,16,32,64}, CL."""
+    if width == 8:
+        buf.append(_rex(w=1, b=(hd >> 3)))
+        buf.extend((0xD3, _modrm(3, ext, hd & 7)))
+    elif width == 4:
+        if hd >= 8:
+            buf.append(_rex(w=0, b=1))
+        buf.extend((0xD3, _modrm(3, ext, hd & 7)))
+    elif width == 2:
+        buf.append(0x66)
+        if hd >= 8:
+            buf.append(_rex(w=0, b=1))
+        buf.extend((0xD3, _modrm(3, ext, hd & 7)))
+    elif width == 1:
+        if hd >= 4:
+            buf.append(_rex(w=0, b=(hd >> 3)))
+        buf.extend((0xD2, _modrm(3, ext, hd & 7)))
+    else:
+        raise MaterializeError(f"Unsupported rotate width: {width}")
+
+
 def _encode_function(
     fn: MicroopFn,
     fn_ids_to_name: Dict[int, str],
@@ -370,10 +418,12 @@ def _encode_function(
         k = mop.kind
         ops = mop.operands
 
-        # Preserve hardware RFLAGS across flag-inert MOM ALU/shift/inc/dec/neg ops
+        # Preserve hardware RFLAGS across flag-inert MOM ALU/shift/rotate/inc/dec/neg ops
         # whenever a subsequent BR_IF can observe the prior CMP_R/TEST_R flags.
         preserve_flags = (k in _FLAG_CLOBBERING_KINDS) and flags_live_after[mop_idx]
         if preserve_flags:
+            if not ops:
+                raise MaterializeError(f"{fn.name}@{mop_idx}: {k.name} missing destination operand")
             dst_idx = _check_gpr(ops[0])
             if dst_idx == 4:  # RSP
                 if k in (MicroopKind.ADD_R, MicroopKind.SUB_R) and len(ops) >= 2 and ops[1].tag == "imm":
@@ -499,6 +549,63 @@ def _encode_function(
                 _finish_regs(buf, rplan)
             else:
                 raise MaterializeError(f"{fn.name}@{mop_idx}: unsupported shift operand {ops[1]!r}")
+            if preserve_flags:
+                _emit_restore_flags_redzone_safe(buf)
+            continue
+
+        if k in (MicroopKind.ROL_R, MicroopKind.ROR_R):
+            if len(ops) < 2 or len(ops) > 3:
+                raise MaterializeError(
+                    f"{fn.name}@{mop_idx}: {k.name} expects 2 or 3 operands, got {len(ops)}"
+                )
+            ext = 0 if k is MicroopKind.ROL_R else 1
+            dst = _check_gpr(ops[0])
+            if len(ops) == 3:
+                if ops[2].tag != "imm":
+                    raise MaterializeError(
+                        f"{fn.name}@{mop_idx}: {k.name} width operand must be imm, got {ops[2]!r}"
+                    )
+                width = int(ops[2].value)
+            else:
+                width = 8
+            if width not in (1, 2, 4, 8):
+                raise MaterializeError(
+                    f"{fn.name}@{mop_idx}: unsupported {k.name} width {width}"
+                )
+            if ops[1].tag == "imm":
+                cnt = int(ops[1].value) & 0xFF
+                vmap, rplan = _resolve_regs(buf, [dst], [dst])
+                hd = vmap.get(dst, dst)
+                _emit_rotate_imm(buf, ext, hd, width, cnt)
+                _finish_regs(buf, rplan)
+            elif ops[1].tag == "reg":
+                src = _check_gpr(ops[1])
+                if src == 1:  # CL / RCX
+                    vmap, rplan = _resolve_regs(buf, [dst, 1], [dst])
+                    hd = vmap.get(dst, dst)
+                    _emit_rotate_cl(buf, ext, hd, width)
+                    _finish_regs(buf, rplan)
+                else:
+                    vmap, rplan = _resolve_regs(buf, [dst, src], [dst])
+                    hd = vmap.get(dst, dst)
+                    hs = vmap.get(src, src)
+                    if hd != 1:
+                        _emit_mov_abs32_store(buf, _SAVE_RCX_ADDR, 1)
+                        _emit_mov_r64_r64(buf, 1, hs)
+                        _emit_rotate_cl(buf, ext, hd, width)
+                        _emit_mov_abs32_load(buf, 1, _SAVE_RCX_ADDR)
+                    else:
+                        # dst is RCX and count is in another register hs.
+                        tmp = 11 if hs != 11 else 10
+                        _emit_mov_abs32_store(buf, _SAVE_RCX_ADDR, tmp)
+                        _emit_mov_r64_r64(buf, tmp, 1)
+                        _emit_mov_r64_r64(buf, 1, hs)
+                        _emit_rotate_cl(buf, ext, tmp, width)
+                        _emit_mov_r64_r64(buf, 1, tmp)
+                        _emit_mov_abs32_load(buf, tmp, _SAVE_RCX_ADDR)
+                    _finish_regs(buf, rplan)
+            else:
+                raise MaterializeError(f"{fn.name}@{mop_idx}: unsupported {k.name} count operand {ops[1]!r}")
             if preserve_flags:
                 _emit_restore_flags_redzone_safe(buf)
             continue

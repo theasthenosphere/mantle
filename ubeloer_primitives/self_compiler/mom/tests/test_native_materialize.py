@@ -21,9 +21,11 @@ from ubeloer_primitives.self_compiler.mom.dropin_runner import (
     run_dropin_crate,
 )
 from ubeloer_primitives.self_compiler.mom.elf_lifter import lift_function_bytes
+from ubeloer_primitives.self_compiler.mom.interpreter import MicroopInterpreter
 from ubeloer_primitives.self_compiler.mom.microop import (
     CC_EQ,
     CC_NE,
+    CC_ULT,
     DataSegment,
     Microop,
     MicroopCrate,
@@ -460,6 +462,285 @@ class NativeMaterializeTests(unittest.TestCase):
             materialize_crate_to_elf64(crate, "bad")
         with self.assertRaisesRegex(MaterializeError, "Entry function 'missing' not found"):
             materialize_crate_to_elf64(crate, "missing")
+
+    def test_rotate_all_widths_imm_and_reg_parity(self) -> None:
+        """ROL_R / ROR_R parity vs MicroopInterpreter across widths 1/2/4/8,
+        immediate + CL + arbitrary GPR + virtual GPR counts, dst==RCX, and
+        low-byte REX registers (SIL/DIL/R12B)."""
+        rax = Operand.reg(PhysReg(RegClass.GPR, 0))
+        rcx = Operand.reg(PhysReg(RegClass.GPR, 1))
+        rsi = Operand.reg(PhysReg(RegClass.GPR, 6))
+        rdi = Operand.reg(PhysReg(RegClass.GPR, 7))
+        r12 = Operand.reg(PhysReg(RegClass.GPR, 12))
+        g16 = Operand.reg(PhysReg(RegClass.GPR, 16))
+        g17 = Operand.reg(PhysReg(RegClass.GPR, 17))
+        seed = 0xDEADBEEFCAFEBABE
+
+        def _check(label: str, mops: list[Microop], args: list[int]) -> None:
+            fn = MicroopFn(name="rot_fn", microops=mops)
+            crate = MicroopCrate(
+                name="rot_test", target=Target.X86_64Linux,
+                modules=[MicroopModule(name="m", functions=[fn], data_segment=DataSegment(data=b""))],
+            )
+            interp = MicroopInterpreter()
+            oracle = interp.run(crate, entry="rot_fn", args=args)
+            native = _run_materialized_native(crate, "rot_fn", args)
+            self.assertEqual(native, oracle, f"{label}: native={hex(native & 0xFFFFFFFFFFFFFFFF)} oracle={hex(oracle & 0xFFFFFFFFFFFFFFFF)}")
+
+        # 1. Immediate counts across widths 1, 2, 4, 8 (including 0, 32, 64, 255)
+        for kind in (MicroopKind.ROL_R, MicroopKind.ROR_R):
+            for width in (1, 2, 4, 8):
+                for cnt in (0, 1, 5, 32, 63, 64, 255):
+                    with self.subTest(kind=kind.name, width=width, imm=cnt):
+                        _check(
+                            f"{kind.name}_w{width}_imm{cnt}",
+                            [
+                                Microop(MicroopKind.MOV_R, [rax, rdi]),
+                                Microop(kind, [rax, Operand.imm(cnt), Operand.imm(width)]),
+                                Microop(MicroopKind.RET, []),
+                            ],
+                            [seed],
+                        )
+
+        # 2. Register counts: CL, non-RCX reg (RSI), dst==RCX with non-RCX count,
+        #    dst==src==RCX, low-byte REX regs (DIL/SIL/R12), and virtual GPR16/GPR17.
+        for kind in (MicroopKind.ROL_R, MicroopKind.ROR_R):
+            for width in (1, 2, 4, 8):
+                for cnt in (0, 3, 19, 32, 65):
+                    # CL count on DIL (reg 7 -> requires REX 0x40 for width=1)
+                    _check(
+                        f"{kind.name}_w{width}_dil_cl_{cnt}",
+                        [
+                            Microop(MicroopKind.MOV_R, [rcx, rsi]),
+                            Microop(kind, [rdi, rcx, Operand.imm(width)]),
+                            Microop(MicroopKind.MOV_R, [rax, rdi]),
+                            Microop(MicroopKind.RET, []),
+                        ],
+                        [seed, cnt],
+                    )
+                    # Non-RCX count (RSI) on R12 (extended reg >= 8)
+                    _check(
+                        f"{kind.name}_w{width}_r12_rsi_{cnt}",
+                        [
+                            Microop(MicroopKind.LOAD_IMM, [rcx, Operand.imm(0x1122334455667788)]),
+                            Microop(MicroopKind.MOV_R, [r12, rdi]),
+                            Microop(kind, [r12, rsi, Operand.imm(width)]),
+                            # Verify RCX was preserved across non-RCX rotate
+                            Microop(MicroopKind.XOR_R, [r12, rcx]),
+                            Microop(MicroopKind.MOV_R, [rax, r12]),
+                            Microop(MicroopKind.RET, []),
+                        ],
+                        [seed, cnt],
+                    )
+                    # dst == RCX with non-RCX count (RSI)
+                    _check(
+                        f"{kind.name}_w{width}_rcx_rsi_{cnt}",
+                        [
+                            Microop(MicroopKind.MOV_R, [rcx, rdi]),
+                            Microop(kind, [rcx, rsi, Operand.imm(width)]),
+                            Microop(MicroopKind.MOV_R, [rax, rcx]),
+                            Microop(MicroopKind.RET, []),
+                        ],
+                        [seed, cnt],
+                    )
+                    # Virtual GPR16 dst and virtual GPR17 count
+                    _check(
+                        f"{kind.name}_w{width}_vreg_{cnt}",
+                        [
+                            Microop(MicroopKind.MOV_R, [g16, rdi]),
+                            Microop(MicroopKind.MOV_R, [g17, rsi]),
+                            Microop(kind, [g16, g17, Operand.imm(width)]),
+                            Microop(MicroopKind.MOV_R, [rax, g16]),
+                            Microop(MicroopKind.RET, []),
+                        ],
+                        [seed, cnt],
+                    )
+                    # dst == RCX with virtual GPR16 count
+                    _check(
+                        f"{kind.name}_w{width}_rcx_vreg_{cnt}",
+                        [
+                            Microop(MicroopKind.MOV_R, [rcx, rdi]),
+                            Microop(MicroopKind.MOV_R, [g16, rsi]),
+                            Microop(kind, [rcx, g16, Operand.imm(width)]),
+                            Microop(MicroopKind.MOV_R, [rax, rcx]),
+                            Microop(MicroopKind.RET, []),
+                        ],
+                        [seed, cnt],
+                    )
+
+        # 3. Default width (2-operand form defaults to 8 bytes) & dst == src == RCX
+        _check(
+            "rol_default_w8_rcx_self",
+            [
+                Microop(MicroopKind.MOV_R, [rcx, rdi]),
+                Microop(MicroopKind.ROL_R, [rcx, rcx]),
+                Microop(MicroopKind.MOV_R, [rax, rcx]),
+                Microop(MicroopKind.RET, []),
+            ],
+            [0x0123456789ABCDEF],
+        )
+
+    def test_rotate_preserves_live_flags_and_red_zone(self) -> None:
+        """ROL_R/ROR_R are flag-inert in MicroopInterpreter; hardware ROL/ROR clobber
+        CF/OF. Verify live CF (CC_ULT) and SysV red-zone [RSP-8] survive rotates."""
+        rax = Operand.reg(PhysReg(RegClass.GPR, 0))
+        rcx = Operand.reg(PhysReg(RegClass.GPR, 1))
+        rdi = Operand.reg(PhysReg(RegClass.GPR, 7))
+        rsi = Operand.reg(PhysReg(RegClass.GPR, 6))
+        r8 = Operand.reg(PhysReg(RegClass.GPR, 8))
+        rsp_reg = PhysReg(RegClass.GPR, 4)
+
+        # Store sentinel in SysV red zone [RSP-8], set CF via CMP_R(rdi, rsi),
+        # then run ROL_R/ROR_R that would flip CF on hardware (rotating MSB=1 left by 1
+        # sets CF=1, rotating LSB=0 right by 1 sets CF=0), then branch on CC_ULT (CF=1).
+        mops = [
+            Microop(MicroopKind.LOAD_IMM, [r8, Operand.imm(0x5A5A5A5A12345678)]),
+            Microop(MicroopKind.STORE_R, [Operand.mem(rsp_reg, -8), r8, Operand.imm(8)]),
+            Microop(MicroopKind.LOAD_IMM, [rax, Operand.imm(0x8000000000000000)]),
+            Microop(MicroopKind.LOAD_IMM, [rcx, Operand.imm(1)]),
+            Microop(MicroopKind.CMP_R, [rdi, rsi, Operand.imm(64)]),
+            # Hardware ROR of 0x8000...0000 by 1 clears CF (LSB=0); live CF from CMP must survive!
+            Microop(MicroopKind.ROR_R, [rax, Operand.imm(1), Operand.imm(8)]),
+            # Hardware ROL of 0x4000...0000 by CL=1 clears CF (MSB=0); live CF must still survive!
+            Microop(MicroopKind.ROL_R, [rax, rcx, Operand.imm(8)]),
+            Microop(MicroopKind.BR_IF, [Operand.label(10), Operand.cond(CC_ULT)]),
+            Microop(MicroopKind.LOAD_IMM, [rax, Operand.imm(100)]),
+            Microop(MicroopKind.BR, [Operand.label(11)]),
+            Microop(MicroopKind.LOAD_IMM, [rax, Operand.imm(200)]),
+            Microop(MicroopKind.LOAD_R, [r8, Operand.mem(rsp_reg, -8), Operand.imm(8)]),
+            Microop(MicroopKind.ADD_R, [rax, r8]),
+            Microop(MicroopKind.RET, []),
+        ]
+        fn = MicroopFn(name="rot_flags_rz", microops=mops)
+        crate = MicroopCrate(
+            name="rot_flags", target=Target.X86_64Linux,
+            modules=[MicroopModule(name="m", functions=[fn], data_segment=DataSegment(data=b""))],
+        )
+        interp = MicroopInterpreter()
+        for a, b in ((3, 10), (10, 3), (7, 7)):
+            oracle = interp.run(crate, entry="rot_flags_rz", args=[a, b])
+            native = _run_materialized_native(crate, "rot_flags_rz", [a, b])
+            self.assertEqual(native, oracle, f"args=({a},{b}) native={native} oracle={oracle}")
+
+    @unittest.skipUnless(shutil.which("gcc"), "gcc required for native vs MOM parity tests")
+    def test_gcc_elf64_and_pe32plus_rotate_hash_native_parity(self) -> None:
+        """End-to-end: GCC -O2 rotate-heavy hash kernel compiled to BOTH Linux ELF64
+        and Windows PE32+ -> MOM lift -> native ELF64 materialize -> host CPU execution."""
+        c_src = r"""
+#include <stdint.h>
+
+static inline uint64_t rotl64(uint64_t x, unsigned int k) {
+    return (x << (k & 63)) | (x >> ((-k) & 63));
+}
+static inline uint32_t rotr32(uint32_t x, unsigned int k) {
+    return (x >> (k & 31)) | (x << ((-k) & 31));
+}
+
+uint64_t rotate_mix(uint64_t x, uint64_t k) {
+    uint64_t a = rotl64(x ^ 0x9e3779b97f4a7c15ULL, 13);
+    uint64_t b = rotl64(a + 0xbf58476d1ce4e5b9ULL, (unsigned int)k);
+    uint32_t lo = rotr32((uint32_t)b, 7);
+    uint32_t hi = rotr32((uint32_t)(b >> 32), (unsigned int)(k + 3));
+    return ((uint64_t)hi << 32) | (uint64_t)lo;
+}
+"""
+        elf_bytes = _compile_linux_elf_obj(c_src, "O2")
+        _, elf_crate = lift_dropin_binary(elf_bytes, module_name="rot_hash_elf")
+
+        # Verify GCC actually emitted rotate instructions lifted to ROL_R/ROR_R
+        all_kinds = {
+            m.kind
+            for mod in elf_crate.modules
+            for fn in mod.functions
+            for m in fn.microops
+        }
+        self.assertTrue(
+            MicroopKind.ROL_R in all_kinds or MicroopKind.ROR_R in all_kinds,
+            f"Expected ROL_R/ROR_R in lifted GCC -O2 code, got {all_kinds}",
+        )
+
+        # Also build a Windows PE32+ (-mabi=ms) binary with the exact same kernel
+        pe_bytes = _compile_win64_c_to_pe(c_src, "O2", pic=True)
+        _, pe_crate = lift_dropin_binary(pe_bytes, module_name="rot_hash_pe")
+
+        for x, k in ((0, 0), (1, 5), (0x0123456789ABCDEF, 17), (0xFEDCBA9876543210, 63)):
+            oracle = run_dropin_crate(elf_crate, "rotate_mix", [x, k])
+            elf_native = _run_materialized_native(elf_crate, "rotate_mix", [x, k])
+            pe_native = _run_materialized_native(pe_crate, "rotate_mix", [x, k])
+            self.assertEqual(elf_native, oracle, f"ELF64 parity failed for ({hex(x)}, {k})")
+            self.assertEqual(pe_native, oracle, f"PE32+ parity failed for ({hex(x)}, {k})")
+
+    def test_rotate_fail_closed_and_unsupported_ops_still_rejected(self) -> None:
+        rax = Operand.reg(PhysReg(RegClass.GPR, 0))
+        rsp = Operand.reg(PhysReg(RegClass.GPR, 4))
+
+        # Invalid widths
+        for bad_w in (0, 3, 16):
+            fn = MicroopFn(
+                name="bad_w",
+                microops=[
+                    Microop(MicroopKind.ROL_R, [rax, Operand.imm(1), Operand.imm(bad_w)]),
+                    Microop(MicroopKind.RET, []),
+                ],
+            )
+            crate = MicroopCrate(
+                name="c", target=Target.X86_64Linux,
+                modules=[MicroopModule(name="m", functions=[fn], data_segment=DataSegment(data=b""))],
+            )
+            with self.assertRaisesRegex(MaterializeError, "unsupported ROL_R width"):
+                materialize_crate_to_elf64(crate, "bad_w")
+
+        # Malformed operand count / non-imm width / live-flags RSP mutation
+        bad_cases = [
+            ("too_few", [Microop(MicroopKind.ROL_R, [rax]), Microop(MicroopKind.RET, [])], "expects 2 or 3 operands"),
+            ("too_many", [Microop(MicroopKind.ROR_R, [rax, Operand.imm(1), Operand.imm(8), Operand.imm(0)]), Microop(MicroopKind.RET, [])], "expects 2 or 3 operands"),
+            ("bad_width_tag", [Microop(MicroopKind.ROL_R, [rax, Operand.imm(1), rax]), Microop(MicroopKind.RET, [])], "width operand must be imm"),
+            ("bad_count_tag", [Microop(MicroopKind.ROR_R, [rax, Operand.label(0), Operand.imm(8)]), Microop(MicroopKind.RET, [])], "unsupported ROR_R count operand"),
+            (
+                "rsp_live_flags",
+                [
+                    Microop(MicroopKind.CMP_R, [rax, Operand.imm(0), Operand.imm(64)]),
+                    Microop(MicroopKind.ROL_R, [rsp, Operand.imm(1), Operand.imm(8)]),
+                    Microop(MicroopKind.BR_IF, [Operand.label(3), Operand.cond(CC_EQ)]),
+                    Microop(MicroopKind.RET, []),
+                ],
+                "cannot preserve live flags across ROL_R mutating RSP",
+            ),
+        ]
+        for name, mops, regex in bad_cases:
+            with self.subTest(case=name):
+                fn = MicroopFn(name=name, microops=mops)
+                crate = MicroopCrate(
+                    name="c", target=Target.X86_64Linux,
+                    modules=[MicroopModule(name="m", functions=[fn], data_segment=DataSegment(data=b""))],
+                )
+                with self.assertRaisesRegex(MaterializeError, regex):
+                    materialize_crate_to_elf64(crate, name)
+
+        # Other newly integrated MOM ops must remain explicitly fail-closed
+        for unsupported_kind in (
+            MicroopKind.MUL_WIDE,
+            MicroopKind.IMUL_WIDE,
+            MicroopKind.BT_R,
+            MicroopKind.BTS_R,
+            MicroopKind.BTR_R,
+            MicroopKind.BTC_R,
+            MicroopKind.POPCNT_R,
+        ):
+            with self.subTest(kind=unsupported_kind.name):
+                fn = MicroopFn(
+                    name="u",
+                    microops=[
+                        Microop(unsupported_kind, [rax, Operand.imm(1), Operand.imm(8)]),
+                        Microop(MicroopKind.RET, []),
+                    ],
+                )
+                crate = MicroopCrate(
+                    name="c", target=Target.X86_64Linux,
+                    modules=[MicroopModule(name="m", functions=[fn], data_segment=DataSegment(data=b""))],
+                )
+                with self.assertRaisesRegex(MaterializeError, f"unsupported MicroopKind {unsupported_kind.name}"):
+                    materialize_crate_to_elf64(crate, "u")
 
 
 if __name__ == "__main__":
