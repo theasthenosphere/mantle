@@ -35,6 +35,15 @@ class ReferenceAliasEscape(unittest.TestCase):
             "vec-get-unwrap": (
                 "fn bad() -> &i32 { let x = 42; let v = vec![&x]; v.get(0).unwrap() }"
             ),
+            "string-as-str": (
+                "fn bad() -> &str { let s = String::from(\"hi\"); s.as_str() }"
+            ),
+            "string-get-range": (
+                "fn bad() -> Option<&str> { let s = String::from(\"hi\"); s.get(0..1) }"
+            ),
+            "local-array-ref-index": (
+                "fn bad() -> &i32 { let a = [1, 2]; let r = &a; &r[0] }"
+            ),
         }
         with tempfile.TemporaryDirectory() as tmp:
             for name, source in cases.items():
@@ -59,6 +68,25 @@ fn main() -> i32 {
     let vec = vec![&x];
     if *cast_ok(&x) + *unwrap_ok(&x) + *p + q + *vec_ok(&vec) + n == 211 {
         42
+    } else { 1 }
+}
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            result, exe = self.compile(Path(tmp), source)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(subprocess.run([str(exe)], timeout=10).returncode, 42)
+
+    def test_borrowed_container_borrows_work(self):
+        source = """
+fn str_ok(s: &String) -> &str { s.as_str() }
+fn get_ok(s: &str) -> Option<&str> { s.get(0..1) }
+fn slice_ok(a: &[i32; 2]) -> &i32 { &a[0] }
+fn main() -> i32 {
+    let s = String::from("hi");
+    let a = [40, 2];
+    let part = get_ok(str_ok(&s));
+    if *slice_ok(&a) == 40 {
+        match part { Some(v) => if v.len() == 1 { 42 } else { 1 }, None => 1 }
     } else { 1 }
 }
 """

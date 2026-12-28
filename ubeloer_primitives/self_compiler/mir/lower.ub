@@ -2951,6 +2951,125 @@ pub {struct: FnLowerer}
       {/then}
     {/flow: stmt}
   {/fn: propagate_local_ref_to_temp}
+  // True when a method result may borrow storage owned by this receiver local.
+  // Explicit local_ref receivers already carry provenance; owned local Path/
+  // array/tuple/slice receivers can also be borrow sources (String, Vec,
+  // structs), while borrowed parameter/reference locals (Ty::Ref) are not.
+  {fn: local_is_named}
+    {params}
+      @self :: refself :
+      @lid :: LocalId :
+    {/params}
+    @ret :: bool :
+    @i :: usize : 0
+    @n :: usize : (call (field self local_name_ids) len)
+    {flow: stmt}
+      !kind : while
+      !cond : (lt i n)
+      {body}
+        {flow: stmt}
+          !kind : if
+          !cond : (eq (index (field self local_name_ids) i) lid)
+          {then}
+            !return : true
+          {/then}
+        {/flow: stmt}
+        !set i : (add i 1)
+      {/body}
+    {/flow: stmt}
+    ~result false
+  {/fn: local_is_named}
+  {fn: method_receiver_borrows_local}
+    {params}
+      @self :: refself :
+      @lid :: LocalId :
+    {/params}
+    @ret :: bool :
+    {flow: stmt}
+      !kind : if
+      !cond : (call self is_local_ref lid)
+      {then}
+        !return : true
+      {/then}
+    {/flow: stmt}
+    {flow: stmt}
+      !kind : if
+      !cond : (call self uam_is_ref_binding lid)
+      {then}
+        !return : false
+      {/then}
+    {/flow: stmt}
+    {flow: stmt}
+      !kind : if
+      !cond : (call self local_is_ref_or_ptr lid)
+      {then}
+        !return : false
+      {/then}
+    {/flow: stmt}
+    {flow: stmt}
+      !kind : if
+      !cond : (not (call self local_is_named lid))
+      {then}
+        !return : false
+      {/then}
+    {/flow: stmt}
+    {flow: stmt}
+      !kind : if
+      !cond : (ge lid (call (field (field self body) locals) len))
+      {then}
+        !return : false
+      {/then}
+    {/flow: stmt}
+    @lty :: Ty : (call (field self type_ctx) resolve (ref (call self local_ty_at lid)))
+    {flow: result}
+      !kind : match
+      !scrut : (ref lty)
+      {arm}
+        !pat : Ty::Path(_, _)
+        ~body : true
+      {/arm}
+      {arm}
+        !pat : Ty::Array(_, _)
+        ~body : true
+      {/arm}
+      {arm}
+        !pat : Ty::Tuple(_)
+        ~body : true
+      {/arm}
+      {arm}
+        !pat : Ty::Slice(_)
+        ~body : true
+      {/arm}
+      {arm}
+        !pat : _
+        ~body : false
+      {/arm}
+    {/flow: result}
+  {/fn: method_receiver_borrows_local}
+  {fn: method_receiver_borrows_local_expr}
+    {params}
+      @self :: refself :
+      @receiver :: &ast::Expr :
+      @lid :: LocalId :
+    {/params}
+    @ret :: bool :
+    {flow: stmt}
+      !kind : if
+      !cond : (call self is_local_ref lid)
+      {then}
+        !return : true
+      {/then}
+    {/flow: stmt}
+    @root :: i64 : (call self expr_local_root receiver)
+    {flow: stmt}
+      !kind : if
+      !cond : (and (ge root 0) (call self local_is_ref_or_ptr (cast root usize)))
+      {then}
+        !return : (call self is_local_ref (cast root usize))
+      {/then}
+    {/flow: stmt}
+    ~result (call self method_receiver_borrows_local lid)
+  {/fn: method_receiver_borrows_local_expr}
   {fn: call_is_builtin_aggregate_ctor}
     {params}
       @self :: refself :
@@ -14950,7 +15069,13 @@ pub {struct: FnLowerer}
     !do : (call self push_stmt none_block (fcall Statement::Assign (new Place local result_local projection (fcall Vec::new)) (fcall Rvalue::Aggregate AggregateKind::Enum (fcall Some (fcall String::from "None")) none_ops)))
     !do : (call self set_terminator none_block (fcall Terminator::Goto join_block))
     !set (field self current_block) : join_block
-    !do : (call self propagate_local_ref_to_temp (field recv_place local) result_local (ref opt_ty))
+    {flow: stmt}
+      !kind : if
+      !cond : (and (call self method_receiver_borrows_local_expr receiver (field recv_place local)) (call self ty_may_contain_ref (ref opt_ty) 0))
+      {then}
+        !do : (call self mark_local_ref result_local)
+      {/then}
+    {/flow: stmt}
     ~result (fcall Some (new Place local result_local projection (fcall Vec::new)))
   {/fn: try_lower_vec_get}
   {fn: try_lower_str_get_range}
@@ -15060,6 +15185,13 @@ pub {struct: FnLowerer}
         !do : (call self push_stmt none_block (fcall Statement::Assign (new Place local result_local projection (fcall Vec::new)) (fcall Rvalue::Aggregate AggregateKind::Enum (fcall Some (fcall String::from "None")) none_ops)))
         !do : (call self set_terminator none_block (fcall Terminator::Goto join_block))
         !set (field self current_block) : join_block
+        {flow: stmt}
+          !kind : if
+          !cond : (call self method_receiver_borrows_local_expr receiver (field recv_place local))
+          {then}
+            !do : (call self mark_local_ref result_local)
+          {/then}
+        {/flow: stmt}
         !return : (fcall Some (new Place local result_local projection (fcall Vec::new)))
       {/then}
     {/flow: outer}
@@ -17760,6 +17892,13 @@ pub {struct: FnLowerer}
     !do : (call self push_stmt (field self current_block) (fcall Statement::Assign (new Place local result_local projection (fcall Vec::new)) (fcall Rvalue::Aggregate AggregateKind::Enum (fcall Some (fcall String::from "Err")) err_ops)))
     !do : (call self set_terminator (field self current_block) (fcall Terminator::Goto join))
     !set (field self current_block) : join
+    {flow: stmt}
+      !kind : if
+      !cond : (and (call self method_receiver_borrows_local_expr receiver (field op local)) (call self ty_may_contain_ref (ref res_ty) 0))
+      {then}
+        !do : (call self mark_local_ref result_local)
+      {/then}
+    {/flow: stmt}
     ~result (fcall Some (new Place local result_local projection (fcall Vec::new)))
   {/fn: try_lower_option_ok_or}
   {fn: option_cloned_payload_ty}
@@ -25434,9 +25573,9 @@ pub {struct: FnLowerer}
       {then}
         {flow: stmt}
           !kind : if
-          !cond : (match (ref result_ty) (arm Ty::Infer(_) false) (arm _ true))
+          !cond : (and (call self method_receiver_borrows_local_expr receiver (field __mlr_rp local)) (match (ref result_ty) (arm Ty::Infer(_) false) (arm _ (call self ty_may_contain_ref (ref result_ty) 0))))
           {then}
-            !do : (call self propagate_local_ref_to_temp (field __mlr_rp local) result (ref result_ty))
+            !do : (call self mark_local_ref result)
           {/then}
         {/flow: stmt}
       {/then}
@@ -40587,7 +40726,7 @@ pub {struct: FnLowerer}
     @__ref_root :: i64 : (call self expr_local_root inner)
     {flow: stmt}
       !kind : if
-      !cond : (and (ge __ref_root 0) (not (call self local_is_ref_or_ptr (cast __ref_root usize))))
+      !cond : (and (ge __ref_root 0) (or (not (call self local_is_ref_or_ptr (cast __ref_root usize))) (call self is_local_ref (cast __ref_root usize))))
       {then}
         !do : (call self mark_local_ref tmp)
       {/then}
