@@ -23510,6 +23510,29 @@ pub {fn: crate_to_elf_executable}
   !do : (fcall emit_simd_cvt_op (refmut text_data) (refmut fn_offsets) "__ubeloer_vcvtps2dq" (mac vec (cast 102 u8) (cast 15 u8) (cast 91 u8) (cast 192 u8)))
   !do : (fcall emit_simd_cvt_op (refmut text_data) (refmut fn_offsets) "__ubeloer_vcvtps2pd" (mac vec (cast 15 u8) (cast 90 u8) (cast 192 u8)))
   !do : (fcall emit_simd_cvt_op (refmut text_data) (refmut fn_offsets) "__ubeloer_vcvtpd2ps" (mac vec (cast 102 u8) (cast 15 u8) (cast 90 u8) (cast 192 u8)))
+  // ---- AVX2/FMA 256-bit inference + q4/q8 dot-product kernels ----
+  // Pointer-buffer ABI matches the other SIMD intrinsics:
+  //   binary: (a_ptr=rdi, b_ptr=rsi, out_ptr=rdx) -> 32-byte output buffer
+  //   ternary FMA: (a_ptr=rdi, b_ptr=rsi, c_ptr=rdx, out_ptr=rcx)
+  //             computes out[0..8] = a*b + c (f32) or out[0..4] = a*b + c (f64).
+  // All bodies are byte-be-parsed from GNU as references (see test_avx2_intrinsics).
+  // vfmadd231ps ymm2,ymm1,ymm0: ymm2 = ymm1*ymm0 + ymm2
+  !do : (fcall emit_os_intrinsic_one (refmut text_data) (refmut fn_offsets) "__ubeloer_vfmadd231ps"
+         (mac vec (cast 197 u8) (cast 252 u8) (cast 16 u8) (cast 7 u8) (cast 197 u8) (cast 252 u8) (cast 16 u8) (cast 14 u8) (cast 197 u8) (cast 252 u8) (cast 16 u8) (cast 18 u8) (cast 196 u8) (cast 226 u8) (cast 117 u8) (cast 184 u8) (cast 208 u8) (cast 197 u8) (cast 252 u8) (cast 17 u8) (cast 17 u8)))
+  // vfmadd231pd ymm2,ymm1,ymm0: four f64 lanes
+  !do : (fcall emit_os_intrinsic_one (refmut text_data) (refmut fn_offsets) "__ubeloer_vfmadd231pd"
+         (mac vec (cast 197 u8) (cast 253 u8) (cast 16 u8) (cast 7 u8) (cast 197 u8) (cast 253 u8) (cast 16 u8) (cast 14 u8) (cast 197 u8) (cast 253 u8) (cast 16 u8) (cast 18 u8) (cast 196 u8) (cast 226 u8) (cast 245 u8) (cast 184 u8) (cast 208 u8) (cast 197 u8) (cast 253 u8) (cast 17 u8) (cast 17 u8)))
+  // vpmaddubsw ymm0,ymm0,ymm1: unsigned byte * signed byte, pairwise -> i16
+  !do : (fcall emit_os_intrinsic_one (refmut text_data) (refmut fn_offsets) "__ubeloer_vpmaddubsw"
+         (mac vec (cast 197 u8) (cast 254 u8) (cast 111 u8) (cast 7 u8) (cast 197 u8) (cast 254 u8) (cast 111 u8) (cast 14 u8) (cast 196 u8) (cast 226 u8) (cast 125 u8) (cast 4 u8) (cast 193 u8) (cast 197 u8) (cast 254 u8) (cast 127 u8) (cast 2 u8)))
+  // vpmaddwd ymm0,ymm0,ymm1: signed i16 pairwise multiply-add -> i32
+  !do : (fcall emit_os_intrinsic_one (refmut text_data) (refmut fn_offsets) "__ubeloer_vpmaddwd"
+         (mac vec (cast 197 u8) (cast 254 u8) (cast 111 u8) (cast 7 u8) (cast 197 u8) (cast 254 u8) (cast 111 u8) (cast 14 u8) (cast 197 u8) (cast 253 u8) (cast 245 u8) (cast 193 u8) (cast 197 u8) (cast 254 u8) (cast 127 u8) (cast 2 u8)))
+  // vmovdqa ymm0,[rdi] ; vmovdqa [rsi],ymm0: aligned 32-byte load/store copy
+  !do : (fcall emit_os_intrinsic_one (refmut text_data) (refmut fn_offsets) "__ubeloer_vmovdqa_load_ymm"
+         (mac vec (cast 197 u8) (cast 253 u8) (cast 111 u8) (cast 7 u8) (cast 197 u8) (cast 253 u8) (cast 127 u8) (cast 6 u8)))
+  !do : (fcall emit_os_intrinsic_one (refmut text_data) (refmut fn_offsets) "__ubeloer_vmovdqa_store_ymm"
+         (mac vec (cast 197 u8) (cast 253 u8) (cast 111 u8) (cast 7 u8) (cast 197 u8) (cast 253 u8) (cast 127 u8) (cast 6 u8)))
 {/fn: emit_simd_intrinsic_bodies}
 
 // ============================================================================
