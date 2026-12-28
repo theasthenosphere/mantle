@@ -242,7 +242,7 @@ class PeLifterTests(unittest.TestCase):
 
         # 8. Non-empty Import Directory, Base Relocation Directory, and TLS Directory fail closed
         for dir_idx, pattern in (
-            (1, "external DLL imports"),
+            (1, "import"),
             (5, "base relocations"),
             (9, "TLS callbacks"),
             (13, "external DLL imports"),
@@ -351,6 +351,55 @@ class PeLifterTests(unittest.TestCase):
         self.assertEqual(crate.target, Target.X86_64Windows)
         self.assertEqual(run_lifted_pe_function(crate, "_entry", [21]), 42)
         self.assertEqual(run_lifted_pe_function(crate, "_entry", [-15]), -30)
+
+    def test_pe32plus_import_directory_parsing_and_concrete_fail_closed_diagnostics(self) -> None:
+        code = bytes([0x48, 0x89, 0xC8, 0xC3])
+        pe_bytes = build_minimal_pe32plus(
+            code,
+            exports={},
+            entry_offset=0,
+            imports={
+                "kernel32.dll": ["ExitProcess", "WriteFile"],
+                "ntdll.dll": [42],
+            },
+        )
+        img = parse_pe32plus(pe_bytes)
+        self.assertTrue(img.imports_present)
+        self.assertEqual(
+            [imp.label for imp in img.imports],
+            ["kernel32.dll!ExitProcess", "kernel32.dll!WriteFile", "ntdll.dll!#42"],
+        )
+        self.assertEqual(img.imports[2].ordinal, 42)
+        self.assertIsNone(img.imports[2].name)
+        self.assertGreater(img.imports[0].iat_rva, 0)
+
+        # Lifting must remain fail-closed and report exact unresolved DLL!symbol names
+        with self.assertRaisesRegex(
+            PeLiftError,
+            r"unresolved imports: kernel32\.dll!ExitProcess, kernel32\.dll!WriteFile, ntdll\.dll!#42",
+        ):
+            lift_pe32plus_to_mom(pe_bytes)
+
+        # Section-local bound: import directory size extending past .idata raw_size fails closed
+        bad_sz = bytearray(pe_bytes)
+        (e_lfanew,) = struct.unpack_from("<I", bad_sz, 0x3C)
+        imp_rva, _imp_sz = struct.unpack_from("<II", bad_sz, e_lfanew + 24 + 120)
+        struct.pack_into("<II", bad_sz, e_lfanew + 24 + 120, imp_rva, 0x400)
+        with self.assertRaisesRegex(PeLiftError, "exceeds section bounds"):
+            parse_pe32plus(bytes(bad_sz))
+
+        # Out-of-bounds DLL name RVA in first import descriptor fails closed
+        bad_dll = bytearray(pe_bytes)
+        imp_off = img.rva_to_file_offset(imp_rva)
+        struct.pack_into("<I", bad_dll, imp_off + 12, 0x99999)
+        with self.assertRaisesRegex(PeLiftError, "DLL name RVA"):
+            parse_pe32plus(bytes(bad_dll))
+
+        # Out-of-bounds thunk table RVA fails closed
+        bad_thunk = bytearray(pe_bytes)
+        struct.pack_into("<I", bad_thunk, imp_off, 0x88888)
+        with self.assertRaisesRegex(PeLiftError, "thunk table RVA"):
+            parse_pe32plus(bytes(bad_thunk))
 
     @unittest.skipUnless(shutil.which("gcc"), "gcc required for Windows x64 .rdata/.data tests")
     def test_pe32plus_rdata_lookup_tables_and_mutable_data_globals(self) -> None:

@@ -80,6 +80,9 @@ IMAGE_REL_BASED_DIR64 = 10
 _MAX_SECTIONS = 96
 _MAX_DATA_DIRS = 16
 _MAX_EXPORTS = 65536
+_MAX_IMPORT_DESCRIPTORS = 4096
+_MAX_IMPORTS = 65536
+_IMAGE_ORDINAL_FLAG64 = 1 << 63
 
 
 class PeLiftError(Exception):
@@ -118,6 +121,20 @@ class PeExport:
 
 
 @dataclass
+class PeImport:
+    dll: str
+    name: Optional[str]
+    ordinal: Optional[int]
+    iat_rva: int
+
+    @property
+    def label(self) -> str:
+        if self.name is not None:
+            return f"{self.dll}!{self.name}"
+        return f"{self.dll}!#{self.ordinal}"
+
+
+@dataclass
 class PeImage:
     machine: int
     image_base: int
@@ -132,6 +149,7 @@ class PeImage:
     delay_imports_present: bool = False
     pdata_bounds: Optional[Dict[int, int]] = None
     dir64_relocs: Optional[List[int]] = None
+    imports: Optional[List[PeImport]] = None
 
     def rva_to_section(self, rva: int) -> Optional[PeSection]:
         for sec in self.sections:
@@ -268,7 +286,90 @@ def parse_pe32plus(data: bytes) -> PeImage:
         delay_imports_present=(delay_import_rva != 0 and delay_import_size > 0),
         pdata_bounds={},
         dir64_relocs=[],
+        imports=[],
     )
+
+    # Parse Import Directory (.idata) fail-closed for concrete unresolved-import diagnostics
+    if import_rva != 0 and import_size > 0:
+        imp_sec = image.rva_to_section(import_rva)
+        imp_off = image.rva_to_file_offset(import_rva)
+        if (
+            imp_sec is None
+            or imp_off is None
+            or (import_rva - imp_sec.virtual_address) + import_size > imp_sec.raw_size
+            or imp_off + import_size > len(data)
+        ):
+            raise PeLiftError(
+                f"PE32+ import directory RVA 0x{import_rva:x} (size 0x{import_size:x}) exceeds section bounds"
+            )
+        desc_count = 0
+        pos = imp_off
+        end = imp_off + import_size
+        while pos + 20 <= end:
+            orig_ft, _its, _fwd, dll_name_rva, first_thunk = struct.unpack_from("<IIIII", data, pos)
+            pos += 20
+            if orig_ft == 0 and _its == 0 and _fwd == 0 and dll_name_rva == 0 and first_thunk == 0:
+                break
+            desc_count += 1
+            if desc_count > _MAX_IMPORT_DESCRIPTORS:
+                raise PeLiftError(f"Excessive PE32+ import descriptors (>{_MAX_IMPORT_DESCRIPTORS})")
+            dll_off = image.rva_to_file_offset(dll_name_rva)
+            if dll_off is None:
+                raise PeLiftError(f"PE32+ import DLL name RVA 0x{dll_name_rva:x} out of bounds")
+            dll_name = _read_cstr_checked(data, dll_off)
+            if not dll_name:
+                raise PeLiftError("Empty DLL name in PE32+ import descriptor")
+            thunk_rva = orig_ft if orig_ft != 0 else first_thunk
+            if thunk_rva == 0 or first_thunk == 0:
+                raise PeLiftError(f"PE32+ import descriptor for '{dll_name}' has zero thunk RVA")
+            thunk_sec = image.rva_to_section(thunk_rva)
+            thunk_off = image.rva_to_file_offset(thunk_rva)
+            if thunk_sec is None or thunk_off is None:
+                raise PeLiftError(
+                    f"PE32+ import thunk table RVA 0x{thunk_rva:x} for '{dll_name}' out of bounds"
+                )
+            thunk_sec_end = thunk_sec.raw_offset + thunk_sec.raw_size
+            tpos = thunk_off
+            tidx = 0
+            while True:
+                if tpos + 8 > thunk_sec_end or tpos + 8 > len(data):
+                    raise PeLiftError(
+                        f"PE32+ import thunk table for '{dll_name}' truncated before null terminator"
+                    )
+                (thunk_val,) = struct.unpack_from("<Q", data, tpos)
+                tpos += 8
+                if thunk_val == 0:
+                    break
+                if len(image.imports) >= _MAX_IMPORTS:
+                    raise PeLiftError(f"Excessive PE32+ imported symbols (>{_MAX_IMPORTS})")
+                iat_slot_rva = first_thunk + tidx * 8
+                tidx += 1
+                if thunk_val & _IMAGE_ORDINAL_FLAG64:
+                    image.imports.append(
+                        PeImport(dll=dll_name, name=None, ordinal=(thunk_val & 0xFFFF), iat_rva=iat_slot_rva)
+                    )
+                else:
+                    if thunk_val > 0x7FFFFFFF:
+                        raise PeLiftError(
+                            f"PE32+ import hint/name RVA 0x{thunk_val:x} for '{dll_name}' out of 31-bit range"
+                        )
+                    hn_rva = int(thunk_val)
+                    hn_sec = image.rva_to_section(hn_rva)
+                    hn_off = image.rva_to_file_offset(hn_rva)
+                    if (
+                        hn_sec is None
+                        or hn_off is None
+                        or (hn_rva - hn_sec.virtual_address) + 3 > hn_sec.raw_size
+                    ):
+                        raise PeLiftError(
+                            f"PE32+ import hint/name RVA 0x{hn_rva:x} for '{dll_name}' out of bounds"
+                        )
+                    sym_name = _read_cstr_checked(data, hn_off + 2)
+                    if not sym_name:
+                        raise PeLiftError(f"Empty imported symbol name for '{dll_name}'")
+                    image.imports.append(
+                        PeImport(dll=dll_name, name=sym_name, ordinal=None, iat_rva=iat_slot_rva)
+                    )
 
     # Parse Base Relocation Directory (.reloc): support ABSOLUTE (0) padding and DIR64 (10)
     if reloc_rva != 0 and reloc_size > 0:
@@ -604,6 +705,14 @@ def lift_pe32plus_to_mom(
     """Parse a Windows PE32+ x86-64 image and lift its functions into a MOM MicroopCrate."""
     image = parse_pe32plus(data)
     if image.imports_present or image.delay_imports_present:
+        imports = image.imports or []
+        if imports:
+            shown = ", ".join(imp.label for imp in imports[:8])
+            extra = f", ... (+{len(imports) - 8} more)" if len(imports) > 8 else ""
+            raise PeLiftError(
+                f"PE32+ images with external DLL imports are not yet supported "
+                f"(unresolved imports: {shown}{extra})"
+            )
         raise PeLiftError("PE32+ images with external DLL imports are not yet supported")
     if image.tls_present:
         raise PeLiftError("PE32+ images with TLS callbacks are not yet supported")
@@ -835,6 +944,7 @@ def build_minimal_pe32plus(
     bss_size: int = 0,
     pdata_entries: Optional[List[Tuple[int, int]]] = None,
     reloc_dir64_rvas: Optional[List[int]] = None,
+    imports: Optional[Dict[str, List[object]]] = None,
     image_base: int = 0x140000000,
 ) -> bytes:
     """Build a spec-compliant minimal PE32+ x86-64 image from raw .text and export offsets.
@@ -979,6 +1089,50 @@ def build_minimal_pe32plus(
         ))
         next_rva = align_up(reloc_rva + len(rbuf), sec_align)
 
+    import_rva = 0
+    import_size = 0
+    if imports:
+        import_rva = next_rva
+        dll_items = sorted(imports.items(), key=lambda kv: kv[0])
+        desc_table_size = (len(dll_items) + 1) * 20
+        idata = bytearray(desc_table_size)
+        # Layout after descriptor table: for each DLL, ILT + IAT + strings/hint-names
+        descs: List[Tuple[int, int, int]] = []
+        for dll_name, syms in dll_items:
+            # Align to 8 bytes for 64-bit thunks
+            if len(idata) % 8:
+                idata.extend(b"\x00" * (8 - (len(idata) % 8)))
+            ilt_off = len(idata)
+            thunk_bytes_len = (len(syms) + 1) * 8
+            idata.extend(b"\x00" * thunk_bytes_len)
+            iat_off = len(idata)
+            idata.extend(b"\x00" * thunk_bytes_len)
+            dll_str_off = len(idata)
+            idata.extend(dll_name.encode("ascii") + b"\x00")
+            for idx_s, sym in enumerate(syms):
+                if isinstance(sym, int):
+                    val = _IMAGE_ORDINAL_FLAG64 | (sym & 0xFFFF)
+                else:
+                    if len(idata) % 2:
+                        idata.append(0)
+                    hn_off = len(idata)
+                    idata.extend(struct.pack("<H", 0))
+                    idata.extend(str(sym).encode("ascii") + b"\x00")
+                    val = import_rva + hn_off
+                struct.pack_into("<Q", idata, ilt_off + idx_s * 8, val)
+                struct.pack_into("<Q", idata, iat_off + idx_s * 8, val)
+            descs.append((import_rva + ilt_off, import_rva + dll_str_off, import_rva + iat_off))
+        for idx_d, (ilt_rva, dll_rva, iat_rva) in enumerate(descs):
+            struct.pack_into("<IIIII", idata, idx_d * 20, ilt_rva, 0, 0, dll_rva, iat_rva)
+        import_size = desc_table_size
+        sections_spec.append((
+            b".idata\x00\x00",
+            import_rva,
+            bytes(idata),
+            0xC0000040,  # INITIALIZED_DATA | READ | WRITE
+        ))
+        next_rva = align_up(import_rva + len(idata), sec_align)
+
     num_sections = len(sections_spec)
     e_lfanew = 0x80
     opt_size = 240  # 112 + 16 * 8 data directories
@@ -1015,6 +1169,8 @@ def build_minimal_pe32plus(
     struct.pack_into("<I", out, opt_off + 108, 16)  # NumberOfRvaAndSizes
     if export_rva:
         struct.pack_into("<II", out, opt_off + 112, export_rva, export_size)
+    if import_rva:
+        struct.pack_into("<II", out, opt_off + 120, import_rva, import_size)
     if pdata_rva:
         struct.pack_into("<II", out, opt_off + 112 + 3 * 8, pdata_rva, pdata_size)
     if reloc_rva:
