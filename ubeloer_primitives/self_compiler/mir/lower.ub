@@ -33600,6 +33600,14 @@ pub {struct: FnLowerer}
     !do : (call vec_proj push (fcall PlaceElem::Index rev_idx iter_stride true))
     @vec_indexed (new Place local iter_local projection vec_proj)
     !do : (call self push_stmt (field self current_block) (fcall Statement::Assign (new Place local elem_local projection (fcall Vec::new)) (fcall Rvalue::Use (fcall Operand::Copy vec_indexed))))
+    {flow: stmt}
+      !kind : iflet
+      !pat : Some(refbind __fv_lp)
+      !scrut : (ref vec_place)
+      {then}
+        !do : (call self propagate_local_ref_to_temp (field __fv_lp local) elem_local (ref elem_ty))
+      {/then}
+    {/flow: stmt}
     !do : (call self lower_pattern_binding_from_place_typed pat elem_local (ref elem_ty))
     @__fv_uam_base :: Vec<LocalId> : (call (field self uam_moved) clone)
     @__fv_nloc :: usize : (call (field (field self body) locals) len)
@@ -33853,6 +33861,14 @@ pub {struct: FnLowerer}
     !do : (call vec_proj push (fcall PlaceElem::Index counter iter_stride true))
     @vec_indexed (new Place local iter_local projection vec_proj)
     !do : (call self push_stmt (field self current_block) (fcall Statement::Assign (new Place local elem_local projection (fcall Vec::new)) (fcall Rvalue::Use (fcall Operand::Copy vec_indexed))))
+    {flow: stmt}
+      !kind : iflet
+      !pat : Some(refbind __fv_lp)
+      !scrut : (ref vec_place)
+      {then}
+        !do : (call self propagate_local_ref_to_temp (field __fv_lp local) elem_local (ref elem_ty))
+      {/then}
+    {/flow: stmt}
     !do : (call self lower_pattern_binding_from_place_typed pat elem_local (ref elem_ty))
     @__fv_uam_base :: Vec<LocalId> : (call (field self uam_moved) clone)
     @__fv_nloc :: usize : (call (field (field self body) locals) len)
@@ -33951,6 +33967,14 @@ pub {struct: FnLowerer}
         ~result fallback_local
       {/else}
     {/flow: elem_local}
+    {flow: stmt}
+      !kind : iflet
+      !pat : Some(refbind __fa_lp)
+      !scrut : (ref arr_place)
+      {then}
+        !do : (call self propagate_local_ref_to_temp (field __fa_lp local) elem_local (ref elem_ty))
+      {/then}
+    {/flow: stmt}
     !do : (call self lower_pattern_binding_from_place_typed pat elem_local (ref elem_ty))
     {flow: stmt}
       !kind : iflet
@@ -34184,6 +34208,14 @@ pub {struct: FnLowerer}
     !do : (call slice_proj push (fcall PlaceElem::Index counter stride true))
     @slice_indexed (new Place local (match (ref slice_place) (arm Some(p) (field p local)) (arm None 0)) projection slice_proj)
     !do : (call self push_stmt (field self current_block) (fcall Statement::Assign (new Place local elem_local projection (fcall Vec::new)) (fcall Rvalue::Use (fcall Operand::Copy slice_indexed))))
+    {flow: stmt}
+      !kind : iflet
+      !pat : Some(refbind __fs_lp)
+      !scrut : (ref slice_place)
+      {then}
+        !do : (call self propagate_local_ref_to_temp (field __fs_lp local) elem_local (ref elem_ty))
+      {/then}
+    {/flow: stmt}
     !do : (call self lower_pattern_binding_from_place_typed pat elem_local (ref elem_ty))
     @__fv_uam_base :: Vec<LocalId> : (call (field self uam_moved) clone)
     @__fv_nloc :: usize : (call (field (field self body) locals) len)
@@ -36467,6 +36499,14 @@ pub {struct: FnLowerer}
     !do : (call vec_proj push (fcall PlaceElem::Index counter iter_stride false))
     @vec_indexed (new Place local iter_local projection vec_proj)
     !do : (call self push_stmt (field self current_block) (fcall Statement::Assign (new Place local elem_local projection (fcall Vec::new)) (fcall Rvalue::Use (fcall Operand::Copy vec_indexed))))
+    {flow: stmt}
+      !kind : iflet
+      !pat : Some(refbind __fv_lp)
+      !scrut : (ref vec_place)
+      {then}
+        !do : (call self propagate_local_ref_to_temp (field __fv_lp local) elem_local (ref elem_ty))
+      {/then}
+    {/flow: stmt}
     !do : (call self lower_pattern_binding_from_place_typed pat elem_local (ref elem_ty))
     !do : (call self lower_expr body)
     @one_local (call self new_temp (call counter_ty clone))
@@ -36577,6 +36617,7 @@ pub {struct: FnLowerer}
           !do : (call (field self local_names) push (call name clone))
           !do : (call (field self local_name_ids) push local_id)
           !do : (call self push_stmt (field self current_block) (fcall Statement::Assign (new Place local local_id projection (fcall Vec::new)) (fcall Rvalue::Use (fcall Operand::Copy (new Place local source_local projection (fcall Vec::new))))))
+          !do : (call self propagate_local_ref_to_temp source_local local_id (ref bound_ty))
         {/body}
       {/arm}
       {arm}
@@ -36591,6 +36632,7 @@ pub {struct: FnLowerer}
               @field_local (call self new_temp (call sub_ty clone))
               @source_place (new Place local source_local projection (mac vec (fcall PlaceElem::Field (cast i u32) (fcall Some (call sub_ty clone)))))
               !do : (call self push_stmt (field self current_block) (fcall Statement::Assign (new Place local field_local projection (fcall Vec::new)) (fcall Rvalue::Use (fcall Operand::Copy source_place))))
+              !do : (call self propagate_local_ref_to_temp source_local field_local (ref sub_ty))
               !do : (call self lower_pattern_binding_from_place_typed sub_pat field_local (ref sub_ty))
             {/body}
           {/flow: result}

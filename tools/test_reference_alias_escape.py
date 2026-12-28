@@ -59,6 +59,10 @@ class ReferenceAliasEscape(unittest.TestCase):
             "local-array-ref-index": (
                 "fn bad() -> &i32 { let a = [1, 2]; let r = &a; &r[0] }"
             ),
+            "for-array-ref-return": (
+                "fn bad() -> &i32 { let x = 42; let a = [&x]; "
+                "for p in a.iter() { return p; } &0 }"
+            ),
         }
         with tempfile.TemporaryDirectory() as tmp:
             for name, source in cases.items():
