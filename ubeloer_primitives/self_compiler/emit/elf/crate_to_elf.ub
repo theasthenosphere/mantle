@@ -23224,6 +23224,12 @@ pub {fn: crate_to_elf_executable}
   !do : (fcall emit_os_intrinsic_one (refmut text_data) (refmut fn_offsets) "__ubeloer_sfence" (mac vec (cast 15 u8) (cast 174 u8) (cast 248 u8)))
   // ---- timestamper ----
   !do : (fcall emit_os_intrinsic_one (refmut text_data) (refmut fn_offsets) "__ubeloer_rdtsc" (mac vec (cast 15 u8) (cast 49 u8) (cast 72 u8) (cast 193 u8) (cast 226 u8) (cast 32 u8) (cast 72 u8) (cast 9 u8) (cast 208 u8)))
+  // ---- hardware entropy: rdrand/rdseed retry until CF=1 ----
+  // Crypto callers gate CPUID.32.ECX/EBX support before invoking.
+  !do : (fcall emit_os_intrinsic_one (refmut text_data) (refmut fn_offsets) "__ubeloer_rdrand64" (mac vec (cast 72 u8) (cast 15 u8) (cast 199 u8) (cast 240 u8) (cast 115 u8) (cast 250 u8)))
+  !do : (fcall emit_os_intrinsic_one (refmut text_data) (refmut fn_offsets) "__ubeloer_rdseed64" (mac vec (cast 72 u8) (cast 15 u8) (cast 199 u8) (cast 248 u8) (cast 115 u8) (cast 250 u8)))
+  !do : (fcall emit_os_intrinsic_one (refmut text_data) (refmut fn_offsets) "__ubeloer_rdrand32" (mac vec (cast 15 u8) (cast 199 u8) (cast 240 u8) (cast 115 u8) (cast 251 u8)))
+  !do : (fcall emit_os_intrinsic_one (refmut text_data) (refmut fn_offsets) "__ubeloer_rdseed32" (mac vec (cast 15 u8) (cast 199 u8) (cast 248 u8) (cast 115 u8) (cast 251 u8)))
   // ---- cpuid: (rax<<32 | rbx) from first leaf ----
   !do : (fcall emit_os_intrinsic_one (refmut text_data) (refmut fn_offsets) "__ubeloer_cpuid" (mac vec (cast 137 u8) (cast 248 u8) (cast 49 u8) (cast 201 u8) (cast 15 u8) (cast 162 u8) (cast 65 u8) (cast 137 u8) (cast 248 u8) (cast 65 u8) (cast 137 u8) (cast 217 u8) (cast 73 u8) (cast 193 u8) (cast 224 u8) (cast 32 u8) (cast 76 u8) (cast 9 u8) (cast 200 u8) (cast 76 u8) (cast 137 u8) (cast 192 u8)))
   // ---- port I/O (sysv: rdi=port, rsi=val) ----
