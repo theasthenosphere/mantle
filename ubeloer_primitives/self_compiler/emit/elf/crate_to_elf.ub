@@ -23667,6 +23667,8 @@ pub {fn: crate_to_elf_executable}
 //     __ubeloer_sha256rnds2 (two SHA-256 rounds; wk_ptr supplies implicit xmm0 WK)
 //   unary (in_rk_ptr=rdi, out_ptr=rsi):
 //     __ubeloer_aesimc (InvMixColumns for equivalent-inverse-cipher keys)
+//   baseline scalar (key_ptr=rdi, nonce_ptr=rsi, counter_edx, out_ptr=rcx):
+//     __ubeloer_chacha20_block (RFC 8439 ChaCha20 64-byte block function)
 {fn: emit_crypto_intrinsic_bodies}
   {params}
     @text_data :: &mut Vec<u8> :
@@ -23720,6 +23722,10 @@ pub {fn: crate_to_elf_executable}
   // sha256msg2: same ABI/loads with 0F 38 CD CA.
   !do : (fcall emit_os_intrinsic_one (refmut text_data) (refmut fn_offsets) "__ubeloer_sha256msg2"
          (mac vec (cast 243 u8) (cast 15 u8) (cast 111 u8) (cast 15 u8) (cast 243 u8) (cast 15 u8) (cast 111 u8) (cast 22 u8) (cast 15 u8) (cast 56 u8) (cast 205 u8) (cast 202 u8) (cast 243 u8) (cast 15 u8) (cast 127 u8) (cast 10 u8)))
+  // ChaCha20 64-byte block function (RFC 8439), baseline x86-64 scalar.
+  // ABI: rdi=key32, rsi=nonce12, edx=counter, rcx=out64. 691 bytes, no relocs.
+  // Verified against RFC 8439 section 2.3.2 block vector before embedding.
+  !do : (fcall emit_hex_fn_body text_data fn_offsets "__ubeloer_chacha20_block" "41574989f04989f989d041564c89ce41bb322d6279415541bd65787061415455bd6e6420335348bb657870616e6420334881ec980000004c8d54242848894c2408b908000000488d5424184c89d748895c241841ba7465206b48bb322d62797465206bf3a5498b0848895c24204889d689442448488d7c245848894c244c418b4808894c2454b910000000f3a58b542468448b7c2478448b4c246c8bbc248c000000448b74247c448b4424708b8c24900000008b9c2494000000c74424140a000000448ba424800000008b742474895c24048b9c24840000004101d54401cd4501c34431e831ef4431d9c1c010c1c7104101c74101fec1c1104431fa4531f14101ccc1c20c41c1c10c4531e04101d54401cd41c1c00c4431e831ef4501c3c1c008c1c7084431d94101c74101fe4431fa4531f1c1c20741c1c107895424108b542404c1c1084101f24501cd4101cc4431d24531e0c1c21041c1c00701d34401c531de31e8c1c60cc1c0104101f24431d2c1c20801d34431eac1c21031de01c34101d4c1c6074531e141c1c10c4501cd4431eac1c2084101d4895424048b5424104531e141c1c1074131d84101f34101d24431df4431d141c1c00cc1c710c1c1104401c54101ff4101ce31e84431fe4431f2c1c008c1c60cc1c20c01c34101f34101d24131d84431df4431d141c1c007c1c708c1c1084101ff4101ce4431fe4431f2c1c607c1c207ff4c24140f85c8feffff44896c2458448b6c24044489a424800000004489ac249400000044894c246c896c245c899c2484000000448944247044895c246089bc248c00000044897c2478897424744489542464898c2490000000448974247c895424688984248800000031c0488b5c24088b5404180354045889d188140388740301c1e910c1ea18884c0302885403034883c0044883f84075d24881c4980000005b5d415c415d415e415fc3")
 {/fn: emit_crypto_intrinsic_bodies}
 // Wide-integer / carry-chain intrinsic bodies (baseline x86-64, no feature gate):
 //   __ubeloer_umul128(a=rdi, b=rsi, out_ptr=rdx): writes low [rdx], high [rdx+8].
