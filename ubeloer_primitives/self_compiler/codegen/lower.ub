@@ -1042,11 +1042,19 @@ pub {struct: BytecodeLowerer}
       !kind : while
       !cond : (le p arg_count)
       {body}
+        @preg (call self reg_for_local p)
+        // What: canonicalize sub-64-bit integer parameters on entry.
+        // Why:  the SysV ABI passes sub-width integers in the low bits of a
+        //       64-bit register/stack slot with upper bits unspecified, while
+        //       later MIR/codegen operations use full-width 64-bit arithmetic
+        //       and arithmetic shifts. Normalize once here, before the parameter
+        //       is stored to a home slot or read by the body.
+        @pty :: &Ty : (ref (field (index (field body locals) p) ty))
+        !do : (call self normalize_reg_to_ty preg pty)
         {flow: stmt}
           !kind : if
           !cond : (call self is_addr_taken p)
           {then}
-            @preg (call self reg_for_local p)
             !do : (call self emit (new Instruction opcode Opcode::Store operands (mac vec (cast p i64) (cast preg i64))))
           {/then}
         {/flow: stmt}
