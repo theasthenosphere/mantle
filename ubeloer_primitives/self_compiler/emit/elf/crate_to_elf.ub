@@ -17615,6 +17615,8 @@ pub {fn: crate_to_elf_executable}
       // xchg / plain-load over 64-bit memory locations, exposed as self-contained
       // bodies. Verified single-thread (return-old + mutate) and multi-thread (clone).
       !do : (fcall emit_atomic_intrinsic_bodies (refmut text_data) (refmut fn_offsets))
+      // Hardware crypto intrinsic family: AES-NI single-block round helpers.
+      !do : (fcall emit_crypto_intrinsic_bodies (refmut text_data) (refmut fn_offsets))
       @str_concat_loc :: (usize, usize) : (fcall emit_str_concat_body (refmut text_data) (refmut patch_positions) (refmut patch_callee_names) (refmut fn_offsets))
       @str_slice_loc :: (usize, usize) : (fcall emit_str_slice_body (refmut text_data) (refmut patch_positions) (refmut patch_callee_names) (refmut fn_offsets))
       @str_slice_off :: usize : (field str_slice_loc 0)
@@ -23639,6 +23641,35 @@ pub {fn: crate_to_elf_executable}
     !do : (fcall emit_os_intrinsic_one (refmut text_data) (refmut fn_offsets) "__ubeloer_fmaddsd"
            (mac vec (cast 242 u8) (cast 15 u8) (cast 16 u8) (cast 7 u8) (cast 242 u8) (cast 15 u8) (cast 16 u8) (cast 14 u8) (cast 242 u8) (cast 15 u8) (cast 16 u8) (cast 18 u8) (cast 196 u8) (cast 226 u8) (cast 233 u8) (cast 153 u8) (cast 193 u8) (cast 242 u8) (cast 15 u8) (cast 17 u8) (cast 1 u8) (cast 195 u8)))
 {/fn: emit_atomic_intrinsic_bodies}
+// Hardware crypto intrinsic bodies. AES-NI single-block helpers over 16-byte
+// buffers; callers must feature-gate on CPUID AES bit before raw calls.
+//   binary (state_ptr=rdi, round_key_ptr=rsi, out_ptr=rdx):
+//     __ubeloer_aesenc, __ubeloer_aesenclast, __ubeloer_aesdec, __ubeloer_aesdeclast
+//   unary (in_rk_ptr=rdi, out_ptr=rsi):
+//     __ubeloer_aesimc (InvMixColumns for equivalent-inverse-cipher keys)
+{fn: emit_crypto_intrinsic_bodies}
+  {params}
+    @text_data :: &mut Vec<u8> :
+    @fn_offsets :: &mut HashMap<String, (usize, usize)> :
+  {/params}
+  // aesenc: movdqu xmm0,[rdi] ; movdqu xmm1,[rsi] ; aesenc xmm0,xmm1 ; movdqu [rdx],xmm0
+  //   F3 0F 6F 07  F3 0F 6F 0E  66 0F 38 DC C1  F3 0F 7F 02
+  !do : (fcall emit_os_intrinsic_one (refmut text_data) (refmut fn_offsets) "__ubeloer_aesenc"
+         (mac vec (cast 243 u8) (cast 15 u8) (cast 111 u8) (cast 7 u8) (cast 243 u8) (cast 15 u8) (cast 111 u8) (cast 14 u8) (cast 102 u8) (cast 15 u8) (cast 56 u8) (cast 220 u8) (cast 193 u8) (cast 243 u8) (cast 15 u8) (cast 127 u8) (cast 2 u8)))
+  // aesenclast: 66 0F 38 DD C1
+  !do : (fcall emit_os_intrinsic_one (refmut text_data) (refmut fn_offsets) "__ubeloer_aesenclast"
+         (mac vec (cast 243 u8) (cast 15 u8) (cast 111 u8) (cast 7 u8) (cast 243 u8) (cast 15 u8) (cast 111 u8) (cast 14 u8) (cast 102 u8) (cast 15 u8) (cast 56 u8) (cast 221 u8) (cast 193 u8) (cast 243 u8) (cast 15 u8) (cast 127 u8) (cast 2 u8)))
+  // aesdec: 66 0F 38 DE C1
+  !do : (fcall emit_os_intrinsic_one (refmut text_data) (refmut fn_offsets) "__ubeloer_aesdec"
+         (mac vec (cast 243 u8) (cast 15 u8) (cast 111 u8) (cast 7 u8) (cast 243 u8) (cast 15 u8) (cast 111 u8) (cast 14 u8) (cast 102 u8) (cast 15 u8) (cast 56 u8) (cast 222 u8) (cast 193 u8) (cast 243 u8) (cast 15 u8) (cast 127 u8) (cast 2 u8)))
+  // aesdeclast: 66 0F 38 DF C1
+  !do : (fcall emit_os_intrinsic_one (refmut text_data) (refmut fn_offsets) "__ubeloer_aesdeclast"
+         (mac vec (cast 243 u8) (cast 15 u8) (cast 111 u8) (cast 7 u8) (cast 243 u8) (cast 15 u8) (cast 111 u8) (cast 14 u8) (cast 102 u8) (cast 15 u8) (cast 56 u8) (cast 223 u8) (cast 193 u8) (cast 243 u8) (cast 15 u8) (cast 127 u8) (cast 2 u8)))
+  // aesimc: movdqu xmm0,[rdi] ; aesimc xmm0,xmm0 ; movdqu [rsi],xmm0
+  //   F3 0F 6F 07  66 0F 38 DB C0  F3 0F 7F 06
+  !do : (fcall emit_os_intrinsic_one (refmut text_data) (refmut fn_offsets) "__ubeloer_aesimc"
+         (mac vec (cast 243 u8) (cast 15 u8) (cast 111 u8) (cast 7 u8) (cast 102 u8) (cast 15 u8) (cast 56 u8) (cast 219 u8) (cast 192 u8) (cast 243 u8) (cast 15 u8) (cast 127 u8) (cast 6 u8)))
+{/fn: emit_crypto_intrinsic_bodies}
 // __ubeloer_vdot_f64(a_ptr, b_ptr, pair_count, out_ptr) — full-N dot product.
 // out[0] := Σ_i (a[2i]*b[2i] + a[2i+1]*b[2i+1]) over pair_count packed pairs.
 // Hand-patched rel8 branches. Buffers must hold at least 2*pair_count f64.
