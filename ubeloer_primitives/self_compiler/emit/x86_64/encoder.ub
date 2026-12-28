@@ -1240,6 +1240,16 @@ pub {fn: encode_fn}
       @cur_offset :: usize : (index label_offsets i)
       @sf_i :: bool : (eq (index sizes i) 2)
       @encoded :: EncodedMicroop : (fcall encode_microop (ref (index microops i)) (ref label_offsets) cur_offset fn_names sf_i)
+      // Fail closed: label offsets and relocation offsets were laid out from
+      // cached widths; any final width divergence would silently corrupt every
+      // later branch target or relocation offset.
+      {flow: stmt}
+        !kind : if
+        !cond : (ne (call (field encoded bytes) len) (index sizes i))
+        {then}
+          !do : (mac panic "x86-64 encoder: final microop width differs from cached layout width")
+        {/then}
+      {/flow: stmt}
       !do : (fcall I::push_all (refmut result) (ref (field encoded bytes)))
       {flow: stmt}
         !kind : match
