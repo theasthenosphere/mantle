@@ -23578,6 +23578,21 @@ pub {fn: crate_to_elf_executable}
     //   48 8B 07  C3
     !do : (fcall emit_os_intrinsic_one (refmut text_data) (refmut fn_offsets) "__ubeloer_atomic_load"
            (mac vec (cast 72 u8) (cast 139 u8) (cast 7 u8)))
+    // 32-bit atomics for kernel locks / refcounts (eax zero-extends on return).
+    // atomic_load32: mov eax,[rdi] ; ret             8B 07 C3
+    !do : (fcall emit_os_intrinsic_one (refmut text_data) (refmut fn_offsets) "__ubeloer_atomic_load32"
+           (mac vec (cast 139 u8) (cast 7 u8)))
+    // atomic_store32: xchg [rdi],esi ; ret          87 37 C3  (implicitly locked)
+    !do : (fcall emit_os_intrinsic_one (refmut text_data) (refmut fn_offsets) "__ubeloer_atomic_store32"
+           (mac vec (cast 135 u8) (cast 55 u8)))
+    // atomic_cas32: mov eax,esi ; lock cmpxchg [rdi],edx ; ret
+    //   89 F0 F0 0F B1 17 C3
+    !do : (fcall emit_os_intrinsic_one (refmut text_data) (refmut fn_offsets) "__ubeloer_atomic_cas32"
+           (mac vec (cast 137 u8) (cast 240 u8) (cast 240 u8) (cast 15 u8) (cast 177 u8) (cast 23 u8)))
+    // atomic_fadd32: mov eax,esi ; lock xadd [rdi],eax ; ret
+    //   89 F0 F0 0F C1 07 C3
+    !do : (fcall emit_os_intrinsic_one (refmut text_data) (refmut fn_offsets) "__ubeloer_atomic_fadd32"
+           (mac vec (cast 137 u8) (cast 240 u8) (cast 240 u8) (cast 15 u8) (cast 193 u8) (cast 7 u8)))
     // __ubeloer_fmaddsd(a_ptr, b_ptr, c_ptr, out_ptr): out = a*b + c — scalar f64 FMA.
     // First 3-byte VEX (0xC4) form in the runtime (2026-09-20).
     !do : (fcall emit_os_intrinsic_one (refmut text_data) (refmut fn_offsets) "__ubeloer_fmaddsd"
