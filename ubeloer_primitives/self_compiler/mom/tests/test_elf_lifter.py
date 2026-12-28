@@ -2913,18 +2913,69 @@ void _start(void) {
                     got = MicroopInterpreter().run(crate, "bss_roundtrip", [arg])
                     assert got == arg + 5, f"{opt} {mode} bss_roundtrip({arg})={got}"
 
-        # Stripped executables currently fail closed until entrypoint-based discovery lands.
+        # Stripped executables are lifted through entrypoint + call-target discovery.
         stripped = root / "stripped"
         stripped.write_bytes((root / "tiny-O2-static-pie").read_bytes())
         subprocess.run(["strip", "-s", str(stripped)], check=True)
-        try:
-            lift_elf64_to_mom(stripped.read_bytes(), module_name="stripped")
-        except ElfLiftError as exc:
-            assert "No liftable STT_FUNC symbols" in str(exc)
-        else:
-            raise AssertionError("expected stripped executable to fail closed")
+        crate_stripped = lift_elf64_to_mom(stripped.read_bytes(), module_name="stripped")
+        stripped_names = {fn.name for mod in crate_stripped.modules for fn in mod.functions}
+        assert "_start" in stripped_names
+        assert MicroopInterpreter().run(crate_stripped, "_start", []) == 47
 
-    print("elf_exec_and_static_pie_ingest: PASS (ET_EXEC/ET_DYN x -O0/-O1/-O2 + stripped fail-closed)")
+    print("elf_exec_and_static_pie_ingest: PASS (ET_EXEC/ET_DYN x -O0/-O1/-O2 + stripped discovery)")
+
+
+def test_stripped_entrypoint_discovery() -> None:
+    """Stripped ET_EXEC/ET_DYN binaries lift via e_entry and direct CALL target discovery."""
+    asm_src = r"""
+.text
+.globl _start
+.type _start,@function
+_start:
+  mov $7, %rdi
+  call helper
+  mov %rax, %rdi
+  mov $60, %rax
+  syscall
+.size _start,.-_start
+.globl helper
+.type helper,@function
+helper:
+  lea g_val(%rip), %rax
+  mov (%rax), %rax
+  add %rdi, %rax
+  ret
+.size helper,.-helper
+.data
+.globl g_val
+.type g_val,@object
+.size g_val,8
+g_val: .quad 40
+"""
+    with tempfile.TemporaryDirectory(prefix="mom_stripped_") as td:
+        root = pathlib.Path(td)
+        asm_path = root / "strip.s"
+        asm_path.write_text(asm_src)
+        for mode, expected_type in (("-no-pie", 2), ("-static-pie", 3)):
+            exe = root / f"prog{mode}"
+            subprocess.run([
+                "gcc", "-nostdlib", mode, "-Wl,-e,_start",
+                str(asm_path), "-o", str(exe),
+            ], check=True)
+            subprocess.run(["strip", "-s", str(exe)], check=True)
+            raw = exe.read_bytes()
+            obj = parse_elf64(raw)
+            assert obj.e_type == expected_type
+            assert obj.sections_by_name.get(".symtab") is None
+            crate = lift_elf64_to_mom(raw, module_name=f"stripped_{mode}")
+            fns = [fn.name for mod in crate.modules for fn in mod.functions]
+            assert "_start" in fns and len(fns) == 2, f"{mode}: {fns}"
+            assert MicroopInterpreter().run(crate, "_start", []) == 47
+            helper_name = next(name for name in fns if name != "_start")
+            assert MicroopInterpreter().run(crate, helper_name, [7]) == 47
+            assert MicroopInterpreter().run(crate, helper_name, [0]) == 40
+
+    print("stripped_entrypoint_discovery: PASS (ET_EXEC/ET_DYN stripped + CALL target discovery)")
 
 
 def test_linked_data_pointers_and_dynamic_relocs() -> None:

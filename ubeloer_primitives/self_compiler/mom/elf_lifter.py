@@ -920,6 +920,7 @@ def lift_function_bytes(
     data_sym_addrs: Optional[Dict[int, int]] = None,
     code_vaddr_base: Optional[int] = None,
     vaddr_resolver: Optional[Callable[[int], Optional[int]]] = None,
+    discovered_calls: Optional[set] = None,
 ) -> MicroopFn:
     """Decode x86-64 machine code for one function into a MOM MicroopFn. Fail-closed."""
     mops: List[Microop] = []
@@ -1448,6 +1449,10 @@ def lift_function_bytes(
             else:
                 target_sec_off = fn_section_offset + pos + rel
                 if target_sec_off not in fn_ids_by_section_off:
+                    if discovered_calls is not None:
+                        discovered_calls.add(target_sec_off)
+                        mops.append(Microop(MicroopKind.NOP, []))
+                        continue
                     raise ElfLiftError(
                         f"{fn_name}+0x{insn_off:x}: unresolved direct CALL target sec+0x{target_sec_off:x}"
                     )
@@ -2409,35 +2414,6 @@ def lift_elf64_to_mom(
     linked = obj.e_type in (ET_EXEC, ET_DYN)
     text_vaddr_base = text_sec.sh_addr
 
-    # Collect defined STT_FUNC symbols in .text
-    func_syms = [
-        sym for sym in obj.symbols
-        if sym.st_type == STT_FUNC
-        and sym.st_shndx == text_sec.index
-        and sym.st_size > 0
-        and sym.name
-    ]
-    if fn_filter is not None:
-        wanted = set(fn_filter)
-        func_syms = [s for s in func_syms if s.name in wanted]
-    if not func_syms:
-        raise ElfLiftError("No liftable STT_FUNC symbols found in .text")
-
-    # Sort deterministically by offset in .text
-    func_syms.sort(key=lambda s: (s.st_value, s.name))
-
-    fn_ids_by_name: Dict[str, int] = {}
-    fn_ids_by_section_off: Dict[int, int] = {}
-    for idx, sym in enumerate(func_syms):
-        text_off = (sym.st_value - text_vaddr_base) if linked else sym.st_value
-        if text_off < 0 or text_off + sym.st_size > len(text_sec.data):
-            raise ElfLiftError(
-                f"Function '{sym.name}' range 0x{sym.st_value:x}..0x{sym.st_value + sym.st_size:x} "
-                f"exceeds .text size 0x{len(text_sec.data):x}"
-            )
-        fn_ids_by_name[sym.name] = idx
-        fn_ids_by_section_off[text_off] = idx
-
     relocs_by_sec_off: Dict[int, ElfReloc] = {}
     for rl in obj.relocs_by_section.get(text_sec.index, []):
         relocs_by_sec_off[rl.r_offset] = rl
@@ -2577,12 +2553,96 @@ def lift_elf64_to_mom(
                 val = (sym_addr + rl.r_addend - p_addr) & 0xFFFFFFFF
                 struct.pack_into("<I", data_blob, off, val)
 
+    # Collect defined STT_FUNC symbols in .text. Linked stripped binaries have
+    # no function symbols, so fall back to entrypoint + direct-CALL-target
+    # discovery and lift each discovered range as a synthetic function.
+    func_syms = [
+        sym for sym in obj.symbols
+        if sym.st_type == STT_FUNC
+        and sym.st_shndx == text_sec.index
+        and sym.st_size > 0
+        and sym.name
+    ]
+
+    if func_syms:
+        func_syms.sort(key=lambda s: (s.st_value, s.name))
+        func_entries: List[Tuple[str, int, int]] = []
+        for sym in func_syms:
+            text_off = (sym.st_value - text_vaddr_base) if linked else sym.st_value
+            if text_off < 0 or text_off + sym.st_size > len(text_sec.data):
+                raise ElfLiftError(
+                    f"Function '{sym.name}' range 0x{sym.st_value:x}..0x{sym.st_value + sym.st_size:x} "
+                    f"exceeds .text size 0x{len(text_sec.data):x}"
+                )
+            func_entries.append((sym.name, text_off, sym.st_size))
+    elif linked:
+        if not (text_vaddr_base <= obj.e_entry < text_vaddr_base + len(text_sec.data)):
+            raise ElfLiftError(
+                f"Entry point 0x{obj.e_entry:x} is outside .text "
+                f"(0x{text_vaddr_base:x}..0x{text_vaddr_base + len(text_sec.data):x})"
+            )
+        entry_off = obj.e_entry - text_vaddr_base
+        starts = {entry_off}
+        pending = [entry_off]
+        while pending:
+            start = pending.pop()
+            discovered: set = set()
+            placeholder = {s: 0 for s in starts}
+            try:
+                lift_function_bytes(
+                    fn_name=f"discover_{start:x}",
+                    code=text_sec.data[start:],
+                    fn_section_offset=start,
+                    fn_ids_by_name={},
+                    fn_ids_by_section_off=placeholder,
+                    relocs_by_sec_off={},
+                    data_sym_addrs=None,
+                    code_vaddr_base=text_vaddr_base + start,
+                    vaddr_resolver=_resolve_vaddr,
+                    discovered_calls=discovered,
+                )
+            except ElfLiftError as exc:
+                raise ElfLiftError(
+                    f"stripped entrypoint discovery failed at .text+0x{start:x}: {exc}"
+                )
+            for target in sorted(discovered):
+                if target < 0 or target >= len(text_sec.data):
+                    raise ElfLiftError(
+                        f"stripped entrypoint discovery found CALL target outside .text at 0x{target:x}"
+                    )
+                if target not in starts:
+                    starts.add(target)
+                    pending.append(target)
+                    if len(starts) > 4096:
+                        raise ElfLiftError(
+                            "stripped entrypoint discovery exceeded 4096 functions"
+                        )
+        ordered = sorted(starts)
+        func_entries = []
+        for i, start in enumerate(ordered):
+            end = ordered[i + 1] if i + 1 < len(ordered) else len(text_sec.data)
+            name = "_start" if start == entry_off else f"sub_{start:x}"
+            func_entries.append((name, start, end - start))
+    else:
+        raise ElfLiftError("No liftable STT_FUNC symbols found in .text")
+
+    if fn_filter is not None:
+        wanted = set(fn_filter)
+        func_entries = [e for e in func_entries if e[0] in wanted]
+    if not func_entries:
+        raise ElfLiftError("No liftable STT_FUNC symbols found in .text")
+
+    fn_ids_by_name: Dict[str, int] = {}
+    fn_ids_by_section_off: Dict[int, int] = {}
+    for idx, (name, text_off, size) in enumerate(func_entries):
+        fn_ids_by_name[name] = idx
+        fn_ids_by_section_off[text_off] = idx
+
     functions: List[MicroopFn] = []
-    for sym in func_syms:
-        text_off = (sym.st_value - text_vaddr_base) if linked else sym.st_value
-        code = text_sec.data[text_off:text_off + sym.st_size]
+    for name, text_off, size in func_entries:
+        code = text_sec.data[text_off:text_off + size]
         fn = lift_function_bytes(
-            fn_name=sym.name,
+            fn_name=name,
             code=code,
             fn_section_offset=text_off,
             fn_ids_by_name=fn_ids_by_name,
