@@ -288,6 +288,11 @@ class MicroopKind(IntEnum):
     BTR_R = 0xA2
     BTC_R = 0xA3
 
+    # What: Population count (x86 POPCNT F3 0F B8 /r), lifted-only.
+    #       Operands: [dst_reg, src_reg, width_bytes (4|8)]. Sets ZF for a
+    #       zero count and clears CF/SF-style flags.
+    POPCNT_R = 0xA4
+
 
 # =============================================================================
 # SECTION 4 -- Microop Operand

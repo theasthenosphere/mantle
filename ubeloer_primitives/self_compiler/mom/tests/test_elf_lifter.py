@@ -3716,6 +3716,176 @@ int bitops(uint64_t x, int i) {
     print("bitops_parity: PASS (BT/BTS/BTR/BTC 32/64 reg/imm + GCC bitops + fail-closed)")
 
 
+def test_popcnt_parity() -> None:
+    """Lift/interpret POPCNT (F3 0F B8) 32/64 register/memory forms and flags."""
+    import ctypes
+    from ubeloer_primitives.self_compiler.mom import (
+        MicroopCrate, MicroopModule, Target,
+    )
+    from ubeloer_primitives.self_compiler.mom.interpreter import MicroopRuntimeError
+    from ubeloer_primitives.self_compiler.mom.microop import (
+        DataSegment, Microop, MicroopFn, MicroopKind, Operand, PhysReg, RegClass,
+    )
+
+    for label, raw in (
+        ("popcnt_unprefixed", bytes.fromhex("0f b8 c7 c3")),
+        ("popcnt_word_66", bytes.fromhex("66 f3 0f b8 c7 c3")),
+        ("popcnt_f2", bytes.fromhex("f2 0f b8 c7 c3")),
+        ("popcnt_truncated", bytes.fromhex("f3 0f b8")),
+    ):
+        try:
+            lift_function_bytes(label, raw, 0, {}, {}, {})
+        except ElfLiftError:
+            continue
+        raise AssertionError(f"expected ElfLiftError for {label}")
+
+    vals = (0, 1, 0x80, 0xFF, 0x0123456789ABCDEF, 0x8000000000000000,
+            0xFFFFFFFFFFFFFFFF, 0xA5A5A5A5A5A5A5A5)
+    for width, raw in (
+        (8, bytes.fromhex("f3 48 0f b8 c7 c3")),  # popcntq %rdi,%rax
+        (4, bytes.fromhex("f3 0f b8 c7 c3")),     # popcntl %edi,%eax
+    ):
+        fn = lift_function_bytes(f"pc_raw_{width}", raw, 0, {}, {}, {})
+        assert any(m.kind == MicroopKind.POPCNT_R for m in fn.microops)
+        crate = MicroopCrate(
+            name="pc", target=Target.X86_64Linux,
+            modules=[MicroopModule(name="m", functions=[fn], data_segment=DataSegment(data=b""))],
+        )
+        mask = (1 << (width * 8)) - 1
+        for val in vals:
+            exp = (val & mask).bit_count()
+            got = MicroopInterpreter().run(crate, fn.name, [val])
+            assert got == exp, f"popcnt width={width} val={val:#x}: {got} != {exp}"
+
+    class _Buf(MicroopInterpreter):
+        def __init__(self, b):
+            super().__init__()
+            self.b = b
+
+        def _reset(self):
+            super()._reset()
+            self._stack[4096:4096 + len(self.b)] = self.b
+
+    for width, raw in (
+        (8, bytes.fromhex("f3 48 0f b8 07 c3")),  # popcntq (%rdi),%rax
+        (4, bytes.fromhex("f3 0f b8 07 c3")),     # popcntl (%rdi),%eax
+    ):
+        fn = lift_function_bytes(f"pc_mem_{width}", raw, 0, {}, {}, {})
+        crate = MicroopCrate(
+            name="pcm", target=Target.X86_64Linux,
+            modules=[MicroopModule(name="m", functions=[fn], data_segment=DataSegment(data=b""))],
+        )
+        mask = (1 << (width * 8)) - 1
+        for val in vals:
+            buf = struct.pack("<Q", val)[:width] + bytes(8 - width)
+            got = _Buf(buf).run(crate, fn.name, [4096])
+            exp = (val & mask).bit_count()
+            assert got == exp, f"popcnt_mem width={width} val={val:#x}: {got} != {exp}"
+
+    # All 16 GPRs at 32/64-bit via generated raw functions.
+    for dst in range(16):
+        for width in (4, 8):
+            code = bytearray()
+            code.extend((0x48 | (dst >> 3), 0x89, 0xF8 | (dst & 7)))  # mov dst, rdi
+            if width == 8:
+                rex = 0x48 | ((dst >> 3) << 2) | (dst >> 3)
+                code.extend((0xF3, rex, 0x0F, 0xB8,
+                             0xC0 | ((dst & 7) << 3) | (dst & 7)))
+            else:
+                code.append(0xF3)
+                if dst >= 8:
+                    code.append(0x40 | ((dst >> 3) << 2) | (dst >> 3))
+                code.extend((0x0F, 0xB8, 0xC0 | ((dst & 7) << 3) | (dst & 7)))
+            code.extend((0x48 | ((dst >> 3) << 2), 0x89, 0xC0 | ((dst & 7) << 3), 0xC3))
+            fn = lift_function_bytes(f"pc_gpr_{dst}_{width}", bytes(code), 0, {}, {}, {})
+            crate = MicroopCrate(
+                name="pcg", target=Target.X86_64Linux,
+                modules=[MicroopModule(name="m", functions=[fn], data_segment=DataSegment(data=b""))],
+            )
+            mask = (1 << (width * 8)) - 1
+            for val in vals:
+                got = MicroopInterpreter().run(crate, fn.name, [val])
+                exp = (val & mask).bit_count()
+                assert got == exp, f"popcnt gpr={dst} width={width} val={val:#x}: {got} != {exp}"
+
+    # Native differential for POPCNT result + ZF/CF/SF flags and GCC -mpopcnt fixture.
+    asm_lines = [".text"]
+
+    def emit(name, body):
+        asm_lines.extend([f".globl {name}", f".type {name},@function", f"{name}:"])
+        asm_lines.extend("  " + line for line in body)
+        asm_lines.extend(["  ret", f".size {name},.-{name}"])
+
+    emit("pc64", ["popcntq %rdi, %rax"])
+    emit("pc32", ["popcntl %edi, %eax"])
+    emit("pc64_zf", ["popcntq %rdi, %rax", "setz %cl", "movzbl %cl, %eax"])
+    emit("pc64_cf", ["popcntq %rdi, %rax", "setc %cl", "movzbl %cl, %eax"])
+    emit("pc64_sf", ["popcntq %rdi, %rax", "sets %cl", "movzbl %cl, %eax"])
+    asm_lines.append("")
+    pop_c = r"""
+#include <stdint.h>
+int pc64_c(uint64_t x) { return __builtin_popcountll(x); }
+int pc32_c(uint32_t x) { return __builtin_popcount(x); }
+"""
+    with tempfile.TemporaryDirectory(prefix="mom_popcnt_") as td:
+        root = pathlib.Path(td)
+        asm_path = root / "pop.s"
+        asm_path.write_text("\n".join(asm_lines))
+        asm_o = root / "pop.o"
+        asm_so = root / "pop.so"
+        subprocess.run(["gcc", "-c", str(asm_path), "-o", str(asm_o)], check=True)
+        subprocess.run(["gcc", "-shared", str(asm_o), "-o", str(asm_so)], check=True)
+        crate = lift_elf64_to_mom(asm_o.read_bytes(), module_name="pop")
+        lib = ctypes.CDLL(str(asm_so))
+        for name in ("pc64", "pc32", "pc64_zf", "pc64_cf", "pc64_sf"):
+            fn = getattr(lib, name)
+            fn.argtypes = [ctypes.c_uint64]
+            fn.restype = ctypes.c_uint64
+            for val in vals:
+                exp = fn(val) & 0xFFFFFFFFFFFFFFFF
+                got = MicroopInterpreter().run(crate, name, [val]) & 0xFFFFFFFFFFFFFFFF
+                assert got == exp, f"{name}({val:#x}) {got:#x} != {exp:#x}"
+
+        c_path = root / "pop.c"
+        c_path.write_text(pop_c)
+        c_o = root / "pop_c.o"
+        subprocess.run([
+            "gcc", "-O2", "-mpopcnt", "-fno-asynchronous-unwind-tables",
+            "-fno-stack-protector", "-fno-pic", "-c", str(c_path), "-o", str(c_o),
+        ], check=True)
+        crate_c = lift_elf64_to_mom(c_o.read_bytes(), module_name="pop_c")
+        kinds_c = {m.kind for mod in crate_c.modules for fn in mod.functions for m in fn.microops}
+        assert MicroopKind.POPCNT_R in kinds_c
+        for val in vals:
+            assert MicroopInterpreter().run(crate_c, "pc64_c", [val]) == val.bit_count()
+            assert MicroopInterpreter().run(crate_c, "pc32_c", [val]) == (val & 0xFFFFFFFF).bit_count()
+
+    # Interpreter rejects unsupported widths fail-closed.
+    bad_fn = MicroopFn(
+        name="bad_pc_width",
+        microops=[
+            Microop(MicroopKind.POPCNT_R, [
+                Operand.reg(PhysReg(RegClass.GPR, 0)),
+                Operand.reg(PhysReg(RegClass.GPR, 7)),
+                Operand.imm(2),
+            ]),
+            Microop(MicroopKind.RET, []),
+        ],
+    )
+    bad_crate = MicroopCrate(
+        name="bad", target=Target.X86_64Linux,
+        modules=[MicroopModule(name="m", functions=[bad_fn], data_segment=DataSegment(data=b""))],
+    )
+    try:
+        MicroopInterpreter().run(bad_crate, "bad_pc_width", [1])
+    except MicroopRuntimeError as exc:
+        assert "POPCNT_R" in str(exc)
+    else:
+        raise AssertionError("expected MicroopRuntimeError for POPCNT_R width 2")
+
+    print("popcnt_parity: PASS (POPCNT 32/64 reg/mem + all GPRs + flags + GCC -mpopcnt + fail-closed)")
+
+
 def test_dead_alu_flag_cmp_pruning() -> None:
     """Dead synthetic ALU flag CMPs are pruned; live ones stay and branch correctly."""
     from ubeloer_primitives.self_compiler.mom.elf_lifter import _SYNTH_FLAGS_COMMENT

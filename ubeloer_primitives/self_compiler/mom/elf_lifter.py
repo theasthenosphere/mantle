@@ -1594,8 +1594,31 @@ def lift_function_bytes(
             if op2 == 0x05:
                 mops.append(Microop(MicroopKind.SYSCALL, []))
                 continue
-            if has_f3 and op2 not in (0xBC, 0xBD):
+            if has_f3 and op2 not in (0xBC, 0xBD, 0xB8):
                 raise ElfLiftError(f"{fn_name}+0x{insn_off:x}: unsupported 0xf3 prefix before 0F {op2:02x}")
+            # POPCNT r32/r64, r/m32/r/m64 (F3 0F B8 /r)
+            if op2 == 0xB8:
+                if not has_f3:
+                    raise ElfLiftError(f"{fn_name}+0x{insn_off:x}: unprefixed 0F B8 POPCNT unsupported")
+                if pos >= n:
+                    raise ElfLiftError(f"{fn_name}+0x{insn_off:x}: truncated POPCNT ModRM")
+                modrm = code[pos]
+                pos += 1
+                mod, reg_f, rm = (modrm >> 6) & 3, (modrm >> 3) & 7, modrm & 7
+                dst = _GPRS[reg_f | (rex_r << 3)]
+                if mod == 3:
+                    src = _GPRS[rm | (rex_b << 3)]
+                else:
+                    base, index, scale, disp, pos = _decode_mem(pos, mod, rm, rex_b, rex_x, insn_off)
+                    eff_base, eff_disp = _emit_mem_addr_begin(mops, base, index, scale, disp)
+                    src = _SCRATCH_VAL
+                    mops.append(Microop(MicroopKind.LOAD_R, _load_mem_ops(
+                        src, eff_base, eff_disp, 8 if rex_w else 4,
+                    )))
+                mops.append(Microop(MicroopKind.POPCNT_R, [
+                    Operand.reg(dst), Operand.reg(src), Operand.imm(8 if rex_w else 4),
+                ]))
+                continue
             # BSF/BSR/TZCNT/LZCNT (0F BC/BD, with optional F3 prefix)
             if op2 in (0xBC, 0xBD):
                 if pos >= n:

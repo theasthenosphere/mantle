@@ -734,6 +734,24 @@ class MicroopInterpreter:
             self._flags_below = cf
             return None
 
+        # What: Population count (`popcnt`): operands [dst, src, width_bytes].
+        if k == MicroopKind.POPCNT_R:
+            if len(ops) < 2:
+                raise MicroopRuntimeError("POPCNT_R requires dst and src operands")
+            dst = self._resolve_reg(ops[0])
+            src = self._resolve_reg(ops[1])
+            width = ops[2].value if len(ops) >= 3 and ops[2].tag == "imm" else 8
+            if width not in (4, 8):
+                raise MicroopRuntimeError(f"unsupported POPCNT_R width {width}")
+            mask = (1 << (width * 8)) - 1
+            count = (self._read_gpr(src) & mask).bit_count()
+            self._write_gpr(dst, count)
+            self._flags_zero = (count == 0)
+            self._flags_sign = False
+            self._flags_less = False
+            self._flags_below = False
+            return None
+
         # What: String operations (MOVS/STOS/CMPS/SCAS/LODS). DF=0. Operands:
         #       [width_bytes, mode] where mode 0=non-REP, 1=REP/REPE, 2=REPNE.
         if k in (
