@@ -993,7 +993,7 @@ Exit codes: 5 = no input file argument (argc < 2), 10 = argv[1] null, 11 = canno
   {params}
     @p :: usize :
   {/params}
-  @ret :: i32 :
+  @ret :: bool :
   !do : (mac eprintln "b0={}." (fcall __ubeloer_volatile_read8 p))
   @q0 :: usize : (fcall ptr::read p)
   @q1 :: usize : (fcall ptr::read (add p 8))

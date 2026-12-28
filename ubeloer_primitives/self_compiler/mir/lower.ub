@@ -44038,6 +44038,7 @@ pub {struct: FnLowerer}
       @self :: refself :
       @pat :: &ast::Pattern :
     {/params}
+    @ret :: bool :
     @div :: bool : false
     {flow: stmt}
       !kind : match

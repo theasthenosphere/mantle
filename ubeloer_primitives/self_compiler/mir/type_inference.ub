@@ -3339,7 +3339,7 @@ pub {fn: infer_expr}
       !return : (tuple Ty::Unit None)
     {/then}
   {/flow: stmt}
-  @result_ty :: Ty : (match expr (arm ast::Expr::Lit(lit) (fcall infer_lit lit ctx expected_ty)) (arm ast::Expr::Path(path) (fcall infer_path path ctx)) (arm ast::Expr::Binary(op, lhs, rhs) (fcall infer_binary op lhs rhs ctx)) (arm ast::Expr::Unary(op, inner) (fcall infer_unary op inner ctx)) (arm ast::Expr::Call(func, args) (fcall infer_call func args ctx)) (arm ast::Expr::MethodCall(receiver, method, args) (fcall infer_method_call receiver method args ctx)) (arm ast::Expr::Field(inner, field_name) (fcall infer_field inner field_name ctx)) (arm ast::Expr::Index(base, index) (fcall infer_index base index ctx)) (arm ast::Expr::Tuple(elems) {body} {flow: result} !kind : if !cond : (call elems is_empty) {then} ~result Ty::Unit {/then} {else} @elem_tys :: Vec<Ty> : (fcall Vec::new) {flow: stmt} !kind : for !pat : e !iter : (call elems iter) {body} !do : (call elem_tys push (field (fcall infer_expr e ctx None) 0)) {/body} {/flow: stmt} ~result (fcall Ty::Tuple elem_tys) {/else} {/flow: result} {/body}) (arm ast::Expr::Array(elems) {body} {flow: result} !kind : if !cond : (call elems is_empty) {then} ~result (fcall Ty::Array (fcall Box::new (call ctx fresh_infer)) 0) {/then} {else} @first_ty (field (fcall infer_expr (ref (index elems 0)) ctx None) 0) @ei :: usize : 1 {flow: stmt} !kind : while !cond : (lt ei (call elems len)) {body} @(et _) (fcall infer_expr (ref (index elems ei)) ctx None) !do : (fcall unify (ref first_ty) (ref et) ctx None) !set ei : (add ei 1) {/body} {/flow: stmt} ~result (fcall Ty::Array (fcall Box::new first_ty) (call elems len)) {/else} {/flow: result} {/body}) (arm ast::Expr::Repeat(elem, count) {body} @(elem_ty _) (fcall infer_expr elem ctx None) @rep_count (fcall array_size_lit_count count ctx) ~result (fcall Ty::Array (fcall Box::new elem_ty) rep_count) {/body}) (arm ast::Expr::Struct(path, fields, base) (fcall infer_struct_expr path fields (call base as_deref) ctx)) (arm ast::Expr::Block(stmts, tail) (fcall infer_block stmts (call tail as_deref) ctx)) (arm ast::Expr::If(cond, then_branch, else_branch) (fcall infer_if cond then_branch (call else_branch as_deref) ctx)) (arm ast::Expr::While(cond, body, _label) {body} @(cond_ty _) (fcall infer_expr cond ctx None) !do : (fcall unify (ref cond_ty) (ref Ty::Bool) ctx None) !do : (fcall infer_expr body ctx None) ~result Ty::Unit {/body}) (arm ast::Expr::For(pat, iter_expr, body, _label) {body} @(_iter_ty _) (fcall infer_expr iter_expr ctx None) !do : (call ctx push_scope) !do : (fcall infer_pattern pat (ref (call ctx fresh_infer)) ctx) !do : (fcall infer_expr body ctx None) !do : (call ctx pop_scope) ~result Ty::Unit {/body}) (arm ast::Expr::Loop(body, _label) {body} !do : (fcall infer_expr body ctx None) ~result (call ctx fresh_infer) {/body}) (arm ast::Expr::Match(scrutinee, arms) (fcall infer_match scrutinee arms ctx)) (arm ast::Expr::Break(value, _label) {body} {flow: stmt} !kind : iflet !pat : Some(val_expr) !scrut : (call value as_deref) {then} !do : (fcall infer_expr val_expr ctx None) {/then} {/flow: stmt} ~result Ty::Never {/body}) (arm ast::Expr::Continue(_label) Ty::Never) (arm ast::Expr::Return(value) {body} {flow: stmt} !kind : iflet !pat : Some(val_expr) !scrut : (call value as_deref) {then} @(ret_ty _) (fcall infer_expr val_expr ctx None) {flow: result} !kind : iflet !pat : Some(refbind fn_ret) !scrut : (field ctx return_ty) {then} !do : (fcall unify (ref ret_ty) fn_ret ctx None) {/then} {/flow: result} {/then} {/flow: stmt} ~result Ty::Never {/body}) (arm ast::Expr::Ref(inner, is_mut) {body} @(inner_ty _) (fcall infer_expr inner ctx None) {flow: stmt} !kind : if !cond : (deref is_mut) {then} !do : (fcall ti_check_projection_root ctx inner) {/then} {/flow: stmt} {flow: mutability} !kind : if !cond : (deref is_mut) {then} ~result Mutability::Mut {/then} {else} ~result Mutability::Immut {/else} {/flow: mutability} ~result (fcall Ty::Ref (new Region name (fcall String::from "'_")) (fcall Box::new inner_ty) mutability) {/body}) (arm ast::Expr::Deref(inner) {body} @(inner_ty _) (fcall infer_expr inner ctx None) @resolved (call ctx resolve (ref inner_ty)) {flow: result} !kind : match !scrut : (ref resolved) {arm} !pat : Ty::Ref(_, target, _) ~body : (deref (call target clone)) {/arm} {arm} !pat : _ ~body : (call ctx record_error (mac format "cannot dereference type `{:?}`" resolved) None None) {/arm} {/flow: result} {/body}) (arm ast::Expr::As(inner, target_ty) {body} !do : (fcall infer_expr inner ctx None) ~result (fcall ast_type_to_mir_ty target_ty ctx) {/body}) (arm ast::Expr::Closure(params, ret_ty, body, _is_move, _is_async) (fcall infer_closure params (call ret_ty as_deref) body ctx)) (arm ast::Expr::Try(inner) {body} @(inner_ty _) (fcall infer_expr inner ctx None) @resolved (call ctx resolve (ref inner_ty)) {flow: result} !kind : match !scrut : (ref resolved) {arm} !pat : Ty::Path(name, gargs) {body} {flow: result} !kind : if !cond : (and (and (or (call name starts_with "Result") (call name starts_with "Option")) (eq (call name len) 6)) (ge (call (field gargs args) len) 1)) {then} ~result (call ctx resolve (ref (index (field gargs args) 0))) {/then} {else} ~result (call ctx fresh_infer) {/else} {/flow: result} {/body} {/arm} {arm} !pat : _ ~body : (call ctx fresh_infer) {/arm} {/flow: result} {/body}) (arm ast::Expr::Await(inner) {body} !do : (fcall infer_expr inner ctx None) ~result (call ctx fresh_infer) {/body}) (arm ast::Expr::Assign(lhs, rhs) (fcall infer_assign lhs rhs ctx)) (arm ast::Expr::AssignOp(_op, lhs, rhs) {body} @(lhs_ty _) (fcall infer_expr lhs ctx None) @(rhs_ty _) (fcall infer_expr rhs ctx None) !do : (fcall unify (ref lhs_ty) (ref rhs_ty) ctx None) ~result Ty::Unit {/body}) (arm ast::Expr::Paren(inner) (field (fcall infer_expr inner ctx None) 0)) (arm ast::Expr::Range(lo, hi, _inclusive) {body} {flow: stmt} !kind : iflet !pat : Some(lo_expr) !scrut : lo {then} !do : (fcall infer_expr lo_expr ctx None) {/then} {/flow: stmt} {flow: stmt} !kind : iflet !pat : Some(hi_expr) !scrut : hi {then} !do : (fcall infer_expr hi_expr ctx None) {/then} {/flow: stmt} ~result (fcall Ty::Path (fcall String::from "Range") (new GenericArgs args (fcall Vec::new))) {/body}) (arm ast::Expr::AsyncBlock(body, _is_move) {body} !do : (fcall infer_expr body ctx None) ~result (fcall Ty::Path (fcall String::from "Future") (new GenericArgs args (fcall Vec::new))) {/body}) (arm _ (call ctx fresh_infer)))
+  @result_ty :: Ty : (match expr (arm ast::Expr::Lit(lit) (fcall infer_lit lit ctx expected_ty)) (arm ast::Expr::Path(path) (fcall infer_path path ctx)) (arm ast::Expr::Binary(op, lhs, rhs) (fcall infer_binary op lhs rhs ctx)) (arm ast::Expr::Unary(op, inner) (fcall infer_unary op inner ctx)) (arm ast::Expr::Call(func, args) (fcall infer_call func args ctx)) (arm ast::Expr::MethodCall(receiver, method, args) (fcall infer_method_call receiver method args ctx)) (arm ast::Expr::Field(inner, field_name) (fcall infer_field inner field_name ctx)) (arm ast::Expr::Index(base, index) (fcall infer_index base index ctx)) (arm ast::Expr::Tuple(elems) {body} {flow: result} !kind : if !cond : (call elems is_empty) {then} ~result Ty::Unit {/then} {else} @elem_tys :: Vec<Ty> : (fcall Vec::new) {flow: stmt} !kind : for !pat : e !iter : (call elems iter) {body} !do : (call elem_tys push (field (fcall infer_expr e ctx None) 0)) {/body} {/flow: stmt} ~result (fcall Ty::Tuple elem_tys) {/else} {/flow: result} {/body}) (arm ast::Expr::Array(elems) {body} {flow: result} !kind : if !cond : (call elems is_empty) {then} ~result (fcall Ty::Array (fcall Box::new (call ctx fresh_infer)) 0) {/then} {else} @first_ty (field (fcall infer_expr (ref (index elems 0)) ctx None) 0) @ei :: usize : 1 {flow: stmt} !kind : while !cond : (lt ei (call elems len)) {body} @(et _) (fcall infer_expr (ref (index elems ei)) ctx None) !do : (fcall unify (ref first_ty) (ref et) ctx None) !set ei : (add ei 1) {/body} {/flow: stmt} ~result (fcall Ty::Array (fcall Box::new first_ty) (call elems len)) {/else} {/flow: result} {/body}) (arm ast::Expr::Repeat(elem, count) {body} @(elem_ty _) (fcall infer_expr elem ctx None) @rep_count (fcall array_size_lit_count count ctx) ~result (fcall Ty::Array (fcall Box::new elem_ty) rep_count) {/body}) (arm ast::Expr::Struct(path, fields, base) (fcall infer_struct_expr path fields (call base as_deref) ctx)) (arm ast::Expr::Block(stmts, tail) (fcall infer_block stmts (call tail as_deref) ctx)) (arm ast::Expr::If(cond, then_branch, else_branch) (fcall infer_if cond then_branch (call else_branch as_deref) ctx)) (arm ast::Expr::While(cond, body, _label) {body} @(cond_ty _) (fcall infer_expr cond ctx None) !do : (fcall ti_check_condition_ty ctx (ref cond_ty)) !do : (fcall infer_expr body ctx None) ~result Ty::Unit {/body}) (arm ast::Expr::For(pat, iter_expr, body, _label) {body} @(_iter_ty _) (fcall infer_expr iter_expr ctx None) !do : (call ctx push_scope) !do : (fcall infer_pattern pat (ref (call ctx fresh_infer)) ctx) !do : (fcall infer_expr body ctx None) !do : (call ctx pop_scope) ~result Ty::Unit {/body}) (arm ast::Expr::Loop(body, _label) {body} !do : (fcall infer_expr body ctx None) ~result (call ctx fresh_infer) {/body}) (arm ast::Expr::Match(scrutinee, arms) (fcall infer_match scrutinee arms ctx)) (arm ast::Expr::Break(value, _label) {body} {flow: stmt} !kind : iflet !pat : Some(val_expr) !scrut : (call value as_deref) {then} !do : (fcall infer_expr val_expr ctx None) {/then} {/flow: stmt} ~result Ty::Never {/body}) (arm ast::Expr::Continue(_label) Ty::Never) (arm ast::Expr::Return(value) {body} {flow: stmt} !kind : iflet !pat : Some(val_expr) !scrut : (call value as_deref) {then} @(ret_ty _) (fcall infer_expr val_expr ctx None) {flow: result} !kind : iflet !pat : Some(refbind fn_ret) !scrut : (field ctx return_ty) {then} !do : (fcall ti_check_return_value ctx (ref ret_ty) fn_ret) {/then} {/flow: result} {/then} {/flow: stmt} {flow: stmt} !kind : iflet !pat : None !scrut : (call value as_deref) {then} {flow: result} !kind : iflet !pat : Some(refbind fn_ret2) !scrut : (field ctx return_ty) {then} !do : (fcall ti_check_return_unit ctx fn_ret2) {/then} {/flow: result} {/then} {/flow: stmt} ~result Ty::Never {/body}) (arm ast::Expr::Ref(inner, is_mut) {body} @(inner_ty _) (fcall infer_expr inner ctx None) {flow: stmt} !kind : if !cond : (deref is_mut) {then} !do : (fcall ti_check_projection_root ctx inner) {/then} {/flow: stmt} {flow: mutability} !kind : if !cond : (deref is_mut) {then} ~result Mutability::Mut {/then} {else} ~result Mutability::Immut {/else} {/flow: mutability} ~result (fcall Ty::Ref (new Region name (fcall String::from "'_")) (fcall Box::new inner_ty) mutability) {/body}) (arm ast::Expr::Deref(inner) {body} @(inner_ty _) (fcall infer_expr inner ctx None) @resolved (call ctx resolve (ref inner_ty)) {flow: result} !kind : match !scrut : (ref resolved) {arm} !pat : Ty::Ref(_, target, _) ~body : (deref (call target clone)) {/arm} {arm} !pat : _ ~body : (call ctx record_error (mac format "cannot dereference type `{:?}`" resolved) None None) {/arm} {/flow: result} {/body}) (arm ast::Expr::As(inner, target_ty) {body} !do : (fcall infer_expr inner ctx None) ~result (fcall ast_type_to_mir_ty target_ty ctx) {/body}) (arm ast::Expr::Closure(params, ret_ty, body, _is_move, _is_async) (fcall infer_closure params (call ret_ty as_deref) body ctx)) (arm ast::Expr::Try(inner) {body} @(inner_ty _) (fcall infer_expr inner ctx None) @resolved (call ctx resolve (ref inner_ty)) {flow: result} !kind : match !scrut : (ref resolved) {arm} !pat : Ty::Path(name, gargs) {body} {flow: result} !kind : if !cond : (and (and (or (call name starts_with "Result") (call name starts_with "Option")) (eq (call name len) 6)) (ge (call (field gargs args) len) 1)) {then} ~result (call ctx resolve (ref (index (field gargs args) 0))) {/then} {else} ~result (call ctx fresh_infer) {/else} {/flow: result} {/body} {/arm} {arm} !pat : _ ~body : (call ctx fresh_infer) {/arm} {/flow: result} {/body}) (arm ast::Expr::Await(inner) {body} !do : (fcall infer_expr inner ctx None) ~result (call ctx fresh_infer) {/body}) (arm ast::Expr::Assign(lhs, rhs) (fcall infer_assign lhs rhs ctx)) (arm ast::Expr::AssignOp(_op, lhs, rhs) {body} @(lhs_ty _) (fcall infer_expr lhs ctx None) @(rhs_ty _) (fcall infer_expr rhs ctx None) !do : (fcall unify (ref lhs_ty) (ref rhs_ty) ctx None) ~result Ty::Unit {/body}) (arm ast::Expr::Paren(inner) (field (fcall infer_expr inner ctx None) 0)) (arm ast::Expr::Range(lo, hi, _inclusive) {body} {flow: stmt} !kind : iflet !pat : Some(lo_expr) !scrut : lo {then} !do : (fcall infer_expr lo_expr ctx None) {/then} {/flow: stmt} {flow: stmt} !kind : iflet !pat : Some(hi_expr) !scrut : hi {then} !do : (fcall infer_expr hi_expr ctx None) {/then} {/flow: stmt} ~result (fcall Ty::Path (fcall String::from "Range") (new GenericArgs args (fcall Vec::new))) {/body}) (arm ast::Expr::AsyncBlock(body, _is_move) {body} !do : (fcall infer_expr body ctx None) ~result (fcall Ty::Path (fcall String::from "Future") (new GenericArgs args (fcall Vec::new))) {/body}) (arm _ (call ctx fresh_infer)))
   {flow: stmt}
     !kind : iflet
     !pat : Some(expected)
@@ -4071,6 +4071,123 @@ pub {fn: ti_scalar_class}
     {/arm}
   {/flow: result}
 {/fn: ti_scalar_class}
+// Strict boolean-condition typing: `if`, `while`, match guards, and logical
+// operands must resolve to `bool`.  Unresolved/error/diverging types are left
+// to their existing diagnostics; every other known non-bool type is rejected.
+{fn: ti_check_condition_ty}
+  {params}
+    @ctx :: &mut TypeContext :
+    @ty :: &Ty :
+  {/params}
+  @resolved (call ctx resolve ty)
+  {flow: stmt}
+    !kind : if
+    !cond : (and (field ctx enforce_names) (not (match (ref resolved) (arm Ty::Bool true) (arm Ty::Infer(_) true) (arm Ty::Error true) (arm Ty::Never true) (arm Ty::Param(_) true) (arm _ false))))
+    {then}
+      !do : (mac eprintln "ubeloer: error[E0308]: mismatched types: a condition must be `bool`")
+      !do : (fcall exit_group 67)
+    {/then}
+  {/flow: stmt}
+  !do : (fcall unify ty (ref Ty::Bool) ctx None)
+{/fn: ti_check_condition_ty}
+// Strict return typing: reject a value whose concrete scalar class disagrees
+// with the declared return type (numeric / bool / string).  Inference vars,
+// errors, diverging values, and wider structural mismatches keep their existing
+// paths so this only closes the concrete scalar boundary.
+{fn: ti_is_ref_to_primitive}
+  {params}
+    @ctx :: &TypeContext :
+    @ty :: &Ty :
+  {/params}
+  @ret :: bool :
+  @r (call ctx resolve ty)
+  {flow: result}
+    !kind : match
+    !scrut : (ref r)
+    {arm}
+      !pat : Ty::Ref(_, inner, _)
+      {body}
+        @ir (call ctx resolve inner)
+        ~result (match (ref ir) (arm Ty::Int(_) true) (arm Ty::UInt(_) true) (arm Ty::Float(_) true) (arm Ty::Bool true) (arm Ty::Char true) (arm _ false))
+      {/body}
+    {/arm}
+    {arm}
+      !pat : _
+      ~body : false
+    {/arm}
+  {/flow: result}
+{/fn: ti_is_ref_to_primitive}
+{fn: ti_is_concrete_nonref}
+  {params}
+    @ctx :: &TypeContext :
+    @ty :: &Ty :
+  {/params}
+  @ret :: bool :
+  @r (call ctx resolve ty)
+  {flow: result}
+    !kind : match
+    !scrut : (ref r)
+    {arm}
+      !pat : Ty::Ref(_, _, _) | Ty::Infer(_) | Ty::Error | Ty::Never | Ty::Param(_)
+      ~body : false
+    {/arm}
+    {arm}
+      !pat : _
+      ~body : true
+    {/arm}
+  {/flow: result}
+{/fn: ti_is_concrete_nonref}
+{fn: ti_check_return_value}
+  {params}
+    @ctx :: &mut TypeContext :
+    @value_ty :: &Ty :
+    @decl_ty :: &Ty :
+  {/params}
+  !do : (fcall unify value_ty decl_ty ctx None)
+  {flow: stmt}
+    !kind : if
+    !cond : (field ctx enforce_names)
+    {then}
+      @vcls :: i64 : (fcall ti_scalar_class ctx value_ty)
+      @dcls :: i64 : (fcall ti_scalar_class ctx decl_ty)
+      @vr (call ctx resolve value_ty)
+      @dr (call ctx resolve decl_ty)
+      @bad_cls :: bool : (and (and (ne vcls dcls) (ne vcls 3)) (ne dcls 3))
+      @vunit :: bool : (match (ref vr) (arm Ty::Unit true) (arm _ false))
+      @dunit :: bool : (match (ref dr) (arm Ty::Unit true) (arm _ false))
+      @vsp :: bool : (match (ref vr) (arm Ty::Infer(_) true) (arm Ty::Error true) (arm Ty::Never true) (arm Ty::Param(_) true) (arm _ false))
+      @dsp :: bool : (match (ref dr) (arm Ty::Infer(_) true) (arm Ty::Error true) (arm Ty::Never true) (arm Ty::Param(_) true) (arm _ false))
+      @bad_unit :: bool : (or (and (and dunit (not vunit)) (not vsp)) (and (and vunit (not dunit)) (not dsp)))
+      @dprim :: bool : (match (ref dr) (arm Ty::Int(_) true) (arm Ty::UInt(_) true) (arm Ty::Float(_) true) (arm Ty::Bool true) (arm Ty::Char true) (arm _ false))
+      @vrref :: bool : (match (ref vr) (arm Ty::Ref(_, _, _) true) (arm Ty::Str true) (arm _ false))
+      @bad_ref :: bool : (and dprim vrref)
+      @bad_ref_rev :: bool : (and (fcall ti_is_ref_to_primitive ctx decl_ty) (fcall ti_is_concrete_nonref ctx value_ty))
+      {flow: stmt}
+        !kind : if
+        !cond : (or (or (or bad_cls bad_unit) bad_ref) bad_ref_rev)
+        {then}
+          !do : (mac eprintln "ubeloer: error[E0308]: mismatched types: the returned value does not match the declared return type")
+          !do : (fcall exit_group 70)
+        {/then}
+      {/flow: stmt}
+    {/then}
+  {/flow: stmt}
+{/fn: ti_check_return_value}
+{fn: ti_check_return_unit}
+  {params}
+    @ctx :: &mut TypeContext :
+    @decl_ty :: &Ty :
+  {/params}
+  @dr (call ctx resolve decl_ty)
+  {flow: stmt}
+    !kind : if
+    !cond : (and (field ctx enforce_names) (not (match (ref dr) (arm Ty::Unit true) (arm Ty::Infer(_) true) (arm Ty::Error true) (arm Ty::Never true) (arm Ty::Param(_) true) (arm _ false))))
+    {then}
+      !do : (mac eprintln "ubeloer: error[E0308]: mismatched types: return without a value does not match a non-unit return type")
+      !do : (fcall exit_group 70)
+    {/then}
+  {/flow: stmt}
+{/fn: ti_check_return_unit}
 pub {fn: ti_lookup_field_ty}
   {params}
     @ctx :: &TypeContext :
@@ -4237,8 +4354,8 @@ pub {fn: ti_lookup_field_ty}
     {arm}
       !pat : ast::BinOp::And | ast::BinOp::Or
       {body}
-        !do : (fcall unify (ref lhs_ty) (ref Ty::Bool) ctx None)
-        !do : (fcall unify (ref rhs_ty) (ref Ty::Bool) ctx None)
+        !do : (fcall ti_check_condition_ty ctx (ref lhs_ty))
+        !do : (fcall ti_check_condition_ty ctx (ref rhs_ty))
         ~result Ty::Bool
       {/body}
     {/arm}
@@ -7375,7 +7492,7 @@ pub {fn: builtin_container_ret_ty}
   {/params}
   @ret :: Ty :
   @(cond_ty _) (fcall infer_expr cond ctx None)
-  !do : (fcall unify (ref cond_ty) (ref Ty::Bool) ctx None)
+  !do : (fcall ti_check_condition_ty ctx (ref cond_ty))
   @(then_ty _) (fcall infer_expr then_branch ctx None)
   @if_res :: Ty : (call then_ty clone)
   {flow: stmt}
@@ -7422,7 +7539,7 @@ pub {fn: builtin_container_ret_ty}
         !scrut : (field arm guard)
         {then}
           @(guard_ty _) (fcall infer_expr guard ctx None)
-          !do : (fcall unify (ref guard_ty) (ref Ty::Bool) ctx None)
+          !do : (fcall ti_check_condition_ty ctx (ref guard_ty))
         {/then}
       {/flow: stmt}
       @(body_ty _) (fcall infer_expr (ref (field arm body)) ctx None)
@@ -8252,8 +8369,28 @@ pub {fn: infer_fn}
         !kind : if
         !cond : (call _rterr is_some)
         {then}
+          @_rt_vcls :: i64 : (fcall ti_scalar_class ctx (ref body_ty))
+          @_rt_dcls :: i64 : (fcall ti_scalar_class ctx (ref ret_ty))
+          {flow: stmt}
+            !kind : if
+            !cond : (and (and (ne _rt_vcls _rt_dcls) (ne _rt_vcls 3)) (ne _rt_dcls 3))
+            {then}
+              !do : (mac eprintln "ubeloer: error[E0308]: mismatched types: the declared return type does not match the returned value")
+              !do : (fcall exit_group 70)
+            {/then}
+          {/flow: stmt}
           @_rt_ret (call ctx resolve (ref ret_ty))
           @_rt_body (call ctx resolve (ref body_ty))
+          @_rt_drefp :: bool : (fcall ti_is_ref_to_primitive ctx (ref ret_ty))
+          @_rt_vnref :: bool : (fcall ti_is_concrete_nonref ctx (ref body_ty))
+          {flow: stmt}
+            !kind : if
+            !cond : (and _rt_drefp _rt_vnref)
+            {then}
+              !do : (mac eprintln "ubeloer: error[E0308]: mismatched types: the declared return type does not match the returned value")
+              !do : (fcall exit_group 70)
+            {/then}
+          {/flow: stmt}
           @_rt_esc :: bool : false
           {flow: stmt}
             !kind : match

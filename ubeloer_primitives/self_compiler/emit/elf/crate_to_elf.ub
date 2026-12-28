@@ -641,7 +641,7 @@ pub {fn: crate_to_elf_relocatable}
     !kind : if
     !cond : (ge (deref pos) (call name len))
     {then}
-      !return : false
+      !return : (neg 1)
     {/then}
   {/flow: stmt}
   @mk :: u8 : (index (call name as_bytes) (deref pos))
@@ -649,7 +649,7 @@ pub {fn: crate_to_elf_relocatable}
     !kind : if
     !cond : (and (and (ne mk 122) (ne mk 121)) (ne mk 109))
     {then}
-      !return : false
+      !return : (neg 1)
     {/then}
   {/flow: stmt}
   {flow: stmt}
@@ -714,14 +714,14 @@ pub {fn: crate_to_elf_relocatable}
     !kind : if
     !cond : (eq nd 0)
     {then}
-      !return : false
+      !return : (neg 1)
     {/then}
   {/flow: stmt}
   {flow: stmt}
     !kind : if
     !cond : (gt val 31)
     {then}
-      !return : false
+      !return : (neg 1)
     {/then}
   {/flow: stmt}
   ~result val
