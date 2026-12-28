@@ -1,0 +1,219 @@
+// ============================================================================
+// OS-capability instrinsics (2026-09-18). First landing of the privileged-
+// instruction family for the OS north star. These are self-contained bodies
+// (no internal calls → no patch entries), each registered in fn_offsets like
+// any other intrinsic so `(fcall __ubeloer_cli)` / `__ubeloer_cli()` in user
+// code links against these bytes.
+//
+// Validation: every body is a short, hand-audited instruction sequence; the
+// wifi-safety proof is structural (no UB paths inside the stub), plus compile-
+// time linkage proofs downstream (any program referencing the name links).
+//
+// Notes on conventions:
+//   - SysV args land in rdi, rsi, rdx, rcx, r8, r9.
+//   - Results come back in rax (or packed forms as documented in the comment
+//     above each body).
+//   - All bodies are 16-byte aligned via NOP_BYTE padding (matches the
+//     surrounding intrinsic convention in this file).
+// ============================================================================
+{fn: emit_os_intrinsic_one}
+  {params}
+    @text_data :: &mut Vec<u8> :
+    @fn_offsets :: &mut HashMap<String, (usize, usize)> :
+    @body_name :: &str :
+    @bytes :: Vec<u8> :
+  {/params}
+  {flow: stmt}
+    !kind : while
+    !cond : (ne (rem (call text_data len) 16) 0)
+    {body}
+      !do : (call text_data push NOP_BYTE)
+    {/body}
+  {/flow: stmt}
+  @off :: usize : (call text_data len)
+  !do : (fcall push_all (refmut text_data) (ref bytes))
+  !do : (call text_data push 195)
+  {flow: stmt}
+    !kind : while
+    !cond : (ne (rem (call text_data len) 16) 0)
+    {body}
+      !do : (call text_data push NOP_BYTE)
+    {/body}
+  {/flow: stmt}
+  @len :: usize : (sub (call text_data len) off)
+  !do : (call fn_offsets insert (fcall String::from body_name) (tuple off len))
+{/fn: emit_os_intrinsic_one}
+{fn: emit_os_intrinsic_bodies}
+  {params}
+    @text_data :: &mut Vec<u8> :
+    @fn_offsets :: &mut HashMap<String, (usize, usize)> :
+  {/params}
+  // ---- interrupt control ----
+  !do : (fcall emit_os_intrinsic_one (refmut text_data) (refmut fn_offsets) "__ubeloer_cli" (mac vec (cast 250 u8)))
+  !do : (fcall emit_os_intrinsic_one (refmut text_data) (refmut fn_offsets) "__ubeloer_sti" (mac vec (cast 251 u8)))
+  !do : (fcall emit_os_intrinsic_one (refmut text_data) (refmut fn_offsets) "__ubeloer_hlt" (mac vec (cast 244 u8)))
+  !do : (fcall emit_os_intrinsic_one (refmut text_data) (refmut fn_offsets) "__ubeloer_pause" (mac vec (cast 243 u8) (cast 144 u8)))
+  // ---- fences ----
+  !do : (fcall emit_os_intrinsic_one (refmut text_data) (refmut fn_offsets) "__ubeloer_lfence" (mac vec (cast 15 u8) (cast 174 u8) (cast 232 u8)))
+  !do : (fcall emit_os_intrinsic_one (refmut text_data) (refmut fn_offsets) "__ubeloer_mfence" (mac vec (cast 15 u8) (cast 174 u8) (cast 240 u8)))
+  !do : (fcall emit_os_intrinsic_one (refmut text_data) (refmut fn_offsets) "__ubeloer_sfence" (mac vec (cast 15 u8) (cast 174 u8) (cast 248 u8)))
+  // ---- timestamper ----
+  !do : (fcall emit_os_intrinsic_one (refmut text_data) (refmut fn_offsets) "__ubeloer_rdtsc" (mac vec (cast 15 u8) (cast 49 u8) (cast 72 u8) (cast 193 u8) (cast 226 u8) (cast 32 u8) (cast 72 u8) (cast 9 u8) (cast 208 u8)))
+  // ---- hardware entropy: rdrand/rdseed retry until CF=1 ----
+  // Raw entropy only (not a CSPRNG). Callers must feature-gate: RDRAND =
+  // CPUID leaf 1 ECX bit 30; RDSEED = CPUID leaf 7 subleaf 0 EBX bit 18.
+  !do : (fcall emit_os_intrinsic_one (refmut text_data) (refmut fn_offsets) "__ubeloer_rdrand64" (mac vec (cast 72 u8) (cast 15 u8) (cast 199 u8) (cast 240 u8) (cast 115 u8) (cast 250 u8)))
+  !do : (fcall emit_os_intrinsic_one (refmut text_data) (refmut fn_offsets) "__ubeloer_rdseed64" (mac vec (cast 72 u8) (cast 15 u8) (cast 199 u8) (cast 248 u8) (cast 115 u8) (cast 250 u8)))
+  !do : (fcall emit_os_intrinsic_one (refmut text_data) (refmut fn_offsets) "__ubeloer_rdrand32" (mac vec (cast 15 u8) (cast 199 u8) (cast 240 u8) (cast 115 u8) (cast 251 u8)))
+  !do : (fcall emit_os_intrinsic_one (refmut text_data) (refmut fn_offsets) "__ubeloer_rdseed32" (mac vec (cast 15 u8) (cast 199 u8) (cast 248 u8) (cast 115 u8) (cast 251 u8)))
+  // ---- cpuid: (rax<<32 | rbx) from first leaf ----
+  !do : (fcall emit_os_intrinsic_one (refmut text_data) (refmut fn_offsets) "__ubeloer_cpuid" (mac vec (cast 137 u8) (cast 248 u8) (cast 49 u8) (cast 201 u8) (cast 15 u8) (cast 162 u8) (cast 65 u8) (cast 137 u8) (cast 248 u8) (cast 65 u8) (cast 137 u8) (cast 217 u8) (cast 73 u8) (cast 193 u8) (cast 224 u8) (cast 32 u8) (cast 76 u8) (cast 9 u8) (cast 200 u8) (cast 76 u8) (cast 137 u8) (cast 192 u8)))
+  // ---- port I/O (sysv: rdi=port, rsi=val) ----
+  !do : (fcall emit_os_intrinsic_one (refmut text_data) (refmut fn_offsets) "__ubeloer_inb" (mac vec (cast 137 u8) (cast 250 u8) (cast 236 u8) (cast 15 u8) (cast 182 u8) (cast 192 u8)))
+  !do : (fcall emit_os_intrinsic_one (refmut text_data) (refmut fn_offsets) "__ubeloer_inw" (mac vec (cast 137 u8) (cast 250 u8) (cast 102 u8) (cast 237 u8) (cast 15 u8) (cast 183 u8) (cast 192 u8)))
+  !do : (fcall emit_os_intrinsic_one (refmut text_data) (refmut fn_offsets) "__ubeloer_inl" (mac vec (cast 137 u8) (cast 250 u8) (cast 237 u8)))
+  !do : (fcall emit_os_intrinsic_one (refmut text_data) (refmut fn_offsets) "__ubeloer_outb" (mac vec (cast 137 u8) (cast 250 u8) (cast 64 u8) (cast 136 u8) (cast 240 u8) (cast 238 u8)))
+  !do : (fcall emit_os_intrinsic_one (refmut text_data) (refmut fn_offsets) "__ubeloer_outw" (mac vec (cast 137 u8) (cast 250 u8) (cast 102 u8) (cast 137 u8) (cast 240 u8) (cast 102 u8) (cast 239 u8)))
+  !do : (fcall emit_os_intrinsic_one (refmut text_data) (refmut fn_offsets) "__ubeloer_outl" (mac vec (cast 137 u8) (cast 250 u8) (cast 137 u8) (cast 240 u8) (cast 239 u8)))
+  // ---- descriptor-table register ops ----
+  !do : (fcall emit_os_intrinsic_one (refmut text_data) (refmut fn_offsets) "__ubeloer_lgdt" (mac vec (cast 15 u8) (cast 1 u8) (cast 23 u8)))
+  !do : (fcall emit_os_intrinsic_one (refmut text_data) (refmut fn_offsets) "__ubeloer_lidt" (mac vec (cast 15 u8) (cast 1 u8) (cast 31 u8)))
+  !do : (fcall emit_os_intrinsic_one (refmut text_data) (refmut fn_offsets) "__ubeloer_sgdt" (mac vec (cast 15 u8) (cast 1 u8) (cast 7 u8)))
+  !do : (fcall emit_os_intrinsic_one (refmut text_data) (refmut fn_offsets) "__ubeloer_sidt" (mac vec (cast 15 u8) (cast 1 u8) (cast 15 u8)))
+  !do : (fcall emit_os_intrinsic_one (refmut text_data) (refmut fn_offsets) "__ubeloer_ltr" (mac vec (cast 15 u8) (cast 0 u8) (cast 223 u8)))
+  // ---- control registers ----
+  !do : (fcall emit_os_intrinsic_one (refmut text_data) (refmut fn_offsets) "__ubeloer_read_cr0" (mac vec (cast 15 u8) (cast 32 u8) (cast 192 u8)))
+  !do : (fcall emit_os_intrinsic_one (refmut text_data) (refmut fn_offsets) "__ubeloer_read_cr2" (mac vec (cast 15 u8) (cast 32 u8) (cast 208 u8)))
+  !do : (fcall emit_os_intrinsic_one (refmut text_data) (refmut fn_offsets) "__ubeloer_read_cr3" (mac vec (cast 15 u8) (cast 32 u8) (cast 216 u8)))
+  !do : (fcall emit_os_intrinsic_one (refmut text_data) (refmut fn_offsets) "__ubeloer_read_cr4" (mac vec (cast 15 u8) (cast 32 u8) (cast 224 u8)))
+  !do : (fcall emit_os_intrinsic_one (refmut text_data) (refmut fn_offsets) "__ubeloer_write_cr0" (mac vec (cast 15 u8) (cast 34 u8) (cast 199 u8)))
+  !do : (fcall emit_os_intrinsic_one (refmut text_data) (refmut fn_offsets) "__ubeloer_write_cr3" (mac vec (cast 15 u8) (cast 34 u8) (cast 223 u8)))
+  !do : (fcall emit_os_intrinsic_one (refmut text_data) (refmut fn_offsets) "__ubeloer_write_cr4" (mac vec (cast 15 u8) (cast 34 u8) (cast 231 u8)))
+  // ---- fxsave / fxrstor (x87+SSE context; SysV rdi = buffer ptr) ----
+  !do : (fcall emit_os_intrinsic_one (refmut text_data) (refmut fn_offsets) "__ubeloer_fxsave" (mac vec (cast 72 u8) (cast 15 u8) (cast 174 u8) (cast 7 u8)))
+  !do : (fcall emit_os_intrinsic_one (refmut text_data) (refmut fn_offsets) "__ubeloer_fxrstor" (mac vec (cast 72 u8) (cast 15 u8) (cast 174 u8) (cast 15 u8)))
+  // ---- MSR ----
+  !do : (fcall emit_os_intrinsic_one (refmut text_data) (refmut fn_offsets) "__ubeloer_rdmsr" (mac vec (cast 137 u8) (cast 249 u8) (cast 15 u8) (cast 50 u8) (cast 72 u8) (cast 193 u8) (cast 226 u8) (cast 32 u8) (cast 72 u8) (cast 9 u8) (cast 208 u8)))
+  !do : (fcall emit_os_intrinsic_one (refmut text_data) (refmut fn_offsets) "__ubeloer_wrmsr" (mac vec (cast 137 u8) (cast 249 u8) (cast 137 u8) (cast 240 u8) (cast 72 u8) (cast 137 u8) (cast 242 u8) (cast 72 u8) (cast 193 u8) (cast 234 u8) (cast 32 u8) (cast 15 u8) (cast 48 u8)))
+  // __ubeloer_xgetbv(control: u32) -> eax | edx<<32 (OS MPX/AVX gating)
+  !do : (fcall emit_os_intrinsic_one (refmut text_data) (refmut fn_offsets) "__ubeloer_xgetbv" (mac vec (cast 137 u8) (cast 249 u8) (cast 15 u8) (cast 1 u8) (cast 208 u8) (cast 72 u8) (cast 193 u8) (cast 226 u8) (cast 32 u8) (cast 72 u8) (cast 9 u8) (cast 208 u8)))
+  // __ubeloer_xsetbv(control: u32, value: u64) — rdi crushed; rsi packed
+  // (arg2 rd-ish b/c we MOV rsi->rdx since args come rdi(arg),rsi(imm64) respectively)
+  !do : (fcall emit_os_intrinsic_one (refmut text_data) (refmut fn_offsets) "__ubeloer_xsetbv" (mac vec (cast 72 u8) (cast 137 u8) (cast 249 u8) (cast 72 u8) (cast 137 u8) (cast 240 u8) (cast 72 u8) (cast 137 u8) (cast 242 u8) (cast 72 u8) (cast 193 u8) (cast 234 u8) (cast 32 u8) (cast 15 u8) (cast 1 u8) (cast 209 u8)))
+  // ---- AVX-512 (EVEX) 512-bit fixed-rego intrinsics ----
+  // Canonical bindings verified against as/objdump (2026-09-22).
+  // Convention (ternary): dst=zmm0, src1=zmm0, src2=zmm1.
+  // byte-decoded: P0=0xF1 (R̄ X̄ B̄ R̄' =1, mm=01 0F) [vpmullq/vpbroadcastq use 0xF2 for 0F38]
+  //               P1=0xFD (W=1, v̄vvv=~src1[3:0], 1, pp=01 66h)
+  //               P2=0x48 (z=0, L'L=10=512b, b=0, V̄=1, aaa=0)
+
+  // vaddpd zmm0, zmm0, zmm1  : z0 = z0 + z1  (packed f64 add)
+  !do : (fcall emit_os_intrinsic_one (refmut text_data) (refmut fn_offsets) "__ubeloer_vaddpd_zmm_z0_z0_z1" (mac vec (cast 98 u8) (cast 241 u8) (cast 253 u8) (cast 72 u8) (cast 88 u8) (cast 193 u8)))
+  // vpaddq zmm0, zmm0, zmm1  : z0 = z0 + z1 (64-bit qword lanes)
+  !do : (fcall emit_os_intrinsic_one (refmut text_data) (refmut fn_offsets) "__ubeloer_vpaddq_zmm_z0_z0_z1" (mac vec (cast 98 u8) (cast 241 u8) (cast 253 u8) (cast 72 u8) (cast 212 u8) (cast 193 u8)))
+  // vmovdqa64 zmm1, zmm0     : z1 = z0 (packed-int move)
+  !do : (fcall emit_os_intrinsic_one (refmut text_data) (refmut fn_offsets) "__ubeloer_vmovdqa64_zmm_z1_z0" (mac vec (cast 98 u8) (cast 241 u8) (cast 253 u8) (cast 72 u8) (cast 111 u8) (cast 200 u8)))
+  // vmovapd zmm1, zmm0        : z1 = z0 (packed-double copy)
+  !do : (fcall emit_os_intrinsic_one (refmut text_data) (refmut fn_offsets) "__ubeloer_vmovapd_zmm_z1_z0" (mac vec (cast 98 u8) (cast 241 u8) (cast 253 u8) (cast 72 u8) (cast 40 u8) (cast 200 u8)))
+  // vmulpd zmm0, zmm0, zmm1   : z0 = z0 * z1 (packed f64)
+  !do : (fcall emit_os_intrinsic_one (refmut text_data) (refmut fn_offsets) "__ubeloer_vmulpd_zmm_z0_z0_z1" (mac vec (cast 98 u8) (cast 241 u8) (cast 253 u8) (cast 72 u8) (cast 89 u8) (cast 193 u8)))
+  // vsubpd zmm0, zmm0, zmm1   : z0 = z0 - z1
+  !do : (fcall emit_os_intrinsic_one (refmut text_data) (refmut fn_offsets) "__ubeloer_vsubpd_zmm_z0_z0_z1" (mac vec (cast 98 u8) (cast 241 u8) (cast 253 u8) (cast 72 u8) (cast 92 u8) (cast 193 u8)))
+  // vdivpd zmm0, zmm0, zmm1   : z0 = z0 / z1
+  !do : (fcall emit_os_intrinsic_one (refmut text_data) (refmut fn_offsets) "__ubeloer_vdivpd_zmm_z0_z0_z1" (mac vec (cast 98 u8) (cast 241 u8) (cast 253 u8) (cast 72 u8) (cast 94 u8) (cast 193 u8)))
+  // vpmullq zmm0, zmm0, zmm1  : z0 = z0 * z1 packed 64-bit lanes (EVEX 0F38, W=1)
+  !do : (fcall emit_os_intrinsic_one (refmut text_data) (refmut fn_offsets) "__ubeloer_vpmullq_zmm_z0_z0_z1" (mac vec (cast 98 u8) (cast 242 u8) (cast 253 u8) (cast 72 u8) (cast 64 u8) (cast 193 u8)))
+  // 2026-09-27: parametric EVEX zmm ternary emitter (dst,s1,s2 any of zmm0-31).
+  // EVEX.P0 = F1 ^ (dst[3]<<7) ^ (s2[3]<<5) ^ (dst[4]<<4); P1 = 85|(~s1[3:0]<<3);
+  // P2 = 48 ^ (s1[4]<<3); modrm = C0 | (dst[2:0]<<3) | s2[2:0]. mm=01, pp=01, W=1.
+  {flow: stmt}
+    !kind : for
+    !pat : opi
+    !iter : (range 0 12)
+    {body}
+      @ops :: Vec<u8> : (mac vec (cast 88 u8) (cast 92 u8) (cast 89 u8) (cast 94 u8) (cast 212 u8) (cast 64 u8))
+      @mms :: Vec<u8> : (mac vec (cast 1 u8) (cast 1 u8) (cast 1 u8) (cast 1 u8) (cast 1 u8) (cast 2 u8))
+      // two register triplets: (dst,s1,s2) = (8,9,10) and (16,17,18)
+      @trip_sel :: usize : (rem opi 6)
+      @reg_set :: usize : (div opi 6)
+      @op :: u8 : (index ops trip_sel)
+      @mm :: u8 : (index mms trip_sel)
+      @dst :: usize : (add 8 (mul reg_set 8))
+      @s1  :: usize : (add 9 (mul reg_set 8))
+      @s2  :: usize : (add 10 (mul reg_set 8))
+      @p0 :: u8 : (cast (bitor (bitxor (bitxor (bitxor (bitxor 240 (bitand (shl (shr dst 3) 7) 128)) (bitand (shl (shr s2 3) 5) 32)) (bitand (shl (shr dst 4) 4) 16)) (bitand (shl (shr s2 4) 6) 64)) mm) u8)
+      @p1 :: u8 : (cast (bitor 133 (shl (bitand (bitxor s1 15) 15) 3)) u8)
+      @p2 :: u8 : (cast (bitxor 72 (bitand (shl (shr s1 4) 3) 8)) u8)
+      @modrm :: u8 : (cast (bitor (bitor 192 (shl (bitand dst 7) 3)) (bitand s2 7)) u8)
+      @nms :: Vec<String> : (mac vec (fcall String::from "__ubeloer_evex_vaddpd_z8_z9_z10") (fcall String::from "__ubeloer_evex_vsubpd_z8_z9_z10") (fcall String::from "__ubeloer_evex_vmulpd_z8_z9_z10") (fcall String::from "__ubeloer_evex_vdivpd_z8_z9_z10") (fcall String::from "__ubeloer_evex_vpaddq_z8_z9_z10") (fcall String::from "__ubeloer_evex_vpmullq_z8_z9_z10") (fcall String::from "__ubeloer_evex_vaddpd_z16_z17_z18") (fcall String::from "__ubeloer_evex_vsubpd_z16_z17_z18") (fcall String::from "__ubeloer_evex_vmulpd_z16_z17_z18") (fcall String::from "__ubeloer_evex_vdivpd_z16_z17_z18") (fcall String::from "__ubeloer_evex_vpaddq_z16_z17_z18") (fcall String::from "__ubeloer_evex_vpmullq_z16_z17_z18"))
+      @nm_idx :: usize : opi
+      @nm :: &String : (ref (index nms opi))
+      !do : (fcall emit_os_intrinsic_one (refmut text_data) (refmut fn_offsets) (call nm as_str) (mac vec (cast 98 u8) p0 p1 p2 op modrm))
+    {/body}
+  {/flow: stmt}
+  // vpbroadcastq zmm0, rax    : splat rax to every zmm0 lane (EVEX 0F38)
+  // SysV arg0 is rdi; move it to rax first (mov rax,rdi = 48 89 f8).
+  !do : (fcall emit_os_intrinsic_one (refmut text_data) (refmut fn_offsets) "__ubeloer_vpbroadcastq_zmm0_gpr" (mac vec (cast 72 u8) (cast 137 u8) (cast 248 u8) (cast 98 u8) (cast 242 u8) (cast 253 u8) (cast 72 u8) (cast 124 u8) (cast 192 u8)))
+  // ---- AVX-512 zmm↔memory moves (rsi=mem operand) ----
+  // vmovdqa64 [rdi], zmm0 (aligned store): 62 f1 fd 48 7f 07 — src1 slot is "mov/mem to"
+  !do : (fcall emit_os_intrinsic_one (refmut text_data) (refmut fn_offsets) "__ubeloer_vmovdqa64_store_zmm0_rdi" (mac vec (cast 98 u8) (cast 241 u8) (cast 253 u8) (cast 72 u8) (cast 127 u8) (cast 7 u8)))
+  // vmovdqa64 zmm0, [rdi] (aligned load): 62 f1 fd 48 6f 07
+  !do : (fcall emit_os_intrinsic_one (refmut text_data) (refmut fn_offsets) "__ubeloer_vmovdqa64_load_zmm0_rdi" (mac vec (cast 98 u8) (cast 241 u8) (cast 253 u8) (cast 72 u8) (cast 111 u8) (cast 7 u8)))
+  // vmovapd [rdi], zmm0 (unaligned OK): 62 f1 fd 48 29 07
+  !do : (fcall emit_os_intrinsic_one (refmut text_data) (refmut fn_offsets) "__ubeloer_vmovapd_store_zmm0_rdi" (mac vec (cast 98 u8) (cast 241 u8) (cast 253 u8) (cast 72 u8) (cast 41 u8) (cast 7 u8)))
+  // vmovupd [rdi], zmm0: 62 f1 fd 48 11 07
+  !do : (fcall emit_os_intrinsic_one (refmut text_data) (refmut fn_offsets) "__ubeloer_vmovupd_store_zmm0_rdi" (mac vec (cast 98 u8) (cast 241 u8) (cast 253 u8) (cast 72 u8) (cast 17 u8) (cast 7 u8)))
+  // ---- bare-metal raw memory intrinsics (OS-tier-4: volatile MMIO) ----
+  // Each is Flat ABI: rdi = address (kernel-visible harm), rsi = value
+  // (write ops), return in rax. We use the SDM + our reference encodings:
+  //   read8/16/32/64  = movzbq / movzwq / movsd.d / movsq forms.
+  //   write8/16/32/64 = movb / movw / movl / movsq off rsi -(0x89-based).
+  !do : (fcall emit_os_intrinsic_one (refmut text_data) (refmut fn_offsets) "__ubeloer_volatile_read8" (mac vec (cast 72 u8) (cast 15 u8) (cast 182 u8) (cast 7 u8)))
+  !do : (fcall emit_os_intrinsic_one (refmut text_data) (refmut fn_offsets) "__ubeloer_volatile_read16" (mac vec (cast 72 u8) (cast 15 u8) (cast 183 u8) (cast 7 u8)))
+  !do : (fcall emit_os_intrinsic_one (refmut text_data) (refmut fn_offsets) "__ubeloer_volatile_read32" (mac vec (cast 139 u8) (cast 7 u8)))
+  !do : (fcall emit_os_intrinsic_one (refmut text_data) (refmut fn_offsets) "__ubeloer_volatile_read64" (mac vec (cast 72 u8) (cast 139 u8) (cast 7 u8)))
+  !do : (fcall emit_os_intrinsic_one (refmut text_data) (refmut fn_offsets) "__ubeloer_volatile_write8" (mac vec (cast 64 u8) (cast 136 u8) (cast 55 u8)))
+  !do : (fcall emit_os_intrinsic_one (refmut text_data) (refmut fn_offsets) "__ubeloer_volatile_write16" (mac vec (cast 102 u8) (cast 137 u8) (cast 55 u8)))
+  !do : (fcall emit_os_intrinsic_one (refmut text_data) (refmut fn_offsets) "__ubeloer_volatile_write32" (mac vec (cast 137 u8) (cast 55 u8)))
+  !do : (fcall emit_os_intrinsic_one (refmut text_data) (refmut fn_offsets) "__ubeloer_volatile_write64" (mac vec (cast 72 u8) (cast 137 u8) (cast 55 u8)))
+  // __ubeloer_volatile_zeroize(rdi=ptr, rsi=len): mov rcx,rsi ; xor eax,eax ; rep stosb
+  // Raw store sequence behind an opaque call, so optimizer dead-store/copy-fold passes cannot erase key wiping.
+  !do : (fcall emit_os_intrinsic_one (refmut text_data) (refmut fn_offsets) "__ubeloer_volatile_zeroize" (mac vec (cast 72 u8) (cast 137 u8) (cast 241 u8) (cast 49 u8) (cast 192 u8) (cast 243 u8) (cast 170 u8)))
+  // __ubeloer_write242(a,b,c): writes 17 to *a, 42 to *b, 99 to *c (arg-marshal sanity probe)
+  // __ubeloer_write242(a,b,c): writes 17 to *a, 42 to *b, 99 to *c (arg-marshal sanity probe)
+  !do : (fcall emit_os_intrinsic_one (refmut text_data) (refmut fn_offsets) "__ubeloer_write242" (mac vec (cast 198 u8) (cast 7 u8) (cast 17 u8) (cast 198 u8) (cast 6 u8) (cast 42 u8) (cast 198 u8) (cast 2 u8) (cast 99 u8)))
+  // ---- OS trinity support (2026-09-20) — byte-verified single-instruction forms ----
+  // swapgs: swap GS base with KernelGSBase (MSR 0xC0000102). No regs touched.
+  !do : (fcall emit_os_intrinsic_one (refmut text_data) (refmut fn_offsets) "__ubeloer_swapgs" (mac vec (cast 15 u8) (cast 1 u8) (cast 248 u8)))
+  // iretq: return from interrupt. ABI: caller emplaced frame {rip,cs,rflags,rsp,ss}
+  // on its own stack; we hand the CPU that layout. (The frame stores are written
+  // by volatile_write64 by the caller — see CP32/os_interpose.ub.)
+  !do : (fcall emit_os_intrinsic_one (refmut text_data) (refmut fn_offsets) "__ubeloer_iretq" (mac vec (cast 72 u8) (cast 207 u8)))
+  // rdgsbase: rax <- GS.base (used to read per-cpu pointer after swapgs)
+  !do : (fcall emit_os_intrinsic_one (refmut text_data) (refmut fn_offsets) "__ubeloer_rdgsbase" (mac vec (cast 243 u8) (cast 72 u8) (cast 15 u8) (cast 174 u8) (cast 200 u8)))
+  // wrgsbase: GS.base <- rax (used to stow kernel-mode GS before swapgs back)
+  !do : (fcall emit_os_intrinsic_one (refmut text_data) (refmut fn_offsets) "__ubeloer_wrgsbase" (mac vec (cast 243 u8) (cast 72 u8) (cast 15 u8) (cast 174 u8) (cast 216 u8)))
+  // FS base family (2026-09-26, thread-TLS substrate): rdfsbase rax <- FS.base
+  !do : (fcall emit_os_intrinsic_one (refmut text_data) (refmut fn_offsets) "__ubeloer_rdfsbase" (mac vec (cast 243 u8) (cast 72 u8) (cast 15 u8) (cast 174 u8) (cast 192 u8)))
+  // wrfsbase: FS.base <- rdi
+  !do : (fcall emit_os_intrinsic_one (refmut text_data) (refmut fn_offsets) "__ubeloer_wrfsbase" (mac vec (cast 243 u8) (cast 72 u8) (cast 15 u8) (cast 174 u8) (cast 215 u8)))
+  // 2026-09-27 ring0 v3 paging batch: str ax (store task register) + invlpg [rdi]
+  !do : (fcall emit_os_intrinsic_one (refmut text_data) (refmut fn_offsets) "__ubeloer_str" (mac vec (cast 15 u8) (cast 0 u8) (cast 200 u8)))
+  !do : (fcall emit_os_intrinsic_one (refmut text_data) (refmut fn_offsets) "__ubeloer_invlpg" (mac vec (cast 15 u8) (cast 1 u8) (cast 63 u8)))
+  // Port I/O + hlt/cli/sti already registered above (golden bytecheck pin's them) —
+  // 2026-09-26: duplicating them here with redundant trailing C3 caused insert-order
+  // shadowing; removed. Missing FS/GS additions (rdfsbase/wrfsbase/trampoline) stay.
+  // __ubeloer_thread_trampoline — the std::thread v2 spawn entry (2026-09-25).
+  // Child-stack contract: [top-16]=trampoline addr (the clone wrapper's `ret`
+  // pops it into RIP), [top-8]=mailbox-page addr. Body:
+  //   pop rdi          ; rdi = &mailbox
+  //   push rdi         ;   (keep mail on stack)
+  //   mov rax, [rdi]   ; entry fn ptr
+  //   mov rdi, [rdi+8] ; rdi = arg (first-arg register convention)
+  //   call *%rax       ; entry(arg); rax = result
+  //   pop rbx          ; rbx = &mailbox
+  //   mov [rbx+16],rax ; record result
+  //   mov QWORD [rbx+24],1 ; done flag  <- join() polls this
+  //   xor edi,edi ; mov eax,60 ; syscall  ; exit(0)
+  !do : (fcall emit_os_intrinsic_one (refmut text_data) (refmut fn_offsets) "__ubeloer_thread_trampoline" (mac vec (cast 95 u8) (cast 87 u8) (cast 72 u8) (cast 139 u8) (cast 7 u8) (cast 72 u8) (cast 139 u8) (cast 127 u8) (cast 8 u8) (cast 255 u8) (cast 208 u8) (cast 91 u8) (cast 72 u8) (cast 137 u8) (cast 67 u8) (cast 16 u8) (cast 72 u8) (cast 199 u8) (cast 67 u8) (cast 24 u8) (cast 1 u8) (cast 0 u8) (cast 0 u8) (cast 0 u8) (cast 49 u8) (cast 255 u8) (cast 184 u8) (cast 60 u8) (cast 0 u8) (cast 0 u8) (cast 0 u8) (cast 0 u8) (cast 15 u8) (cast 5 u8)))
+{/fn: emit_os_intrinsic_bodies}

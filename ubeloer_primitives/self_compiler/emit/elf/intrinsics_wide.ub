@@ -1,0 +1,30 @@
+// Wide-integer / carry-chain intrinsic bodies (baseline x86-64, no feature gate):
+//   __ubeloer_umul128(a=rdi, b=rsi, out_ptr=rdx): writes low [rdx], high [rdx+8].
+//   __ubeloer_umulh(a=rdi, b=rsi) -> high 64 bits of unsigned product.
+//   __ubeloer_add128(a_ptr=rdi, b_ptr=rsi, out_ptr=rdx) -> carry 0/1 (in rax).
+//   __ubeloer_sub128(a_ptr=rdi, b_ptr=rsi, out_ptr=rdx) -> borrow 0/1 (in rax).
+// 128-bit buffers are little-endian {lo u64 at +0, hi u64 at +8}.
+{fn: emit_wide_integer_intrinsic_bodies}
+  {params}
+    @text_data :: &mut Vec<u8> :
+    @fn_offsets :: &mut HashMap<String, (usize, usize)> :
+  {/params}
+  // umul128: mov r8,rdx ; mov rax,rdi ; mul rsi ; mov [r8],rax ; mov [r8+8],rdx
+  //   49 89 D0  48 89 F8  48 F7 E6  49 89 00  49 89 50 08
+  !do : (fcall emit_os_intrinsic_one (refmut text_data) (refmut fn_offsets) "__ubeloer_umul128"
+         (mac vec (cast 73 u8) (cast 137 u8) (cast 208 u8) (cast 72 u8) (cast 137 u8) (cast 248 u8) (cast 72 u8) (cast 247 u8) (cast 230 u8) (cast 73 u8) (cast 137 u8) (cast 0 u8) (cast 73 u8) (cast 137 u8) (cast 80 u8) (cast 8 u8)))
+  // umulh: mov rax,rdi ; mul rsi ; mov rax,rdx
+  //   48 89 F8  48 F7 E6  48 89 D0
+  !do : (fcall emit_os_intrinsic_one (refmut text_data) (refmut fn_offsets) "__ubeloer_umulh"
+         (mac vec (cast 72 u8) (cast 137 u8) (cast 248 u8) (cast 72 u8) (cast 247 u8) (cast 230 u8) (cast 72 u8) (cast 137 u8) (cast 208 u8)))
+  // add128: lo add/store ; hi adc/store ; setb al ; movzx eax,al
+  //   48 8B 07 48 8B 0E 48 01 C8 48 89 02 48 8B 47 08 48 8B 4E 08 48 11 C8
+  //   48 89 42 08 0F 92 C0 0F B6 C0
+  !do : (fcall emit_os_intrinsic_one (refmut text_data) (refmut fn_offsets) "__ubeloer_add128"
+         (mac vec (cast 72 u8) (cast 139 u8) (cast 7 u8) (cast 72 u8) (cast 139 u8) (cast 14 u8) (cast 72 u8) (cast 1 u8) (cast 200 u8) (cast 72 u8) (cast 137 u8) (cast 2 u8) (cast 72 u8) (cast 139 u8) (cast 71 u8) (cast 8 u8) (cast 72 u8) (cast 139 u8) (cast 78 u8) (cast 8 u8) (cast 72 u8) (cast 17 u8) (cast 200 u8) (cast 72 u8) (cast 137 u8) (cast 66 u8) (cast 8 u8) (cast 15 u8) (cast 146 u8) (cast 192 u8) (cast 15 u8) (cast 182 u8) (cast 192 u8)))
+  // sub128: lo sub/store ; hi sbb/store ; setb al ; movzx eax,al
+  //   48 8B 07 48 8B 0E 48 29 C8 48 89 02 48 8B 47 08 48 8B 4E 08 48 19 C8
+  //   48 89 42 08 0F 92 C0 0F B6 C0
+  !do : (fcall emit_os_intrinsic_one (refmut text_data) (refmut fn_offsets) "__ubeloer_sub128"
+         (mac vec (cast 72 u8) (cast 139 u8) (cast 7 u8) (cast 72 u8) (cast 139 u8) (cast 14 u8) (cast 72 u8) (cast 41 u8) (cast 200 u8) (cast 72 u8) (cast 137 u8) (cast 2 u8) (cast 72 u8) (cast 139 u8) (cast 71 u8) (cast 8 u8) (cast 72 u8) (cast 139 u8) (cast 78 u8) (cast 8 u8) (cast 72 u8) (cast 25 u8) (cast 200 u8) (cast 72 u8) (cast 137 u8) (cast 66 u8) (cast 8 u8) (cast 15 u8) (cast 146 u8) (cast 192 u8) (cast 15 u8) (cast 182 u8) (cast 192 u8)))
+{/fn: emit_wide_integer_intrinsic_bodies}

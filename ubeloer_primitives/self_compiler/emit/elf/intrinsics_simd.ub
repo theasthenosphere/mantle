@@ -1,0 +1,397 @@
+// ============================================================================
+// SIMD-capability intrinsics (2026-09-18). Packed-f64 SSE2 ops, exposed as
+// self-contained bodies over pointer-triple buffers: each op reads two packed
+// f64x2 values from (rdi=a_ptr, rsi=b_ptr), computes lane-wise, stores to
+// (rdx=out_ptr), returns void. This is the "intrinsics-first" entry: every op
+// names one x86 opcode byte after `66 0F` (addpd=0x58, subpd=0x5C, mulpd=0x59,
+// divpd=0x5E, minpd=0x5D, maxpd=0x5F, xorpd=0x57). First-class: real machine
+// code, validated byte-exactly by `docs/probe_battery/os_intrinsics`.
+// ============================================================================
+{fn: emit_simd_vpd_op}
+  {params}
+    @text_data :: &mut Vec<u8> :
+    @fn_offsets :: &mut HashMap<String, (usize, usize)> :
+    @body_name :: &str :
+    @op_byte :: u8 :
+  {/params}
+  // Body: movupd xmm0,(rdi); movupd xmm1,(rsi); OP xmm0,xmm1; movupd (rdx),xmm0
+  @code :: Vec<u8> : (fcall Vec::new)
+  !do : (fcall push_all (refmut code) (ref (mac vec (cast 102 u8) (cast 15 u8) (cast 16 u8) (cast 7 u8))))
+  !do : (fcall push_all (refmut code) (ref (mac vec (cast 102 u8) (cast 15 u8) (cast 16 u8) (cast 14 u8))))
+  !do : (call code push 102)
+  !do : (call code push 15)
+  !do : (call code push op_byte)
+  !do : (call code push 193)
+  !do : (fcall push_all (refmut code) (ref (mac vec (cast 102 u8) (cast 15 u8) (cast 17 u8) (cast 2 u8))))
+  {flow: stmt}
+    !kind : while
+    !cond : (ne (rem (call text_data len) 16) 0)
+    {body}
+      !do : (call text_data push NOP_BYTE)
+    {/body}
+  {/flow: stmt}
+  @off :: usize : (call text_data len)
+  !do : (fcall push_all (refmut text_data) (ref code))
+  !do : (call text_data push 195)
+  {flow: stmt}
+    !kind : while
+    !cond : (ne (rem (call text_data len) 16) 0)
+    {body}
+      !do : (call text_data push NOP_BYTE)
+    {/body}
+  {/flow: stmt}
+  @len :: usize : (sub (call text_data len) off)
+  !do : (call fn_offsets insert (fcall String::from body_name) (tuple off len))
+{/fn: emit_simd_vpd_op}
+{fn: emit_simd_intrinsic_bodies}
+  {params}
+    @text_data :: &mut Vec<u8> :
+    @fn_offsets :: &mut HashMap<String, (usize, usize)> :
+  {/params}
+  !do : (fcall emit_simd_vpd_op (refmut text_data) (refmut fn_offsets) "__ubeloer_vaddpd" 88)
+  !do : (fcall emit_simd_vpd_op (refmut text_data) (refmut fn_offsets) "__ubeloer_vsubpd" 92)
+  !do : (fcall emit_simd_vpd_op (refmut text_data) (refmut fn_offsets) "__ubeloer_vmulpd" 89)
+  !do : (fcall emit_simd_vpd_op (refmut text_data) (refmut fn_offsets) "__ubeloer_vdivpd" 94)
+  !do : (fcall emit_simd_vpd_op (refmut text_data) (refmut fn_offsets) "__ubeloer_vminpd" 93)
+  !do : (fcall emit_simd_vpd_op (refmut text_data) (refmut fn_offsets) "__ubeloer_vmaxpd" 95)
+  !do : (fcall emit_simd_vpd_op (refmut text_data) (refmut fn_offsets) "__ubeloer_vxorpd" 87)
+  {flow: stmt}
+    !kind : while
+    !cond : (ne (rem (call text_data len) 16) 0)
+    {body}
+      !do : (call text_data push NOP_BYTE)
+    {/body}
+  {/flow: stmt}
+  // __ubeloer_vdotv2_f64(a_ptr, b_ptr, out_ptr) — dot of ONE f64x2 pair:
+  // out[0] = a[0]*b[0] + a[1]*b[1]. movupd/mulpd/unpckhpd/addsd + scalar store.
+  // Buffer-out (not xmm-return) because this runtime's call convention moves
+  // results via rax — an f64 in xmm0 stays invisible to it (verified 2026-09-18).
+  @code2 :: Vec<u8> : (fcall Vec::new)
+  @off2 :: usize : (call text_data len)
+  // movupd xmm0,(rdi); movupd xmm1,(rsi); mulpd xmm0,xmm1
+  !do : (fcall push_all (refmut code2) (ref (mac vec (cast 102 u8) (cast 15 u8) (cast 16 u8) (cast 7 u8))))
+  !do : (fcall push_all (refmut code2) (ref (mac vec (cast 102 u8) (cast 15 u8) (cast 16 u8) (cast 14 u8))))
+  !do : (fcall push_all (refmut code2) (ref (mac vec (cast 102 u8) (cast 15 u8) (cast 89 u8) (cast 193 u8))))
+  // movapd xmm1,xmm0; unpckhpd xmm1,xmm0; addsd xmm0,xmm1
+  !do : (fcall push_all (refmut code2) (ref (mac vec (cast 102 u8) (cast 15 u8) (cast 40 u8) (cast 200 u8))))
+  !do : (fcall push_all (refmut code2) (ref (mac vec (cast 102 u8) (cast 15 u8) (cast 21 u8) (cast 200 u8))))
+  !do : (fcall push_all (refmut code2) (ref (mac vec (cast 242 u8) (cast 15 u8) (cast 88 u8) (cast 193 u8))))
+  // movsd (rdx),xmm0
+  !do : (fcall push_all (refmut code2) (ref (mac vec (cast 242 u8) (cast 15 u8) (cast 17 u8) (cast 2 u8))))
+  !do : (fcall push_all (refmut code2) (ref (mac vec (cast 195 u8))))
+  !do : (fcall push_all (refmut text_data) (ref code2))
+  {flow: stmt}
+    !kind : while
+    !cond : (ne (rem (call text_data len) 16) 0)
+    {body}
+      !do : (call text_data push NOP_BYTE)
+    {/body}
+  {/flow: stmt}
+  @len2 :: usize : (sub (call text_data len) off2)
+  !do : (call fn_offsets insert (fcall String::from "__ubeloer_vdotv2_f64") (tuple off2 len2))
+  !do : (fcall emit_simd_vdot_f64_body (refmut text_data) (refmut fn_offsets))
+  // ---- integer-lane + shift intrinsics (SHA-256/OS bit-ops class) ----
+  // vpi* : 128-bit integer lane ops on pointer buffers (a_ptr, b_ptr, o_ptr).
+  // Ids match paddb/paddd patterns; body: movdqu/movdqu/OP/movdqu-save.
+  !do : (fcall emit_simd_vpi_op (refmut text_data) (refmut fn_offsets) "__ubeloer_vpaddd" 254)
+  !do : (fcall emit_simd_vpi_op (refmut text_data) (refmut fn_offsets) "__ubeloer_vpaddq" 212)
+  !do : (fcall emit_simd_vpi_op (refmut text_data) (refmut fn_offsets) "__ubeloer_vpxorq" 239)
+  !do : (fcall emit_simd_vpi_op (refmut text_data) (refmut fn_offsets) "__ubeloer_vpandq" 219)
+  !do : (fcall emit_simd_vpi_op (refmut text_data) (refmut fn_offsets) "__ubeloer_vporq" 235)
+  !do : (fcall emit_simd_vpi_op (refmut text_data) (refmut fn_offsets) "__ubeloer_vpandnq" 223)
+  // in-place shifts: (ptr, n) — `vpslld(ptr,n)` loops pslld $1 n times
+  !do : (fcall emit_simd_shift_loop (refmut text_data) (refmut fn_offsets) "__ubeloer_vpslld" (mac vec (cast 102 u8) (cast 15 u8) (cast 114 u8) (cast 240 u8) (cast 1 u8)))
+  !do : (fcall emit_simd_shift_loop (refmut text_data) (refmut fn_offsets) "__ubeloer_vpsrld" (mac vec (cast 102 u8) (cast 15 u8) (cast 114 u8) (cast 208 u8) (cast 1 u8)))
+  !do : (fcall emit_simd_shift_loop (refmut text_data) (refmut fn_offsets) "__ubeloer_vpslldq" (mac vec (cast 102 u8) (cast 15 u8) (cast 115 u8) (cast 248 u8) (cast 1 u8)))
+  !do : (fcall emit_simd_shift_loop (refmut text_data) (refmut fn_offsets) "__ubeloer_vpsrldq" (mac vec (cast 102 u8) (cast 15 u8) (cast 115 u8) (cast 216 u8) (cast 1 u8)))
+  // ---- unpack / lane-mix family ----
+  !do : (fcall emit_simd_vpi_op (refmut text_data) (refmut fn_offsets) "__ubeloer_vpunpcklqdq" 108)
+  !do : (fcall emit_simd_vpi_op (refmut text_data) (refmut fn_offsets) "__ubeloer_vpunpckhqdq" 109)
+  // ---- lane-insert/extract scalars ----
+  // __ubeloer_vmk2(lo_ptr, hi_ptr, out_ptr): out = { lo, hi } packed f64x2
+  !do : (fcall emit_os_intrinsic_one (refmut text_data) (refmut fn_offsets) "__ubeloer_vmk2" (mac vec (cast 242 u8) (cast 15 u8) (cast 16 u8) (cast 7 u8) (cast 102 u8) (cast 15 u8) (cast 22 u8) (cast 6 u8) (cast 102 u8) (cast 15 u8) (cast 17 u8) (cast 2 u8)))
+  // __ubeloer_vsplit2(v_ptr, lo_out, hi_out): lo = v[0], hi = v[1]
+  !do : (fcall emit_os_intrinsic_one (refmut text_data) (refmut fn_offsets) "__ubeloer_vsplit2" (mac vec (cast 102 u8) (cast 15 u8) (cast 16 u8) (cast 7 u8) (cast 242 u8) (cast 15 u8) (cast 17 u8) (cast 6 u8) (cast 102 u8) (cast 15 u8) (cast 21 u8) (cast 192 u8) (cast 242 u8) (cast 15 u8) (cast 17 u8) (cast 2 u8)))
+  // ---- lane scalar insert/extract (vmovhpd/vmovlpd family) ----
+  // vins_hi(vec_ptr, s_ptr): vec[1] = *s_ptr — vmovhpd is the op
+  !do : (fcall emit_os_intrinsic_one (refmut text_data) (refmut fn_offsets) "__ubeloer_vins_hi" (mac vec (cast 102 u8) (cast 15 u8) (cast 16 u8) (cast 7 u8) (cast 102 u8) (cast 15 u8) (cast 22 u8) (cast 6 u8) (cast 102 u8) (cast 15 u8) (cast 17 u8) (cast 7 u8)))
+  // vins_lo(vec_ptr, s_ptr): vec[0] = *s_ptr — vmovlpd
+  !do : (fcall emit_os_intrinsic_one (refmut text_data) (refmut fn_offsets) "__ubeloer_vins_lo" (mac vec (cast 102 u8) (cast 15 u8) (cast 16 u8) (cast 7 u8) (cast 102 u8) (cast 15 u8) (cast 18 u8) (cast 6 u8) (cast 102 u8) (cast 15 u8) (cast 17 u8) (cast 7 u8)))
+  // vext_hi(vec_ptr, out_ptr): *out_ptr = vec[1]
+  !do : (fcall emit_os_intrinsic_one (refmut text_data) (refmut fn_offsets) "__ubeloer_vext_hi" (mac vec (cast 102 u8) (cast 15 u8) (cast 16 u8) (cast 7 u8) (cast 102 u8) (cast 15 u8) (cast 40 u8) (cast 200 u8) (cast 102 u8) (cast 15 u8) (cast 21 u8) (cast 200 u8) (cast 242 u8) (cast 15 u8) (cast 17 u8) (cast 14 u8)))
+  // vext_lo(vec_ptr, out_ptr): *out_ptr = vec[0]
+  !do : (fcall emit_os_intrinsic_one (refmut text_data) (refmut fn_offsets) "__ubeloer_vext_lo" (mac vec (cast 102 u8) (cast 15 u8) (cast 16 u8) (cast 7 u8) (cast 242 u8) (cast 15 u8) (cast 17 u8) (cast 6 u8)))
+  // ---- f32 / packed-float lanes (inference (float32) + f32x4) ----
+  !do : (fcall emit_simd_vps_op (refmut text_data) (refmut fn_offsets) "__ubeloer_vaddps" 88)
+  !do : (fcall emit_simd_vps_op (refmut text_data) (refmut fn_offsets) "__ubeloer_vsubps" 92)
+  !do : (fcall emit_simd_vps_op (refmut text_data) (refmut fn_offsets) "__ubeloer_vmulps" 89)
+  !do : (fcall emit_simd_vps_op (refmut text_data) (refmut fn_offsets) "__ubeloer_vdivps" 94)
+  !do : (fcall emit_simd_vps_op (refmut text_data) (refmut fn_offsets) "__ubeloer_vminps" 93)
+  !do : (fcall emit_simd_vps_op (refmut text_data) (refmut fn_offsets) "__ubeloer_vmaxps" 95)
+  // ---- dtype converters: Op a_ptr, out_ptr (two Vec<u8> chains via conn helpers) ----
+  !do : (fcall emit_simd_cvt_op (refmut text_data) (refmut fn_offsets) "__ubeloer_vcvtdq2pd" (mac vec (cast 243 u8) (cast 15 u8) (cast 230 u8) (cast 192 u8)))
+  !do : (fcall emit_simd_cvt_op (refmut text_data) (refmut fn_offsets) "__ubeloer_vcvtpd2dq" (mac vec (cast 242 u8) (cast 15 u8) (cast 230 u8) (cast 192 u8)))
+  !do : (fcall emit_simd_cvt_op (refmut text_data) (refmut fn_offsets) "__ubeloer_vcvtdq2ps" (mac vec (cast 15 u8) (cast 91 u8) (cast 192 u8)))
+  !do : (fcall emit_simd_cvt_op (refmut text_data) (refmut fn_offsets) "__ubeloer_vcvtps2dq" (mac vec (cast 102 u8) (cast 15 u8) (cast 91 u8) (cast 192 u8)))
+  !do : (fcall emit_simd_cvt_op (refmut text_data) (refmut fn_offsets) "__ubeloer_vcvtps2pd" (mac vec (cast 15 u8) (cast 90 u8) (cast 192 u8)))
+  !do : (fcall emit_simd_cvt_op (refmut text_data) (refmut fn_offsets) "__ubeloer_vcvtpd2ps" (mac vec (cast 102 u8) (cast 15 u8) (cast 90 u8) (cast 192 u8)))
+  // ---- f16 (F16C) and bf16 conversions, 8 lanes per pointer pair ----
+  // __ubeloer_vcvtph2ps_8(rdi=f16*8, rsi=f32*8) -> 32-byte f32 output
+  !do : (fcall emit_os_intrinsic_one (refmut text_data) (refmut fn_offsets) "__ubeloer_vcvtph2ps_8"
+         (mac vec (cast 196 u8) (cast 226 u8) (cast 125 u8) (cast 19 u8) (cast 7 u8) (cast 197 u8) (cast 252 u8) (cast 17 u8) (cast 6 u8)))
+  // __ubeloer_vcvtps2ph_8(rdi=f32*8, rsi=f16*8) -> round-to-nearest imm8=0, 16-byte output
+  !do : (fcall emit_os_intrinsic_one (refmut text_data) (refmut fn_offsets) "__ubeloer_vcvtps2ph_8"
+         (mac vec (cast 197 u8) (cast 252 u8) (cast 16 u8) (cast 7 u8) (cast 196 u8) (cast 227 u8) (cast 125 u8) (cast 29 u8) (cast 6 u8) (cast 0 u8)))
+  // __ubeloer_vcvtbf16_to_f32_8(rdi=bf16*8, rsi=f32*8): vpmovzxwd + shift-left-16
+  !do : (fcall emit_os_intrinsic_one (refmut text_data) (refmut fn_offsets) "__ubeloer_vcvtbf16_to_f32_8"
+         (mac vec (cast 196 u8) (cast 226 u8) (cast 125 u8) (cast 51 u8) (cast 7 u8) (cast 197 u8) (cast 253 u8) (cast 114 u8) (cast 240 u8) (cast 16 u8) (cast 197 u8) (cast 252 u8) (cast 17 u8) (cast 6 u8)))
+  // __ubeloer_vcvtf32_to_bf16_8(rdi=f32*8, rsi=bf16*8): AVX512_BF16 vcvtneps2bf16 (RNE)
+  !do : (fcall emit_os_intrinsic_one (refmut text_data) (refmut fn_offsets) "__ubeloer_vcvtf32_to_bf16_8"
+         (mac vec (cast 98 u8) (cast 242 u8) (cast 126 u8) (cast 40 u8) (cast 114 u8) (cast 7 u8) (cast 197 u8) (cast 250 u8) (cast 127 u8) (cast 6 u8)))
+  // __ubeloer_vcvtf32_to_bf16_8_avx2: portable AVX2-only software RNE fallback
+  // matching VCVTNEPS2BF16 special cases: finite values use RNE, NaNs keep sign
+  // and upper payload with BF16 quiet bit |0x0040, denormal inputs flush to
+  // signed zero, infinities stay infinities. All VEX-encoded AVX2 (no AVX512).
+  !do : (fcall emit_os_intrinsic_one (refmut text_data) (refmut fn_offsets) "__ubeloer_vcvtf32_to_bf16_8_avx2"
+         (mac vec (cast 197 u8) (cast 252 u8) (cast 16 u8) (cast 7 u8) (cast 197 u8) (cast 237 u8) (cast 118 u8) (cast 210 u8) (cast 197 u8) (cast 229 u8) (cast 114 u8) (cast 210 u8) (cast 1 u8) (cast 197 u8) (cast 253 u8) (cast 219 u8) (cast 219 u8) (cast 197 u8) (cast 245 u8) (cast 114 u8) (cast 208 u8) (cast 16 u8) (cast 197 u8) (cast 245 u8) (cast 114 u8) (cast 241 u8) (cast 31 u8) (cast 197 u8) (cast 245 u8) (cast 114 u8) (cast 209 u8) (cast 31 u8) (cast 197 u8) (cast 221 u8) (cast 114 u8) (cast 210 u8) (cast 17 u8) (cast 197 u8) (cast 245 u8) (cast 254 u8) (cast 204 u8) (cast 197 u8) (cast 253 u8) (cast 254 u8) (cast 201 u8) (cast 197 u8) (cast 245 u8) (cast 114 u8) (cast 209 u8) (cast 16 u8) (cast 197 u8) (cast 221 u8) (cast 114 u8) (cast 210 u8) (cast 24 u8) (cast 197 u8) (cast 221 u8) (cast 114 u8) (cast 244 u8) (cast 23 u8) (cast 197 u8) (cast 229 u8) (cast 102 u8) (cast 244 u8) (cast 197 u8) (cast 221 u8) (cast 114 u8) (cast 208 u8) (cast 16 u8) (cast 197 u8) (cast 213 u8) (cast 114 u8) (cast 210 u8) (cast 31 u8) (cast 197 u8) (cast 213 u8) (cast 114 u8) (cast 245 u8) (cast 6 u8) (cast 197 u8) (cast 221 u8) (cast 235 u8) (cast 229 u8) (cast 196 u8) (cast 227 u8) (cast 117 u8) (cast 76 u8) (cast 204 u8) (cast 96 u8) (cast 197 u8) (cast 213 u8) (cast 114 u8) (cast 210 u8) (cast 31 u8) (cast 197 u8) (cast 213 u8) (cast 114 u8) (cast 245 u8) (cast 23 u8) (cast 197 u8) (cast 213 u8) (cast 102 u8) (cast 227 u8) (cast 197 u8) (cast 213 u8) (cast 114 u8) (cast 242 u8) (cast 31 u8) (cast 197 u8) (cast 253 u8) (cast 219 u8) (cast 237 u8) (cast 197 u8) (cast 213 u8) (cast 114 u8) (cast 213 u8) (cast 16 u8) (cast 196 u8) (cast 227 u8) (cast 117 u8) (cast 76 u8) (cast 205 u8) (cast 64 u8) (cast 196 u8) (cast 226 u8) (cast 117 u8) (cast 43 u8) (cast 193 u8) (cast 196 u8) (cast 227 u8) (cast 253 u8) (cast 0 u8) (cast 192 u8) (cast 136 u8) (cast 197 u8) (cast 250 u8) (cast 127 u8) (cast 6 u8) (cast 195 u8)))
+  // ---- AVX2/FMA 256-bit inference + q4/q8 dot-product kernels ----
+  // Pointer-buffer ABI matches the other SIMD intrinsics:
+  //   binary: (a_ptr=rdi, b_ptr=rsi, out_ptr=rdx) -> 32-byte output buffer
+  //   ternary FMA: (a_ptr=rdi, b_ptr=rsi, c_ptr=rdx, out_ptr=rcx)
+  //             computes out[0..8] = a*b + c (f32) or out[0..4] = a*b + c (f64).
+  // All bodies are byte-be-parsed from GNU as references (see test_avx2_intrinsics).
+  // vfmadd231ps ymm2,ymm1,ymm0: ymm2 = ymm1*ymm0 + ymm2
+  !do : (fcall emit_os_intrinsic_one (refmut text_data) (refmut fn_offsets) "__ubeloer_vfmadd231ps"
+         (mac vec (cast 197 u8) (cast 252 u8) (cast 16 u8) (cast 7 u8) (cast 197 u8) (cast 252 u8) (cast 16 u8) (cast 14 u8) (cast 197 u8) (cast 252 u8) (cast 16 u8) (cast 18 u8) (cast 196 u8) (cast 226 u8) (cast 117 u8) (cast 184 u8) (cast 208 u8) (cast 197 u8) (cast 252 u8) (cast 17 u8) (cast 17 u8)))
+  // vfmadd231pd ymm2,ymm1,ymm0: four f64 lanes
+  !do : (fcall emit_os_intrinsic_one (refmut text_data) (refmut fn_offsets) "__ubeloer_vfmadd231pd"
+         (mac vec (cast 197 u8) (cast 253 u8) (cast 16 u8) (cast 7 u8) (cast 197 u8) (cast 253 u8) (cast 16 u8) (cast 14 u8) (cast 197 u8) (cast 253 u8) (cast 16 u8) (cast 18 u8) (cast 196 u8) (cast 226 u8) (cast 245 u8) (cast 184 u8) (cast 208 u8) (cast 197 u8) (cast 253 u8) (cast 17 u8) (cast 17 u8)))
+  // vpmaddubsw ymm0,ymm0,ymm1: unsigned byte * signed byte, pairwise -> i16
+  !do : (fcall emit_os_intrinsic_one (refmut text_data) (refmut fn_offsets) "__ubeloer_vpmaddubsw"
+         (mac vec (cast 197 u8) (cast 254 u8) (cast 111 u8) (cast 7 u8) (cast 197 u8) (cast 254 u8) (cast 111 u8) (cast 14 u8) (cast 196 u8) (cast 226 u8) (cast 125 u8) (cast 4 u8) (cast 193 u8) (cast 197 u8) (cast 254 u8) (cast 127 u8) (cast 2 u8)))
+  // vpmaddwd ymm0,ymm0,ymm1: signed i16 pairwise multiply-add -> i32
+  !do : (fcall emit_os_intrinsic_one (refmut text_data) (refmut fn_offsets) "__ubeloer_vpmaddwd"
+         (mac vec (cast 197 u8) (cast 254 u8) (cast 111 u8) (cast 7 u8) (cast 197 u8) (cast 254 u8) (cast 111 u8) (cast 14 u8) (cast 197 u8) (cast 253 u8) (cast 245 u8) (cast 193 u8) (cast 197 u8) (cast 254 u8) (cast 127 u8) (cast 2 u8)))
+  // vmovdqa ymm0,[rdi] ; vmovdqa [rsi],ymm0: aligned 32-byte load/store copy
+  !do : (fcall emit_os_intrinsic_one (refmut text_data) (refmut fn_offsets) "__ubeloer_vmovdqa_load_ymm"
+         (mac vec (cast 197 u8) (cast 253 u8) (cast 111 u8) (cast 7 u8) (cast 197 u8) (cast 253 u8) (cast 127 u8) (cast 6 u8)))
+  !do : (fcall emit_os_intrinsic_one (refmut text_data) (refmut fn_offsets) "__ubeloer_vmovdqa_store_ymm"
+         (mac vec (cast 197 u8) (cast 253 u8) (cast 111 u8) (cast 7 u8) (cast 197 u8) (cast 253 u8) (cast 127 u8) (cast 6 u8)))
+  // ---- AVX512-VNNI 256-bit dot-product-accumulate intrinsics ----
+  // ABI shared by ternary: (a_ptr=rdi, b_ptr=rsi, acc_ptr=rdx, out_ptr=rcx).
+  // Both load 32 bytes of a/b and 32 bytes (8 x i32) of accumulator, accumulate
+  // into the 8 i32 lanes, and store 32 bytes. Requires AVX512VNNI + AVX512VL.
+  // vpdpbusd: unsigned u8 x signed i8 groups of 4 per i32 lane.
+  //   C5 FE 6F 07  C5 FE 6F 0E  C5 FE 6F 12  62 F2 7D 28 50 D1  C5 FE 7F 11
+  !do : (fcall emit_os_intrinsic_one (refmut text_data) (refmut fn_offsets) "__ubeloer_vpdpbusd_8"
+         (mac vec (cast 197 u8) (cast 254 u8) (cast 111 u8) (cast 7 u8) (cast 197 u8) (cast 254 u8) (cast 111 u8) (cast 14 u8) (cast 197 u8) (cast 254 u8) (cast 111 u8) (cast 18 u8) (cast 98 u8) (cast 242 u8) (cast 125 u8) (cast 40 u8) (cast 80 u8) (cast 209 u8) (cast 197 u8) (cast 254 u8) (cast 127 u8) (cast 17 u8)))
+  // vpdpwssd: signed i16 x signed i16 pairs per i32 lane.
+  //   ... 62 F2 7D 28 52 D1 ...
+  !do : (fcall emit_os_intrinsic_one (refmut text_data) (refmut fn_offsets) "__ubeloer_vpdpwssd_8"
+         (mac vec (cast 197 u8) (cast 254 u8) (cast 111 u8) (cast 7 u8) (cast 197 u8) (cast 254 u8) (cast 111 u8) (cast 14 u8) (cast 197 u8) (cast 254 u8) (cast 111 u8) (cast 18 u8) (cast 98 u8) (cast 242 u8) (cast 125 u8) (cast 40 u8) (cast 82 u8) (cast 209 u8) (cast 197 u8) (cast 254 u8) (cast 127 u8) (cast 17 u8)))
+{/fn: emit_simd_intrinsic_bodies}
+
+// __ubeloer_vdot_f64(a_ptr, b_ptr, pair_count, out_ptr) — full-N dot product.
+// out[0] := Σ_i (a[2i]*b[2i] + a[2i+1]*b[2i+1]) over pair_count packed pairs.
+// Hand-patched rel8 branches. Buffers must hold at least 2*pair_count f64.
+{fn: emit_simd_vdot_f64_body}
+  {params}
+    @text_data :: &mut Vec<u8> :
+    @fn_offsets :: &mut HashMap<String, (usize, usize)> :
+  {/params}
+  {flow: stmt}
+    !kind : while
+    !cond : (ne (rem (call text_data len) 16) 0)
+    {body}
+      !do : (call text_data push NOP_BYTE)
+    {/body}
+  {/flow: stmt}
+  @off :: usize : (call text_data len)
+  // xorpd xmm0, xmm0 (accumulator)
+  !do : (fcall push_all (refmut text_data) (ref (mac vec (cast 102 u8) (cast 15 u8) (cast 87 u8) (cast 192 u8))))
+  @loop_top :: usize : (call text_data len)
+  //  test rdx, rdx; jz done
+  !do : (fcall push_all (refmut text_data) (ref (mac vec (cast 72 u8) (cast 133 u8) (cast 210 u8))))
+  @jz_slot :: usize : (call text_data len)
+  !do : (fcall push_all (refmut text_data) (ref (mac vec (cast 116 u8) (cast 254 u8))))
+  // movupd xmm1, (rdi); movupd xmm2, (rsi)
+  !do : (fcall push_all (refmut text_data) (ref (mac vec (cast 102 u8) (cast 15 u8) (cast 16 u8) (cast 15 u8))))
+  !do : (fcall push_all (refmut text_data) (ref (mac vec (cast 102 u8) (cast 15 u8) (cast 16 u8) (cast 22 u8))))
+  // mulpd xmm1, xmm2; addpd xmm0, xmm1
+  !do : (fcall push_all (refmut text_data) (ref (mac vec (cast 102 u8) (cast 15 u8) (cast 89 u8) (cast 202 u8))))
+  !do : (fcall push_all (refmut text_data) (ref (mac vec (cast 102 u8) (cast 15 u8) (cast 88 u8) (cast 193 u8))))
+  // rdi += 16; rsi += 16; rdx -= 1
+  !do : (fcall push_all (refmut text_data) (ref (mac vec (cast 72 u8) (cast 131 u8) (cast 199 u8) (cast 16 u8))))
+  !do : (fcall push_all (refmut text_data) (ref (mac vec (cast 72 u8) (cast 131 u8) (cast 198 u8) (cast 16 u8))))
+  !do : (fcall push_all (refmut text_data) (ref (mac vec (cast 72 u8) (cast 131 u8) (cast 234 u8) (cast 1 u8))))
+  @jmp_slot :: usize : (call text_data len)
+  !do : (fcall push_all (refmut text_data) (ref (mac vec (cast 235 u8) (cast 254 u8))))
+  // done: movapd xmm1, xmm0; unpckhpd xmm1, xmm0; addsd xmm0, xmm1; movsd (rcx), xmm0
+  @done_lbl :: usize : (call text_data len)
+  !do : (fcall push_all (refmut text_data) (ref (mac vec (cast 102 u8) (cast 15 u8) (cast 40 u8) (cast 200 u8))))
+  !do : (fcall push_all (refmut text_data) (ref (mac vec (cast 102 u8) (cast 15 u8) (cast 21 u8) (cast 200 u8))))
+  !do : (fcall push_all (refmut text_data) (ref (mac vec (cast 242 u8) (cast 15 u8) (cast 88 u8) (cast 193 u8))))
+  !do : (fcall push_all (refmut text_data) (ref (mac vec (cast 242 u8) (cast 15 u8) (cast 17 u8) (cast 1 u8))))
+  !do : (call text_data push 195)
+  // Patch rel8s: jz lands on done_lbl; jmp goes back to loop_top.
+  !set (index text_data (add jz_slot 1)) : (cast (sub (sub done_lbl jz_slot) 2) u8)
+  !set (index text_data (add jmp_slot 1)) : (cast (bitand (sub (sub loop_top jmp_slot) 2) 255) u8)
+  {flow: stmt}
+    !kind : while
+    !cond : (ne (rem (call text_data len) 16) 0)
+    {body}
+      !do : (call text_data push NOP_BYTE)
+    {/body}
+  {/flow: stmt}
+  @len :: usize : (sub (call text_data len) off)
+  !do : (call fn_offsets insert (fcall String::from "__ubeloer_vdot_f64") (tuple off len))
+{/fn: emit_simd_vdot_f64_body}
+{fn: emit_simd_vpi_op}
+  {params}
+    @text_data :: &mut Vec<u8> :
+    @fn_offsets :: &mut HashMap<String, (usize, usize)> :
+    @body_name :: &str :
+    @op_byte :: u8 :
+  {/params}
+  // movdqu xmm0,(rdi); movdqu xmm1,(rsi); OP xmm0,xmm1 (66 0F <op> C1); movdqu (rdx),xmm0
+  @code :: Vec<u8> : (fcall Vec::new)
+  !do : (fcall push_all (refmut code) (ref (mac vec (cast 243 u8) (cast 15 u8) (cast 111 u8) (cast 7 u8))))
+  !do : (fcall push_all (refmut code) (ref (mac vec (cast 243 u8) (cast 15 u8) (cast 111 u8) (cast 14 u8))))
+  !do : (call code push 102)
+  !do : (call code push 15)
+  !do : (call code push op_byte)
+  !do : (call code push 193)
+  !do : (fcall push_all (refmut code) (ref (mac vec (cast 243 u8) (cast 15 u8) (cast 127 u8) (cast 2 u8))))
+  {flow: stmt}
+    !kind : while
+    !cond : (ne (rem (call text_data len) 16) 0)
+    {body}
+      !do : (call text_data push NOP_BYTE)
+    {/body}
+  {/flow: stmt}
+  @off :: usize : (call text_data len)
+  !do : (fcall push_all (refmut text_data) (ref code))
+  !do : (call text_data push 195)
+  {flow: stmt}
+    !kind : while
+    !cond : (ne (rem (call text_data len) 16) 0)
+    {body}
+      !do : (call text_data push NOP_BYTE)
+    {/body}
+  {/flow: stmt}
+  @len :: usize : (sub (call text_data len) off)
+  !do : (call fn_offsets insert (fcall String::from body_name) (tuple off len))
+{/fn: emit_simd_vpi_op}
+{fn: emit_simd_shift_loop}
+  {params}
+    @text_data :: &mut Vec<u8> :
+    @fn_offsets :: &mut HashMap<String, (usize, usize)> :
+    @body_name :: &str :
+    @shift_by1 :: Vec<u8> :
+  {/params}
+  // Signature: (ptr_in_out_at_rdi, n_at_rsi). Loop shift-by-one n times.
+  {flow: stmt}
+    !kind : while
+    !cond : (ne (rem (call text_data len) 16) 0)
+    {body}
+      !do : (call text_data push NOP_BYTE)
+    {/body}
+  {/flow: stmt}
+  @off :: usize : (call text_data len)
+  // test rsi,rsi
+  !do : (fcall push_all (refmut text_data) (ref (mac vec (cast 72 u8) (cast 133 u8) (cast 246 u8))))
+  @jz_slot :: usize : (call text_data len)
+  !do : (fcall push_all (refmut text_data) (ref (mac vec (cast 116 u8) (cast 254 u8))))
+  // movdqu xmm0,(rdi)
+  !do : (fcall push_all (refmut text_data) (ref (mac vec (cast 243 u8) (cast 15 u8) (cast 111 u8) (cast 7 u8))))
+  @loop_top :: usize : (call text_data len)
+  !do : (fcall push_all (refmut text_data) (ref shift_by1))
+  // sub rsi,1 ; jnz loop_top
+  !do : (fcall push_all (refmut text_data) (ref (mac vec (cast 72 u8) (cast 131 u8) (cast 238 u8) (cast 1 u8))))
+  @jnz_slot :: usize : (call text_data len)
+  !do : (fcall push_all (refmut text_data) (ref (mac vec (cast 117 u8) (cast 254 u8))))
+  @done_lbl :: usize : (call text_data len)
+  // movdqu (rdi),xmm0; ret
+  !do : (fcall push_all (refmut text_data) (ref (mac vec (cast 243 u8) (cast 15 u8) (cast 127 u8) (cast 7 u8))))
+  !do : (call text_data push 195)
+  // patch rel8s
+  !set (index text_data (add jz_slot 1)) : (cast (sub (sub done_lbl jz_slot) 2) u8)
+  !set (index text_data (add jnz_slot 1)) : (cast (bitand (sub (sub loop_top jnz_slot) 2) 255) u8)
+  {flow: stmt}
+    !kind : while
+    !cond : (ne (rem (call text_data len) 16) 0)
+    {body}
+      !do : (call text_data push NOP_BYTE)
+    {/body}
+  {/flow: stmt}
+  @len :: usize : (sub (call text_data len) off)
+  !do : (call fn_offsets insert (fcall String::from body_name) (tuple off len))
+{/fn: emit_simd_shift_loop}
+{fn: emit_simd_vps_op}
+  {params}
+    @text_data :: &mut Vec<u8> :
+    @fn_offsets :: &mut HashMap<String, (usize, usize)> :
+    @body_name :: &str :
+    @op_byte :: u8 :
+  {/params}
+  // movups xmm0,(rdi); movups xmm1,(rsi); OP xmm0,xmm1 (0F <op> C1); movups (rdx),xmm0
+  @code :: Vec<u8> : (fcall Vec::new)
+  !do : (fcall push_all (refmut code) (ref (mac vec (cast 15 u8) (cast 16 u8) (cast 7 u8))))
+  !do : (fcall push_all (refmut code) (ref (mac vec (cast 15 u8) (cast 16 u8) (cast 14 u8))))
+  !do : (call code push 15)
+  !do : (call code push op_byte)
+  !do : (call code push 193)
+  !do : (fcall push_all (refmut code) (ref (mac vec (cast 15 u8) (cast 17 u8) (cast 2 u8))))
+  {flow: stmt}
+    !kind : while
+    !cond : (ne (rem (call text_data len) 16) 0)
+    {body}
+      !do : (call text_data push NOP_BYTE)
+    {/body}
+  {/flow: stmt}
+  @off :: usize : (call text_data len)
+  !do : (fcall push_all (refmut text_data) (ref code))
+  !do : (call text_data push 195)
+  {flow: stmt}
+    !kind : while
+    !cond : (ne (rem (call text_data len) 16) 0)
+    {body}
+      !do : (call text_data push NOP_BYTE)
+    {/body}
+  {/flow: stmt}
+  @len :: usize : (sub (call text_data len) off)
+  !do : (call fn_offsets insert (fcall String::from body_name) (tuple off len))
+{/fn: emit_simd_vps_op}
+{fn: emit_simd_cvt_op}
+  {params}
+    @text_data :: &mut Vec<u8> :
+    @fn_offsets :: &mut HashMap<String, (usize, usize)> :
+    @body_name :: &str :
+    @instr_bytes :: Vec<u8> :
+  {/params}
+  // signature: (src_ptr rdi, dst_ptr rsi). src loads via movdqu, instr converts
+  // xmm0, moves to rsi.
+  @code :: Vec<u8> : (fcall Vec::new)
+  !do : (fcall push_all (refmut code) (ref (mac vec (cast 243 u8) (cast 15 u8) (cast 111 u8) (cast 7 u8))))
+  !do : (fcall push_all (refmut code) (ref instr_bytes))
+  !do : (fcall push_all (refmut code) (ref (mac vec (cast 243 u8) (cast 15 u8) (cast 127 u8) (cast 6 u8))))
+  {flow: stmt}
+    !kind : while
+    !cond : (ne (rem (call text_data len) 16) 0)
+    {body}
+      !do : (call text_data push NOP_BYTE)
+    {/body}
+  {/flow: stmt}
+  @off :: usize : (call text_data len)
+  !do : (fcall push_all (refmut text_data) (ref code))
+  !do : (call text_data push 195)
+  {flow: stmt}
+    !kind : while
+    !cond : (ne (rem (call text_data len) 16) 0)
+    {body}
+      !do : (call text_data push NOP_BYTE)
+    {/body}
+  {/flow: stmt}
+  @len :: usize : (sub (call text_data len) off)
+  !do : (call fn_offsets insert (fcall String::from body_name) (tuple off len))
+{/fn: emit_simd_cvt_op}
