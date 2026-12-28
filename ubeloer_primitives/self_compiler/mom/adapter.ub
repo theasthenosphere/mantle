@@ -2243,8 +2243,6 @@ pub {struct: LoweringResult}
   @o1b_fuse_br (field o1b_fusion 1)
   @allocator (fcall PhysRegAllocator::new (call target clone))
   @alloc_result (call allocator allocate (cast (field bc_fn regs_count) usize) (ref (field bc_fn instructions)) param_count)
-  @label_map :: HashMap<usize, usize> : (fcall HashMap::new)
-  @estimated_idx :: usize : 0
   @regfile (fcall regfile_for_target target)
   @sysv_arg_regs (call regfile int_arg_regs)
   {flow: check_count}
@@ -2259,19 +2257,6 @@ pub {struct: LoweringResult}
   {/flow: check_count}
   @arg_recv_mops (fcall build_arg_recv_microops (ref alloc_result) (ref sysv_arg_regs) check_count)
   @stack_arg_mops (fcall build_stack_arg_microops (ref alloc_result) param_count (cast (field bc_fn regs_count) usize))
-  !set estimated_idx : (add (call arg_recv_mops len) (call stack_arg_mops len))
-  @dummy_ctx (new OpcodeMapContext vreg_map_keys (call (field alloc_result vtp_keys) clone) vreg_map_vals (call (field alloc_result vtp_vals) clone) const_offsets const_offsets label_map (fcall HashMap::new) fn_names module_fn_names current_microop_idx 0 fuse_cmp (call o1b_fuse_cmp clone) fuse_br_cc (call o1b_fuse_br clone) current_instr_idx 0)
-  {flow: stmt}
-    !kind : for
-    !pat : instr_idx
-    !iter : (range 0 (call (field bc_fn instructions) len))
-    {body}
-      !do : (call label_map insert instr_idx estimated_idx)
-      !set (field dummy_ctx current_instr_idx) : instr_idx
-      @mops (fcall map_instruction (ref (index (field bc_fn instructions) instr_idx)) (ref dummy_ctx))
-      !set estimated_idx : (add estimated_idx (call mops len))
-    {/body}
-  {/flow: stmt}
   @body_microops :: Vec<Microop> : (fcall Vec::new)
   @source_map (fcall MicroopSourceMap::new)
   @current_mop_idx :: usize : 0
@@ -2293,18 +2278,24 @@ pub {struct: LoweringResult}
       !set current_mop_idx : (add current_mop_idx 1)
     {/body}
   {/flow: stmt}
-  @ctx (new OpcodeMapContext vreg_map_keys (call (field alloc_result vtp_keys) clone) vreg_map_vals (call (field alloc_result vtp_vals) clone) const_offsets const_offsets label_map (call label_map clone) fn_names module_fn_names current_microop_idx current_mop_idx fuse_cmp (call o1b_fuse_cmp clone) fuse_br_cc (call o1b_fuse_br clone) current_instr_idx 0)
+  // Wave PERF-6: single-pass map_instruction + O(branches) label backpatch
+  // (eliminates the entire dummy map_instruction pass + HashMap label_map inserts).
+  @ctx (new OpcodeMapContext vreg_map_keys (call (field alloc_result vtp_keys) clone) vreg_map_vals (call (field alloc_result vtp_vals) clone) const_offsets const_offsets label_map (fcall HashMap::new) fn_names module_fn_names current_microop_idx current_mop_idx fuse_cmp o1b_fuse_cmp fuse_br_cc o1b_fuse_br current_instr_idx 0)
   !do : (fcall dbg_dump_bytecode (ref (field bc_fn name)) bc_fn (ref alloc_result))
+  @instr_to_mop :: Vec<usize> : (fcall Vec::new)
+  @br_fixup_mop :: Vec<usize> : (fcall Vec::new)
+  @br_fixup_bc :: Vec<usize> : (fcall Vec::new)
   {flow: stmt}
     !kind : for
     !pat : instr_idx
     !iter : (range 0 (call (field bc_fn instructions) len))
     {body}
-      !do : (call (field ctx label_map) insert instr_idx current_mop_idx)
+      !do : (call instr_to_mop push current_mop_idx)
       !set (field ctx current_microop_idx) : current_mop_idx
       !set (field ctx current_instr_idx) : instr_idx
-      @mops (fcall map_instruction (ref (index (field bc_fn instructions) instr_idx)) (ref ctx))
-      {flow: result}
+      @cur_bc (ref (index (field bc_fn instructions) instr_idx))
+      @mops (fcall map_instruction cur_bc (ref ctx))
+      {flow: stmt}
         !kind : for
         !pat : mop
         !iter : (ref mops)
@@ -2313,7 +2304,79 @@ pub {struct: LoweringResult}
           !do : (call body_microops push (call mop clone))
           !set current_mop_idx : (add current_mop_idx 1)
         {/body}
-      {/flow: result}
+      {/flow: stmt}
+      {flow: stmt}
+        !kind : match
+        !scrut : (field cur_bc opcode)
+        {arm}
+          !pat : Opcode::Jmp
+          {body}
+            {flow: stmt}
+              !kind : if
+              !cond : (and (gt current_mop_idx 0) (ge (call (field cur_bc operands) len) 1))
+              {then}
+                !do : (call br_fixup_mop push (sub current_mop_idx 1))
+                !do : (call br_fixup_bc push (cast (index (field cur_bc operands) 0) usize))
+              {/then}
+            {/flow: stmt}
+          {/body}
+        {/arm}
+        {arm}
+          !pat : Opcode::Jz
+          {body}
+            {flow: stmt}
+              !kind : if
+              !cond : (and (gt current_mop_idx 0) (ge (call (field cur_bc operands) len) 2))
+              {then}
+                !do : (call br_fixup_mop push (sub current_mop_idx 1))
+                !do : (call br_fixup_bc push (cast (index (field cur_bc operands) 1) usize))
+              {/then}
+            {/flow: stmt}
+          {/body}
+        {/arm}
+        {arm}
+          !pat : Opcode::Jnz
+          {body}
+            {flow: stmt}
+              !kind : if
+              !cond : (and (gt current_mop_idx 0) (ge (call (field cur_bc operands) len) 2))
+              {then}
+                !do : (call br_fixup_mop push (sub current_mop_idx 1))
+                !do : (call br_fixup_bc push (cast (index (field cur_bc operands) 1) usize))
+              {/then}
+            {/flow: stmt}
+          {/body}
+        {/arm}
+        {arm}
+          !pat : _
+          {body}
+          {/body}
+        {/arm}
+      {/flow: stmt}
+    {/body}
+  {/flow: stmt}
+  @fk :: usize : 0
+  {flow: stmt}
+    !kind : while
+    !cond : (lt fk (call br_fixup_mop len))
+    {body}
+      @fmi :: usize : (index br_fixup_mop fk)
+      @fbc :: usize : (index br_fixup_bc fk)
+      @fmop_t :: usize : (if (lt fbc (call instr_to_mop len)) (index instr_to_mop fbc) fbc)
+      @fm_ref (ref (index body_microops fmi))
+      @fnew_ops :: Vec<MopOperand> : (fcall Vec::new)
+      !do : (call fnew_ops push (fcall MopOperand::Label fmop_t))
+      @foi :: usize : 1
+      {flow: stmt}
+        !kind : while
+        !cond : (lt foi (call (field fm_ref operands) len))
+        {body}
+          !do : (call fnew_ops push (call (index (field fm_ref operands) foi) clone))
+          !set foi : (add foi 1)
+        {/body}
+      {/flow: stmt}
+      !set (index body_microops fmi) : (fcall Microop::with_comment (field fm_ref kind) fnew_ops (call (field fm_ref comment) clone))
+      !set fk : (add fk 1)
     {/body}
   {/flow: stmt}
   @substituted_body :: Vec<Microop> : (fcall Vec::new)
