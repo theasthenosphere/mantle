@@ -462,45 +462,55 @@ _FLAG_PATH_BARRIER_KINDS = frozenset({
 })
 
 
-def _alu_flags_are_dead(mops: List[Microop], start: int) -> bool:
-    """Return True iff no control path from `start` reads flags before they are overwritten."""
-    seen = set()
+def _alu_flags_are_dead(mops: List[Microop], start: int, cache: dict[int, bool]) -> bool:
+    """Classify a flag path, caching shared successor tails in linear time."""
+    path: set[int] = set()
     i = start
     n = len(mops)
+    result = False
     while 0 <= i < n:
-        if i in seen:
-            # Flag-neutral infinite cycle: no BR_IF anywhere on the path.
-            return True
-        seen.add(i)
+        if i in cache:
+            result = cache[i]
+            break
+        if i in path:
+            # A flag-neutral cycle cannot observe flags.
+            result = True
+            break
+        path.add(i)
         mop = mops[i]
         k = mop.kind
-        if k == MicroopKind.BR_IF:
-            return False
+        if k == MicroopKind.BR_IF or k in _FLAG_PATH_BARRIER_KINDS:
+            result = False
+            break
         if k in _FLAG_SETTER_KINDS:
-            return True
+            result = True
+            break
+        # RET can expose flags to a caller in the interpreter.
         if k == MicroopKind.RET:
-            return True
+            break
         if k == MicroopKind.BR:
-            if not mop.operands:
-                return False
-            target = mop.operands[0].value
-            if not isinstance(target, int):
-                return False
-            i = target
+            if not mop.operands or not isinstance(mop.operands[0].value, int):
+                result = False
+                break
+            i = mop.operands[0].value
+            if not 0 <= i <= n:
+                result = False
+                break
             continue
-        if k in _FLAG_PATH_BARRIER_KINDS:
-            return False
         i += 1
-    return True
+    for idx in path:
+        cache[idx] = result
+    return result
 
 
 def _prune_dead_alu_flag_cmps(mops: List[Microop]) -> List[Microop]:
     """Drop synthetic post-ALU CMP_R flag models when no BR_IF can observe them."""
+    dead_cache: dict[int, bool] = {}
     drop = [
         i for i, mop in enumerate(mops)
         if mop.kind == MicroopKind.CMP_R
         and mop.comment == _SYNTH_FLAGS_COMMENT
-        and _alu_flags_are_dead(mops, i + 1)
+        and _alu_flags_are_dead(mops, i + 1, dead_cache)
     ]
     if not drop:
         return mops

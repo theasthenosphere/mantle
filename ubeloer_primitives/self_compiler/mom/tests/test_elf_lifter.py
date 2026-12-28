@@ -2115,13 +2115,13 @@ def test_dead_alu_flag_cmp_pruning() -> None:
         MicroopModule,
     )
 
-    # add rsi,rdi ; mov rax,rdi ; ret -- flags never consumed, synthetic CMP dies.
+    # add rsi,rdi ; mov rax,rdi ; cmp rax,0 ; ret -- flags overwritten.
     dead = lift_function_bytes(
         "dead_flags",
-        bytes.fromhex("48 01 f7 48 89 f8 c3"),
+        bytes.fromhex("48 01 f7 48 89 f8 48 83 f8 00 c3"),
         0, {}, {}, {},
     )
-    assert [m.kind.name for m in dead.microops] == ["ADD_R", "MOV_R", "RET"], (
+    assert [m.kind.name for m in dead.microops] == ["ADD_R", "MOV_R", "CMP_R", "RET"], (
         f"dead flag CMP not pruned: {dead.microops}"
     )
 
@@ -2132,8 +2132,8 @@ def test_dead_alu_flag_cmp_pruning() -> None:
         0, {}, {}, {},
     )
     synth = [m for m in live.microops if m.comment == _SYNTH_FLAGS_COMMENT]
-    assert len(synth) == 1 and synth[0].kind.name == "CMP_R", (
-        f"live ALU flag CMP should remain exactly once: {live.microops}"
+    assert synth and synth[0].kind.name == "CMP_R", (
+        f"live ALU flag CMP must remain: {live.microops}"
     )
     crate = MicroopCrate(
         name="prune_flags",
@@ -2143,7 +2143,46 @@ def test_dead_alu_flag_cmp_pruning() -> None:
     assert interp.run(crate, "dead_flags", [0, 0]) == 0
     assert interp.run(crate, "live_flags", [0, 0]) == 0
     assert interp.run(crate, "live_flags", [1, 0]) == 1
+    # Flags remain observable across a call in the MOM interpreter.
+    caller = lift_function_bytes(
+        "caller", bytes.fromhex("e8 5f 00 00 00 74 06 b8 01 00 00 00 c3 31 c0 c3"),
+        0, {}, {100: 1}, {},
+    )
+    callee = lift_function_bytes(
+        "callee", bytes.fromhex("48 01 f7 c3"), 100, {}, {}, {},
+    )
+    calls = MicroopCrate(
+        name="call_flags",
+        modules=[MicroopModule(name="call_flags", functions=[caller, callee])],
+    )
+    assert MicroopInterpreter().run(calls, "caller", [0, 0]) == 0
+    assert MicroopInterpreter().run(calls, "caller", [1, 0]) == 1
     print("dead_alu_flag_cmp_pruning: PASS (dead pruned, live preserved)")
+
+
+def test_dead_flag_pruning_shared_tail_is_linear() -> None:
+    from ubeloer_primitives.self_compiler.mom.elf_lifter import (
+        _SYNTH_FLAGS_COMMENT, _prune_dead_alu_flag_cmps,
+    )
+    from ubeloer_primitives.self_compiler.mom.microop import Microop, MicroopKind, Operand
+
+    class CountedOps(list):
+        reads = 0
+
+        def __getitem__(self, index):
+            self.reads += 1
+            return super().__getitem__(index)
+
+    n = 1000
+    ops = CountedOps()
+    for _ in range(n):
+        ops.append(Microop(MicroopKind.CMP_R, [], _SYNTH_FLAGS_COMMENT))
+        ops.append(Microop(MicroopKind.BR, [Operand.label(2 * n)]))
+    ops.extend(Microop(MicroopKind.NOP, []) for _ in range(n))
+    ops.append(Microop(MicroopKind.CMP_R, []))
+    out = _prune_dead_alu_flag_cmps(ops)
+    assert len(out) == len(ops) - n
+    assert ops.reads < 10 * n
 
 
 if __name__ == "__main__":
