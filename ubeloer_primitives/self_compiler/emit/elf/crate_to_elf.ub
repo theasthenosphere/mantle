@@ -23533,6 +23533,10 @@ pub {fn: crate_to_elf_executable}
   // __ubeloer_vcvtf32_to_bf16_8(rdi=f32*8, rsi=bf16*8): AVX512_BF16 vcvtneps2bf16 (RNE)
   !do : (fcall emit_os_intrinsic_one (refmut text_data) (refmut fn_offsets) "__ubeloer_vcvtf32_to_bf16_8"
          (mac vec (cast 98 u8) (cast 242 u8) (cast 126 u8) (cast 40 u8) (cast 114 u8) (cast 7 u8) (cast 197 u8) (cast 250 u8) (cast 127 u8) (cast 6 u8)))
+  // __ubeloer_vcvtf32_to_bf16_8_avx2: portable AVX2-only software RNE fallback
+  // (no AVX512-BF16 dependency; packs 8 dword-rounded lanes with vpackusdw+vpermq).
+  !do : (fcall emit_os_intrinsic_one (refmut text_data) (refmut fn_offsets) "__ubeloer_vcvtf32_to_bf16_8_avx2"
+         (mac vec (cast 197 u8) (cast 252 u8) (cast 16 u8) (cast 7 u8) (cast 197 u8) (cast 245 u8) (cast 114 u8) (cast 208 u8) (cast 16 u8) (cast 197 u8) (cast 245 u8) (cast 114 u8) (cast 241 u8) (cast 31 u8) (cast 197 u8) (cast 245 u8) (cast 114 u8) (cast 209 u8) (cast 31 u8) (cast 197 u8) (cast 237 u8) (cast 118 u8) (cast 210 u8) (cast 197 u8) (cast 237 u8) (cast 114 u8) (cast 210 u8) (cast 17 u8) (cast 197 u8) (cast 245 u8) (cast 254 u8) (cast 202 u8) (cast 197 u8) (cast 253 u8) (cast 254 u8) (cast 193 u8) (cast 197 u8) (cast 253 u8) (cast 114 u8) (cast 208 u8) (cast 16 u8) (cast 196 u8) (cast 226 u8) (cast 125 u8) (cast 43 u8) (cast 192 u8) (cast 196 u8) (cast 227 u8) (cast 253 u8) (cast 0 u8) (cast 192 u8) (cast 136 u8) (cast 197 u8) (cast 250 u8) (cast 127 u8) (cast 6 u8)))
   // ---- AVX2/FMA 256-bit inference + q4/q8 dot-product kernels ----
   // Pointer-buffer ABI matches the other SIMD intrinsics:
   //   binary: (a_ptr=rdi, b_ptr=rsi, out_ptr=rdx) -> 32-byte output buffer
