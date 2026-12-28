@@ -3222,3 +3222,4 @@ closure_capture_nll	42	closures	regression-twin		Closure capture ownership: move
 
 partial_move_disjoint_borrow	42	memory	regression-twin		Partial field move with sibling read and field reinit, plus disjoint &mut field borrows and disjoint field writes
 match_and_lifetimes	42	control-flow	regression-twin		Exhaustive &Enum match, guarded+unguarded match arms, and named lifetime 'a/'b: 'a outlives return checks
+explicit_drop_semantics	42	memory	regression-twin		Explicit drop(x) and std::mem::drop(x) run Drop::drop immediately without double-drop, allow reinit after drop, and allow Copy no-op drop

@@ -170,3 +170,7 @@ match_guarded_nonexh	reject	exhaust	E0004: guarded match arm does not guarantee 
 match_ref_enum_nonexh	reject	exhaust	E0004: non-exhaustive match on &Enum reference scrutinee
 lifetime_mismatch_tail	reject	borrow-alias	E0623: returned tail reference has incompatible named lifetime 'b for &'a
 lifetime_mismatch_return	reject	borrow-alias	E0623: explicit return reference has incompatible named lifetime 'b for &'a
+drop_use_after_drop	reject	move	E0382: use of non-Copy variable after bare prelude drop(x)
+mem_drop_use_after_drop	reject	move	E0382: use of non-Copy variable after std::mem::drop(x)
+drop_while_borrowed	reject	borrow-alias	E0505: explicit drop(x) while shared reference to x is still live
+drop_out_of_ref	reject	move	E0507: explicit drop(*r) cannot move out of a shared reference

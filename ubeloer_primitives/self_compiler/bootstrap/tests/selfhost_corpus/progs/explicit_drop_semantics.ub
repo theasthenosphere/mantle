@@ -1,0 +1,43 @@
+static mut DROP_LOG: i32 = 0;
+
+struct Guard {
+    code: i32,
+}
+
+impl Drop for Guard {
+    fn drop(&mut self) {
+        unsafe {
+            DROP_LOG = DROP_LOG * 10 + self.code;
+        }
+    }
+}
+
+fn main() -> i32 {
+    {
+        let g1 = Guard { code: 1 };
+        let g2 = Guard { code: 2 };
+        let g3 = Guard { code: 3 };
+        // Explicit bare prelude drop(g1) must run Guard::drop immediately,
+        // NOT wait until scope exit, and NOT double-drop at scope exit.
+        drop(g1);
+        if unsafe { DROP_LOG } != 1 { return 1; }
+        // Explicit std::mem::drop(g2) must run immediately as well.
+        std::mem::drop(g2);
+        if unsafe { DROP_LOG } != 12 { return 2; }
+        // g3 drops normally at scope exit.
+        let _keep = g3.code;
+    }
+    if unsafe { DROP_LOG } != 123 { return 3; }
+
+    // Explicit drop on String followed by re-initialization is valid.
+    let mut s = String::from("first");
+    drop(s);
+    s = String::from("second");
+    if s.len() != 6 { return 4; }
+
+    // Copy value drop is a legal no-op.
+    let n: i32 = 42;
+    drop(n);
+    std::mem::drop(n);
+    n
+}

@@ -1826,6 +1826,7 @@ pub {struct: FnLowerer}
               !cond : (and (call (field rp projection) is_empty) (call self is_local_ref (field rp local)))
               {then}
                 !do : (mac eprintln "ubeloer: error[E0515]: cannot return reference to local variable")
+                !do : (mac eprintln "  while lowering {}" (field self current_fn_name))
                 !do : (fcall exit_group 83)
               {/then}
             {/flow: stmt}
@@ -2588,6 +2589,7 @@ pub {struct: FnLowerer}
                       !cond : (eq mk 4)
                       {then}
                         !do : (mac eprintln "ubeloer: error[E0505]: cannot move out of variable because it is borrowed")
+                        !do : (mac eprintln "  while lowering {}" (field self current_fn_name))
                         !do : (fcall exit_group 87)
                       {/then}
                     {/flow: stmt}
@@ -2596,6 +2598,7 @@ pub {struct: FnLowerer}
                       !cond : (eq mk 3)
                       {then}
                         !do : (mac eprintln "ubeloer: error[E0597]: borrowed value does not live long enough")
+                        !do : (mac eprintln "  while lowering {}" (field self current_fn_name))
                         !do : (fcall exit_group 86)
                       {/then}
                     {/flow: stmt}
@@ -2604,6 +2607,7 @@ pub {struct: FnLowerer}
                       !cond : (eq mk 2)
                       {then}
                         !do : (mac eprintln "ubeloer: error[E0506]: cannot assign to borrowed variable")
+                        !do : (mac eprintln "  while lowering {}" (field self current_fn_name))
                         !do : (fcall exit_group 84)
                       {/then}
                     {/flow: stmt}
@@ -2612,10 +2616,12 @@ pub {struct: FnLowerer}
                       !cond : is_mut
                       {then}
                         !do : (mac eprintln "ubeloer: error[E0499]: cannot borrow as mutable more than once at a time")
+                        !do : (mac eprintln "  while lowering {}" (field self current_fn_name))
                         !do : (fcall exit_group 82)
                       {/then}
                       {else}
                         !do : (mac eprintln "ubeloer: error[E0502]: cannot borrow as mutable because it is also borrowed as immutable")
+                        !do : (mac eprintln "  while lowering {}" (field self current_fn_name))
                         !do : (fcall exit_group 85)
                       {/else}
                     {/flow: stmt}
@@ -2626,6 +2632,7 @@ pub {struct: FnLowerer}
                   !cond : (and is_mut (ne cur_s snap_s))
                   {then}
                     !do : (mac eprintln "ubeloer: error[E0502]: cannot borrow as immutable because it is also borrowed as mutable")
+                    !do : (mac eprintln "  while lowering {}" (field self current_fn_name))
                     !do : (fcall exit_group 85)
                   {/then}
                 {/flow: stmt}
@@ -2824,6 +2831,7 @@ pub {struct: FnLowerer}
                               !cond : (and (deref mut_i) (deref mut_j))
                               {then}
                                 !do : (mac eprintln "ubeloer: error[E0499]: cannot borrow as mutable more than once at a time")
+                                !do : (mac eprintln "  while lowering {}" (field self current_fn_name))
                                 !do : (fcall exit_group 82)
                               {/then}
                             {/flow: stmt}
@@ -2832,6 +2840,7 @@ pub {struct: FnLowerer}
                               !cond : (or (deref mut_i) (deref mut_j))
                               {then}
                                 !do : (mac eprintln "ubeloer: error[E0502]: cannot borrow as mutable because it is also borrowed as immutable")
+                                !do : (mac eprintln "  while lowering {}" (field self current_fn_name))
                                 !do : (fcall exit_group 85)
                               {/then}
                             {/flow: stmt}
@@ -3218,6 +3227,7 @@ pub {struct: FnLowerer}
                           !cond : (not ok_outlives)
                           {then}
                             !do : (mac eprintln "ubeloer: error[E0623]: lifetime mismatch: returned reference has incompatible lifetime")
+                            !do : (mac eprintln "  while lowering {}" (field self current_fn_name))
                             !do : (fcall exit_group 86)
                           {/then}
                         {/flow: stmt}
@@ -8736,7 +8746,30 @@ pub {struct: FnLowerer}
             !pat : ast::Expr::Path(path)
             {body}
               @n (call (field path segments) len)
-              ~result (and (ge n 2) (and (fcall str_eq_ub (call (field (index (field path segments) (sub n 2)) ident) as_str) "mem") (fcall str_eq_ub (call (field (index (field path segments) (sub n 1)) ident) as_str) "drop")))
+              @is_qual_drop :: bool : (and (ge n 2) (and (fcall str_eq_ub (call (field (index (field path segments) (sub n 2)) ident) as_str) "mem") (fcall str_eq_ub (call (field (index (field path segments) (sub n 1)) ident) as_str) "drop")))
+              @is_bare_drop :: bool : (and (eq n 1) (fcall str_eq_ub (call (field (index (field path segments) 0) ident) as_str) "drop"))
+              {flow: stmt}
+                !kind : if
+                !cond : is_bare_drop
+                {then}
+                  @dfi :: usize : 0
+                  {flow: stmt}
+                    !kind : while
+                    !cond : (lt dfi (call (field (field self type_ctx) free_fn_names) len))
+                    {body}
+                      {flow: stmt}
+                        !kind : if
+                        !cond : (fcall str_eq_ub (call (index (field (field self type_ctx) free_fn_names) dfi) as_str) "drop")
+                        {then}
+                          !set is_bare_drop : false
+                        {/then}
+                      {/flow: stmt}
+                      !set dfi : (add dfi 1)
+                    {/body}
+                  {/flow: stmt}
+                {/then}
+              {/flow: stmt}
+              ~result (or is_qual_drop is_bare_drop)
             {/body}
           {/arm}
           {arm}
@@ -8746,9 +8779,40 @@ pub {struct: FnLowerer}
         {/flow: is_mem_drop}
         {flow: stmt}
           !kind : if
-          !cond : is_mem_drop
+          !cond : (and is_mem_drop (eq (call args len) 1))
           {then}
-            !do : (call self lower_expr (ref (index args 0)))
+            @dp_pl (call self lower_expr (ref (index args 0)))
+            {flow: stmt}
+              !kind : iflet
+              !pat : Some(refbind dp)
+              !scrut : (ref dp_pl)
+              {then}
+                @dp_ty :: Ty : (call (field self type_ctx) resolve (ref (call self local_ty_at (field dp local))))
+                !do : (call self uam_check_move_out_of_ref (ref (index args 0)) (ref dp_ty))
+                !do : (call self uam_maybe_move_field_expr (ref (index args 0)) (ref dp_ty))
+                {flow: stmt}
+                  !kind : if
+                  !cond : (and (call (field dp projection) is_empty) (and (lt (field dp local) (call (field (field self body) locals) len)) (not (call self local_is_ref_or_ptr (field dp local)))))
+                  {then}
+                    {flow: stmt}
+                      !kind : if
+                      !cond : (and (call self ty_needs_drop (ref dp_ty) 0) (not (call self is_local_moved (field dp local))))
+                      {then}
+                        !do : (call self emit_drop_for_place (call dp clone) (ref dp_ty) 0)
+                      {/then}
+                    {/flow: stmt}
+                    {flow: stmt}
+                      !kind : if
+                      !cond : (call self ty_is_move_only (ref dp_ty))
+                      {then}
+                        !do : (call self mark_local_moved (field dp local))
+                        !do : (call self uam_mark_moved (field dp local))
+                      {/then}
+                    {/flow: stmt}
+                  {/then}
+                {/flow: stmt}
+              {/then}
+            {/flow: stmt}
             !return : (call self unit_place)
           {/then}
         {/flow: stmt}
@@ -39458,6 +39522,7 @@ pub {struct: FnLowerer}
               !cond : (and (call (field rp projection) is_empty) (call self is_local_ref (field rp local)))
               {then}
                 !do : (mac eprintln "ubeloer: error[E0515]: cannot return reference to local variable")
+                !do : (mac eprintln "  while lowering {}" (field self current_fn_name))
                 !do : (fcall exit_group 83)
               {/then}
             {/flow: stmt}
