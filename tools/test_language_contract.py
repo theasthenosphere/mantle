@@ -33,6 +33,7 @@ class LanguageContract(unittest.TestCase):
             "array": "let a: [i32; 2] = [1, 2]; let b: [i32; 2] = [1, 2];",
             "tuple": "let a: (i32, i32) = (1, 2); let b: (i32, i32) = (1, 2);",
             "vector": "let a: Vec<i32> = vec![1, 2]; let b: Vec<i32> = vec![1, 2];",
+            "struct": "let a = Pair { x: 1 }; let b = Pair { x: 2 };",
         }
         for name, setup in cases.items():
             for operator in ("==", "!="):
@@ -56,9 +57,25 @@ class LanguageContract(unittest.TestCase):
         self.assertEqual(report["diagnostics"][0]["code"], "U2101")
         self.assertEqual(report["diagnostics"][0]["phase"], "compile")
 
+    def test_projected_struct_equality_is_rejected(self):
+        for operator in ("==", "!="):
+            with self.subTest(operator=operator):
+                source = ("struct Pair { x: i32 }\n"
+                          "struct Outer { p: Pair }\n"
+                          "fn main() -> i32 { let a = Outer { p: Pair { x: 1 } }; "
+                          "let b = Outer { p: Pair { x: 2 } }; "
+                          f"if a.p {operator} b.p {{ 1 }} else {{ 0 }} }}")
+                result, out = self.compile(source)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("aggregate equality is unsupported", result.stderr)
+                self.assertFalse(out.exists())
+
     def test_scalar_projections_and_library_values(self):
         source = r'''
 fn main() -> i32 {
+    let a_pair = Pair { x: 3 };
+    let b_pair = Pair { x: 4 };
+    if a_pair.x == b_pair.x { return 6; }
     let a: [i32; 2] = [3, 4];
     let b: [i32; 2] = [3, 5];
     if a[0] != b[0] || a[1] == b[1] { return 1; }
@@ -71,7 +88,7 @@ fn main() -> i32 {
     42
 }
 '''
-        result, out = self.compile(source)
+        result, out = self.compile("struct Pair { x: i32 }\n" + source)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(subprocess.run([str(out)], timeout=10).returncode, 42)
 

@@ -190,7 +190,7 @@ pub {struct: OpcodeMapContext}
       @src (call ctx phys src_reg)
       {flow: result}
         !kind : if
-        !cond : (eq base src)
+        !cond : (fcall reg_same (ref base) (ref src))
         {then}
           ~result (mac vec (fcall Microop::with_comment MicroopKind::MovR (mac vec (fcall MopOperand::Reg R11) (fcall MopOperand::Reg src)) (fcall String::from "store-collision-guard: save src -> R11")) (fcall Microop::with_comment MicroopKind::StoreR (mac vec (fcall MopOperand::Mem base field_idx) (fcall MopOperand::Reg R11)) (fcall String::from "store field (collision-guarded)")))
         {/then}
@@ -220,7 +220,7 @@ pub {struct: OpcodeMapContext}
   @src (call ctx phys src_reg)
   {flow: result}
     !kind : if
-    !cond : (eq base src)
+    !cond : (fcall reg_same (ref base) (ref src))
     {then}
       ~result (mac vec (fcall Microop::with_comment MicroopKind::MovR (mac vec (fcall MopOperand::Reg R11) (fcall MopOperand::Reg src)) (fcall String::from "store-byte-collision-guard: save src -> R11")) (fcall Microop::with_comment MicroopKind::StoreByteR (mac vec (fcall MopOperand::Mem base boff) (fcall MopOperand::Reg R11)) (fcall String::from "store_byte [base], R11 (collision-guarded)")))
     {/then}
@@ -317,7 +317,7 @@ pub {struct: OpcodeMapContext}
   @result :: Vec<Microop> : (fcall Vec::new)
   {flow: stmt}
     !kind : if
-    !cond : (ne dst l)
+    !cond : (not (fcall reg_same (ref dst) (ref l)))
     {then}
       !do : (call result push (fcall Microop::new MicroopKind::MovR (mac vec (fcall MopOperand::Reg (call dst clone)) (fcall MopOperand::Reg l))))
     {/then}
@@ -340,7 +340,7 @@ pub {struct: OpcodeMapContext}
   @result :: Vec<Microop> : (fcall Vec::new)
   {flow: stmt}
     !kind : if
-    !cond : (ne dst l)
+    !cond : (not (fcall reg_same (ref dst) (ref l)))
     {then}
       !do : (call result push (fcall Microop::new MicroopKind::MovR (mac vec (fcall MopOperand::Reg (call dst clone)) (fcall MopOperand::Reg l))))
     {/then}
@@ -539,7 +539,7 @@ pub {struct: OpcodeMapContext}
   @result :: Vec<Microop> : (fcall Vec::new)
   {flow: stmt}
     !kind : if
-    !cond : (ne dst s)
+    !cond : (not (fcall reg_same (ref dst) (ref s)))
     {then}
       !do : (call result push (fcall Microop::new MicroopKind::MovR (mac vec (fcall MopOperand::Reg (call dst clone)) (fcall MopOperand::Reg s))))
     {/then}
@@ -871,7 +871,7 @@ pub {struct: OpcodeMapContext}
   @dst (call ctx phys dest_reg)
   {flow: stmt}
     !kind : if
-    !cond : (ne dst RAX)
+    !cond : (not (fcall reg_same (ref dst) (ref RAX)))
     {then}
       !do : (call result push (fcall Microop::new MicroopKind::MovR (mac vec (fcall MopOperand::Reg dst) (fcall MopOperand::Reg RAX))))
     {/then}
@@ -1034,7 +1034,7 @@ pub {struct: OpcodeMapContext}
   @dst (call ctx phys dest_reg)
   {flow: stmt}
     !kind : if
-    !cond : (ne dst RAX)
+    !cond : (not (fcall reg_same (ref dst) (ref RAX)))
     {then}
       !do : (call result push (fcall Microop::new MicroopKind::MovR (mac vec (fcall MopOperand::Reg dst) (fcall MopOperand::Reg RAX))))
     {/then}
@@ -1052,7 +1052,7 @@ pub {struct: OpcodeMapContext}
   @result :: Vec<Microop> : (fcall Vec::new)
   {flow: stmt}
     !kind : if
-    !cond : (ne src RAX)
+    !cond : (not (fcall reg_same (ref src) (ref RAX)))
     {then}
       !do : (call result push (fcall Microop::new MicroopKind::MovR (mac vec (fcall MopOperand::Reg RAX) (fcall MopOperand::Reg src))))
     {/then}
@@ -1076,7 +1076,7 @@ pub {struct: OpcodeMapContext}
   !do : (call result push (fcall Microop::with_comment MicroopKind::CallDirect (mac vec (fcall MopOperand::SymRef (fcall String::from "__ubeloer_alloc"))) (fcall String::from "call __ubeloer_alloc(size, align)")))
   {flow: stmt}
     !kind : if
-    !cond : (ne dst RAX)
+    !cond : (not (fcall reg_same (ref dst) (ref RAX)))
     {then}
       !do : (call result push (fcall Microop::with_comment MicroopKind::MovR (mac vec (fcall MopOperand::Reg dst) (fcall MopOperand::Reg RAX)) (fcall String::from "alloc result -> dst")))
     {/then}
@@ -1307,7 +1307,7 @@ pub {struct: OpcodeMapContext}
   @dst (call ctx phys dest_reg)
   {flow: stmt}
     !kind : if
-    !cond : (ne dst RAX)
+    !cond : (not (fcall reg_same (ref dst) (ref RAX)))
     {then}
       !do : (call result push (fcall Microop::with_comment MicroopKind::MovR (mac vec (fcall MopOperand::Reg dst) (fcall MopOperand::Reg RAX)) (fcall String::from "str_slice: result -> dst")))
     {/then}
@@ -1327,7 +1327,7 @@ pub {struct: OpcodeMapContext}
   @result :: Vec<Microop> : (fcall Vec::new)
   {flow: stmt}
     !kind : if
-    !cond : (ne dst s)
+    !cond : (not (fcall reg_same (ref dst) (ref s)))
     {then}
       !do : (call result push (fcall Microop::new MicroopKind::MovR (mac vec (fcall MopOperand::Reg (call dst clone)) (fcall MopOperand::Reg s))))
     {/then}
@@ -1348,7 +1348,7 @@ pub {struct: OpcodeMapContext}
   @result :: Vec<Microop> : (fcall Vec::new)
   {flow: stmt}
     !kind : if
-    !cond : (ne dst s)
+    !cond : (not (fcall reg_same (ref dst) (ref s)))
     {then}
       !do : (call result push (fcall Microop::new MicroopKind::MovR (mac vec (fcall MopOperand::Reg (call dst clone)) (fcall MopOperand::Reg s))))
     {/then}
