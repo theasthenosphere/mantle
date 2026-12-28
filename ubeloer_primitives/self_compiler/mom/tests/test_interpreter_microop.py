@@ -226,6 +226,23 @@ class TestMicroopInterpreterDirect:
         ])
         assert MicroopInterpreter().run(crate, "main") == -(1 << 63)
 
+    def test_sysv_stack_arguments_entry(self):
+        """What: 7th and 8th entry args are read via [RBP+16] and [RBP+24]."""
+        crate = self._make_simple_fn([
+            # What: Standard frame prologue: push rbp; mov rbp, rsp.
+            Microop(MicroopKind.PUSH_R, (Operand.reg(RBP),)),
+            Microop(MicroopKind.MOV_R, (Operand.reg(RBP), Operand.reg(RSP))),
+            Microop(MicroopKind.LOAD_R,
+                    (Operand.reg(RAX), Operand.mem(RBP, 16))),
+            Microop(MicroopKind.LOAD_R,
+                    (Operand.reg(RCX), Operand.mem(RBP, 24))),
+            Microop(MicroopKind.ADD_R,
+                    (Operand.reg(RAX), Operand.reg(RCX))),
+            Microop(MicroopKind.RET, ()),
+        ])
+        args = [1, 2, 3, 4, 5, 6, 200, 11]
+        assert MicroopInterpreter().run(crate, "main", args) == 211
+
     def test_cmp_and_branch(self):
         """What: CMP sets flags, BR_IF branches accordingly."""
         crate = self._make_simple_fn([
@@ -274,6 +291,40 @@ class TestMicroopInterpreterCalls:
         crate = MicroopCrate(name="test", modules=[mod])
         interp = MicroopInterpreter()
         assert interp.run(crate, "main") == 42
+
+    def test_direct_call_stack_arguments(self):
+        """What: CALL leaves a return slot so [RBP+16]/[RBP+24] are arg7/arg8."""
+        callee = MicroopFn(name="sum_stack_args", microops=[
+            Microop(MicroopKind.PUSH_R, (Operand.reg(RBP),)),
+            Microop(MicroopKind.MOV_R, (Operand.reg(RBP), Operand.reg(RSP))),
+            Microop(MicroopKind.LOAD_R,
+                    (Operand.reg(RAX), Operand.mem(RBP, 16))),
+            Microop(MicroopKind.LOAD_R,
+                    (Operand.reg(RCX), Operand.mem(RBP, 24))),
+            Microop(MicroopKind.ADD_R,
+                    (Operand.reg(RAX), Operand.reg(RCX))),
+            Microop(MicroopKind.MOV_R, (Operand.reg(RSP), Operand.reg(RBP))),
+            Microop(MicroopKind.POP_R, (Operand.reg(RBP),)),
+            Microop(MicroopKind.RET, ()),
+        ])
+        caller = MicroopFn(name="main", microops=[
+            Microop(MicroopKind.LOAD_IMM,
+                    (Operand.reg(RCX), Operand.imm(11))),   # arg8
+            Microop(MicroopKind.PUSH_R, (Operand.reg(RCX),)),
+            Microop(MicroopKind.LOAD_IMM,
+                    (Operand.reg(RDX), Operand.imm(200))),  # arg7
+            Microop(MicroopKind.PUSH_R, (Operand.reg(RDX),)),
+            Microop(MicroopKind.CALL_DIRECT, (Operand.fn_ref(0),)),
+            Microop(MicroopKind.RET, ()),
+        ])
+        mod = MicroopModule(
+            name="test",
+            functions=[callee, caller],
+            data_segment=DataSegment(),
+        )
+        crate = MicroopCrate(name="test", modules=[mod])
+        interp = MicroopInterpreter()
+        assert interp.run(crate, "main") == 211
 
 
 # =============================================================================

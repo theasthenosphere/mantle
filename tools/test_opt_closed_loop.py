@@ -16,7 +16,7 @@ CLI:
   python3 tools/test_opt_closed_loop.py [--compiler PATH] [--ext .ub|.sigil]
   python3 tools/test_opt_closed_loop.py --compare BASELINE OPT [--ext .ub|.sigil]
 
-`--compare` runs all 11 suites against two compiler binaries, asserts identical
+`--compare` runs all 13 suites against two compiler binaries, asserts identical
 function outputs across every case, and prints a before/after table of .text
 bytes, lifted microops, and dynamic MOM interpreter steps.
 """
@@ -405,6 +405,88 @@ fn main() -> i32 {
 }
 """
 
+PROGRAM_PAGE_TABLE_WALK = r"""
+fn pml4_index(va: i64) -> i64 { (va >> 39) & 511 }
+fn pdpt_index(va: i64) -> i64 { (va >> 30) & 511 }
+fn pd_index(va: i64) -> i64 { (va >> 21) & 511 }
+fn pt_index(va: i64) -> i64 { (va >> 12) & 511 }
+fn page_offset(va: i64) -> i64 { va & 4095 }
+
+fn walk_check(va: i64, e4: i64, e3: i64, e2: i64, e1: i64, req_w: i64, req_u: i64, req_x: i64) -> i64 {
+    if (e4 & 1) == 0 { return 0; }
+    if (e3 & 1) == 0 { return 0; }
+    if (e2 & 1) == 0 { return 0; }
+    if (e1 & 1) == 0 { return 0; }
+    if req_w != 0 {
+        if (e4 & 2) == 0 { return 0; }
+        if (e3 & 2) == 0 { return 0; }
+        if (e2 & 2) == 0 { return 0; }
+        if (e1 & 2) == 0 { return 0; }
+    }
+    if req_u != 0 {
+        if (e4 & 4) == 0 { return 0; }
+        if (e3 & 4) == 0 { return 0; }
+        if (e2 & 4) == 0 { return 0; }
+        if (e1 & 4) == 0 { return 0; }
+    }
+    if req_x != 0 {
+        if e1 < 0 { return 0; }
+    }
+    let idx = pml4_index(va) * 7 + pdpt_index(va) * 13 + pd_index(va) * 29 + pt_index(va) * 41 + page_offset(va);
+    idx + (e1 & 255) * 64 + (e2 & 15) * 512 + (e3 & 7) * 4096 + (e4 & 3) * 16384
+}
+
+fn main() -> i32 {
+    let va: i64 = 4886718345;
+    let a = walk_check(va, 7, 7, 7, 7, 1, 1, 1);
+    let b = walk_check(va, 7, 5, 7, 7, 1, 1, 0);
+    let c = walk_check(va, 7, 7, 7, 7, 0, 0, 0);
+    ((a + b + c) & 127) as i32
+}
+"""
+
+PROGRAM_BLOCK_HEADER_VERIFY = r"""
+fn rotl64(x: u64, k: u64) -> u64 {
+    let s = k & 63;
+    (x << s) | (x >> ((64 - s) & 63))
+}
+
+fn merkle_combine(a: u64, b: u64) -> u64 {
+    let mut x: u64 = a ^ b.wrapping_mul(1099511628211u64);
+    x = rotl64(x, 17) ^ a.wrapping_add(11400714819323198485u64);
+    x = x.wrapping_mul(13787848793156543929u64);
+    x ^ (x >> 31)
+}
+
+fn merkle_root(a: u64, b: u64, c: u64, d: u64) -> u64 {
+    merkle_combine(merkle_combine(a, b), merkle_combine(c, d))
+}
+
+fn meets_target(hash: u64, target: u64) -> i64 {
+    if hash <= target { return 1; }
+    0
+}
+
+fn mine_nonce(seed: u64, target: u64, start: i64, attempts: i64) -> i64 {
+    let mut nonce: i64 = start;
+    let mut i: i64 = 0;
+    while i < attempts {
+        let h = merkle_combine(seed, nonce as u64);
+        if h <= target { return nonce; }
+        nonce = nonce + 1;
+        i = i + 1;
+    }
+    -1
+}
+
+fn main() -> i32 {
+    let r = merkle_root(11, 22, 33, 44);
+    let n = mine_nonce(r, 9223372036854775808u64, 0, 64);
+    let ok = meets_target(merkle_combine(r, 7), 10000000000000000000u64);
+    ((n + ok + (((r >> 56) & 255) as i64)) & 127) as i32
+}
+"""
+
 PROGRAM_WIDTHS = r"""
 fn mix16(a: i16, b: i16) -> i32 {
     let c: i16 = a + b;
@@ -604,6 +686,105 @@ def _expected_hash_main() -> int:
     b = _splitmix64(9876543210123456789)
     c = _expected_hash_mix(9, 3)
     return _u64(a ^ b ^ c) & 127
+
+
+def _pml4_index(va: int) -> int:
+    return (_s64(va) >> 39) & 511
+
+
+def _pdpt_index(va: int) -> int:
+    return (_s64(va) >> 30) & 511
+
+
+def _pd_index(va: int) -> int:
+    return (_s64(va) >> 21) & 511
+
+
+def _pt_index(va: int) -> int:
+    return (_s64(va) >> 12) & 511
+
+
+def _page_offset(va: int) -> int:
+    return _s64(va) & 4095
+
+
+def _expected_walk_check(
+    va: int, e4: int, e3: int, e2: int, e1: int,
+    req_w: int, req_u: int, req_x: int,
+) -> int:
+    e4, e3, e2, e1 = _s64(e4), _s64(e3), _s64(e2), _s64(e1)
+    for entry in (e4, e3, e2, e1):
+        if (entry & 1) == 0:
+            return 0
+    if req_w != 0:
+        for entry in (e4, e3, e2, e1):
+            if (entry & 2) == 0:
+                return 0
+    if req_u != 0:
+        for entry in (e4, e3, e2, e1):
+            if (entry & 4) == 0:
+                return 0
+    if req_x != 0 and e1 < 0:
+        return 0
+    idx = (
+        _pml4_index(va) * 7
+        + _pdpt_index(va) * 13
+        + _pd_index(va) * 29
+        + _pt_index(va) * 41
+        + _page_offset(va)
+    )
+    return _s64(
+        idx + (e1 & 255) * 64 + (e2 & 15) * 512 + (e3 & 7) * 4096 + (e4 & 3) * 16384
+    )
+
+
+def _expected_page_table_main() -> int:
+    va = 4886718345
+    a = _expected_walk_check(va, 7, 7, 7, 7, 1, 1, 1)
+    b = _expected_walk_check(va, 7, 5, 7, 7, 1, 1, 0)
+    c = _expected_walk_check(va, 7, 7, 7, 7, 0, 0, 0)
+    return (a + b + c) & 127
+
+
+def _rotl64_u(x: int, k: int) -> int:
+    x = _u64(x)
+    s = k & 63
+    return x if s == 0 else _u64((x << s) | (x >> (64 - s)))
+
+
+def _merkle_combine(a: int, b: int) -> int:
+    a, b = _u64(a), _u64(b)
+    x = _u64(a ^ _u64(b * 1099511628211))
+    x = _u64(_rotl64_u(x, 17) ^ _u64(a + 11400714819323198485))
+    x = _u64(x * 13787848793156543929)
+    return _u64(x ^ (x >> 31))
+
+
+def _merkle_root(a: int, b: int, c: int, d: int) -> int:
+    return _merkle_combine(_merkle_combine(a, b), _merkle_combine(c, d))
+
+
+def _meets_target(h: int, target: int) -> int:
+    return 1 if _u64(h) <= _u64(target) else 0
+
+
+def _mine_nonce(seed: int, target: int, start: int, attempts: int) -> int:
+    nonce = start
+    i = 0
+    while i < attempts:
+        h = _merkle_combine(seed, _u64(nonce))
+        if h <= _u64(target):
+            return nonce
+        nonce += 1
+        i += 1
+    return -1
+
+
+def _expected_block_header_main() -> int:
+    r = _merkle_root(11, 22, 33, 44)
+    n = _mine_nonce(r, 9223372036854775808, 0, 64)
+    ok = _meets_target(_merkle_combine(r, 7), 10000000000000000000)
+    return (n + ok + ((r >> 56) & 255)) & 127
 
 
 def _expected_shifts_main() -> int:
@@ -985,6 +1166,133 @@ def _programs() -> List[Dict[str, Any]]:
                     ],
                 ),
                 "main": ("i32", [([], _expected_hash_main())]),
+            },
+        },
+        {
+            "name": "page_table_walk",
+            "source": PROGRAM_PAGE_TABLE_WALK,
+            "main_exit": _expected_page_table_main(),
+            "functions": {
+                "pml4_index": (
+                    "i64",
+                    [
+                        ([va], _pml4_index(va))
+                        for va in (0, 4886718345, (1 << 47) - 1, 0xFFFF800012345678, -1)
+                    ],
+                ),
+                "pdpt_index": (
+                    "i64",
+                    [
+                        ([va], _pdpt_index(va))
+                        for va in (0, 4886718345, (1 << 47) - 1, 0xFFFF800012345678)
+                    ],
+                ),
+                "pd_index": (
+                    "i64",
+                    [
+                        ([va], _pd_index(va))
+                        for va in (0, 4886718345, (1 << 47) - 1, -1)
+                    ],
+                ),
+                "pt_index": (
+                    "i64",
+                    [
+                        ([va], _pt_index(va))
+                        for va in (0, 4886718345, 0x7FFFFFFFEFFF, -1)
+                    ],
+                ),
+                "page_offset": (
+                    "i64",
+                    [
+                        ([va], _page_offset(va))
+                        for va in (0, 4886718345, 0x7FFFFFFFEFFF, -1)
+                    ],
+                ),
+                "walk_check": (
+                    "i64",
+                    [
+                        (
+                            [va, e4, e3, e2, e1, rw, ru, rx],
+                            _expected_walk_check(va, e4, e3, e2, e1, rw, ru, rx),
+                        )
+                        for va, e4, e3, e2, e1, rw, ru, rx in (
+                            (4886718345, 7, 7, 7, 7, 1, 1, 1),
+                            (4886718345, 7, 5, 7, 7, 1, 1, 0),
+                            (4886718345, 7, 7, 7, 7, 0, 0, 0),
+                            (4886718345, 6, 7, 7, 7, 0, 0, 0),
+                            (4886718345, 7, 7, 7, -9223372036854775801, 0, 0, 1),
+                            (4886718345, 7, 7, 7, -9223372036854775801, 0, 0, 0),
+                            (0xFFFF800012345678, 0x67, 0x67, 0x67, 0x67, 1, 1, 1),
+                        )
+                    ],
+                ),
+                "main": ("i32", [([], _expected_page_table_main())]),
+            },
+        },
+        {
+            "name": "block_header_verify",
+            "source": PROGRAM_BLOCK_HEADER_VERIFY,
+            "main_exit": _expected_block_header_main(),
+            "functions": {
+                "rotl64": (
+                    "u64",
+                    [
+                        ([x, k], _rotl64_u(x, k))
+                        for x, k in (
+                            (0, 0), (1, 1), (0x8000000000000001, 1),
+                            (0x0123456789ABCDEF, 17), (0xDEADBEEFCAFEBABE, 63),
+                        )
+                    ],
+                ),
+                "merkle_combine": (
+                    "u64",
+                    [
+                        ([a, b], _merkle_combine(a, b))
+                        for a, b in (
+                            (0, 0), (1, 2), (11, 22),
+                            ((1 << 64) - 1, (1 << 64) - 1),
+                            (0x0123456789ABCDEF, 0xFEDCBA9876543210),
+                        )
+                    ],
+                ),
+                "merkle_root": (
+                    "u64",
+                    [
+                        ([a, b, c, d], _merkle_root(a, b, c, d))
+                        for a, b, c, d in (
+                            (11, 22, 33, 44),
+                            (0, 0, 0, 0),
+                            ((1 << 64) - 1, 1, 2, (1 << 63)),
+                        )
+                    ],
+                ),
+                "meets_target": (
+                    "i64",
+                    [
+                        ([h, t], _meets_target(h, t))
+                        for h, t in (
+                            (5, 10), (10, 10), (11, 10),
+                            ((1 << 64) - 1, (1 << 64) - 1), (0, (1 << 63)),
+                        )
+                    ],
+                ),
+                "mine_nonce": (
+                    "i64",
+                    [
+                        (
+                            [seed, target, start, attempts],
+                            _mine_nonce(seed, target, start, attempts),
+                        )
+                        for seed, target, start, attempts in (
+                            (_merkle_root(11, 22, 33, 44), 9223372036854775808, 0, 64),
+                            (_merkle_root(11, 22, 33, 44), (1 << 64) - 1, 7, 3),
+                            (_merkle_root(1, 2, 3, 4), 0, 0, 8),
+                            (_merkle_root(1, 2, 3, 4), 18446744073709551615, -3, 2),
+                            (0, 1 << 63, 4, 10),
+                        )
+                    ],
+                ),
+                "main": ("i32", [([], _expected_block_header_main())]),
             },
         },
     ]

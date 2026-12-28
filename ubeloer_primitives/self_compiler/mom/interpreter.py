@@ -139,15 +139,23 @@ class MicroopInterpreter:
 
         fn, mod_name = self._fn_table[entry]
 
-        # What: Initialize stack pointer.
-        self._gprs[RSP.idx] = self.STACK_SIZE - 8  # What: Leave room for alignment.
-        self._gprs[RBP.idx] = self._gprs[RSP.idx]
-
         # What: Load arguments per System V calling convention.
+        # Why:  First six integer args go in GPRs; the rest live on the stack
+        #       above the (emulated) return address slot at [RSP].
         arg_regs = [RDI.idx, RSI.idx, RDX.idx, RCX.idx, 8, 9]  # R8=8, R9=9
+        stack_args = args[6:] if len(args) > 6 else []
+        caller_rsp = self.STACK_SIZE - 8 - 8 * len(stack_args)
+        # What: Keep entry RSP 8 mod 16 like a real post-CALL stack pointer.
+        misalign = (caller_rsp - 8) % 16
+        if misalign:
+            caller_rsp -= misalign
+        self._gprs[RSP.idx] = caller_rsp
+        self._gprs[RBP.idx] = caller_rsp
         for i, arg in enumerate(args):
             if i < 6:
                 self._gprs[arg_regs[i]] = _to_i64(arg)
+            else:
+                self._write_stack(caller_rsp + 8 + 8 * (i - 6), _to_i64(arg))
 
         # What: Execute the entry function.
         return self._execute_fn(fn, mod_name)
@@ -208,7 +216,13 @@ class MicroopInterpreter:
                         return_mop_idx=pc + 1,
                         saved_rbp=self._gprs[RBP.idx],
                     ))
+                    # What: Emulate CALL pushing a return address so callees see
+                    #       stack arguments at [rbp+16], [rbp+24], ...
+                    ret_rsp = self._gprs[RSP.idx] - 8
+                    self._gprs[RSP.idx] = ret_rsp
+                    self._write_stack(ret_rsp, 0)
                     ret_val = self._execute_fn(callee_fn, callee_mod)
+                    self._gprs[RSP.idx] += 8
                     self._gprs[RAX.idx] = ret_val
                     frame = self._call_stack.pop()
                     pc = pc + 1
