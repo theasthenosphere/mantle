@@ -1599,6 +1599,8 @@ pub {struct: FnLowerer}
   @borrow_sh_ep_ids :: Vec<LocalId> :
   @borrow_sh_ep_vals :: Vec<usize> :
   @local_ref_locals :: Vec<LocalId> :
+  @ref_ty_names :: Vec<String> :
+  @ref_ty_vals :: Vec<bool> :
   @self_is_ref :: bool :
   @uam_moved :: Vec<LocalId> :
   @uam_ref_bindings :: Vec<LocalId> :
@@ -1621,7 +1623,7 @@ pub {struct: FnLowerer}
       @type_ctx :: TypeContext :
     {/params}
     @ret :: FnLowerer :
-    ~result (new FnLowerer body (new MirBody locals (fcall Vec::new) basic_blocks (fcall Vec::new) arg_count 0 return_local 0) current_block 0 type_ctx type_ctx loop_stack (fcall Vec::new) current_loop_label (fcall String::new) loop_result_stack (fcall Vec::new) name_to_local (fcall HashMap::new) local_names (fcall Vec::new) local_name_ids (fcall Vec::new) self_type_name (fcall String::new) as_bytes_locals (fcall Vec::new) scalar_get_float_locals (fcall Vec::new) inferred_vec_local_ids (fcall Vec::new) inferred_vec_elem_tys (fcall Vec::new) closure_queue (fcall Vec::new) current_fn_name (fcall String::new) slice_u8_locals (fcall Vec::new) slice_qword_locals (fcall Vec::new) slice_qword_local_lens (fcall Vec::new) bytepacked_vec_locals (fcall Vec::new) cap_var_locals (fcall Vec::new) cap_var_names (fcall Vec::new) cap_var_ncaps (fcall Vec::new) i128_lo_locals (fcall Vec::new) i128_hi_locals (fcall Vec::new) uninit_local_ids (fcall Vec::new) uninit_cleared_ids (fcall Vec::new) borrow_roots (fcall Vec::new) borrow_locals (fcall Vec::new) borrow_is_mut (fcall Vec::new) borrow_mut_ep (fcall Vec::new) borrow_sh_ep (fcall Vec::new) borrow_mut_ep_ids (fcall Vec::new) borrow_mut_ep_vals (fcall Vec::new) borrow_mut_ep_kinds (fcall Vec::new) borrow_sh_ep_ids (fcall Vec::new) borrow_sh_ep_vals (fcall Vec::new) local_ref_locals (fcall Vec::new) self_is_ref false uam_moved (fcall Vec::new) uam_ref_bindings (fcall Vec::new) uam_partial_lids (fcall Vec::new) uam_partial_fields (fcall Vec::new) uam_in_field_base false fn_ret_lifetime (fcall String::new) fn_param_lt_lids (fcall Vec::new) fn_param_lt_names (fcall Vec::new) fn_lt_outlives_sub (fcall Vec::new) fn_lt_outlives_sup (fcall Vec::new) uam_diverged false rebind_mode false moved_locals (fcall Vec::new) loop_scope_marks (fcall Vec::new))
+    ~result (new FnLowerer body (new MirBody locals (fcall Vec::new) basic_blocks (fcall Vec::new) arg_count 0 return_local 0) current_block 0 type_ctx type_ctx loop_stack (fcall Vec::new) current_loop_label (fcall String::new) loop_result_stack (fcall Vec::new) name_to_local (fcall HashMap::new) local_names (fcall Vec::new) local_name_ids (fcall Vec::new) self_type_name (fcall String::new) as_bytes_locals (fcall Vec::new) scalar_get_float_locals (fcall Vec::new) inferred_vec_local_ids (fcall Vec::new) inferred_vec_elem_tys (fcall Vec::new) closure_queue (fcall Vec::new) current_fn_name (fcall String::new) slice_u8_locals (fcall Vec::new) slice_qword_locals (fcall Vec::new) slice_qword_local_lens (fcall Vec::new) bytepacked_vec_locals (fcall Vec::new) cap_var_locals (fcall Vec::new) cap_var_names (fcall Vec::new) cap_var_ncaps (fcall Vec::new) i128_lo_locals (fcall Vec::new) i128_hi_locals (fcall Vec::new) uninit_local_ids (fcall Vec::new) uninit_cleared_ids (fcall Vec::new) borrow_roots (fcall Vec::new) borrow_locals (fcall Vec::new) borrow_is_mut (fcall Vec::new) borrow_mut_ep (fcall Vec::new) borrow_sh_ep (fcall Vec::new) borrow_mut_ep_ids (fcall Vec::new) borrow_mut_ep_vals (fcall Vec::new) borrow_mut_ep_kinds (fcall Vec::new) borrow_sh_ep_ids (fcall Vec::new) borrow_sh_ep_vals (fcall Vec::new) local_ref_locals (fcall Vec::new) ref_ty_names (fcall Vec::new) ref_ty_vals (fcall Vec::new) self_is_ref false uam_moved (fcall Vec::new) uam_ref_bindings (fcall Vec::new) uam_partial_lids (fcall Vec::new) uam_partial_fields (fcall Vec::new) uam_in_field_base false fn_ret_lifetime (fcall String::new) fn_param_lt_lids (fcall Vec::new) fn_param_lt_names (fcall Vec::new) fn_lt_outlives_sub (fcall Vec::new) fn_lt_outlives_sup (fcall Vec::new) uam_diverged false rebind_mode false moved_locals (fcall Vec::new) loop_scope_marks (fcall Vec::new))
   {/fn: new}
   pub {fn: set_self_type_name}
     {params}
@@ -2747,6 +2749,208 @@ pub {struct: FnLowerer}
     {/flow: stmt}
     ~result false
   {/fn: places_carry_local_ref}
+  // True when a value of `ty` can itself be or contain a reference. Used to
+  // propagate local-reference provenance through projections without marking
+  // scalar copies (e.g. `t.1` from `(&x, 1)`) as escaping references.
+  {fn: ty_may_contain_ref}
+    {params}
+      @self :: refmutself :
+      @ty :: &Ty :
+      @depth :: usize :
+    {/params}
+    @ret :: bool :
+    ~result (call self ty_may_contain_ref_inner ty depth)
+  {/fn: ty_may_contain_ref}
+  {fn: ty_may_contain_ref_inner}
+    {params}
+      @self :: refmutself :
+      @ty :: &Ty :
+      @depth :: usize :
+    {/params}
+    @ret :: bool :
+    {flow: stmt}
+      !kind : if
+      !cond : (gt depth 8)
+      {then}
+        !return : false
+      {/then}
+    {/flow: stmt}
+    {flow: result}
+      !kind : match
+      !scrut : ty
+      {arm}
+        !pat : Ty::Ref(_, _, _)
+        ~body : true
+      {/arm}
+      {arm}
+        !pat : Ty::RawPtr(_, _)
+        ~body : true
+      {/arm}
+      {arm}
+        !pat : Ty::Infer(_)
+        {body}
+          @ri :: Ty : (call (field self type_ctx) resolve ty)
+          {flow: stmt}
+            !kind : if
+            !cond : (match (ref ri) (arm Ty::Infer(_) true) (arm _ false))
+            {then}
+              !return : true
+            {/then}
+          {/flow: stmt}
+          ~result (call self ty_may_contain_ref_inner (ref ri) (add depth 1))
+        {/body}
+      {/arm}
+      {arm}
+        !pat : Ty::Tuple(elems)
+        {body}
+          @ti :: usize : 0
+          {flow: stmt}
+            !kind : while
+            !cond : (lt ti (call elems len))
+            {body}
+              {flow: stmt}
+                !kind : if
+                !cond : (call self ty_may_contain_ref_inner (ref (index elems ti)) (add depth 1))
+                {then}
+                  !return : true
+                {/then}
+              {/flow: stmt}
+              !set ti : (add ti 1)
+            {/body}
+          {/flow: stmt}
+          ~result false
+        {/body}
+      {/arm}
+      {arm}
+        !pat : Ty::Array(elem, _)
+        ~body : (call self ty_may_contain_ref_inner elem (add depth 1))
+      {/arm}
+      {arm}
+        !pat : Ty::Slice(elem)
+        ~body : (call self ty_may_contain_ref_inner elem (add depth 1))
+      {/arm}
+      {arm}
+        !pat : Ty::Path(pname, gargs)
+        {body}
+          @gi :: usize : 0
+          {flow: stmt}
+            !kind : while
+            !cond : (lt gi (call (field gargs args) len))
+            {body}
+              {flow: stmt}
+                !kind : if
+                !cond : (call self ty_may_contain_ref_inner (ref (index (field gargs args) gi)) (add depth 1))
+                {then}
+                  !return : true
+                {/then}
+              {/flow: stmt}
+              !set gi : (add gi 1)
+            {/body}
+          {/flow: stmt}
+          @nm :: &str : (call pname as_str)
+          {flow: stmt}
+            !kind : if
+            !cond : (or (or (or (fcall str_eq_ub nm "String") (fcall str_eq_ub nm "str")) (or (fcall str_eq_ub nm "Vec") (fcall str_eq_ub nm "VecDeque"))) (or (or (or (fcall str_eq_ub nm "Option") (fcall str_eq_ub nm "Result")) (or (fcall str_eq_ub nm "HashMap") (fcall str_eq_ub nm "HashSet"))) (fcall str_eq_ub nm "Box")))
+            {then}
+              !return : false
+            {/then}
+          {/flow: stmt}
+          {flow: stmt}
+            !kind : if
+            !cond : (or (or (or (or (fcall str_eq_ub nm "bool") (fcall str_eq_ub nm "char")) (or (fcall str_eq_ub nm "u8") (fcall str_eq_ub nm "u16"))) (or (or (fcall str_eq_ub nm "u32") (fcall str_eq_ub nm "u64")) (or (fcall str_eq_ub nm "u128") (fcall str_eq_ub nm "usize")))) (or (or (or (fcall str_eq_ub nm "i8") (fcall str_eq_ub nm "i16")) (or (fcall str_eq_ub nm "i32") (fcall str_eq_ub nm "i64"))) (or (or (fcall str_eq_ub nm "i128") (fcall str_eq_ub nm "isize")) (or (fcall str_eq_ub nm "f32") (fcall str_eq_ub nm "f64")))))
+            {then}
+              !return : false
+            {/then}
+          {/flow: stmt}
+          @ci :: usize : 0
+          @cn :: usize : (call (field self ref_ty_names) len)
+          {flow: stmt}
+            !kind : while
+            !cond : (lt ci cn)
+            {body}
+              {flow: stmt}
+                !kind : if
+                !cond : (fcall str_eq_ub (call (index (field self ref_ty_names) ci) as_str) nm)
+                {then}
+                  !return : (index (field self ref_ty_vals) ci)
+                {/then}
+              {/flow: stmt}
+              !set ci : (add ci 1)
+            {/body}
+          {/flow: stmt}
+          !do : (call (field self ref_ty_names) push (call pname clone))
+          !do : (call (field self ref_ty_vals) push false)
+          @cidx :: usize : (sub (call (field self ref_ty_names) len) 1)
+          @sfn :: usize : (call (field (field self type_ctx) sf_struct) len)
+          @fi :: usize : 0
+          {flow: stmt}
+            !kind : while
+            !cond : (lt fi sfn)
+            {body}
+              {flow: stmt}
+                !kind : if
+                !cond : (fcall str_eq_ub (call (index (field (field self type_ctx) sf_struct) fi) as_str) nm)
+                {then}
+                  {flow: stmt}
+                    !kind : if
+                    !cond : (call self ty_may_contain_ref_inner (ref (index (field (field self type_ctx) sf_field_ty) fi)) (add depth 1))
+                    {then}
+                      !set (index (field self ref_ty_vals) cidx) : true
+                      !return : true
+                    {/then}
+                  {/flow: stmt}
+                {/then}
+              {/flow: stmt}
+              !set fi : (add fi 1)
+            {/body}
+          {/flow: stmt}
+          @evn :: usize : (call (field (field self type_ctx) ev_enum) len)
+          @ei :: usize : 0
+          {flow: stmt}
+            !kind : while
+            !cond : (lt ei evn)
+            {body}
+              {flow: stmt}
+                !kind : if
+                !cond : (fcall str_eq_ub (call (index (field (field self type_ctx) ev_enum) ei) as_str) nm)
+                {then}
+                  {flow: stmt}
+                    !kind : if
+                    !cond : (call self ty_may_contain_ref_inner (ref (index (field (field self type_ctx) ev_field_ty) ei)) (add depth 1))
+                    {then}
+                      !set (index (field self ref_ty_vals) cidx) : true
+                      !return : true
+                    {/then}
+                  {/flow: stmt}
+                {/then}
+              {/flow: stmt}
+              !set ei : (add ei 1)
+            {/body}
+          {/flow: stmt}
+          ~result false
+        {/body}
+      {/arm}
+      {arm}
+        !pat : _
+        ~body : false
+      {/arm}
+    {/flow: result}
+  {/fn: ty_may_contain_ref_inner}
+  {fn: propagate_local_ref_to_temp}
+    {params}
+      @self :: refmutself :
+      @source_local :: LocalId :
+      @dest_local :: LocalId :
+      @ty :: &Ty :
+    {/params}
+    {flow: stmt}
+      !kind : if
+      !cond : (and (call self is_local_ref source_local) (call self ty_may_contain_ref ty 0))
+      {then}
+        !do : (call self mark_local_ref dest_local)
+      {/then}
+    {/flow: stmt}
+  {/fn: propagate_local_ref_to_temp}
   {fn: call_is_builtin_aggregate_ctor}
     {params}
       @self :: refself :
@@ -27005,6 +27209,7 @@ pub {struct: FnLowerer}
     @cfinfo (call self compact_field_info (ref base) field_name)
     !do : (call proj push (match (ref cfinfo) (arm Some(pair) (fcall mir_declared_projection (ref (field self type_ctx)) (field pair 0) (call (field pair 1) clone))) (arm None (fcall PlaceElem::Field field_idx (fcall Some (call result_ty clone))))))
     !do : (call self push_stmt (field self current_block) (fcall Statement::Assign (new Place local tmp projection (fcall Vec::new)) (fcall Rvalue::Use (fcall Operand::Copy (new Place local (field base local) projection proj)))))
+    !do : (call self propagate_local_ref_to_temp (field base local) tmp (ref result_ty))
     ~result (new Place local tmp projection (fcall Vec::new))
   {/fn: lower_field}
   {fn: lower_field_place}
@@ -28253,6 +28458,7 @@ pub {struct: FnLowerer}
         {/flow: stmt}
         @elem_ty (call self local_array_elem_ty (field bp local))
         @result (call self emit_array_elem_load (field bp local) (field ip local) elem_ty)
+        !do : (call self propagate_local_ref_to_temp (field bp local) result (ref elem_ty))
         !return : (new Place local result projection (fcall Vec::new))
       {/then}
     {/flow: stmt}
@@ -28453,6 +28659,7 @@ pub {struct: FnLowerer}
     @proj (call (field bp projection) clone)
     !do : (call proj push (fcall PlaceElem::Index (field ip local) elem_size false))
     !do : (call self push_stmt (field self current_block) (fcall Statement::Assign (new Place local tmp projection (fcall Vec::new)) (fcall Rvalue::Use (fcall Operand::Copy (new Place local (field bp local) projection proj)))))
+    !do : (call self propagate_local_ref_to_temp (field bp local) tmp (ref result_ty))
     ~result (new Place local tmp projection (fcall Vec::new))
   {/fn: lower_index}
   {fn: lower_str_byte_index}
@@ -28773,6 +28980,7 @@ pub {struct: FnLowerer}
         !do : (call self push_stmt push_cont (fcall Statement::Assign (new Place local idx_var projection (fcall Vec::new)) (fcall Rvalue::Use (fcall Operand::Copy (new Place local next_idx projection (fcall Vec::new))))))
         !do : (call self set_terminator push_cont (fcall Terminator::Goto hdr_blk))
         !set (field self current_block) : exit_blk
+        !do : (call self propagate_local_ref_to_temp (field bp local) out_vec (ref seq_elem_ty))
         !return : (new Place local out_vec projection (fcall Vec::new))
       {/then}
     {/flow: stmt}
@@ -28781,6 +28989,7 @@ pub {struct: FnLowerer}
     @proj (call (field bp projection) clone)
     !do : (call proj push (fcall PlaceElem::Subslice lo_local hi_local))
     !do : (call self push_stmt (field self current_block) (fcall Statement::Assign (new Place local tmp projection (fcall Vec::new)) (fcall Rvalue::Use (fcall Operand::Copy (new Place local (field bp local) projection proj)))))
+    !do : (call self propagate_local_ref_to_temp (field bp local) tmp (ref result_ty))
     ~result (new Place local tmp projection (fcall Vec::new))
   {/fn: lower_index_range_slice}
   {fn: lower_tuple}
@@ -43922,6 +44131,7 @@ pub {struct: FnLowerer}
             !scrut : init_place
             {then}
               !do : (call self push_stmt (field self current_block) (fcall Statement::Assign (new Place local local_id projection (fcall Vec::new)) (fcall Rvalue::Use (fcall Operand::Copy ip))))
+              !do : (call self propagate_local_ref_to_temp (field ip local) local_id (ref bound_ty))
               {flow: stmt}
                 !kind : if
                 !cond : (and (ge __prop_src 0) (call self ty_needs_drop (ref bound_ty) 0))
@@ -43978,6 +44188,7 @@ pub {struct: FnLowerer}
                 {then}
                   @mat_local (call self new_temp (call resolved clone))
                   !do : (call self push_stmt (field self current_block) (fcall Statement::Assign (new Place local mat_local projection (fcall Vec::new)) (fcall Rvalue::Use (fcall Operand::Copy (call ipm clone)))))
+                  !do : (call self propagate_local_ref_to_temp (field ipm local) mat_local (ref resolved))
                   !set src_place : (fcall Some (new Place local mat_local projection (fcall Vec::new)))
                 {/then}
               {/flow: stmt}
@@ -44040,7 +44251,7 @@ pub {struct: FnLowerer}
             !pat : Some(ip)
             !scrut : (ref init_place)
             {then}
-              @src_loc :: LocalId : (if (call (field ip projection) is_empty) (field ip local) {body} @tmp (call self new_temp (call ty clone)) !do : (call self push_stmt (field self current_block) (fcall Statement::Assign (new Place local tmp projection (fcall Vec::new)) (fcall Rvalue::Use (fcall Operand::Copy (call ip clone))))) ~result tmp {/body})
+              @src_loc :: LocalId : (if (call (field ip projection) is_empty) (field ip local) {body} @tmp (call self new_temp (call ty clone)) !do : (call self push_stmt (field self current_block) (fcall Statement::Assign (new Place local tmp projection (fcall Vec::new)) (fcall Rvalue::Use (fcall Operand::Copy (call ip clone))))) !do : (call self propagate_local_ref_to_temp (field ip local) tmp (ref ty)) ~result tmp {/body})
               !do : (call self lower_pattern_binding pat src_loc)
             {/then}
           {/flow: stmt}
@@ -44562,6 +44773,7 @@ pub {struct: FnLowerer}
               !do : (call (field self type_ctx) bind (call name clone) ty)
               !do : (call self push_stmt (field self current_block) (fcall Statement::StorageLive local_id))
               !do : (call self push_stmt (field self current_block) (fcall Statement::Assign (new Place local local_id projection (fcall Vec::new)) (fcall Rvalue::Use (fcall Operand::Copy (new Place local source_local projection (fcall Vec::new))))))
+              !do : (call self propagate_local_ref_to_temp source_local local_id (ref ty))
               // Carry BYTE-PACKED-ness through this bind copy: a Vec<u8> bound from
               // a byte-packed source stays byte-packed (same underlying buffer), so
               // vec_iter_stride reads it at stride 1. No-op unless source_local is
@@ -44715,6 +44927,7 @@ pub {struct: FnLowerer}
               @ty (call (field self type_ctx) fresh_infer)
               @field_tmp (call self new_temp ty)
               !do : (call self push_stmt (field self current_block) (fcall Statement::Assign (new Place local field_tmp projection (fcall Vec::new)) (fcall Rvalue::Use (fcall Operand::Copy (new Place local source_local projection (mac vec (fcall PlaceElem::Field ti None)))))))
+              !do : (call self propagate_local_ref_to_temp source_local field_tmp (ref ty))
               !do : (call self lower_pattern_binding sub_pat field_tmp)
               !set ti : (add ti 1)
             {/body}
@@ -44844,6 +45057,7 @@ pub {struct: FnLowerer}
               @__pv_is_byte (or (fcall str_eq_ub __pv_ets "u8") (fcall str_eq_ub __pv_ets "i8"))
               @field_tmp (call self new_temp ty)
               !do : (call self push_stmt (field self current_block) (fcall Statement::Assign (new Place local field_tmp projection (fcall Vec::new)) (fcall Rvalue::Use (fcall Operand::Copy (new Place local source_local projection (mac vec (fcall PlaceElem::Field (add ti tag_off) None)))))))
+              !do : (call self propagate_local_ref_to_temp source_local field_tmp (ref ty))
               {flow: stmt}
                 !kind : if
                 !cond : __pv_is_byte
@@ -44913,6 +45127,7 @@ pub {struct: FnLowerer}
                             {/flow: stmt}
                             @field_tmp (call self new_temp ty)
                             !do : (call self push_stmt (field self current_block) (fcall Statement::Assign (new Place local field_tmp projection (fcall Vec::new)) (fcall Rvalue::Use (fcall Operand::Copy (new Place local source_local projection (mac vec (fcall PlaceElem::Field (add fi 1) None)))))))
+                            !do : (call self propagate_local_ref_to_temp source_local field_tmp (ref ty))
                             !do : (call self lower_pattern_binding (ref (field fp pattern)) field_tmp)
                           {/body}
                         {/arm}
@@ -44972,7 +45187,8 @@ pub {struct: FnLowerer}
                 !kind : if
                 !cond : found
                 {then}
-                  @field_tmp (call self new_temp (call (field self type_ctx) fresh_infer))
+                  @field_tmp_ty :: Ty : (call (field self type_ctx) fresh_infer)
+                  @field_tmp (call self new_temp (call field_tmp_ty clone))
                   // Declared compact layout: bind from the field's byte offset.
                   {flow: pb_compact}
                     !kind : if
@@ -44987,6 +45203,7 @@ pub {struct: FnLowerer}
                       !do : (call self push_stmt (field self current_block) (fcall Statement::Assign (new Place local field_tmp projection (fcall Vec::new)) (fcall Rvalue::Use (fcall Operand::Copy (new Place local source_local projection (mac vec (fcall PlaceElem::Field fidx None)))))))
                     {/else}
                   {/flow: pb_compact}
+                  !do : (call self propagate_local_ref_to_temp source_local field_tmp (ref field_tmp_ty))
                   !do : (call self lower_pattern_binding (ref (field fp pattern)) field_tmp)
                 {/then}
               {/flow: result}
