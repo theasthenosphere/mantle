@@ -552,6 +552,13 @@ pub {fn: emit_br}
   !do : (fcall push_all (refmut result) (ref (fcall pack_i32 target_offset)))
   ~result result
 {/fn: emit_br}
+pub {fn: emit_br_short}
+  {params}
+    @target_offset :: i64 :
+  {/params}
+  @ret :: Vec<u8> :
+  ~result (mac vec (cast 235 u8) (cast (bitand target_offset 255) u8))
+{/fn: emit_br_short}
 {fn: cc_to_jcc}
   {params}
     @cc :: usize :
@@ -633,6 +640,16 @@ pub {fn: emit_br_if}
   !do : (fcall push_all (refmut result) (ref (fcall pack_i32 target_offset)))
   ~result result
 {/fn: emit_br_if}
+pub {fn: emit_br_if_short}
+  {params}
+    @cc :: usize :
+    @target_offset :: i64 :
+  {/params}
+  @ret :: Vec<u8> :
+  @cc_byte :: u8 : (fcall cc_to_jcc cc)
+  @short_cc :: u8 : (add 112 (bitand cc_byte 15))
+  ~result (mac vec short_cc (cast (bitand target_offset 255) u8))
+{/fn: emit_br_if_short}
 pub {fn: emit_call_direct}
   {params}
     @target_offset :: i64 :
