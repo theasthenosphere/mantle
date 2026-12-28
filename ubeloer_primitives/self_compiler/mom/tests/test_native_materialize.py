@@ -24,7 +24,10 @@ from ubeloer_primitives.self_compiler.mom.elf_lifter import lift_function_bytes
 from ubeloer_primitives.self_compiler.mom.interpreter import MicroopInterpreter
 from ubeloer_primitives.self_compiler.mom.microop import (
     CC_EQ,
+    CC_LT,
     CC_NE,
+    CC_NP,
+    CC_P,
     CC_ULT,
     DataSegment,
     Microop,
@@ -725,7 +728,6 @@ uint64_t rotate_mix(uint64_t x, uint64_t k) {
             MicroopKind.BTS_R,
             MicroopKind.BTR_R,
             MicroopKind.BTC_R,
-            MicroopKind.POPCNT_R,
         ):
             with self.subTest(kind=unsupported_kind.name):
                 fn = MicroopFn(
@@ -741,6 +743,197 @@ uint64_t rotate_mix(uint64_t x, uint64_t k) {
                 )
                 with self.assertRaisesRegex(MaterializeError, f"unsupported MicroopKind {unsupported_kind.name}"):
                     materialize_crate_to_elf64(crate, "u")
+
+    def test_popcnt_32_and_64_bit_reg_and_vreg_parity(self) -> None:
+        """POPCNT_R parity vs MicroopInterpreter for 32/64-bit, default 2-op form,
+        dst==src, extended regs R12/R13, virtual GPR16/GPR17, and 32-bit zero-extension."""
+        rax = Operand.reg(PhysReg(RegClass.GPR, 0))
+        rdi = Operand.reg(PhysReg(RegClass.GPR, 7))
+        r12 = Operand.reg(PhysReg(RegClass.GPR, 12))
+        r13 = Operand.reg(PhysReg(RegClass.GPR, 13))
+        g16 = Operand.reg(PhysReg(RegClass.GPR, 16))
+        g17 = Operand.reg(PhysReg(RegClass.GPR, 17))
+
+        def _check(label: str, mops: list[Microop], args: list[int]) -> None:
+            fn = MicroopFn(name="pop_fn", microops=mops)
+            crate = MicroopCrate(
+                name="pop_test", target=Target.X86_64Linux,
+                modules=[MicroopModule(name="m", functions=[fn], data_segment=DataSegment(data=b""))],
+            )
+            oracle = MicroopInterpreter().run(crate, entry="pop_fn", args=args)
+            native = _run_materialized_native(crate, "pop_fn", args)
+            self.assertEqual(native, oracle, f"{label}: native={native} oracle={oracle}")
+
+        values = [0, 1, 0xFFFFFFFF00000000, 0x00000000FFFFFFFF, 0xFFFFFFFFFFFFFFFF, 0xDEADBEEFCAFEBABE]
+        for width in (4, 8):
+            for val in values:
+                with self.subTest(width=width, val=hex(val)):
+                    # Seed dst with non-zero high bits to verify 32-bit zero-extension
+                    _check(
+                        f"popcnt_w{width}_rax_rdi",
+                        [
+                            Microop(MicroopKind.LOAD_IMM, [rax, Operand.imm(0x1122334455667788)]),
+                            Microop(MicroopKind.POPCNT_R, [rax, rdi, Operand.imm(width)]),
+                            Microop(MicroopKind.RET, []),
+                        ],
+                        [val],
+                    )
+                    # Extended regs R12 <- R13
+                    _check(
+                        f"popcnt_w{width}_r12_r13",
+                        [
+                            Microop(MicroopKind.MOV_R, [r13, rdi]),
+                            Microop(MicroopKind.LOAD_IMM, [r12, Operand.imm(0xAAAAAAAAAAAAAAAA)]),
+                            Microop(MicroopKind.POPCNT_R, [r12, r13, Operand.imm(width)]),
+                            Microop(MicroopKind.MOV_R, [rax, r12]),
+                            Microop(MicroopKind.RET, []),
+                        ],
+                        [val],
+                    )
+                    # Virtual GPR16 <- GPR17
+                    _check(
+                        f"popcnt_w{width}_vreg",
+                        [
+                            Microop(MicroopKind.MOV_R, [g17, rdi]),
+                            Microop(MicroopKind.LOAD_IMM, [g16, Operand.imm(0xBBBBBBBBBBBBBBBB)]),
+                            Microop(MicroopKind.POPCNT_R, [g16, g17, Operand.imm(width)]),
+                            Microop(MicroopKind.MOV_R, [rax, g16]),
+                            Microop(MicroopKind.RET, []),
+                        ],
+                        [val],
+                    )
+
+        # Default 2-operand form (width=8) and dst==src
+        _check(
+            "popcnt_default_w8_self",
+            [
+                Microop(MicroopKind.MOV_R, [rax, rdi]),
+                Microop(MicroopKind.POPCNT_R, [rax, rax]),
+                Microop(MicroopKind.RET, []),
+            ],
+            [0xF0F0F0F0F0F0F0F0],
+        )
+
+    def test_popcnt_flags_and_intervening_flag_inert_op_parity(self) -> None:
+        """POPCNT_R sets ZF=(src==0) and clears CF/SF/OF/PF; verify stale flags from
+        prior CMP_R are overwritten and POPCNT_R flags survive an intervening ADD_R."""
+        rax = Operand.reg(PhysReg(RegClass.GPR, 0))
+        rdi = Operand.reg(PhysReg(RegClass.GPR, 7))
+        rsi = Operand.reg(PhysReg(RegClass.GPR, 6))
+        r8 = Operand.reg(PhysReg(RegClass.GPR, 8))
+
+        for cc_name, cc in (
+            ("EQ", CC_EQ),
+            ("NE", CC_NE),
+            ("ULT", CC_ULT),
+            ("LT", CC_LT),
+            ("P", CC_P),
+            ("NP", CC_NP),
+        ):
+            mops = [
+                # Set stale flags via CMP_R(1, 2) -> CF=1, SF=1, PF=1, ZF=0
+                Microop(MicroopKind.LOAD_IMM, [r8, Operand.imm(1)]),
+                Microop(MicroopKind.CMP_R, [r8, Operand.imm(2), Operand.imm(64)]),
+                # POPCNT_R overwrites all flags (ZF=(rdi==0), CF=SF=OF=PF=0)
+                Microop(MicroopKind.POPCNT_R, [rax, rdi, Operand.imm(8)]),
+                # Intervening flag-inert ADD_R must preserve POPCNT_R flags
+                Microop(MicroopKind.ADD_R, [rax, rsi]),
+                Microop(MicroopKind.BR_IF, [Operand.label(7), Operand.cond(cc)]),
+                Microop(MicroopKind.ADD_R, [rax, Operand.imm(1000)]),
+                Microop(MicroopKind.RET, []),
+                Microop(MicroopKind.ADD_R, [rax, Operand.imm(2000)]),
+                Microop(MicroopKind.RET, []),
+            ]
+            fn = MicroopFn(name="pop_flags", microops=mops)
+            crate = MicroopCrate(
+                name="pop_flags_crate", target=Target.X86_64Linux,
+                modules=[MicroopModule(name="m", functions=[fn], data_segment=DataSegment(data=b""))],
+            )
+            interp = MicroopInterpreter()
+            for x in (0, 1, 3, 0x8000000000000000):
+                with self.subTest(cc=cc_name, x=hex(x)):
+                    oracle = interp.run(crate, entry="pop_flags", args=[x, 5])
+                    native = _run_materialized_native(crate, "pop_flags", [x, 5])
+                    self.assertEqual(native, oracle)
+
+    @unittest.skipUnless(shutil.which("gcc"), "gcc required for native vs MOM parity tests")
+    def test_gcc_elf64_and_pe32plus_popcnt_native_parity(self) -> None:
+        """End-to-end: GCC -O2 -mpopcnt kernel compiled to BOTH Linux ELF64 and Windows
+        PE32+ -> MOM lift -> native ELF64 materialize -> host CPU execution parity."""
+        c_src = r"""
+#include <stdint.h>
+
+uint64_t popcnt_kernel(uint64_t a, uint64_t b) {
+    uint64_t c64 = (uint64_t)__builtin_popcountll(a ^ b);
+    uint32_t c32 = (uint32_t)__builtin_popcount((uint32_t)(a + b));
+    return (c64 << 8) | (uint64_t)c32;
+}
+"""
+        with tempfile.TemporaryDirectory() as td:
+            c_path = Path(td) / "pop.c"
+            elf_obj = Path(td) / "pop_elf.o"
+            pe_obj = Path(td) / "pop_win.o"
+            c_path.write_text(c_src)
+            subprocess.run(
+                [
+                    "gcc", "-O2", "-mpopcnt", "-c",
+                    "-fno-asynchronous-unwind-tables", "-fno-stack-protector",
+                    str(c_path), "-o", str(elf_obj),
+                ],
+                check=True,
+            )
+            _, elf_crate = lift_dropin_binary(elf_obj.read_bytes(), module_name="pop_elf")
+
+            all_kinds = {
+                m.kind
+                for mod in elf_crate.modules
+                for fn in mod.functions
+                for m in fn.microops
+            }
+            self.assertIn(MicroopKind.POPCNT_R, all_kinds)
+
+            subprocess.run(
+                [
+                    "gcc", "-O2", "-mpopcnt", "-mabi=ms", "-c",
+                    "-fno-asynchronous-unwind-tables", "-fno-stack-protector",
+                    str(c_path), "-o", str(pe_obj),
+                ],
+                check=True,
+            )
+            from ubeloer_primitives.self_compiler.mom.elf_lifter import parse_elf64
+            elf_win = parse_elf64(pe_obj.read_bytes())
+            text_bytes = next(s.data for s in elf_win.sections if s.name == ".text")
+            pe_bytes = build_minimal_pe32plus(text_bytes, exports={"popcnt_kernel": 0}, entry_offset=0)
+            pe_crate = lift_pe32plus_to_mom(pe_bytes, module_name="pop_pe")
+
+            for a, b in ((0, 0), (0xFFFFFFFFFFFFFFFF, 0), (0x0123456789ABCDEF, 0xFEDCBA9876543210)):
+                oracle = run_dropin_crate(elf_crate, "popcnt_kernel", [a, b])
+                elf_native = _run_materialized_native(elf_crate, "popcnt_kernel", [a, b])
+                pe_native = _run_materialized_native(pe_crate, "popcnt_kernel", [a, b])
+                self.assertEqual(elf_native, oracle)
+                self.assertEqual(pe_native, oracle)
+
+    def test_popcnt_fail_closed(self) -> None:
+        rax = Operand.reg(PhysReg(RegClass.GPR, 0))
+        bad_cases = [
+            ("width_0", [Microop(MicroopKind.POPCNT_R, [rax, rax, Operand.imm(0)]), Microop(MicroopKind.RET, [])], "unsupported POPCNT_R width"),
+            ("width_1", [Microop(MicroopKind.POPCNT_R, [rax, rax, Operand.imm(1)]), Microop(MicroopKind.RET, [])], "unsupported POPCNT_R width"),
+            ("width_2", [Microop(MicroopKind.POPCNT_R, [rax, rax, Operand.imm(2)]), Microop(MicroopKind.RET, [])], "unsupported POPCNT_R width"),
+            ("width_16", [Microop(MicroopKind.POPCNT_R, [rax, rax, Operand.imm(16)]), Microop(MicroopKind.RET, [])], "unsupported POPCNT_R width"),
+            ("too_few", [Microop(MicroopKind.POPCNT_R, [rax]), Microop(MicroopKind.RET, [])], "expects 2 or 3 operands"),
+            ("too_many", [Microop(MicroopKind.POPCNT_R, [rax, rax, Operand.imm(8), Operand.imm(0)]), Microop(MicroopKind.RET, [])], "expects 2 or 3 operands"),
+            ("bad_width_tag", [Microop(MicroopKind.POPCNT_R, [rax, rax, rax]), Microop(MicroopKind.RET, [])], "width operand must be imm"),
+            ("bad_src_tag", [Microop(MicroopKind.POPCNT_R, [rax, Operand.imm(1), Operand.imm(8)]), Microop(MicroopKind.RET, [])], "Expected GPR operand"),
+        ]
+        for name, mops, regex in bad_cases:
+            with self.subTest(case=name):
+                fn = MicroopFn(name=name, microops=mops)
+                crate = MicroopCrate(
+                    name="c", target=Target.X86_64Linux,
+                    modules=[MicroopModule(name="m", functions=[fn], data_segment=DataSegment(data=b""))],
+                )
+                with self.assertRaisesRegex(MaterializeError, regex):
+                    materialize_crate_to_elf64(crate, name)
 
 
 if __name__ == "__main__":

@@ -325,7 +325,7 @@ def _compute_flags_live_after(mops: List[Microop]) -> List[bool]:
 
             if k is MicroopKind.BR_IF:
                 in_v = True
-            elif k in (MicroopKind.CMP_R, MicroopKind.TEST_R):
+            elif k in (MicroopKind.CMP_R, MicroopKind.TEST_R, MicroopKind.POPCNT_R):
                 in_v = False
             else:
                 in_v = out_v
@@ -608,6 +608,37 @@ def _encode_function(
                 raise MaterializeError(f"{fn.name}@{mop_idx}: unsupported {k.name} count operand {ops[1]!r}")
             if preserve_flags:
                 _emit_restore_flags_redzone_safe(buf)
+            continue
+
+        if k is MicroopKind.POPCNT_R:
+            if len(ops) < 2 or len(ops) > 3:
+                raise MaterializeError(
+                    f"{fn.name}@{mop_idx}: POPCNT_R expects 2 or 3 operands, got {len(ops)}"
+                )
+            dst = _check_gpr(ops[0])
+            src = _check_gpr(ops[1])
+            if len(ops) == 3:
+                if ops[2].tag != "imm":
+                    raise MaterializeError(
+                        f"{fn.name}@{mop_idx}: POPCNT_R width operand must be imm, got {ops[2]!r}"
+                    )
+                width = int(ops[2].value)
+            else:
+                width = 8
+            if width not in (4, 8):
+                raise MaterializeError(
+                    f"{fn.name}@{mop_idx}: unsupported POPCNT_R width {width}"
+                )
+            vmap, rplan = _resolve_regs(buf, [src], [dst])
+            hd = vmap.get(dst, dst)
+            hs = vmap.get(src, src)
+            buf.append(0xF3)
+            if width == 8:
+                buf.append(_rex(w=1, r=(hd >> 3), b=(hs >> 3)))
+            elif hd >= 8 or hs >= 8:
+                buf.append(_rex(w=0, r=(hd >> 3), b=(hs >> 3)))
+            buf.extend((0x0F, 0xB8, _modrm(3, hd & 7, hs & 7)))
+            _finish_regs(buf, rplan)
             continue
 
         if k in (MicroopKind.NEG_R, MicroopKind.BIT_NOT_R):
