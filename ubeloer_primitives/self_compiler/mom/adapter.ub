@@ -5523,7 +5523,7 @@ pub {struct: LoweringResult}
     !kind : match
     !scrut : (field mop kind)
     {arm}
-      !pat : MicroopKind::LoadImm
+      !pat : MicroopKind::LoadImm | MicroopKind::LoadConstRef | MicroopKind::LeaLocal | MicroopKind::LoadExtern | MicroopKind::LoadLocal | MicroopKind::LeaSym
       {body}
       {/body}
     {/arm}
@@ -5540,13 +5540,38 @@ pub {struct: LoweringResult}
       {/body}
     {/arm}
     {arm}
-      !pat : MicroopKind::LoadR
+      !pat : MicroopKind::LoadR | MicroopKind::Lea
       {body}
         {flow: stmt}
           !kind : if
           !cond : (ge nops 2)
           {then}
             !do : (fcall peephole_mark_op_reg_read (ref (index (field mop operands) 1)) last_def)
+          {/then}
+        {/flow: stmt}
+      {/body}
+    {/arm}
+    {arm}
+      !pat : MicroopKind::PushR
+      {body}
+        {flow: stmt}
+          !kind : if
+          !cond : (ge nops 1)
+          {then}
+            !do : (fcall peephole_mark_op_reg_read (ref (index (field mop operands) 0)) last_def)
+          {/then}
+        {/flow: stmt}
+      {/body}
+    {/arm}
+    {arm}
+      !pat : MicroopKind::LoadRIdx | MicroopKind::LeaIdx
+      {body}
+        {flow: stmt}
+          !kind : if
+          !cond : (ge nops 3)
+          {then}
+            !do : (fcall peephole_mark_op_reg_read (ref (index (field mop operands) 1)) last_def)
+            !do : (fcall peephole_mark_op_reg_read (ref (index (field mop operands) 2)) last_def)
           {/then}
         {/flow: stmt}
       {/body}
@@ -5564,7 +5589,7 @@ pub {struct: LoweringResult}
       {/body}
     {/arm}
     {arm}
-      !pat : MicroopKind::StoreR
+      !pat : MicroopKind::StoreR | MicroopKind::StoreExtern | MicroopKind::StoreLocal
       {body}
         {flow: stmt}
           !kind : if
@@ -5754,7 +5779,7 @@ pub {struct: LoweringResult}
       {/body}
     {/arm}
     {arm}
-      !pat : MicroopKind::NegR
+      !pat : MicroopKind::NegR | MicroopKind::IncR | MicroopKind::DecR
       {body}
         {flow: stmt}
           !kind : if
@@ -5785,6 +5810,18 @@ pub {struct: LoweringResult}
           !cond : (ge nops 1)
           {then}
             !do : (fcall peephole_mark_op_reg_read (ref (index (field mop operands) 0)) last_def)
+          {/then}
+        {/flow: stmt}
+      {/body}
+    {/arm}
+    {arm}
+      !pat : MicroopKind::MovqToXmm | MicroopKind::MovqFromXmm
+      {body}
+        {flow: stmt}
+          !kind : if
+          !cond : (ge nops 2)
+          {then}
+            !do : (fcall peephole_mark_op_reg_read (ref (index (field mop operands) 1)) last_def)
           {/then}
         {/flow: stmt}
       {/body}
