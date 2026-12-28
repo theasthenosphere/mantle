@@ -3135,6 +3135,20 @@ pub {struct: FnLowerer}
       {/arm}
     {/flow: result}
   {/fn: expr_method_receiver_root}
+  {fn: mark_owned_receiver_root_ref}
+    {params}
+      @self :: refmutself :
+      @receiver :: &ast::Expr :
+    {/params}
+    @root :: i64 : (call self expr_method_receiver_root receiver)
+    {flow: stmt}
+      !kind : if
+      !cond : (and (ge root 0) (or (not (call self local_is_ref_or_ptr (cast root usize))) (call self is_local_ref (cast root usize))))
+      {then}
+        !do : (call self mark_local_ref (cast root usize))
+      {/then}
+    {/flow: stmt}
+  {/fn: mark_owned_receiver_root_ref}
   {fn: method_receiver_borrows_local_expr}
     {params}
       @self :: refself :
@@ -14603,6 +14617,20 @@ pub {struct: FnLowerer}
         {/flow: stmt}
         @i_raw (call self new_temp (call i64_ty clone))
         !do : (call self push_stmt (field self current_block) (fcall Statement::Assign (new Place local i_raw projection (fcall Vec::new)) (fcall Rvalue::Use (fcall Operand::Copy (call ip unwrap)))))
+        {flow: stmt}
+          !kind : iflet
+          !pat : Some(refbind __vmi_xp)
+          !scrut : (ref xp)
+          {then}
+            {flow: stmt}
+              !kind : if
+              !cond : (call self is_local_ref (field __vmi_xp local))
+              {then}
+                !do : (call self mark_owned_receiver_root_ref receiver)
+              {/then}
+            {/flow: stmt}
+          {/then}
+        {/flow: stmt}
         @x_val (call self new_local (call elem_ty clone) Mutability::Mut None)
         !do : (call self push_stmt (field self current_block) (fcall Statement::Assign (new Place local x_val projection (fcall Vec::new)) (fcall Rvalue::Use (fcall Operand::Copy (call xp unwrap)))))
         @i_idx (call self new_local (call i64_ty clone) Mutability::Mut None)
@@ -14709,6 +14737,13 @@ pub {struct: FnLowerer}
           {/then}
         {/flow: stmt}
         @other_place (call other_opt unwrap)
+        {flow: stmt}
+          !kind : if
+          !cond : (call self is_local_ref (field other_place local))
+          {then}
+            !do : (call self mark_owned_receiver_root_ref receiver)
+          {/then}
+        {/flow: stmt}
         @other_n (call self vec_len_into (ref other_place) (ref i64_ty))
         @k (call self new_local (call i64_ty clone) Mutability::Mut None)
         !do : (call self assign_const_i64 k 0)
@@ -25826,16 +25861,9 @@ pub {struct: FnLowerer}
     {/flow: stmt}
     {flow: stmt}
       !kind : if
-      !cond : (and (fcall str_eq_ub method "push") __mc_arg_lref)
+      !cond : (and (or (or (fcall str_eq_ub method "push") (fcall str_eq_ub method "insert")) (fcall str_eq_ub method "extend")) __mc_arg_lref)
       {then}
-        @__push_root :: i64 : (call self expr_method_receiver_root receiver)
-        {flow: stmt}
-          !kind : if
-          !cond : (and (ge __push_root 0) (or (not (call self local_is_ref_or_ptr (cast __push_root usize))) (call self is_local_ref (cast __push_root usize))))
-          {then}
-            !do : (call self mark_local_ref (cast __push_root usize))
-          {/then}
-        {/flow: stmt}
+        !do : (call self mark_owned_receiver_root_ref receiver)
       {/then}
     {/flow: stmt}
     ~result (new Place local result projection (fcall Vec::new))

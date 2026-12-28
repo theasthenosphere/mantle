@@ -110,6 +110,19 @@ class ReferenceAliasEscape(unittest.TestCase):
             "vec-push-local-ref-return": (
                 "fn bad() -> Vec<&i32> { let x = 42; let mut v = Vec::new(); v.push(&x); v }"
             ),
+            "vec-insert-local-ref-index": (
+                "fn bad() -> &i32 { let x = 42; let mut v = Vec::new(); v.insert(0, &x); v[0] }"
+            ),
+            "vec-insert-local-ref-return": (
+                "fn bad() -> Vec<&i32> { let x = 42; let mut v = Vec::new(); v.insert(0, &x); v }"
+            ),
+            "vec-extend-local-ref-index": (
+                "fn bad() -> &i32 { let x = 42; let mut v = Vec::new(); v.extend([&x]); v[0] }"
+            ),
+            "hashmap-insert-local-ref-return": (
+                "fn bad() -> HashMap<String, &i32> { let x = 42; let mut m = HashMap::new(); "
+                "m.insert(String::from(\"k\"), &x); m }"
+            ),
             "closure-return-local-ref": (
                 "fn bad() -> &i32 { let x = 42; let f = |y: &i32| y; f(&x) }"
             ),
@@ -137,12 +150,17 @@ fn closure_ok(x: &i32) -> &i32 { let f = |y: &i32| y; f(x) }
 fn closure_scalar_ok(x: &i32) -> i32 { let f = |y: &i32| *y; f(x) }
 fn vec_push_ok(x: &i32) -> i32 { let mut v = Vec::new(); v.push(x); if v.len() == 1 { *x } else { 1 } }
 fn vec_push_scalar_ok() -> i32 { let mut v = Vec::new(); v.push(42); v[0] }
+fn vec_insert_ok(x: &i32) -> i32 { let mut v = Vec::new(); v.insert(0, x); if v.len() == 1 { *x } else { 1 } }
+fn vec_insert_scalar_ok() -> i32 { let mut v = Vec::new(); v.insert(0, 42); v[0] }
+// Compile-only controls: Vec::extend runtime panics independently on baseline.
+fn vec_extend_scalar_control() -> i32 { let mut v = Vec::new(); v.extend([42]); v[0] }
+fn vec_extend_borrowed_control(x: &i32) -> i32 { let mut v = Vec::new(); v.extend([x]); if v.len() == 1 { *x } else { 1 } }
 fn main() -> i32 {
     let x = 42;
     let (p, n) = pair_ok(&x);
     let q = match question_ok(&x) { Some(v) => *v, None => 0 };
     let vec = vec![&x];
-    if *cast_ok(&x) + *unwrap_ok(&x) + *p + q + *vec_ok(&vec) + n + *closure_ok(&x) + closure_scalar_ok(&x) + vec_push_ok(&x) + vec_push_scalar_ok() == 379 {
+    if *cast_ok(&x) + *unwrap_ok(&x) + *p + q + *vec_ok(&vec) + n + *closure_ok(&x) + closure_scalar_ok(&x) + vec_push_ok(&x) + vec_push_scalar_ok() + vec_insert_ok(&x) + vec_insert_scalar_ok() == 463 {
         42
     } else { 1 }
 }
