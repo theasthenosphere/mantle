@@ -189,6 +189,12 @@
   //   ... 62 F2 7D 28 52 D1 ...
   !do : (fcall emit_os_intrinsic_one (refmut text_data) (refmut fn_offsets) "__ubeloer_vpdpwssd_8"
          (mac vec (cast 197 u8) (cast 254 u8) (cast 111 u8) (cast 7 u8) (cast 197 u8) (cast 254 u8) (cast 111 u8) (cast 14 u8) (cast 197 u8) (cast 254 u8) (cast 111 u8) (cast 18 u8) (cast 98 u8) (cast 242 u8) (cast 125 u8) (cast 40 u8) (cast 82 u8) (cast 209 u8) (cast 197 u8) (cast 254 u8) (cast 127 u8) (cast 17 u8)))
+  // vdpbf16ps 256-bit: out[8 f32] = acc[8 f32] + pairwise dot of 16 bf16 lanes.
+  // ABI: (a_bf16_ptr=rdi, b_bf16_ptr=rsi, acc_f32_ptr=rdx, out_f32_ptr=rcx),
+  // each buffer 32 bytes. Requires AVX512_BF16 + AVX512VL; caller CPUID-gates.
+  //   C5 FE 6F 07  C5 FE 6F 0E  C5 FE 6F 12  62 F2 7E 28 52 D1  C5 FE 7F 11
+  !do : (fcall emit_os_intrinsic_one (refmut text_data) (refmut fn_offsets) "__ubeloer_vdpbf16ps_8"
+         (mac vec (cast 197 u8) (cast 254 u8) (cast 111 u8) (cast 7 u8) (cast 197 u8) (cast 254 u8) (cast 111 u8) (cast 14 u8) (cast 197 u8) (cast 254 u8) (cast 111 u8) (cast 18 u8) (cast 98 u8) (cast 242 u8) (cast 126 u8) (cast 40 u8) (cast 82 u8) (cast 209 u8) (cast 197 u8) (cast 254 u8) (cast 127 u8) (cast 17 u8)))
 {/fn: emit_simd_intrinsic_bodies}
 
 // __ubeloer_vdot_f64(a_ptr, b_ptr, pair_count, out_ptr) — full-N dot product.
