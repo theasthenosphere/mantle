@@ -11,8 +11,11 @@ Supported:
 - DOS header (`MZ`) + `e_lfanew` + `PE\\0\\0` signature
 - COFF header (`Machine == 0x8664` AMD64)
 - PE32+ Optional Header (`Magic == 0x20B`, `AddressOfEntryPoint`, `ImageBase`)
-- Section table (`.text` / executable code sections)
+- Section table (`.text` / executable code sections, `.rdata`/`.data`/`.bss` data sections)
 - Export Directory table (named exports, rejecting forwarded exports fail-closed)
+- Exception Directory (`.pdata` `RUNTIME_FUNCTION` exact function bounds when present)
+- RIP-relative data references into mapped PE `.rdata`/`.data`/`.bss` sections
+  (remapped into `GLOBAL_DATA_BASE`; unmapped RVAs remain fail-closed)
 - Internal relative `CALL` targets between lifted functions in `.text`
 - Emits `MicroopCrate` with `target=Target.X86_64Windows`
 - Windows x64 ABI execution (`RCX, RDX, R8, R9`, 32-byte shadow space, 16-byte
@@ -26,9 +29,7 @@ Fail-closed rejections:
 - Out-of-bounds section raw data, zero sections, or overlapping/truncated exports
 - Forwarded exports (RVA inside Export Directory)
 - External DLL imports, delay-load imports, base relocations, and TLS directories
-- Non-executable PE data sections (`.rdata`/`.data`/`.bss`) — PE RVA data-symbol
-  remapping into `GLOBAL_DATA_BASE` is not yet wired, so lifting fails closed
-  rather than silently leaving RIP-relative data references unmapped
+- Unmapped RIP-relative data references (e.g. IAT slots or out-of-section RVAs)
 - Unsupported x86-64 instructions (delegated fail-closed to `elf_lifter`)
 """
 
@@ -40,7 +41,9 @@ from typing import Dict, List, Optional, Tuple
 
 from ubeloer_primitives.self_compiler.mom.elf_lifter import (
     ElfLiftError,
+    ElfReloc,
     GLOBAL_DATA_BASE,
+    R_X86_64_PC32,
     lift_function_bytes,
 )
 from ubeloer_primitives.self_compiler.mom.interpreter import (
@@ -124,6 +127,7 @@ class PeImage:
     relocs_present: bool = False
     tls_present: bool = False
     delay_imports_present: bool = False
+    pdata_bounds: Optional[Dict[int, int]] = None
 
     def rva_to_section(self, rva: int) -> Optional[PeSection]:
         for sec in self.sections:
@@ -194,6 +198,7 @@ def parse_pe32plus(data: bytes) -> PeImage:
 
     export_rva = export_size = 0
     import_rva = import_size = 0
+    exc_rva = exc_size = 0
     reloc_rva = reloc_size = 0
     tls_rva = tls_size = 0
     delay_import_rva = delay_import_size = 0
@@ -201,6 +206,8 @@ def parse_pe32plus(data: bytes) -> PeImage:
         export_rva, export_size = struct.unpack_from("<II", data, opt_off + 112)
     if num_data_dirs >= 2:
         import_rva, import_size = struct.unpack_from("<II", data, opt_off + 120)
+    if num_data_dirs >= 4:
+        exc_rva, exc_size = struct.unpack_from("<II", data, opt_off + 112 + 3 * 8)
     if num_data_dirs >= 6:
         reloc_rva, reloc_size = struct.unpack_from("<II", data, opt_off + 112 + 5 * 8)
     if num_data_dirs >= 10:
@@ -255,7 +262,40 @@ def parse_pe32plus(data: bytes) -> PeImage:
         relocs_present=(reloc_rva != 0 and reloc_size > 0),
         tls_present=(tls_rva != 0 and tls_size > 0),
         delay_imports_present=(delay_import_rva != 0 and delay_import_size > 0),
+        pdata_bounds={},
     )
+
+    # Parse .pdata / Exception Directory (RUNTIME_FUNCTION: BeginRVA, EndRVA, UnwindInfoRVA)
+    if exc_rva != 0 and exc_size > 0:
+        if exc_size % 12 != 0:
+            raise PeLiftError(f"PE32+ exception directory size {exc_size} is not a multiple of 12")
+        exc_off = image.rva_to_file_offset(exc_rva)
+        if exc_off is None or exc_off + exc_size > len(data):
+            raise PeLiftError(f"PE32+ exception directory RVA 0x{exc_rva:x} out of bounds")
+        pdata_intervals: List[Tuple[int, int]] = []
+        for pos in range(exc_off, exc_off + exc_size, 12):
+            begin_rva, end_rva, _unwind_rva = struct.unpack_from("<III", data, pos)
+            if begin_rva == 0 and end_rva == 0:
+                continue
+            if end_rva <= begin_rva:
+                raise PeLiftError(
+                    f"Invalid .pdata RUNTIME_FUNCTION range 0x{begin_rva:x}..0x{end_rva:x}"
+                )
+            sec = image.rva_to_section(begin_rva)
+            if sec is None or not sec.is_executable or end_rva > sec.virtual_address + sec.mapped_size:
+                raise PeLiftError(
+                    f".pdata RUNTIME_FUNCTION 0x{begin_rva:x}..0x{end_rva:x} outside executable section"
+                )
+            pdata_intervals.append((begin_rva, end_rva))
+        pdata_intervals.sort()
+        prev_end = -1
+        for begin_rva, end_rva in pdata_intervals:
+            if begin_rva < prev_end:
+                raise PeLiftError(
+                    f"Overlapping .pdata RUNTIME_FUNCTION at 0x{begin_rva:x}..0x{end_rva:x}"
+                )
+            image.pdata_bounds[begin_rva] = end_rva
+            prev_end = end_rva
 
     if export_rva != 0 and export_size > 0:
         if export_size < 40:
@@ -323,6 +363,188 @@ def _trim_pe_padding(code: bytes) -> bytes:
     return code[:end] if end > 0 else code
 
 
+_LEGACY_PREFIXES = frozenset({0x26, 0x2E, 0x36, 0x3E, 0x64, 0x65, 0x66, 0x67, 0xF0, 0xF2, 0xF3})
+
+# One-byte opcodes with ModRM and 0 trailing immediate bytes
+_OP1_MODRM_IMM0 = frozenset({
+    0x00, 0x01, 0x02, 0x03, 0x08, 0x09, 0x0A, 0x0B,
+    0x10, 0x11, 0x12, 0x13, 0x18, 0x19, 0x1A, 0x1B,
+    0x20, 0x21, 0x22, 0x23, 0x28, 0x29, 0x2A, 0x2B,
+    0x30, 0x31, 0x32, 0x33, 0x38, 0x39, 0x3A, 0x3B,
+    0x63,  # movsxd
+    0x84, 0x85, 0x86, 0x87,  # test, xchg
+    0x88, 0x89, 0x8A, 0x8B, 0x8D, 0x8F,  # mov, lea, pop r/m
+    0xD0, 0xD1, 0xD2, 0xD3,  # shift by 1 / cl
+    0xFE, 0xFF,  # inc/dec/call/jmp/push r/m
+})
+
+# One-byte opcodes with ModRM and 1-byte trailing immediate
+_OP1_MODRM_IMM1 = frozenset({0x6B, 0x80, 0x83, 0xC0, 0xC1, 0xC6})
+
+# Two-byte (0F xx) opcodes with ModRM and 0 trailing immediate bytes
+_OP2_MODRM_IMM0 = frozenset({
+    0x1E,  # endbr64 / nop
+    0x1F,  # multi-byte nop
+    *range(0x40, 0x50),  # cmovcc
+    *range(0x90, 0xA0),  # setcc
+    0xA3, 0xA5, 0xAB, 0xAD, 0xAF,  # bt, shld cl, bts, shrd cl, imul
+    0xB0, 0xB1, 0xB3, 0xB6, 0xB7, 0xBB, 0xBC, 0xBD, 0xBE, 0xBF,  # cmpxchg, btr, movzx, btc, bsf, bsr, movsx
+    0xC0, 0xC1,  # xadd
+})
+
+# Two-byte (0F xx) opcodes with ModRM and 1-byte trailing immediate
+_OP2_MODRM_IMM1 = frozenset({0xA4, 0xAC, 0xBA})
+
+
+def _synthesize_pe_rip_relocs(
+    code: bytes,
+    text_rva: int,
+    fn_off: int,
+    map_rva_to_data_addr,
+    relocs_by_sec_off: Dict[int, ElfReloc],
+    data_sym_addrs: Dict[int, int],
+    next_sym_id: int,
+) -> int:
+    """Walk x86-64 instructions in `code` and synthesize PC32 relocs for RIP-relative
+    memory operands targeting mapped PE data sections (.rdata/.data/.bss).
+
+    Fail-closed: unmapped RVAs (e.g. IAT slots) and unrecognized opcodes produce no
+    synthetic relocation, so `elf_lifter.lift_function_bytes` rejects them.
+    """
+    pos = 0
+    n = len(code)
+    while pos < n:
+        has_66 = False
+        while pos < n and code[pos] in _LEGACY_PREFIXES:
+            if code[pos] == 0x66:
+                has_66 = True
+            pos += 1
+        if pos >= n:
+            break
+        rex_w = False
+        if 0x40 <= code[pos] <= 0x4F:
+            rex_w = bool(code[pos] & 0x08)
+            pos += 1
+        if pos >= n:
+            break
+
+        op = code[pos]
+        pos += 1
+        has_modrm = False
+        imm_len = 0
+        is_group3 = False
+
+        if op == 0x0F:
+            if pos >= n:
+                break
+            op2 = code[pos]
+            pos += 1
+            if op2 in _OP2_MODRM_IMM0:
+                has_modrm = True
+            elif op2 in _OP2_MODRM_IMM1:
+                has_modrm = True
+                imm_len = 1
+            elif 0x80 <= op2 <= 0x8F:  # jcc rel32
+                pos += 4
+                continue
+            elif 0xC8 <= op2 <= 0xCF:  # bswap r32/r64
+                continue
+            else:
+                break
+        elif op in _OP1_MODRM_IMM0:
+            has_modrm = True
+        elif op in _OP1_MODRM_IMM1:
+            has_modrm = True
+            imm_len = 1
+        elif op in (0x69, 0x81, 0xC7):  # imul/alu/mov r/m, imm16/32
+            has_modrm = True
+            imm_len = 2 if (has_66 and not rex_w) else 4
+        elif op in (0xF6, 0xF7):  # group 3 (test has imm, not/neg/mul/div have 0)
+            has_modrm = True
+            is_group3 = True
+        elif op in (0x90, 0x98, 0x99, 0xC3, 0xC9, 0xCC) or (0x50 <= op <= 0x5F):
+            continue
+        elif (0x70 <= op <= 0x7F) or op == 0xEB:  # jcc/jmp rel8
+            pos += 1
+            continue
+        elif op in (0xE8, 0xE9):  # call/jmp rel32
+            pos += 4
+            continue
+        elif 0xB0 <= op <= 0xB7:  # mov r8, imm8
+            pos += 1
+            continue
+        elif 0xB8 <= op <= 0xBF:  # mov r16/32/64, imm
+            pos += 8 if rex_w else (2 if has_66 else 4)
+            continue
+        elif op in (0x04, 0x0C, 0x14, 0x1C, 0x24, 0x2C, 0x34, 0x3C, 0xA8):  # alu al, imm8
+            pos += 1
+            continue
+        elif op in (0x05, 0x0D, 0x15, 0x1D, 0x25, 0x2D, 0x35, 0x3D, 0xA9):  # alu eax, imm16/32
+            pos += 2 if (has_66 and not rex_w) else 4
+            continue
+        elif op == 0x6A:  # push imm8
+            pos += 1
+            continue
+        elif op == 0x68:  # push imm32
+            pos += 2 if (has_66 and not rex_w) else 4
+            continue
+        else:
+            break
+
+        if not has_modrm:
+            continue
+        if pos >= n:
+            break
+        modrm = code[pos]
+        pos += 1
+        mod = (modrm >> 6) & 3
+        reg = (modrm >> 3) & 7
+        rm = modrm & 7
+
+        if is_group3:
+            if reg in (0, 1):  # TEST r/m, imm
+                imm_len = 1 if op == 0xF6 else (2 if (has_66 and not rex_w) else 4)
+            else:
+                imm_len = 0
+
+        if mod != 3 and rm == 4:  # SIB byte
+            if pos >= n:
+                break
+            sib = code[pos]
+            pos += 1
+            if mod == 0 and (sib & 7) == 5:
+                pos += 4
+        elif mod == 0 and rm == 5:  # RIP-relative disp32!
+            if pos + 4 > n:
+                break
+            disp_pos = pos
+            (disp32,) = struct.unpack_from("<i", code, disp_pos)
+            pos += 4
+            next_ip_off = fn_off + disp_pos + 4 + imm_len
+            target_rva = text_rva + next_ip_off + disp32
+            sym_addr = map_rva_to_data_addr(target_rva)
+            if sym_addr is not None:
+                sym_id = next_sym_id
+                next_sym_id += 1
+                data_sym_addrs[sym_id] = sym_addr
+                relocs_by_sec_off[fn_off + disp_pos] = ElfReloc(
+                    r_offset=fn_off + disp_pos,
+                    r_type=R_X86_64_PC32,
+                    r_sym=sym_id,
+                    r_addend=-(4 + imm_len),
+                    sym_name=f"pe_data_{target_rva:x}",
+                )
+            pos += imm_len
+            continue
+
+        if mod == 1:
+            pos += 1
+        elif mod == 2:
+            pos += 4
+        pos += imm_len
+    return next_sym_id
+
+
 def lift_pe32plus_to_mom(
     data: bytes,
     module_name: str = "lifted_pe",
@@ -369,7 +591,7 @@ def lift_pe32plus_to_mom(
 
     candidates.sort(key=lambda item: (item[0], item[1]))
 
-    # Compute deterministic function spans from sorted offsets (or explicit fn_sizes)
+    # Compute deterministic function spans from sorted offsets (or .pdata / explicit fn_sizes)
     all_starts = sorted({off for off, _ in candidates})
     next_start_map: Dict[int, int] = {}
     for i, off in enumerate(all_starts):
@@ -390,22 +612,41 @@ def lift_pe32plus_to_mom(
         fn_ids_by_name[name] = idx
         fn_ids_by_section_off[off] = idx
 
-    # Fail closed on non-executable readable data sections (.rdata/.data/.bss):
-    # PE RVA-to-GLOBAL_DATA_BASE data relocation mapping is not yet wired, so
-    # do not silently copy unmapped data sections into the crate.
+    # Materialize non-executable readable PE data sections (.rdata/.data/.bss) into
+    # GLOBAL_DATA_BASE and record RVA ranges for RIP-relative relocation synthesis.
+    data_blob = bytearray()
+    mapped_data_ranges: List[Tuple[int, int, int]] = []
     for sec in image.sections:
         if sec.index == text_sec.index or sec.is_executable or not sec.is_readable:
             continue
         if sec.name.startswith((".pdata", ".xdata", ".rsrc", ".reloc", ".debug", ".edata", ".idata")):
             continue
-        if sec.mapped_size > 0:
-            raise PeLiftError(
-                f"PE32+ non-executable data section '{sec.name}' is not yet supported "
-                "(PE RVA data remapping is not implemented)"
-            )
+        sec_sz = sec.mapped_size
+        if sec_sz == 0:
+            continue
+        aligned = (len(data_blob) + 15) & ~15
+        if aligned > len(data_blob):
+            data_blob.extend(b"\x00" * (aligned - len(data_blob)))
+        mapped_data_ranges.append((sec.virtual_address, sec.virtual_address + sec_sz, aligned))
+        if (sec.characteristics & IMAGE_SCN_CNT_UNINITIALIZED_DATA) and sec.raw_size == 0:
+            data_blob.extend(b"\x00" * sec_sz)
+        else:
+            data_blob.extend(sec.data[:sec_sz].ljust(sec_sz, b"\x00"))
+
+    def _map_rva_to_data_addr(rva: int) -> Optional[int]:
+        for start_rva, end_rva, blob_off in mapped_data_ranges:
+            if start_rva <= rva < end_rva:
+                return GLOBAL_DATA_BASE + blob_off + (rva - start_rva)
+        return None
+
+    pdata_bounds = image.pdata_bounds or {}
+    relocs_by_sec_off: Dict[int, ElfReloc] = {}
+    data_sym_addrs: Dict[int, int] = {}
+    next_sym_id = 1
 
     functions: List[MicroopFn] = []
     for off, name in selected:
+        fn_rva = text_start + off
         if fn_sizes is not None and name in fn_sizes:
             sz = fn_sizes[name]
             if sz <= 0 or off + sz > text_limit:
@@ -413,9 +654,27 @@ def lift_pe32plus_to_mom(
                     f"Explicit size {sz} for '{name}' at 0x{off:x} exceeds code size 0x{text_limit:x}"
                 )
             code = text_bytes[off : off + sz]
+        elif fn_rva in pdata_bounds:
+            end_rva = pdata_bounds[fn_rva]
+            end_off = end_rva - text_start
+            if end_off <= off or end_off > text_limit:
+                raise PeLiftError(
+                    f".pdata range 0x{fn_rva:x}..0x{end_rva:x} for '{name}' exceeds code section"
+                )
+            code = text_bytes[off:end_off]
         else:
             end_off = next_start_map[off]
             code = _trim_pe_padding(text_bytes[off:end_off])
+        if mapped_data_ranges:
+            next_sym_id = _synthesize_pe_rip_relocs(
+                code=code,
+                text_rva=text_start,
+                fn_off=off,
+                map_rva_to_data_addr=_map_rva_to_data_addr,
+                relocs_by_sec_off=relocs_by_sec_off,
+                data_sym_addrs=data_sym_addrs,
+                next_sym_id=next_sym_id,
+            )
         try:
             fn = lift_function_bytes(
                 fn_name=name,
@@ -423,8 +682,8 @@ def lift_pe32plus_to_mom(
                 fn_section_offset=off,
                 fn_ids_by_name=fn_ids_by_name,
                 fn_ids_by_section_off=fn_ids_by_section_off,
-                relocs_by_sec_off={},
-                data_sym_addrs={},
+                relocs_by_sec_off=relocs_by_sec_off,
+                data_sym_addrs=data_sym_addrs,
             )
         except ElfLiftError as exc:
             raise PeLiftError(f"Failed lifting PE32+ function '{name}': {exc}") from exc
@@ -433,7 +692,7 @@ def lift_pe32plus_to_mom(
     mod = MicroopModule(
         name=module_name,
         functions=functions,
-        data_segment=DataSegment(data=b""),
+        data_segment=DataSegment(data=bytes(data_blob)),
     )
     return MicroopCrate(name=module_name, target=Target.X86_64Windows, modules=[mod])
 
@@ -489,13 +748,14 @@ def build_minimal_pe32plus(
     exports: Optional[Dict[str, int]] = None,
     entry_offset: int = 0,
     rdata_bytes: bytes = b"",
+    data_bytes: bytes = b"",
+    pdata_entries: Optional[List[Tuple[int, int]]] = None,
     image_base: int = 0x140000000,
 ) -> bytes:
     """Build a spec-compliant minimal PE32+ x86-64 image from raw .text and export offsets.
 
     `exports` maps function name -> byte offset within `text_bytes`.
-    Useful for packaging compiler-generated Windows x64 machine code into a
-    valid PE32+ image for end-to-end lifting and parity tests.
+    `pdata_entries` lists `(begin_off, end_off)` byte ranges within `text_bytes`.
     """
     if not text_bytes:
         raise ValueError("text_bytes must be non-empty")
@@ -575,6 +835,31 @@ def build_minimal_pe32plus(
         ))
         next_rva = align_up(next_rva + len(rdata_bytes), sec_align)
 
+    if data_bytes:
+        sections_spec.append((
+            b".data\x00\x00\x00",
+            next_rva,
+            data_bytes,
+            0xC0000040,  # INITIALIZED_DATA | READ | WRITE
+        ))
+        next_rva = align_up(next_rva + len(data_bytes), sec_align)
+
+    pdata_rva = 0
+    pdata_size = 0
+    if pdata_entries:
+        pdata_rva = next_rva
+        pbuf = bytearray()
+        for begin_off, end_off in sorted(pdata_entries):
+            pbuf.extend(struct.pack("<III", text_rva + begin_off, text_rva + end_off, 0))
+        pdata_size = len(pbuf)
+        sections_spec.append((
+            b".pdata\x00\x00",
+            pdata_rva,
+            bytes(pbuf),
+            0x40000040,  # INITIALIZED_DATA | READ
+        ))
+        next_rva = align_up(pdata_rva + len(pbuf), sec_align)
+
     num_sections = len(sections_spec)
     e_lfanew = 0x80
     opt_size = 240  # 112 + 16 * 8 data directories
@@ -611,6 +896,8 @@ def build_minimal_pe32plus(
     struct.pack_into("<I", out, opt_off + 108, 16)  # NumberOfRvaAndSizes
     if export_rva:
         struct.pack_into("<II", out, opt_off + 112, export_rva, export_size)
+    if pdata_rva:
+        struct.pack_into("<II", out, opt_off + 112 + 3 * 8, pdata_rva, pdata_size)
 
     # Section table + section data
     sec_off = opt_off + opt_size

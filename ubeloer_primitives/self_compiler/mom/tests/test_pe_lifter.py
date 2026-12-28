@@ -22,13 +22,14 @@ from ubeloer_primitives.self_compiler.mom.pe_lifter import (
 )
 
 
-def _compile_win64_c_to_pe(c_source: str, opt_level: str) -> bytes:
+def _compile_win64_c_to_pe(c_source: str, opt_level: str, pic: bool = False) -> bytes:
     """Compile C with GCC Microsoft x64 ABI (-mabi=ms) and package into a PE32+ image."""
     with tempfile.TemporaryDirectory(prefix="pe-lifter-test-") as td:
         tdp = Path(td)
         src = tdp / "win_mod.c"
         obj = tdp / "win_mod.o"
         src.write_text(c_source, encoding="utf-8")
+        pic_flags = ["-fPIC"] if pic else ["-fno-pic", "-fno-pie"]
         subprocess.run(
             [
                 "gcc",
@@ -36,8 +37,7 @@ def _compile_win64_c_to_pe(c_source: str, opt_level: str) -> bytes:
                 "-mabi=ms",
                 "-fno-asynchronous-unwind-tables",
                 "-fno-stack-protector",
-                "-fno-pic",
-                "-fno-pie",
+                *pic_flags,
                 "-mno-sse",
                 "-c",
                 str(src),
@@ -52,18 +52,71 @@ def _compile_win64_c_to_pe(c_source: str, opt_level: str) -> bytes:
         text_sec = elf.sections_by_name[".text"]
         text_buf = bytearray(text_sec.data)
         exports = {}
-        sym_offsets = {}
+        pdata_entries = []
+        sym_text_offsets = {}
         for sym in elf.symbols:
             if sym.st_type == 2 and sym.st_shndx == text_sec.index and sym.st_size > 0 and sym.name:
                 exports[sym.name] = sym.st_value
-                sym_offsets[sym.index] = sym.st_value
-        # Link internal PC32/PLT32 relocations within .text (as a PE linker does)
+                pdata_entries.append((sym.st_value, sym.st_value + sym.st_size))
+                sym_text_offsets[sym.index] = sym.st_value
+
+        # Collect .rodata* and .data sections to pack as PE32+ .rdata and .data
+        rdata_buf = bytearray()
+        data_buf = bytearray()
+        ro_sec_offsets = {}
+        rw_sec_offsets = {}
+        for sec in elf.sections:
+            if sec.sh_size == 0:
+                continue
+            if sec.name == ".rodata" or sec.name.startswith(".rodata."):
+                aligned = (len(rdata_buf) + 15) & ~15
+                rdata_buf.extend(b"\x00" * (aligned - len(rdata_buf)))
+                ro_sec_offsets[sec.index] = aligned
+                rdata_buf.extend(sec.data[: sec.sh_size])
+            elif sec.name == ".data":
+                aligned = (len(data_buf) + 15) & ~15
+                data_buf.extend(b"\x00" * (aligned - len(data_buf)))
+                rw_sec_offsets[sec.index] = aligned
+                data_buf.extend(sec.data[: sec.sh_size])
+
+        # Compute PE section RVAs matching build_minimal_pe32plus layout
+        def align_up(v: int, a: int) -> int:
+            return (v + a - 1) & ~(a - 1)
+
+        text_rva = 0x1000
+        next_rva = align_up(text_rva + len(text_buf), 0x1000)
+        if exports:
+            # Estimate .edata size (always < 0x1000 in tests)
+            next_rva = align_up(next_rva + 0x100, 0x1000)
+        rdata_rva = next_rva if rdata_buf else 0
+        if rdata_buf:
+            next_rva = align_up(next_rva + len(rdata_buf), 0x1000)
+        data_rva = next_rva if data_buf else 0
+
+        sym_rvas = {}
+        for sym in elf.symbols:
+            if sym.index in sym_text_offsets:
+                sym_rvas[sym.index] = text_rva + sym_text_offsets[sym.index]
+            elif sym.st_shndx in ro_sec_offsets:
+                sym_rvas[sym.index] = rdata_rva + ro_sec_offsets[sym.st_shndx] + sym.st_value
+            elif sym.st_shndx in rw_sec_offsets:
+                sym_rvas[sym.index] = data_rva + rw_sec_offsets[sym.st_shndx] + sym.st_value
+
+        # Link PC32/PLT32 relocations within .text (both internal calls and RIP-relative data)
         for rl in elf.relocs_by_section.get(text_sec.index, []):
-            if rl.r_sym in sym_offsets and rl.r_type in (2, 4):  # R_X86_64_PC32 / PLT32
-                rel32 = (sym_offsets[rl.r_sym] + rl.r_addend - rl.r_offset) & 0xFFFFFFFF
+            if rl.r_sym in sym_rvas and rl.r_type in (2, 4):  # R_X86_64_PC32 / PLT32
+                rel32 = (sym_rvas[rl.r_sym] + rl.r_addend - (text_rva + rl.r_offset)) & 0xFFFFFFFF
                 struct.pack_into("<I", text_buf, rl.r_offset, rel32)
+
         entry_off = exports.get("win_entry", min(exports.values()))
-        return build_minimal_pe32plus(bytes(text_buf), exports=exports, entry_offset=entry_off)
+        return build_minimal_pe32plus(
+            bytes(text_buf),
+            exports=exports,
+            entry_offset=entry_off,
+            rdata_bytes=bytes(rdata_buf),
+            data_bytes=bytes(data_buf),
+            pdata_entries=pdata_entries,
+        )
 
 
 class PeLifterTests(unittest.TestCase):
@@ -199,10 +252,83 @@ class PeLifterTests(unittest.TestCase):
             with self.assertRaisesRegex(PeLiftError, pattern):
                 lift_pe32plus_to_mom(bytes(mut))
 
-        # 9. Non-executable PE data section (.rdata) fails closed until PE RVA data remapping is wired
-        pe_with_rdata = build_minimal_pe32plus(valid_code, exports={"id": 0}, rdata_bytes=b"hello\x00")
-        with self.assertRaisesRegex(PeLiftError, "non-executable data section"):
-            lift_pe32plus_to_mom(pe_with_rdata)
+        # 9. Unmapped RIP-relative data access (pointing outside any PE data section) fails closed
+        # mov rax, [rip + 0x5000]; ret
+        unmapped_rip = bytes([0x48, 0x8B, 0x05, 0x00, 0x50, 0x00, 0x00, 0xC3])
+        pe_unmapped = build_minimal_pe32plus(unmapped_rip, exports={"bad_rip": 0}, rdata_bytes=b"hello\x00")
+        with self.assertRaisesRegex(PeLiftError, "RIP-relative"):
+            lift_pe32plus_to_mom(pe_unmapped)
+
+    def test_pdata_exact_bounds_skip_unliftable_gap_bytes(self) -> None:
+        # fn1: mov rax, rcx; ret (4 bytes), followed by 2-byte UD2 gap, then fn2: mov rax, rdx; ret
+        code = bytes([0x48, 0x89, 0xC8, 0xC3, 0x0F, 0x0B, 0x48, 0x89, 0xD0, 0xC3])
+        pe_bytes = build_minimal_pe32plus(
+            code,
+            exports={"fn1": 0, "fn2": 6},
+            pdata_entries=[(0, 4), (6, 10)],
+        )
+        crate = lift_pe32plus_to_mom(pe_bytes, module_name="pdata_exact")
+        self.assertEqual(crate.target, Target.X86_64Windows)
+        self.assertEqual(run_lifted_pe_function(crate, "fn1", [11, 22]), 11)
+        self.assertEqual(run_lifted_pe_function(crate, "fn2", [11, 22]), 22)
+
+        # Overlapping .pdata records must fail closed
+        bad_overlap = build_minimal_pe32plus(
+            code,
+            exports={"fn1": 0, "fn2": 6},
+            pdata_entries=[(0, 8), (6, 10)],
+        )
+        with self.assertRaisesRegex(PeLiftError, "Overlapping .pdata"):
+            parse_pe32plus(bad_overlap)
+
+        # Out-of-executable-section .pdata record must fail closed
+        bad_oob = build_minimal_pe32plus(
+            code,
+            exports={"fn1": 0},
+            pdata_entries=[(0, 0x400)],
+        )
+        with self.assertRaisesRegex(PeLiftError, "outside executable section"):
+            parse_pe32plus(bad_oob)
+
+    @unittest.skipUnless(shutil.which("gcc"), "gcc required for Windows x64 .rdata/.data tests")
+    def test_pe32plus_rdata_lookup_tables_and_mutable_data_globals(self) -> None:
+        c_code = """
+        #include <stdint.h>
+
+        static const int64_t WEIGHTS[4] = { 3, -5, 7, 11 };
+        static const uint64_t SBOX[8] = {
+            0x13579BDFULL, 0x2468ACE0ULL, 0x10203040ULL, 0x50607080ULL,
+            0x0F1E2D3CULL, 0x4B5A6978ULL, 0x8796A5B4ULL, 0xC3D2E1F0ULL
+        };
+        static int64_t g_acc = 100;
+
+        int64_t win_dot4_weights(int64_t x0, int64_t x1, int64_t x2, int64_t x3) {
+            return x0 * WEIGHTS[0] + x1 * WEIGHTS[1] + x2 * WEIGHTS[2] + x3 * WEIGHTS[3];
+        }
+
+        int64_t win_sbox_acc(int64_t idx, int64_t delta) {
+            int64_t s = (int64_t)(SBOX[idx & 7] & 0xFFFFULL);
+            g_acc += delta;
+            return s + g_acc;
+        }
+        """
+        sbox = [
+            0x13579BDF, 0x2468ACE0, 0x10203040, 0x50607080,
+            0x0F1E2D3C, 0x4B5A6978, 0x8796A5B4, 0xC3D2E1F0,
+        ]
+        for opt in ("O0", "O1", "O2"):
+            with self.subTest(opt=opt):
+                pe_bytes = _compile_win64_c_to_pe(c_code, opt, pic=True)
+                crate = lift_pe32plus_to_mom(pe_bytes, module_name=f"win_data_{opt}")
+                self.assertEqual(crate.target, Target.X86_64Windows)
+                self.assertEqual(
+                    run_lifted_pe_function(crate, "win_dot4_weights", [2, 3, 4, 5]),
+                    2 * 3 + 3 * (-5) + 4 * 7 + 5 * 11,
+                )
+                self.assertEqual(
+                    run_lifted_pe_function(crate, "win_sbox_acc", [3, 17]),
+                    (sbox[3] & 0xFFFF) + 117,
+                )
 
 
 if __name__ == "__main__":
