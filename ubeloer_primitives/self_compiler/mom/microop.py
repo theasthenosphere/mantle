@@ -39,6 +39,12 @@ if _DIRECTIVES_DIR not in sys.path:
     sys.path.insert(0, _DIRECTIVES_DIR)
 
 
+# Synthetic TLS segment bases used by lifted FS:/GS: segment overrides.
+FS_TLS_BASE = 0x30000000
+GS_TLS_BASE = 0x30100000
+TLS_REGION_SIZE = 0x1000
+
+
 # =============================================================================
 # SECTION 1 -- Target Triple
 # =============================================================================

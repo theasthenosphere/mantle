@@ -36,6 +36,7 @@ if _DIRECTIVES_DIR not in sys.path:
     sys.path.insert(0, _DIRECTIVES_DIR)
 
 from ubeloer_primitives.self_compiler.mom.microop import (
+    FS_TLS_BASE, GS_TLS_BASE, TLS_REGION_SIZE,
     Microop, MicroopKind, Operand,
     MicroopFn, MicroopModule, MicroopCrate,
     PhysReg, RegClass,
@@ -177,6 +178,9 @@ class MicroopInterpreter:
         self._locals.clear()
         self._steps = 0
         self._heap.clear()
+        # Synthetic TLS pages for lifted FS:/GS: segment overrides.
+        self._heap[FS_TLS_BASE] = bytearray(TLS_REGION_SIZE)
+        self._heap[GS_TLS_BASE] = bytearray(TLS_REGION_SIZE)
         self._next_heap_addr = 0x10000
 
     def _load_crate(self, crate: MicroopCrate) -> None:
@@ -1030,6 +1034,8 @@ class MicroopInterpreter:
             return
         if symbol == "__panic_oob":
             raise MicroopRuntimeError("out-of-bounds panic (__panic_oob)")
+        if symbol == "__stack_chk_fail":
+            raise MicroopRuntimeError("stack check failed (__stack_chk_fail)")
         raise MicroopRuntimeError(f"unsupported runtime shim symbol '{symbol}'")
 
     def _write_mem(self, addr: int, val: int) -> None:

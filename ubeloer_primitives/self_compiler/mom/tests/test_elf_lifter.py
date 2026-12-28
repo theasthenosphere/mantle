@@ -3058,6 +3058,116 @@ g_ptr: .quad g_msg
     print("linked_data_pointers_and_dynamic_relocs: PASS (ET_EXEC vaddr map + ET_DYN RELATIVE + import fail-closed)")
 
 
+def test_segment_override_and_stack_canary() -> None:
+    """Lift FS:/GS: segment overrides and stack-protector canary paths."""
+    from ubeloer_primitives.self_compiler.mom.interpreter import MicroopRuntimeError
+
+    for label, raw in (
+        ("fs_rip_relative", bytes.fromhex("64 48 8b 05 00 00 00 00 c3")),
+        ("fs_gs_combined", bytes.fromhex("64 65 48 8b 00 c3")),
+    ):
+        try:
+            lift_function_bytes(label, raw, 0, {}, {}, {})
+        except ElfLiftError:
+            continue
+        raise AssertionError(f"expected ElfLiftError for {label}")
+
+    asm_src = r"""
+.text
+.globl fs_roundtrip
+.type fs_roundtrip,@function
+fs_roundtrip:
+  mov %rdi, %rax
+  mov %rax, %fs:0x28
+  mov %fs:0x28, %rax
+  ret
+.size fs_roundtrip,.-fs_roundtrip
+.globl gs_roundtrip
+.type gs_roundtrip,@function
+gs_roundtrip:
+  mov %rdi, %rax
+  mov %rax, %gs:0x10
+  mov %gs:0x10, %rax
+  ret
+.size gs_roundtrip,.-gs_roundtrip
+"""
+    sp_obj_c = r"""
+long sp_obj(long x) { volatile char b[8]; b[0] = (char)x; return (long)b[0] + 40; }
+"""
+    sp_fail_asm = r"""
+.text
+.globl trigger
+.type trigger,@function
+trigger:
+  call __stack_chk_fail
+  ret
+.size trigger,.-trigger
+"""
+    sp_exec_c = r"""
+#include <stdint.h>
+__attribute__((noreturn)) void __stack_chk_fail(void) { for (;;) { } }
+long helper(long x) { return x + 40; }
+void _start(void) {
+    long v = helper(7);
+    register long rax __asm__("rax") = 60;
+    register long rdi __asm__("rdi") = v;
+    __asm__ volatile("syscall" : "+r"(rax) : "r"(rdi) : "rcx", "r11", "memory");
+    __builtin_unreachable();
+}
+"""
+    with tempfile.TemporaryDirectory(prefix="mom_tls_") as td:
+        root = pathlib.Path(td)
+        asm_path = root / "tls.s"
+        asm_path.write_text(asm_src)
+        asm_o = root / "tls.o"
+        subprocess.run(["gcc", "-c", str(asm_path), "-o", str(asm_o)], check=True)
+        crate = lift_elf64_to_mom(asm_o.read_bytes(), module_name="tls")
+        assert MicroopInterpreter().run(crate, "fs_roundtrip", [0x1234]) == 0x1234
+        assert MicroopInterpreter().run(crate, "gs_roundtrip", [0x5678]) == 0x5678
+
+        obj_c = root / "sp_obj.c"
+        obj_c.write_text(sp_obj_c)
+        obj_o = root / "sp_obj.o"
+        subprocess.run([
+            "gcc", "-O2", "-fstack-protector-all", "-fno-asynchronous-unwind-tables",
+            "-c", str(obj_c), "-o", str(obj_o),
+        ], check=True)
+        crate_obj = lift_elf64_to_mom(obj_o.read_bytes(), module_name="sp_obj")
+        for x, expected in ((7, 47), (-3, 37), (127, 167), (0, 40)):
+            assert MicroopInterpreter().run(crate_obj, "sp_obj", [x]) == expected
+
+        fail_s = root / "sp_fail.s"
+        fail_s.write_text(sp_fail_asm)
+        fail_o = root / "sp_fail.o"
+        subprocess.run([
+            "gcc", "-c", str(fail_s), "-o", str(fail_o),
+        ], check=True)
+        crate_fail = lift_elf64_to_mom(fail_o.read_bytes(), module_name="sp_fail")
+        try:
+            MicroopInterpreter().run(crate_fail, "trigger", [])
+        except MicroopRuntimeError as exc:
+            assert "__stack_chk_fail" in str(exc)
+        else:
+            raise AssertionError("expected __stack_chk_fail shim to raise")
+
+        exec_c = root / "sp_exec.c"
+        exec_c.write_text(sp_exec_c)
+        for mode in ("-no-pie", "-static-pie"):
+            exe = root / f"sp_exec{mode}"
+            subprocess.run([
+                "gcc", "-O2", "-fstack-protector-all", "-nostdlib", "-ffreestanding",
+                "-fno-asynchronous-unwind-tables", mode, "-Wl,-e,_start",
+                str(exec_c), "-o", str(exe),
+            ], check=True)
+            # Native execution has no libc TLS setup for FS.base, so only the
+            # lifted/interpreter path is asserted here.
+            crate_exec = lift_elf64_to_mom(exe.read_bytes(), module_name=f"sp_{mode}")
+            assert MicroopInterpreter().run(crate_exec, "_start", []) == 47
+            assert MicroopInterpreter().run(crate_exec, "helper", [7]) == 47
+
+    print("segment_override_and_stack_canary: PASS (FS:/GS: roundtrip + stack-protector + shim + fail-closed)")
+
+
 def test_dead_alu_flag_cmp_pruning() -> None:
     """Dead synthetic ALU flag CMPs are pruned; live ones stay and branch correctly."""
     from ubeloer_primitives.self_compiler.mom.elf_lifter import _SYNTH_FLAGS_COMMENT

@@ -23,6 +23,7 @@ from typing import Callable, Dict, List, Optional, Tuple
 from .microop import (
     CC_EQ, CC_NE, CC_LT, CC_GT, CC_LE, CC_GE,
     CC_ULT, CC_UGE, CC_ULE, CC_UGT,
+    FS_TLS_BASE, GS_TLS_BASE,
     DataSegment, Microop, MicroopCrate, MicroopFn, MicroopKind, MicroopModule,
     Operand, PhysReg, RegClass, Target,
     RAX, RCX, RDX, RBX, RSP, RBP, RSI, RDI,
@@ -70,7 +71,7 @@ GLOBAL_DATA_BASE = 0x20000000
 # What: Compiler runtime symbols that the correctness oracle shims. Calls to
 #       these remain symbolic CALL_DIRECT operands and are handled by
 #       MicroopInterpreter instead of failing object lifting.
-RUNTIME_SHIM_SYMBOLS = frozenset({"__ubeloer_alloc", "__panic_oob"})
+RUNTIME_SHIM_SYMBOLS = frozenset({"__ubeloer_alloc", "__panic_oob", "__stack_chk_fail"})
 
 # x86-64 hardware reg index (0..15) -> MOM PhysReg(RegClass.GPR, idx)
 # Hardware encoding: 0=RAX, 1=RCX, 2=RDX, 3=RBX, 4=RSP, 5=RBP, 6=RSI, 7=RDI, 8..15=R8..R15
@@ -287,6 +288,7 @@ def _decode_modrm_mem(
     trailing_len: int = 0,
     code_vaddr_base: Optional[int] = None,
     vaddr_resolver: Optional[Callable[[int], Optional[int]]] = None,
+    segment_base: int = 0,
 ) -> Tuple[Optional[PhysReg], Optional[PhysReg], int, int, int]:
     """Decode ModRM memory operand. Returns (base, index, scale, disp, new_pos).
 
@@ -334,7 +336,7 @@ def _decode_modrm_mem(
             raw = struct.unpack_from("<i", code, pos)[0]
             pos += 4
             resolved = _abs_disp(disp_pos)
-            if resolved is None and vaddr_resolver is not None:
+            if resolved is None and segment_base == 0 and vaddr_resolver is not None:
                 resolved = vaddr_resolver(raw & 0xFFFFFFFFFFFFFFFF)
                 if resolved is None:
                     raise ElfLiftError(
@@ -345,6 +347,10 @@ def _decode_modrm_mem(
         else:
             base = _GPRS[base_raw]
     elif mod == 0 and rm == 5:
+        if segment_base != 0:
+            raise ElfLiftError(
+                f"{fn_name}+0x{insn_off:x}: segment override with RIP-relative addressing unsupported"
+            )
         if pos + 4 > len(code):
             raise ElfLiftError(f"{fn_name}+0x{insn_off:x}: truncated RIP-relative disp32")
         disp_pos = pos
@@ -396,6 +402,8 @@ def _decode_modrm_mem(
         resolved = _abs_disp(disp_pos)
         disp = resolved if resolved is not None else raw
 
+    if segment_base:
+        disp += segment_base
     return base, index, scale, disp, pos
 
 
@@ -943,6 +951,8 @@ def lift_function_bytes(
                 if sym_addr is not None:
                     reloc_targets[rl.r_offset - fn_section_offset] = (rl.r_type, sym_addr, rl.r_addend)
 
+    current_segment_base = 0
+
     def _decode_mem(
         code_pos: int, mod: int, rm: int, rex_b_val: int, rex_x_val: int, insn_off_val: int,
         trailing_len: int = 0,
@@ -951,6 +961,7 @@ def lift_function_bytes(
             code, code_pos, mod, rm, rex_b_val, rex_x_val, fn_name, insn_off_val,
             reloc_targets=reloc_targets, trailing_len=trailing_len,
             code_vaddr_base=code_vaddr_base, vaddr_resolver=vaddr_resolver,
+            segment_base=current_segment_base,
         )
 
     def _abs_imm(field_pos: int, raw: int, insn_off_val: int) -> int:
@@ -998,18 +1009,24 @@ def lift_function_bytes(
             pos += 2
             continue
 
-        # Optional 0x66 (data16) / 0x2E (CS segment override) / F2 / F3 (rep) / F0 (lock) prefixes
+        # Optional 0x66 (data16) / 0x2E (CS) / 0x64 (FS) / 0x65 (GS) / F2 / F3 (rep) / F0 (lock) prefixes
         # (0x66/0x2E accepted for alignment NOPs; F2/F3 for string ops; F0 for locked atomics)
         has_66 = False
         has_2e = False
+        has_fs = False
+        has_gs = False
         has_f2 = False
         has_f3 = False
         has_lock = False
-        while pos < n and code[pos] in (0x66, 0x2E, 0xF2, 0xF3, 0xF0):
+        while pos < n and code[pos] in (0x66, 0x2E, 0x64, 0x65, 0xF2, 0xF3, 0xF0):
             if code[pos] == 0x66:
                 has_66 = True
             elif code[pos] == 0x2E:
                 has_2e = True
+            elif code[pos] == 0x64:
+                has_fs = True
+            elif code[pos] == 0x65:
+                has_gs = True
             elif code[pos] == 0xF2:
                 has_f2 = True
             elif code[pos] == 0xF3:
@@ -1030,6 +1047,12 @@ def lift_function_bytes(
 
         if pos >= n:
             raise ElfLiftError(f"{fn_name}+0x{insn_off:x}: truncated instruction after prefix")
+
+        if has_fs and has_gs:
+            raise ElfLiftError(
+                f"{fn_name}+0x{insn_off:x}: combined 0x64/0x65 segment prefixes unsupported"
+            )
+        current_segment_base = FS_TLS_BASE if has_fs else (GS_TLS_BASE if has_gs else 0)
 
         op = code[pos]
         pos += 1
