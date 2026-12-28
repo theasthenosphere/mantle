@@ -346,14 +346,27 @@ class MicroopInterpreter:
                 addr = self._read_gpr(base_reg) + offset
                 src = self._resolve_reg(ops[1])
                 width_bytes = ops[2].value if len(ops) >= 3 and ops[2].tag == "imm" else 8
+                bits = width_bytes * 8
+                mask = (1 << bits) - 1
+                sign_bit = 1 << (bits - 1)
                 src_val = self._read_gpr(src)
+                old = (self._read_mem32(addr) if width_bytes == 4
+                       else self._read_mem(addr)) & mask
+                addend = src_val & mask
+                full = old + addend
+                result = full & mask
                 if width_bytes == 4:
-                    old = self._read_mem32(addr)
-                    self._write_mem32(addr, old + src_val)
+                    self._write_mem32(addr, result)
                 else:
-                    old = self._read_mem(addr) & _MASK64
-                    self._write_mem(addr, old + src_val)
+                    self._write_mem(addr, result)
                 self._write_gpr(src, old)
+                # XADD sets the same arithmetic flags as ADD at the operand width.
+                sign = (result & sign_bit) != 0
+                overflow = ((~(old ^ addend) & (old ^ result) & sign_bit) != 0)
+                self._flags_zero = result == 0
+                self._flags_sign = sign
+                self._flags_less = sign != overflow
+                self._flags_below = full > mask
             return None
 
         # What: Atomic compare-exchange (`cmpxchg [mem], src`), expected value in RAX.

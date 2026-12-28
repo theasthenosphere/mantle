@@ -2133,12 +2133,32 @@ uint64_t xchg64(uint64_t *p, uint64_t v) { return __atomic_exchange_n(p, v, __AT
 uint64_t xchg64_off(uint64_t *p, uint64_t v) { return __atomic_exchange_n(p + 1, v, __ATOMIC_SEQ_CST); }
 uint64_t fadd64(uint64_t *p, uint64_t v) { return __atomic_fetch_add(p, v, __ATOMIC_SEQ_CST); }
 uint64_t afadd64(uint64_t *p, uint64_t v) { return __atomic_add_fetch(p, v, __ATOMIC_SEQ_CST); }
+int xadd_zero64(uint64_t *p, uint64_t v) {
+    unsigned char zf;
+    __asm__ volatile("lock xaddq %1,(%2); sete %0" : "=q"(zf), "+r"(v) : "r"(p) : "memory", "cc");
+    return zf;
+}
 int cas64(uint64_t *p, uint64_t *exp, uint64_t des) {
     return __atomic_compare_exchange_n(p, exp, des, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST);
 }
 uint32_t xchg32(uint32_t *p, uint32_t v) { return __atomic_exchange_n(p, v, __ATOMIC_SEQ_CST); }
 uint32_t fadd32(uint32_t *p, uint32_t v) { return __atomic_fetch_add(p, v, __ATOMIC_SEQ_CST); }
 uint32_t afadd32(uint32_t *p, uint32_t v) { return __atomic_add_fetch(p, v, __ATOMIC_SEQ_CST); }
+int xadd_zero32(uint32_t *p, uint32_t v) {
+    unsigned char zf;
+    __asm__ volatile("lock xaddl %1,(%2); sete %0" : "=q"(zf), "+r"(v) : "r"(p) : "memory", "cc");
+    return zf;
+}
+int xadd_carry32(uint32_t *p, uint32_t v) {
+    unsigned char cf;
+    __asm__ volatile("lock xaddl %1,(%2); setb %0" : "=q"(cf), "+r"(v) : "r"(p) : "memory", "cc");
+    return cf;
+}
+int xadd_signed_less32(uint32_t *p, uint32_t v) {
+    unsigned char lt;
+    __asm__ volatile("lock xaddl %1,(%2); setl %0" : "=q"(lt), "+r"(v) : "r"(p) : "memory", "cc");
+    return lt;
+}
 int cas32(uint32_t *p, uint32_t *exp, uint32_t des) {
     return __atomic_compare_exchange_n(p, exp, des, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST);
 }
@@ -2213,6 +2233,29 @@ int cas32(uint32_t *p, uint32_t *exp, uint32_t des) {
                 got = it.run(crate, name, [4096, arg])
                 assert (got & 0xFFFFFFFF) == exp, f"{opt} {name} ret {got:#x} != {exp:#x}"
                 assert bytes(it._stack[4096:4096 + 12]) == bytes(arr), (
+                    f"{opt} {name} memory mismatch"
+                )
+
+            # XADD updates arithmetic flags too: zero, carry, and signed-less
+            # must match native even when signed overflow flips SF vs OF.
+            for name, init, arg in (
+                ("xadd_zero32", 1, 0xFFFFFFFF),
+                ("xadd_carry32", 0xFFFFFFFF, 1),
+                ("xadd_signed_less32", 0x80000000, 0xFFFFFFFF),
+                ("xadd_zero64", 1, 0xFFFFFFFFFFFFFFFF),
+            ):
+                fn = getattr(lib, name)
+                cty = ctypes.c_uint64 if name.endswith("64") else ctypes.c_uint32
+                fn.argtypes = [ctypes.c_void_p, cty]
+                fn.restype = ctypes.c_int
+                arr = (cty * 1)(init)
+                exp = fn(ctypes.addressof(arr), arg)
+                fmt = "<Q" if name.endswith("64") else "<I"
+                buf = struct.pack(fmt, init)
+                it = _BufInterp(buf)
+                got = it.run(crate, name, [4096, arg])
+                assert got == exp, f"{opt} {name} flags {got} != {exp}"
+                assert bytes(it._stack[4096:4096 + ctypes.sizeof(cty)]) == bytes(arr), (
                     f"{opt} {name} memory mismatch"
                 )
 
