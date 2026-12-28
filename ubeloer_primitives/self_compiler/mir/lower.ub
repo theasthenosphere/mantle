@@ -5108,10 +5108,10 @@ pub {struct: FnLowerer}
               (arm _ (match (ref ty) (arm Ty::Slice(inner) (call (field self type_ctx) resolve inner)) (arm _ (call ty clone))))))
           (arm _ (call ty clone)))
         ~result (match (ref elem_ty)
-          (arm Ty::Array(_, _) (match e (arm ast::Expr::Index(_, _) true) (arm _ false)))
-          (arm Ty::Tuple(_) (match e (arm ast::Expr::Index(_, _) true) (arm _ false)))
+          (arm Ty::Array(_, _) true)
+          (arm Ty::Tuple(_) true)
           (arm Ty::Path(name, _) (or (call (field self type_ctx) struct_fields_contains (ref name))
-            (and (fcall str_eq_ub (call name as_str) "Vec") (match e (arm ast::Expr::Index(_, _) true) (arm _ false)))))
+            (fcall str_eq_ub (call name as_str) "Vec")))
           (arm _ false))
       {/then}
       {else}

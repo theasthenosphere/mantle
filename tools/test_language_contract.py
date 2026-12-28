@@ -122,6 +122,21 @@ class LanguageContract(unittest.TestCase):
                     self.assertIn("aggregate equality is unsupported", result.stderr)
                     self.assertFalse(out.exists())
 
+    def test_field_collections_are_rejected(self):
+        cases = {"array": ("[i32; 2]", "[1, 2]"),
+                 "tuple": ("(i32, i32)", "(1, 2)"),
+                 "vector": ("Vec<i32>", "vec![1, 2]")}
+        for kind, (ty, value) in cases.items():
+            for operator in ("==", "!="):
+                with self.subTest(kind=kind, operator=operator):
+                    source = (f"struct H {{ v: {ty} }}\nfn main() -> i32 {{ "
+                              f"let a = H {{ v: {value} }}; let b = H {{ v: {value} }}; "
+                              f"if a.v {operator} b.v {{ 1 }} else {{ 0 }} }}")
+                    result, out = self.compile(source)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn("aggregate equality is unsupported", result.stderr)
+                    self.assertFalse(out.exists())
+
     def test_scalar_projections_and_library_values(self):
         source = r'''
 fn main() -> i32 {
