@@ -1,0 +1,6 @@
+// Invalid: bitwise XOR requires matching integer operand types.
+fn main() -> i32 {
+    let a: u64 = 8u64;
+    let b: u32 = 1u32;
+    (a ^ b) as i32
+}

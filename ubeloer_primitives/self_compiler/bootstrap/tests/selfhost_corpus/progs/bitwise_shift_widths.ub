@@ -1,0 +1,7 @@
+// Shift counts can use a different integer type, and an unsuffixed
+// bitwise literal can be inferred from the other operand.
+fn main() -> i32 {
+    let a: u64 = 8u64;
+    let shifted = a >> 1u32;
+    (shifted ^ 46) as i32
+}

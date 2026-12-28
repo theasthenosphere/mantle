@@ -4258,6 +4258,35 @@ pub {fn: ti_lookup_field_ty}
     {arm}
       !pat : ast::BinOp::BitAnd | ast::BinOp::BitOr | ast::BinOp::BitXor | ast::BinOp::Shl | ast::BinOp::Shr
       {body}
+        // Bitwise operands with known integer types must agree. Shift counts
+        // may have a different integer type, and unsuffixed literals remain
+        // eligible for inference from the other operand.
+        {flow: stmt}
+          !kind : if
+          !cond : (and (field ctx enforce_names) (match op (arm ast::BinOp::BitAnd true) (arm ast::BinOp::BitOr true) (arm ast::BinOp::BitXor true) (arm _ false)))
+          {then}
+            @l_fixed :: bool : (match lhs (arm ast::Expr::Path(_) true) (arm ast::Expr::Lit(lit) (match lit (arm ast::LitKind::Int(_, suffix) (not (call suffix is_empty))) (arm _ false))) (arm _ false))
+            @r_fixed :: bool : (match rhs (arm ast::Expr::Path(_) true) (arm ast::Expr::Lit(lit) (match lit (arm ast::LitKind::Int(_, suffix) (not (call suffix is_empty))) (arm _ false))) (arm _ false))
+            {flow: stmt}
+              !kind : if
+              !cond : (and l_fixed r_fixed)
+              {then}
+                @lt (call ctx resolve (ref lhs_ty))
+                @rt (call ctx resolve (ref rhs_ty))
+                @lk :: i64 : (match (ref lt) (arm Ty::Int(w) (fcall ti_int_ty_tag w)) (arm Ty::UInt(w) (add 100 (fcall ti_uint_ty_tag w))) (arm _ 0))
+                @rk :: i64 : (match (ref rt) (arm Ty::Int(w) (fcall ti_int_ty_tag w)) (arm Ty::UInt(w) (add 100 (fcall ti_uint_ty_tag w))) (arm _ 0))
+                {flow: stmt}
+                  !kind : if
+                  !cond : (and (and (ne lk 0) (ne rk 0)) (ne lk rk))
+                  {then}
+                    !do : (mac eprintln "ubeloer: error[E0308]: mismatched integer types in bitwise operation")
+                    !do : (fcall exit_group 67)
+                  {/then}
+                {/flow: stmt}
+              {/then}
+            {/flow: stmt}
+          {/then}
+        {/flow: stmt}
         !do : (fcall unify (ref lhs_ty) (ref rhs_ty) ctx None)
         @res (call ctx resolve (ref lhs_ty))
         {flow: lf}
