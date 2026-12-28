@@ -3424,6 +3424,47 @@ pub {struct: FnLowerer}
     {/flow: stmt}
     ~result (neg 1)
   {/fn: expr_local_root}
+  {fn: expr_assign_root}
+    {params}
+      @self :: refself :
+      @expr :: &ast::Expr :
+    {/params}
+    @ret :: i64 :
+    @eff :: &ast::Expr : (match expr (arm ast::Expr::Paren(pp) (ref (deref (deref pp)))) (arm _ expr))
+    {flow: stmt}
+      !kind : iflet
+      !pat : ast::Expr::Field(fb, _)
+      !scrut : eff
+      {then}
+        !return : (call self expr_assign_root (ref (deref (deref fb))))
+      {/then}
+    {/flow: stmt}
+    {flow: stmt}
+      !kind : iflet
+      !pat : ast::Expr::Index(ib, _)
+      !scrut : eff
+      {then}
+        !return : (call self expr_assign_root (ref (deref (deref ib))))
+      {/then}
+    {/flow: stmt}
+    {flow: stmt}
+      !kind : iflet
+      !pat : ast::Expr::Deref(ib)
+      !scrut : eff
+      {then}
+        !return : (call self expr_assign_root (ref (deref (deref ib))))
+      {/then}
+    {/flow: stmt}
+    {flow: stmt}
+      !kind : iflet
+      !pat : ast::Expr::Unary(ast::UnaryOp::Deref, ib)
+      !scrut : eff
+      {then}
+        !return : (call self expr_assign_root (ref (deref (deref ib))))
+      {/then}
+    {/flow: stmt}
+    ~result (call self expr_local_root eff)
+  {/fn: expr_assign_root}
   // Literal promotion: constant literal expressions whose address may outlive the
   // current stack frame without referring to a local binding.
   {fn: ref_lit_promotable}
@@ -42825,7 +42866,9 @@ pub {struct: FnLowerer}
           {/then}
           {else}
             @__asn_pr :: i64 : (call self expr_local_root lhs)
+            @__asn_pr_root :: i64 : (call self expr_assign_root lhs)
             @__asn_owner :: i64 : (call self borrow_owner_for_local (field lp_val local))
+            @__asn_owner_pr :: i64 : (if (ge __asn_pr_root 0) (call self borrow_owner_for_local (cast __asn_pr_root usize)) (neg 1))
             {flow: stmt}
               !kind : if
               !cond : (and (call (field rp_val projection) is_empty) (call self is_local_ref (field rp_val local)))
@@ -42843,6 +42886,13 @@ pub {struct: FnLowerer}
                   !cond : (ge __asn_owner 0)
                   {then}
                     !do : (call self mark_local_ref (cast __asn_owner usize))
+                  {/then}
+                {/flow: stmt}
+                {flow: stmt}
+                  !kind : if
+                  !cond : (ge __asn_owner_pr 0)
+                  {then}
+                    !do : (call self mark_local_ref (cast __asn_owner_pr usize))
                   {/then}
                 {/flow: stmt}
               {/then}

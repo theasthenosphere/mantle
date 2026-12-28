@@ -100,6 +100,12 @@ class ReferenceAliasEscape(unittest.TestCase):
             "assign-ref-tuple-field": (
                 "fn bad() -> &i32 { let x = 42; let mut t = (&0,); let r = &mut t; r.0 = &x; t.0 }"
             ),
+            "assign-ref-array-elem": (
+                "fn bad() -> &i32 { let x = 42; let mut a = [&0]; let r = &mut a; r[0] = &x; a[0] }"
+            ),
+            "assign-deref-ref-array-elem": (
+                "fn bad() -> &i32 { let x = 42; let mut a = [&0]; let r = &mut a; (*r)[0] = &x; a[0] }"
+            ),
             "vec-pop-local-ref": (
                 "fn bad() -> &i32 { let x = 42; let v = vec![&x]; v.pop().unwrap() }"
             ),
@@ -187,13 +193,16 @@ fn vec_extend_borrowed_control(x: &i32) -> i32 { let mut v = Vec::new(); v.exten
 struct RefHolder { p: &i32 }
 fn ref_assign_ok(s: &mut RefHolder, x: &i32) -> &i32 { s.p = x; s.p }
 fn ref_assign_local_ok(x: &i32) -> i32 { let mut s = RefHolder { p: &0 }; let r = &mut s; r.p = x; *s.p }
+fn ref_array_assign_ok(a: &mut [&i32; 1], x: &i32) -> &i32 { a[0] = x; a[0] }
+fn ref_array_local_ok(x: &i32) -> i32 { let mut a = [&0]; let r = &mut a; r[0] = x; if *a[0] == 42 { 42 } else { 1 } }
 fn main() -> i32 {
     let x = 42;
     let (p, n) = pair_ok(&x);
     let q = match question_ok(&x) { Some(v) => *v, None => 0 };
     let vec = vec![&x];
     let mut rs = RefHolder { p: &0 };
-    if *cast_ok(&x) + *unwrap_ok(&x) + *p + q + *vec_ok(&vec) + n + *closure_ok(&x) + closure_scalar_ok(&x) + vec_push_ok(&x) + vec_push_scalar_ok() + vec_insert_ok(&x) + vec_insert_scalar_ok() + *ref_assign_ok(&mut rs, &x) + ref_assign_local_ok(&x) == 547 {
+    let mut ra = [&0];
+    if *cast_ok(&x) + *unwrap_ok(&x) + *p + q + *vec_ok(&vec) + n + *closure_ok(&x) + closure_scalar_ok(&x) + vec_push_ok(&x) + vec_push_scalar_ok() + vec_insert_ok(&x) + vec_insert_scalar_ok() + *ref_assign_ok(&mut rs, &x) + ref_assign_local_ok(&x) + *ref_array_assign_ok(&mut ra, &x) + ref_array_local_ok(&x) == 631 {
         42
     } else { 1 }
 }
