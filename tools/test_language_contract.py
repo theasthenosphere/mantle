@@ -106,6 +106,22 @@ class LanguageContract(unittest.TestCase):
                 self.assertIn("aggregate equality is unsupported", result.stderr)
                 self.assertFalse(out.exists())
 
+    def test_indexed_collections_are_rejected(self):
+        cases = {
+            "array": "let a = [[1, 2]]; let b = [[3, 4]];",
+            "tuple": "let a = [(1, 2)]; let b = [(3, 4)];",
+            "vector": "let a: Vec<Vec<i32>> = vec![vec![1, 2]]; let b: Vec<Vec<i32>> = vec![vec![3, 4]];",
+        }
+        for kind, setup in cases.items():
+            for operator in ("==", "!="):
+                with self.subTest(kind=kind, operator=operator):
+                    source = ("fn main() -> i32 { " + setup +
+                              f" if a[0] {operator} b[0] {{ 1 }} else {{ 0 }} }}")
+                    result, out = self.compile(source)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn("aggregate equality is unsupported", result.stderr)
+                    self.assertFalse(out.exists())
+
     def test_scalar_projections_and_library_values(self):
         source = r'''
 fn main() -> i32 {

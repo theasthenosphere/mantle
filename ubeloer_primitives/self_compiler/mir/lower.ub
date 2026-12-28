@@ -5059,8 +5059,8 @@ pub {struct: FnLowerer}
     {/flow: result}
   {/fn: eqne_place_is_unsupported_aggregate}
   // Projected places can retain their enclosing type. Inspect the projection
-  // expression's inferred type before rejecting whole-struct equality.
-  {fn: eqne_operand_is_struct_projection}
+  // expression's inferred type before rejecting aggregate equality.
+  {fn: eqne_operand_is_aggregate_projection}
     {params}
       @self :: refmutself :
       @e :: &ast::Expr :
@@ -5084,7 +5084,11 @@ pub {struct: FnLowerer}
                 @vty :: Ty : (call self vec_source_elem_type base)
                 {flow: struct_element}
                   !kind : if
-                  !cond : (match (ref vty) (arm Ty::Path(name, _) (call (field self type_ctx) struct_fields_contains (ref name))) (arm _ false))
+                  !cond : (match (ref vty)
+                    (arm Ty::Array(_, _) true)
+                    (arm Ty::Tuple(_) true)
+                    (arm Ty::Path(name, _) (or (fcall str_eq_ub (call name as_str) "Vec") (call (field self type_ctx) struct_fields_contains (ref name))))
+                    (arm _ false))
                   {then}
                     !return : true
                   {/then}
@@ -5103,13 +5107,18 @@ pub {struct: FnLowerer}
               (arm ast::Expr::Range(_, _, _) (call ty clone))
               (arm _ (match (ref ty) (arm Ty::Slice(inner) (call (field self type_ctx) resolve inner)) (arm _ (call ty clone))))))
           (arm _ (call ty clone)))
-        ~result (match (ref elem_ty) (arm Ty::Path(name, _) (call (field self type_ctx) struct_fields_contains (ref name))) (arm _ false))
+        ~result (match (ref elem_ty)
+          (arm Ty::Array(_, _) (match e (arm ast::Expr::Index(_, _) true) (arm _ false)))
+          (arm Ty::Tuple(_) (match e (arm ast::Expr::Index(_, _) true) (arm _ false)))
+          (arm Ty::Path(name, _) (or (call (field self type_ctx) struct_fields_contains (ref name))
+            (and (fcall str_eq_ub (call name as_str) "Vec") (match e (arm ast::Expr::Index(_, _) true) (arm _ false)))))
+          (arm _ false))
       {/then}
       {else}
         ~result false
       {/else}
     {/flow: result}
-  {/fn: eqne_operand_is_struct_projection}
+  {/fn: eqne_operand_is_aggregate_projection}
   // Lowered temporaries can retain the type of an enclosing aggregate.
   // Restrict this check to direct local names until projected types are reliable.
   {fn: eqne_operand_is_local_name}
@@ -7032,7 +7041,7 @@ pub {struct: FnLowerer}
         {/flow: stmt}
         {flow: stmt}
           !kind : if
-          !cond : (or (or (call self eqne_operand_is_struct_projection lhs) (call self eqne_operand_is_struct_projection rhs)) (and (and (fcall Self::eqne_operand_is_local_name lhs) (fcall Self::eqne_operand_is_local_name rhs)) (or (call self eqne_place_is_unsupported_aggregate (ref lhs_place)) (call self eqne_place_is_unsupported_aggregate (ref rhs_place)))))
+          !cond : (or (or (call self eqne_operand_is_aggregate_projection lhs) (call self eqne_operand_is_aggregate_projection rhs)) (and (and (fcall Self::eqne_operand_is_local_name lhs) (fcall Self::eqne_operand_is_local_name rhs)) (or (call self eqne_place_is_unsupported_aggregate (ref lhs_place)) (call self eqne_place_is_unsupported_aggregate (ref rhs_place)))))
           {then}
             !do : (mac eprintln "ubeloer: error: aggregate equality is unsupported; compare elements explicitly")
             !do : (mac eprintln "  while lowering {}" (field self current_fn_name))
