@@ -3500,6 +3500,122 @@ uint64_t mulhi(uint64_t a, uint64_t b) {
 
     print("wide_mul_parity: PASS (F7 /4,/5 32/64 reg/mem + GCC mulhi + fail-closed)")
 
+
+def test_rotate_parity() -> None:
+    """Lift/interpret ROL/ROR (group 2 /0,/1) across 8/16/32/64-bit widths and counts."""
+    import ctypes
+    from ubeloer_primitives.self_compiler.mom.microop import MicroopKind
+
+    for label, raw in (
+        ("rcl_byte", bytes.fromhex("d0 d0 c3")),
+        ("rcr_word", bytes.fromhex("66 d1 d8 c3")),
+        ("rotate_mem", bytes.fromhex("d1 07 c3")),
+        ("rotate_ah_no_rex", bytes.fromhex("d0 c4 c3")),
+    ):
+        try:
+            lift_function_bytes(label, raw, 0, {}, {}, {})
+        except ElfLiftError:
+            continue
+        raise AssertionError(f"expected ElfLiftError for {label}")
+
+    asm_lines = [".text"]
+
+    def emit(name, body):
+        asm_lines.extend([f".globl {name}", f".type {name},@function", f"{name}:"])
+        asm_lines.extend("  " + line for line in body)
+        asm_lines.extend(["  ret", f".size {name},.-{name}"])
+
+    for bits, sfx, reg in ((8, "b", "%al"), (16, "w", "%ax"), (32, "l", "%eax"), (64, "q", "%rax")):
+        for op in ("rol", "ror"):
+            for cnt in (0, 1, 7, 31, 63):
+                emit(f"{op}{sfx}_imm_{cnt}", [
+                    "mov %rdi, %rax", f"{op}{sfx} ${cnt}, {reg}",
+                ])
+            emit(f"{op}{sfx}_cl", [
+                "mov %rdi, %rax", "mov %rsi, %rcx", f"{op}{sfx} %cl, {reg}",
+            ])
+    asm_lines.append("")
+    asm = "\n".join(asm_lines)
+
+    rot_c = r"""
+#include <stdint.h>
+uint64_t rotl64(uint64_t x, unsigned n) { n &= 63; return (x << n) | (x >> ((64 - n) & 63)); }
+uint64_t rotr64(uint64_t x, unsigned n) { n &= 63; return (x >> n) | (x << ((64 - n) & 63)); }
+uint32_t rotl32(uint32_t x, unsigned n) { n &= 31; return (x << n) | (x >> ((32 - n) & 31)); }
+uint16_t rotl16(uint16_t x, unsigned n) { n &= 15; return (uint16_t)((x << n) | (x >> ((16 - n) & 15))); }
+uint8_t rotr8(uint8_t x, unsigned n) { n &= 7; return (uint8_t)((x >> n) | (x << ((8 - n) & 7))); }
+"""
+
+    def _rol(v: int, bits: int, n: int) -> int:
+        mask = (1 << bits) - 1
+        c = n % bits
+        v &= mask
+        return ((v << c) | (v >> (bits - c))) & mask if c else v
+
+    def _ror(v: int, bits: int, n: int) -> int:
+        mask = (1 << bits) - 1
+        c = n % bits
+        v &= mask
+        return ((v >> c) | (v << (bits - c))) & mask if c else v
+
+    with tempfile.TemporaryDirectory(prefix="mom_rotates_") as td:
+        root = pathlib.Path(td)
+        asm_path = root / "rot.s"
+        asm_path.write_text(asm)
+        asm_o = root / "rot.o"
+        asm_so = root / "rot.so"
+        subprocess.run(["gcc", "-c", str(asm_path), "-o", str(asm_o)], check=True)
+        subprocess.run(["gcc", "-shared", str(asm_o), "-o", str(asm_so)], check=True)
+        crate = lift_elf64_to_mom(asm_o.read_bytes(), module_name="rot")
+        kinds = {m.kind for mod in crate.modules for fn in mod.functions for m in fn.microops}
+        assert MicroopKind.ROL_R in kinds and MicroopKind.ROR_R in kinds
+        lib = ctypes.CDLL(str(asm_so))
+        vals = (
+            0, 1, 0x80, 0xFF, 0x8000, 0xFFFF, 0x80000000, 0xFFFFFFFF,
+            0x1122334455667788, 0xDEADBEEFCAFEBABE, 0x8000000000000000,
+        )
+        for bits, sfx in ((8, "b"), (16, "w"), (32, "l"), (64, "q")):
+            for op in ("rol", "ror"):
+                for cnt in (0, 1, 7, 31, 63):
+                    name = f"{op}{sfx}_imm_{cnt}"
+                    fn = getattr(lib, name)
+                    fn.argtypes = [ctypes.c_uint64]
+                    fn.restype = ctypes.c_uint64
+                    for val in vals:
+                        exp = fn(val) & 0xFFFFFFFFFFFFFFFF
+                        got = MicroopInterpreter().run(crate, name, [val]) & 0xFFFFFFFFFFFFFFFF
+                        assert got == exp, f"{name}({val:#x}) {got:#x} != {exp:#x}"
+                name = f"{op}{sfx}_cl"
+                fn = getattr(lib, name)
+                fn.argtypes = [ctypes.c_uint64, ctypes.c_uint64]
+                fn.restype = ctypes.c_uint64
+                for cnt in (0, 1, 3, 7, 8, 15, 16, 17, 31, 32, 33, 63, 64, 65):
+                    for val in vals:
+                        exp = fn(val, cnt) & 0xFFFFFFFFFFFFFFFF
+                        got = MicroopInterpreter().run(crate, name, [val, cnt]) & 0xFFFFFFFFFFFFFFFF
+                        assert got == exp, f"{name}({val:#x},{cnt}) {got:#x} != {exp:#x}"
+
+        c_path = root / "rot.c"
+        c_path.write_text(rot_c)
+        c_o = root / "rot_c.o"
+        subprocess.run([
+            "gcc", "-O2", "-fno-asynchronous-unwind-tables", "-fno-stack-protector",
+            "-fno-pic", "-c", str(c_path), "-o", str(c_o),
+        ], check=True)
+        crate_c = lift_elf64_to_mom(c_o.read_bytes(), module_name="rot_c")
+        kinds_c = {m.kind for mod in crate_c.modules for fn in mod.functions for m in fn.microops}
+        assert MicroopKind.ROL_R in kinds_c and MicroopKind.ROR_R in kinds_c
+        for val in vals:
+            for cnt in (0, 1, 7, 15, 31, 32, 63, 64, 65):
+                assert MicroopInterpreter().run(crate_c, "rotl64", [val, cnt]) & 0xFFFFFFFFFFFFFFFF == _rol(val, 64, cnt)
+                assert MicroopInterpreter().run(crate_c, "rotr64", [val, cnt]) & 0xFFFFFFFFFFFFFFFF == _ror(val, 64, cnt)
+                assert MicroopInterpreter().run(crate_c, "rotl32", [val, cnt]) & 0xFFFFFFFF == _rol(val, 32, cnt)
+                assert MicroopInterpreter().run(crate_c, "rotl16", [val, cnt]) & 0xFFFF == _rol(val, 16, cnt)
+                assert MicroopInterpreter().run(crate_c, "rotr8", [val, cnt]) & 0xFF == _ror(val, 8, cnt)
+
+    print("rotate_parity: PASS (ROL/ROR x 8/16/32/64 imm/CL + GCC rotates + fail-closed)")
+
+
 def test_dead_alu_flag_cmp_pruning() -> None:
     """Dead synthetic ALU flag CMPs are pruned; live ones stay and branch correctly."""
     from ubeloer_primitives.self_compiler.mom.elf_lifter import _SYNTH_FLAGS_COMMENT

@@ -675,6 +675,35 @@ class MicroopInterpreter:
             self._flags_less = sign != overflow
             return None
 
+        # What: Rotates (`rol`/`ror`): operands [dst, count (imm8/CL), width].
+        if k in (MicroopKind.ROL_R, MicroopKind.ROR_R):
+            dst = self._resolve_reg(ops[0])
+            if len(ops) >= 2 and ops[1].tag == "imm":
+                raw_count = ops[1].value & 0xFF
+            elif len(ops) >= 2:
+                raw_count = self._read_gpr(self._resolve_reg(ops[1])) & 0xFF
+            else:
+                raw_count = 0
+            width = ops[2].value if len(ops) >= 3 and ops[2].tag == "imm" else 8
+            bits = width * 8
+            mask = (1 << bits) - 1
+            count = raw_count & (0x3F if bits == 64 else 0x1F)
+            rot = count % bits
+            low = self._read_gpr(dst) & mask
+            if rot:
+                if k == MicroopKind.ROL_R:
+                    result = ((low << rot) | (low >> (bits - rot))) & mask
+                else:
+                    result = ((low >> rot) | (low << (bits - rot))) & mask
+            else:
+                result = low
+            if width in (1, 2):
+                cur = self._read_gpr(dst) & _MASK64
+                self._write_gpr(dst, (cur & ~mask) | result)
+            else:
+                self._write_gpr(dst, result)
+            return None
+
         # What: String operations (MOVS/STOS/CMPS/SCAS/LODS). DF=0. Operands:
         #       [width_bytes, mode] where mode 0=non-REP, 1=REP/REPE, 2=REPNE.
         if k in (

@@ -274,6 +274,12 @@ class MicroopKind(IntEnum):
     MUL_WIDE = 0x9C
     IMUL_WIDE = 0x9D
 
+    # What: Rotate-left/right (x86 ROL/ROR group 2 /0,/1), lifted-only.
+    #       Operands: [dst_reg, count (imm8 or CL reg), width_bytes (1/2/4/8)].
+    #       Count is masked per width; 8/16-bit writes preserve upper bits.
+    ROL_R = 0x9E
+    ROR_R = 0x9F
+
 
 # =============================================================================
 # SECTION 4 -- Microop Operand
