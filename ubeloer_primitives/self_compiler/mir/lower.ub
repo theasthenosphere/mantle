@@ -40547,6 +40547,13 @@ pub {struct: FnLowerer}
               {then}
                 @rslot (index (field self loop_result_stack) tgt)
                 !do : (call self push_stmt (field self current_block) (fcall Statement::Assign (new Place local rslot projection (fcall Vec::new)) (fcall Rvalue::Use (fcall Operand::Copy vp))))
+                {flow: stmt}
+                  !kind : if
+                  !cond : (call self place_carries_local_ref (ref vp))
+                  {then}
+                    !do : (call self mark_local_ref rslot)
+                  {/then}
+                {/flow: stmt}
               {/then}
             {/flow: result}
           {/then}

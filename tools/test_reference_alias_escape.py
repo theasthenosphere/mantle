@@ -73,6 +73,12 @@ class ReferenceAliasEscape(unittest.TestCase):
             "box-deref-return": (
                 "fn bad() -> &i32 { let b = Box::new(42); &*b }"
             ),
+            "loop-break-ref": (
+                "fn bad() -> &i32 { let x = 42; let r = loop { break &x; }; r }"
+            ),
+            "loop-break-let-ref": (
+                "fn bad() -> &i32 { let x = 42; loop { let r = &x; break r; } }"
+            ),
         }
         with tempfile.TemporaryDirectory() as tmp:
             for name, source in cases.items():
