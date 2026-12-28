@@ -1200,8 +1200,12 @@ pub {fn: encode_fn}
               @bt :: usize : (fcall get_label_x86 (ref (index (field bm operands) 0)))
               @bt_byte :: usize : (fcall lookup_label_offset (ref label_offsets) bt)
               @b_base :: usize : (index label_offsets bj)
-              @b_end2 :: usize : (add b_base 2)
-              @b_disp :: i64 : (sub (cast bt_byte i64) (cast b_end2 i64))
+              // A forward target moves with this branch's own shrink.
+              // Its prospective displacement is relative to the current long
+              // instruction end. Backward targets stay at their current offset.
+              @b_long_size :: usize : (match (field bm kind) (arm MicroopKind::Br 5) (arm _ 6))
+              @b_end :: usize : (if (gt bt bj) (add b_base b_long_size) (add b_base 2))
+              @b_disp :: i64 : (sub (cast bt_byte i64) (cast b_end i64))
               {flow: stmt}
                 !kind : if
                 !cond : (and (ge b_disp (neg 128)) (le b_disp 127))

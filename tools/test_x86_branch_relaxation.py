@@ -40,6 +40,15 @@ class BranchRelaxation(unittest.TestCase):
                     self.assertEqual(result.stderr, b"")
 
     @unittest.skipUnless(shutil.which("objdump"), "objdump unavailable")
+    def test_forward_branch_accounts_for_its_own_shrink(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            exe = self.compile_case(Path(tmp), 18)
+            disassembly = subprocess.check_output(["objdump", "-d", str(exe)], text=True)
+            # A forward jump at this span fits rel8 only after its own
+            # five-byte encoding is shortened.
+            self.assertRegex(disassembly, r"(?m)^\s*[0-9a-f]+:\s+eb 7[cdef]\s")
+
+    @unittest.skipUnless(shutil.which("objdump"), "objdump unavailable")
     def test_both_branch_encodings_are_emitted(self):
         with tempfile.TemporaryDirectory() as tmp:
             exe = self.compile_case(Path(tmp), 32)
