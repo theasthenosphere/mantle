@@ -1839,6 +1839,200 @@ mov_c7_r15_neg1:
     print("compact_load_imm_encodings: PASS (mov r32 imm32 zero-extend + C7 /0 imm32 sign-extend)")
 
 
+def test_compact_alu_imm8_encodings() -> None:
+    """Verify REX.W 0x83 /ext imm8 ALU/CMP lift with signed -128..127 on low/high GPRs."""
+    asm_src = r"""
+.text
+.globl add_rax_m128
+.type add_rax_m128,@function
+add_rax_m128:
+    mov $1000, %rax
+    .byte 0x48, 0x83, 0xC0, 0x80
+    ret
+.size add_rax_m128,.-add_rax_m128
+
+.globl add_r8_p127
+.type add_r8_p127,@function
+add_r8_p127:
+    mov $100, %r8
+    .byte 0x49, 0x83, 0xC0, 0x7F
+    movq %r8, %rax
+    ret
+.size add_r8_p127,.-add_r8_p127
+
+.globl add_r15_m1
+.type add_r15_m1,@function
+add_r15_m1:
+    mov $0, %r15
+    .byte 0x49, 0x83, 0xC7, 0xFF
+    movq %r15, %rax
+    ret
+.size add_r15_m1,.-add_r15_m1
+
+.globl or_rax_p127
+.type or_rax_p127,@function
+or_rax_p127:
+    mov $0, %rax
+    .byte 0x48, 0x83, 0xC8, 0x7F
+    ret
+.size or_rax_p127,.-or_rax_p127
+
+.globl or_r12_m128
+.type or_r12_m128,@function
+or_r12_m128:
+    mov $0, %r12
+    .byte 0x49, 0x83, 0xCC, 0x80
+    movq %r12, %rax
+    ret
+.size or_r12_m128,.-or_r12_m128
+
+.globl and_r8_p127
+.type and_r8_p127,@function
+and_r8_p127:
+    mov $-1, %r8
+    .byte 0x49, 0x83, 0xE0, 0x7F
+    movq %r8, %rax
+    ret
+.size and_r8_p127,.-and_r8_p127
+
+.globl and_r15_m128
+.type and_r15_m128,@function
+and_r15_m128:
+    mov $-1, %r15
+    .byte 0x49, 0x83, 0xE7, 0x80
+    movq %r15, %rax
+    ret
+.size and_r15_m128,.-and_r15_m128
+
+.globl sub_rax_m128
+.type sub_rax_m128,@function
+sub_rax_m128:
+    mov $100, %rax
+    .byte 0x48, 0x83, 0xE8, 0x80
+    ret
+.size sub_rax_m128,.-sub_rax_m128
+
+.globl sub_r9_p1
+.type sub_r9_p1,@function
+sub_r9_p1:
+    mov $0, %r9
+    .byte 0x49, 0x83, 0xE9, 0x01
+    movq %r9, %rax
+    ret
+.size sub_r9_p1,.-sub_r9_p1
+
+.globl sub_r15_m128
+.type sub_r15_m128,@function
+sub_r15_m128:
+    mov $0, %r15
+    .byte 0x49, 0x83, 0xEF, 0x80
+    movq %r15, %rax
+    ret
+.size sub_r15_m128,.-sub_r15_m128
+
+.globl xor_rax_m1
+.type xor_rax_m1,@function
+xor_rax_m1:
+    mov $0, %rax
+    .byte 0x48, 0x83, 0xF0, 0xFF
+    ret
+.size xor_rax_m1,.-xor_rax_m1
+
+.globl xor_r13_p127
+.type xor_r13_p127,@function
+xor_r13_p127:
+    mov $-1, %r13
+    .byte 0x49, 0x83, 0xF5, 0x7F
+    movq %r13, %rax
+    ret
+.size xor_r13_p127,.-xor_r13_p127
+
+.globl cmp_rax_m128_eq
+.type cmp_rax_m128_eq,@function
+cmp_rax_m128_eq:
+    mov $-128, %rax
+    .byte 0x48, 0x83, 0xF8, 0x80
+    jne .Lcmp_rax_m128_fail
+    mov $1, %eax
+    ret
+.Lcmp_rax_m128_fail:
+    mov $0, %eax
+    ret
+.size cmp_rax_m128_eq,.-cmp_rax_m128_eq
+
+.globl cmp_r8_m100_lt
+.type cmp_r8_m100_lt,@function
+cmp_r8_m100_lt:
+    mov $-101, %r8
+    .byte 0x49, 0x83, 0xF8, 0x9C
+    jl .Lcmp_r8_m100_true
+    mov $0, %eax
+    ret
+.Lcmp_r8_m100_true:
+    mov $1, %eax
+    ret
+.size cmp_r8_m100_lt,.-cmp_r8_m100_lt
+
+.globl cmp_r15_p127_eq
+.type cmp_r15_p127_eq,@function
+cmp_r15_p127_eq:
+    mov $127, %r15
+    .byte 0x49, 0x83, 0xFF, 0x7F
+    jne .Lcmp_r15_p127_fail
+    mov $1, %eax
+    ret
+.Lcmp_r15_p127_fail:
+    mov $0, %eax
+    ret
+.size cmp_r15_p127_eq,.-cmp_r15_p127_eq
+.section .note.GNU-stack,"",@progbits
+"""
+    with tempfile.TemporaryDirectory(prefix="mom_compact_alu8_") as td:
+        root = pathlib.Path(td)
+        s_path = root / "compact_alu8.S"
+        o_path = root / "compact_alu8.o"
+        s_path.write_text(asm_src)
+        subprocess.run(["gcc", "-c", str(s_path), "-o", str(o_path)], check=True)
+        crate = lift_elf64_to_mom(o_path.read_bytes(), module_name="compact_alu8")
+        fn_map = {fn.name: fn for mod in crate.modules for fn in mod.functions}
+        # (function, expected MicroopKind, dst GPR index, signed imm8, expected return)
+        cases = (
+            ("add_rax_m128", "ADD_R", 0, -128, 872),
+            ("add_r8_p127", "ADD_R", 8, 127, 227),
+            ("add_r15_m1", "ADD_R", 15, -1, -1),
+            ("or_rax_p127", "OR_R", 0, 127, 127),
+            ("or_r12_m128", "OR_R", 12, -128, -128),
+            ("and_r8_p127", "AND_R", 8, 127, 127),
+            ("and_r15_m128", "AND_R", 15, -128, -128),
+            ("sub_rax_m128", "SUB_R", 0, -128, 228),
+            ("sub_r9_p1", "SUB_R", 9, 1, -1),
+            ("sub_r15_m128", "SUB_R", 15, -128, 128),
+            ("xor_rax_m1", "XOR_R", 0, -1, -1),
+            ("xor_r13_p127", "XOR_R", 13, 127, -128),
+            ("cmp_rax_m128_eq", "CMP_R", 0, -128, 1),
+            ("cmp_r8_m100_lt", "CMP_R", 8, -100, 1),
+            ("cmp_r15_p127_eq", "CMP_R", 15, 127, 1),
+        )
+        for fn_name, kind_name, dst_idx, imm8, expected_ret in cases:
+            fn = fn_map[fn_name]
+            matches = [m for m in fn.microops if m.kind.name == kind_name]
+            assert len(matches) == 1, f"{fn_name}: expected one {kind_name}, got {len(matches)}"
+            mop = matches[0]
+            op_reg, op_imm = mop.operands[0], mop.operands[1]
+            assert op_reg.tag == "reg" and op_reg.value.idx == dst_idx, (
+                f"{fn_name}: {kind_name} dst {op_reg.value.idx} != {dst_idx}"
+            )
+            assert op_imm.tag == "imm" and op_imm.value == imm8, (
+                f"{fn_name}: {kind_name} imm {op_imm.value!r} != {imm8!r}"
+            )
+            if kind_name == "CMP_R":
+                assert len(mop.operands) >= 3 and mop.operands[2].value == 64
+            got = MicroopInterpreter().run(crate, fn_name, [])
+            assert got == expected_ret, f"{fn_name}: ret {got!r} != {expected_ret!r}"
+
+    print("compact_alu_imm8_encodings: PASS (REX.W 0x83 /0/1/4/5/6/7 signed imm8, RAX..R15)")
+
+
 def test_relocatable_o_static_mut_data_initializers() -> None:
     """Verify relocatable .o non-zero static mut initializers land in .data and lift cleanly (MAT-7)."""
     src = (
@@ -1928,5 +2122,6 @@ if __name__ == "__main__":
     test_runtime_shim_calls_and_unknown_symbol_fail_closed()
     test_rodata_abs64_text_relocation()
     test_compact_load_imm_encodings()
+    test_compact_alu_imm8_encodings()
     test_relocatable_o_static_mut_data_initializers()
     print("ALL MOM ELF LIFTER TESTS PASSED!")

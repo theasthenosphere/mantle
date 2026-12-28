@@ -16,7 +16,7 @@ CLI:
   python3 tools/test_opt_closed_loop.py [--compiler PATH] [--ext .ub|.sigil]
   python3 tools/test_opt_closed_loop.py --compare BASELINE OPT [--ext .ub|.sigil]
 
-`--compare` runs all 21 suites against two compiler binaries, asserts identical
+`--compare` runs all 23 suites against two compiler binaries, asserts identical
 function outputs across every case, and prints a before/after table of .text
 bytes, lifted microops, and dynamic MOM interpreter steps.
 """
@@ -1046,6 +1046,167 @@ fn main() -> i32 {
 }
 """
 
+PROGRAM_VARINT_LEB128 = r"""
+fn leb128_token_byte(lo: u64, hi: u64, idx: i64) -> i64 {
+    if idx < 0 { return 0; }
+    if idx < 8 {
+        let sh = (idx * 8) as u64;
+        ((lo >> sh) & 255u64) as i64
+    } else {
+        if idx >= 16 { return 0; }
+        let sh = ((idx - 8) * 8) as u64;
+        ((hi >> sh) & 255u64) as i64
+    }
+}
+
+fn leb128_u_encode_len(v: u64) -> i64 {
+    let mut x = v;
+    let mut n: i64 = 1;
+    while x >= 128u64 {
+        x = x >> 7;
+        n = n + 1;
+    }
+    n
+}
+
+fn leb128_u_byte(v: u64, idx: i64) -> i64 {
+    if idx < 0 { return -1; }
+    if idx > 9 { return -1; }
+    let sh = (idx * 7) as u64;
+    let x = v >> sh;
+    if idx > 0 { if x == 0u64 { return -1; } }
+    let low = (x & 127u64) as i64;
+    if (x >> 7) != 0u64 { return low | 128; }
+    low
+}
+
+fn leb128_u_valid(lo: u64, hi: u64, nbytes: i64) -> i64 {
+    if nbytes < 1 { return 0; }
+    if nbytes > 10 { return 0; }
+    let mut i: i64 = 0;
+    while i < nbytes {
+        let b = leb128_token_byte(lo, hi, i);
+        if i + 1 < nbytes {
+            if (b & 128) == 0 { return 0; }
+        } else {
+            if (b & 128) != 0 { return 0; }
+        }
+        if i == 9 { if (b & 127) > 1 { return 0; } }
+        i = i + 1;
+    }
+    1
+}
+
+fn leb128_u_decode(lo: u64, hi: u64, nbytes: i64) -> u64 {
+    let mut res: u64 = 0u64;
+    let mut i: i64 = 0;
+    while i < nbytes {
+        let b = leb128_token_byte(lo, hi, i) as u64;
+        let sh = (i * 7) as u64;
+        res = res | ((b & 127u64) << sh);
+        i = i + 1;
+    }
+    res
+}
+
+fn leb128_zigzag_encode(v: i64) -> u64 {
+    let uv = v as u64;
+    if v < 0 { (uv << 1) ^ 18446744073709551615u64 } else { uv << 1 }
+}
+
+fn leb128_zigzag_decode(u: u64) -> i64 {
+    let x = (u >> 1) as i64;
+    let neg = (u & 1u64) as i64;
+    if neg != 0 { x ^ -1 } else { x }
+}
+
+fn leb128_s_byte(v: i64, idx: i64) -> i64 {
+    let z = leb128_zigzag_encode(v);
+    leb128_u_byte(z, idx)
+}
+
+fn leb128_s_decode(lo: u64, hi: u64, nbytes: i64) -> i64 {
+    let raw = leb128_u_decode(lo, hi, nbytes);
+    leb128_zigzag_decode(raw)
+}
+
+fn main() -> i32 {
+    let dec = leb128_u_decode(2526949u64, 0u64, 3);
+    let s = leb128_s_decode(501u64, 0u64, 2);
+    let eb = leb128_s_byte(-123, 1);
+    let z = leb128_zigzag_encode(-123);
+    ((((dec & 127u64) as i64) + s + eb + (z as i64)) & 127) as i32
+}
+"""
+
+PROGRAM_BLOOM_FILTER = r"""
+fn bloom_hash1(x: u64) -> u64 {
+    let mut z: u64 = x ^ 11400714819323198485u64;
+    z = z ^ (z >> 30);
+    z = z.wrapping_mul(13787848793156543929u64);
+    z = z ^ (z >> 27);
+    z
+}
+
+fn bloom_hash2(x: u64) -> u64 {
+    let mut z: u64 = x.wrapping_add(1099511628211u64);
+    z = (z ^ (z >> 33)).wrapping_mul(2558358577u64);
+    z = z ^ (z >> 29);
+    z
+}
+
+fn bloom_insert(bits: u64, x: u64, k: i64) -> u64 {
+    let h1 = bloom_hash1(x) & 63u64;
+    let h2 = (bloom_hash2(x) | 1u64) & 63u64;
+    let mut b = bits;
+    let mut i: i64 = 0;
+    while i < k {
+        let pos = (h1 + ((i as u64) * h2)) & 63u64;
+        b = b | (1u64 << pos);
+        i = i + 1;
+    }
+    b
+}
+
+fn bloom_query(bits: u64, x: u64, k: i64) -> i64 {
+    let h1 = bloom_hash1(x) & 63u64;
+    let h2 = (bloom_hash2(x) | 1u64) & 63u64;
+    let mut i: i64 = 0;
+    while i < k {
+        let pos = (h1 + ((i as u64) * h2)) & 63u64;
+        if (bits & (1u64 << pos)) == 0u64 { return 0; }
+        i = i + 1;
+    }
+    1
+}
+
+fn bloom_build3(a: u64, b: u64, c: u64, k: i64) -> u64 {
+    let mut bits: u64 = 0u64;
+    bits = bloom_insert(bits, a, k);
+    bits = bloom_insert(bits, b, k);
+    bits = bloom_insert(bits, c, k);
+    bits
+}
+
+fn bloom_popcount64(x: u64) -> i64 {
+    let mut v = x;
+    let mut c: i64 = 0;
+    while v != 0u64 {
+        v = v & (v - 1u64);
+        c = c + 1;
+    }
+    c
+}
+
+fn main() -> i32 {
+    let bits = bloom_build3(11u64, 22u64, 33u64, 4);
+    let q1 = bloom_query(bits, 22u64, 4);
+    let q2 = bloom_query(bits, 44u64, 4);
+    let pc = bloom_popcount64(bits);
+    (((q1 * 7) + (q2 * 3) + pc + ((bits & 15u64) as i64)) & 127) as i32
+}
+"""
+
 PROGRAM_WIDTHS = r"""
 fn mix16(a: i16, b: i16) -> i32 {
     let c: i16 = a + b;
@@ -1888,6 +2049,153 @@ def _expected_softmax_main() -> int:
     w = _softmax_weighted4(0, 65536, -65536, 32768, 65536, 131072, 262144, 32768)
     m = _q16_mul(98304, 65536)
     return (e + w + m) & 127
+
+
+def _leb128_token_byte(lo: int, hi: int, idx: int) -> int:
+    idx = _s64(idx)
+    if idx < 0:
+        return 0
+    if idx < 8:
+        return (_u64(lo) >> (idx * 8)) & 255
+    if idx >= 16:
+        return 0
+    return (_u64(hi) >> ((idx - 8) * 8)) & 255
+
+
+def _leb128_u_encode_len(v: int) -> int:
+    x = _u64(v)
+    n = 1
+    while x >= 128:
+        x >>= 7
+        n += 1
+    return n
+
+
+def _leb128_u_byte(v: int, idx: int) -> int:
+    idx = _s64(idx)
+    if idx < 0 or idx > 9:
+        return -1
+    x = _u64(v) >> (idx * 7)
+    if idx > 0 and x == 0:
+        return -1
+    low = x & 127
+    return low | 128 if (x >> 7) != 0 else low
+
+
+def _leb128_u_valid(lo: int, hi: int, nbytes: int) -> int:
+    nbytes = _s64(nbytes)
+    if nbytes < 1 or nbytes > 10:
+        return 0
+    for i in range(nbytes):
+        b = _leb128_token_byte(lo, hi, i)
+        if i + 1 < nbytes:
+            if (b & 128) == 0:
+                return 0
+        else:
+            if (b & 128) != 0:
+                return 0
+        if i == 9 and (b & 127) > 1:
+            return 0
+    return 1
+
+
+def _leb128_u_decode(lo: int, hi: int, nbytes: int) -> int:
+    res = 0
+    for i in range(_s64(nbytes)):
+        b = _leb128_token_byte(lo, hi, i)
+        res |= (b & 127) << (i * 7)
+    return _u64(res)
+
+
+def _leb128_zigzag_encode(v: int) -> int:
+    v = _s64(v)
+    uv = _u64(v)
+    if v < 0:
+        return _u64((uv << 1) ^ 0xFFFFFFFFFFFFFFFF)
+    return _u64(uv << 1)
+
+
+def _leb128_zigzag_decode(u: int) -> int:
+    u = _u64(u)
+    x = u >> 1
+    if u & 1:
+        return _s64(x ^ 0xFFFFFFFFFFFFFFFF)
+    return _s64(x)
+
+
+def _leb128_s_byte(v: int, idx: int) -> int:
+    return _leb128_u_byte(_leb128_zigzag_encode(v), idx)
+
+
+def _leb128_s_decode(lo: int, hi: int, nbytes: int) -> int:
+    return _leb128_zigzag_decode(_leb128_u_decode(lo, hi, nbytes))
+
+
+def _expected_varint_main() -> int:
+    dec = _leb128_u_decode(2526949, 0, 3)
+    s = _leb128_s_decode(501, 0, 2)
+    eb = _leb128_s_byte(-123, 1)
+    z = _leb128_zigzag_encode(-123)
+    return (((dec & 127) + s + eb + _s64(z)) & 127)
+
+
+def _bloom_hash1(x: int) -> int:
+    x = _u64(x)
+    z = _u64(x ^ 11400714819323198485)
+    z = _u64(z ^ (z >> 30))
+    z = _u64(z * 13787848793156543929)
+    z = _u64(z ^ (z >> 27))
+    return z
+
+
+def _bloom_hash2(x: int) -> int:
+    x = _u64(x)
+    z = _u64(x + 1099511628211)
+    z = _u64((z ^ (z >> 33)) * 2558358577)
+    z = _u64(z ^ (z >> 29))
+    return z
+
+
+def _bloom_insert(bits: int, x: int, k: int) -> int:
+    bits = _u64(bits)
+    h1 = _bloom_hash1(x) & 63
+    h2 = (_bloom_hash2(x) | 1) & 63
+    b = bits
+    for i in range(max(0, k)):
+        pos = (h1 + i * h2) & 63
+        b = _u64(b | (1 << pos))
+    return b
+
+
+def _bloom_query(bits: int, x: int, k: int) -> int:
+    bits = _u64(bits)
+    h1 = _bloom_hash1(x) & 63
+    h2 = (_bloom_hash2(x) | 1) & 63
+    for i in range(max(0, k)):
+        pos = (h1 + i * h2) & 63
+        if (bits & (1 << pos)) == 0:
+            return 0
+    return 1
+
+
+def _bloom_build3(a: int, b: int, c: int, k: int) -> int:
+    bits = 0
+    bits = _bloom_insert(bits, a, k)
+    bits = _bloom_insert(bits, b, k)
+    bits = _bloom_insert(bits, c, k)
+    return bits
+
+
+def _bloom_popcount64(x: int) -> int:
+    return bin(_u64(x)).count("1")
+
+
+def _expected_bloom_main() -> int:
+    bits = _bloom_build3(11, 22, 33, 4)
+    q1 = _bloom_query(bits, 22, 4)
+    q2 = _bloom_query(bits, 44, 4)
+    pc = _bloom_popcount64(bits)
+    return ((q1 * 7) + (q2 * 3) + pc + (bits & 15)) & 127
 
 
 def _expected_shifts_main() -> int:
@@ -2937,6 +3245,174 @@ def _programs() -> List[Dict[str, Any]]:
                     ],
                 ),
                 "main": ("i32", [([], _expected_softmax_main())]),
+            },
+        },
+        {
+            "name": "varint_leb128",
+            "source": PROGRAM_VARINT_LEB128,
+            "main_exit": _expected_varint_main(),
+            "functions": {
+                "leb128_token_byte": (
+                    "i64",
+                    [
+                        ([lo, hi, idx], _leb128_token_byte(lo, hi, idx))
+                        for lo, hi, idx in (
+                            [(0x268EE5, 0, i) for i in (0, 1, 2, 3)]
+                            + [(0, 0x0102030405060708, i) for i in (8, 9, 15)]
+                        )
+                    ],
+                ),
+                "leb128_u_encode_len": (
+                    "i64",
+                    [
+                        ([v], _leb128_u_encode_len(v))
+                        for v in (
+                            0, 1, 127, 128, 255, 16383, 16384, 624485,
+                            2**32, 2**56, 2**63 - 1, 2**63, 2**64 - 1,
+                        )
+                    ],
+                ),
+                "leb128_u_byte": (
+                    "i64",
+                    [
+                        ([v, idx], _leb128_u_byte(v, idx))
+                        for v in (0, 1, 127, 128, 300, 624485, 2**64 - 1)
+                        for idx in (0, 1, 2, 9, 10, -1)
+                    ],
+                ),
+                "leb128_u_valid": (
+                    "i64",
+                    [
+                        ([lo, hi, nbytes], _leb128_u_valid(lo, hi, nbytes))
+                        for lo, hi, nbytes in (
+                            (0, 0, 1), (127, 0, 1), (128, 0, 1), (0x80, 0, 1),
+                            (0x268EE5, 0, 3), (0x268EE5, 0, 2), (0, 0, 0), (0, 0, 11),
+                            (0x8000000000000000, 0x01, 10),
+                            (0x8000000000000000, 0x02, 10),
+                            (_pack_bytes([0xFF] * 8), _pack_bytes([0xFF, 0x01]), 10),
+                            (_pack_bytes([0xFF] * 8), _pack_bytes([0xFF, 0x03]), 10),
+                            (_pack_bytes([0x80] * 8), _pack_bytes([0x01]), 9),
+                        )
+                    ],
+                ),
+                "leb128_u_decode": (
+                    "u64",
+                    [
+                        ([lo, hi, nbytes], _leb128_u_decode(lo, hi, nbytes))
+                        for lo, hi, nbytes in (
+                            (_pack_bytes([0x00]), 0, 1),
+                            (_pack_bytes([0x7F]), 0, 1),
+                            (_pack_bytes([0x80, 0x01]), 0, 2),
+                            (_pack_bytes([0xE5, 0x8E, 0x26]), 0, 3),
+                            (_pack_bytes([0xFF] * 8), _pack_bytes([0xFF, 0x01]), 10),
+                            (_pack_bytes([0x80] * 8), _pack_bytes([0x01]), 9),
+                            (_pack_bytes([0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x7F]), 0, 8),
+                        )
+                    ],
+                ),
+                "leb128_zigzag_encode": (
+                    "u64",
+                    [
+                        ([v], _leb128_zigzag_encode(v))
+                        for v in (0, -1, 1, -2, 2, -64, 63, 64, -65, 2**63 - 1, -(2**63))
+                    ],
+                ),
+                "leb128_zigzag_decode": (
+                    "i64",
+                    [
+                        ([u], _leb128_zigzag_decode(u))
+                        for u in (0, 1, 2, 3, 4, 126, 127, 128, 129, 2**64 - 1, 2**64 - 2, 2**63)
+                    ],
+                ),
+                "leb128_s_byte": (
+                    "i64",
+                    [
+                        ([v, idx], _leb128_s_byte(v, idx))
+                        for v in (0, -1, 1, -2, 2, -64, 63, 64, -65, -123, 2**63 - 1, -(2**63))
+                        for idx in (0, 1, 2, 9)
+                    ],
+                ),
+                "leb128_s_decode": (
+                    "i64",
+                    [
+                        ([lo, hi, nbytes], _leb128_s_decode(lo, hi, nbytes))
+                        for lo, hi, nbytes in (
+                            (_pack_bytes([0x00]), 0, 1),
+                            (_pack_bytes([0x01]), 0, 1),
+                            (_pack_bytes([0x02]), 0, 1),
+                            (_pack_bytes([0x7F]), 0, 1),
+                            (_pack_bytes([0x80, 0x01]), 0, 2),
+                            (_pack_bytes([0xF5, 0x01]), 0, 2),
+                            (_pack_bytes([0xE5, 0x8E, 0x26]), 0, 3),
+                            (_pack_bytes([0xFF] * 8), _pack_bytes([0xFF, 0x01]), 10),
+                            (_pack_bytes([0xFE] * 8), _pack_bytes([0xFF, 0x01]), 10),
+                        )
+                    ],
+                ),
+                "main": ("i32", [([], _expected_varint_main())]),
+            },
+        },
+        {
+            "name": "bloom_filter",
+            "source": PROGRAM_BLOOM_FILTER,
+            "main_exit": _expected_bloom_main(),
+            "functions": {
+                "bloom_hash1": (
+                    "u64",
+                    [
+                        ([x], _bloom_hash1(x))
+                        for x in (0, 1, 11, 22, 33, 2**64 - 1, 0x123456789ABCDEF0)
+                    ],
+                ),
+                "bloom_hash2": (
+                    "u64",
+                    [
+                        ([x], _bloom_hash2(x))
+                        for x in (0, 1, 11, 22, 33, 2**64 - 1, 0x123456789ABCDEF0)
+                    ],
+                ),
+                "bloom_insert": (
+                    "u64",
+                    [
+                        ([bits, x, k], _bloom_insert(bits, x, k))
+                        for bits in (0, 2**64 - 1, 0xAAAAAAAAAAAAAAAA)
+                        for x in (0, 11, 22, 33, 2**64 - 1)
+                        for k in (0, 1, 4, 8)
+                    ],
+                ),
+                "bloom_query": (
+                    "i64",
+                    [
+                        ([bits, x, k], _bloom_query(bits, x, k))
+                        for bits, x, k in (
+                            [(_bloom_build3(11, 22, 33, 4), x, 4) for x in (0, 11, 22, 33, 44, 2**64 - 1)]
+                            + [
+                                (0, 11, 4), (2**64 - 1, 11, 4),
+                                (_bloom_insert(0, 7, 3), 7, 3),
+                                (_bloom_insert(0, 7, 3), 7, 4),
+                                (_bloom_insert(0, 7, 1), 7, 3),
+                            ]
+                        )
+                    ],
+                ),
+                "bloom_build3": (
+                    "u64",
+                    [
+                        ([a, b, c, k], _bloom_build3(a, b, c, k))
+                        for a, b, c, k in (
+                            (11, 22, 33, 4), (0, 0, 0, 1),
+                            (2**64 - 1, 0, 42, 8), (1, 2, 3, 0), (12345, 67890, 24680, 6),
+                        )
+                    ],
+                ),
+                "bloom_popcount64": (
+                    "i64",
+                    [
+                        ([x], _bloom_popcount64(x))
+                        for x in (0, 1, 2, 3, 0xFF, 0xAAAAAAAAAAAAAAAA, 2**64 - 1, 0x123456789ABCDEF0)
+                    ],
+                ),
+                "main": ("i32", [([], _expected_bloom_main())]),
             },
         },
     ]
