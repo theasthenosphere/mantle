@@ -18760,79 +18760,58 @@ pub {fn: crate_to_elf_executable}
       !set rj : (add rj 1)
     {/body}
   {/flow: stmt}
-  @patched_text_data :: Vec<u8> : (fcall Vec::new)
-  @bi :: usize : 0
-  @text_len :: usize : (call text_data len)
+  @patched_text_data :: Vec<u8> : text_data
+  @text_len :: usize : (call patched_text_data len)
+  @num_patches :: usize : (call patch_positions len)
+  @pidx :: usize : 0
   {flow: stmt}
     !kind : while
-    !cond : (lt bi text_len)
+    !cond : (lt pidx num_patches)
     {body}
-      @found_idx :: i64 : (neg 1)
-      @rm :: usize : 0
+      @c_off :: i64 : (index patch_callee_offsets pidx)
       {flow: stmt}
-        !kind : while
-        !cond : (lt rm (call patch_positions len))
-        {body}
-          {flow: stmt}
-            !kind : if
-            !cond : (eq (index patch_positions rm) bi)
-            {then}
-              @callee_off :: i64 : (index patch_callee_offsets rm)
-              {flow: result}
-                !kind : if
-                !cond : (ge callee_off 0)
-                {then}
-                  !set found_idx : (cast rm i64)
-                {/then}
-              {/flow: result}
-            {/then}
-          {/flow: stmt}
-          !set rm : (add rm 1)
-        {/body}
-      {/flow: stmt}
-      {flow: result}
         !kind : if
-        !cond : (ge found_idx 0)
+        !cond : (ge c_off 0)
         {then}
-          @pidx :: usize : (cast found_idx usize)
           @p_pos :: usize : (index patch_positions pidx)
-          @c_off :: i64 : (index patch_callee_offsets pidx)
-          // Two displacement formulas, one call. A `.text` target keeps the old
-          // stub-INVARIANT form: both ends are raw text_data offsets, so
-          // prepending the start stub shifts them equally and cancels.
-          // A `.data` target does NOT shift with the stub, so both ends must be
-          // expressed as IMAGE FILE OFFSETS:
-          //     data_img = 4096 + <byte offset within .data>
-          //     site_img = text_img + p_pos + start_stub_size
-          // checked_call_rel32 then computes (data_img - site_img) - 4, and its
-          // exit_group(97) +-2GB guard covers the result for free.
-          // i64 THROUGHOUT: .data sits ~2.6MB BELOW the referring code, so the
-          // subtraction is strongly negative and a usize form would wrap.
-          // (Do NOT reach for a .ub `assert` as a backstop here -- it resolves to
-          // __ubeloer_loud_sink_noop in the self-hosted compiler. The
-          // exit_group(97) inside checked_call_rel32 is the only real guard.)
-          @cc_target :: i64 : c_off
-          @cc_site :: i64 : (cast p_pos i64)
           {flow: stmt}
             !kind : if
-            !cond : (index patch_is_data pidx)
+            !cond : (le (add p_pos 4) text_len)
             {then}
-              !set cc_target : (add 4096 c_off)
-              !set cc_site : (cast (add (add text_img p_pos) start_stub_size) i64)
+              // Two displacement formulas, one call. A `.text` target keeps the old
+              // stub-INVARIANT form: both ends are raw text_data offsets, so
+              // prepending the start stub shifts them equally and cancels.
+              // A `.data` target does NOT shift with the stub, so both ends must be
+              // expressed as IMAGE FILE OFFSETS:
+              //     data_img = 4096 + <byte offset within .data>
+              //     site_img = text_img + p_pos + start_stub_size
+              // checked_call_rel32 then computes (data_img - site_img) - 4, and its
+              // exit_group(97) +-2GB guard covers the result for free.
+              // i64 THROUGHOUT: .data sits ~2.6MB BELOW the referring code, so the
+              // subtraction is strongly negative and a usize form would wrap.
+              // (Do NOT reach for a .ub `assert` as a backstop here -- it resolves to
+              // __ubeloer_loud_sink_noop in the self-hosted compiler. The
+              // exit_group(97) inside checked_call_rel32 is the only real guard.)
+              @cc_target :: i64 : c_off
+              @cc_site :: i64 : (cast p_pos i64)
+              {flow: stmt}
+                !kind : if
+                !cond : (index patch_is_data pidx)
+                {then}
+                  !set cc_target : (add 4096 c_off)
+                  !set cc_site : (cast (add (add text_img p_pos) start_stub_size) i64)
+                {/then}
+              {/flow: stmt}
+              @rel32 :: i32 : (fcall checked_call_rel32 cc_target cc_site)
+              !set (index patched_text_data p_pos) : (cast (bitand rel32 255) u8)
+              !set (index patched_text_data (add p_pos 1)) : (cast (bitand (shr rel32 8) 255) u8)
+              !set (index patched_text_data (add p_pos 2)) : (cast (bitand (shr rel32 16) 255) u8)
+              !set (index patched_text_data (add p_pos 3)) : (cast (bitand (shr rel32 24) 255) u8)
             {/then}
           {/flow: stmt}
-          @rel32 :: i32 : (fcall checked_call_rel32 cc_target cc_site)
-          !do : (call patched_text_data push (cast (bitand rel32 255) u8))
-          !do : (call patched_text_data push (cast (bitand (shr rel32 8) 255) u8))
-          !do : (call patched_text_data push (cast (bitand (shr rel32 16) 255) u8))
-          !do : (call patched_text_data push (cast (bitand (shr rel32 24) 255) u8))
-          !set bi : (add bi 4)
         {/then}
-        {else}
-          !do : (call patched_text_data push (index text_data bi))
-          !set bi : (add bi 1)
-        {/else}
-      {/flow: result}
+      {/flow: stmt}
+      !set pidx : (add pidx 1)
     {/body}
   {/flow: stmt}
   // has_runtime / argv_preamble_size / start_stub_size were HOISTED above the

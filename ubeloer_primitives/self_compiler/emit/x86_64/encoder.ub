@@ -137,22 +137,11 @@ pub {struct: TextRelocation}
 {/fn: get_label_x86}
 {fn: lookup_label_offset}
   {params}
-    @label_offsets :: &HashMap<usize, usize> :
+    @label_offsets :: &Vec<usize> :
     @idx :: usize :
   {/params}
   @ret :: usize :
-  {flow: result}
-    !kind : match
-    !scrut : (call label_offsets get (ref idx))
-    {arm}
-      !pat : Some(v)
-      ~body : (fcall __ubeloer_load_ptr (cast v usize))
-    {/arm}
-    {arm}
-      !pat : None
-      ~body : 0
-    {/arm}
-  {/flow: result}
+  !return : (if (lt idx (call label_offsets len)) (index label_offsets idx) 0)
 {/fn: lookup_label_offset}
 {fn: get_cond}
   {params}
@@ -358,7 +347,7 @@ pub {struct: EncodedMicroop}
 pub {fn: encode_microop}
   {params}
     @mop :: &Microop :
-    @label_offsets :: &HashMap<usize, usize> :
+    @label_offsets :: &Vec<usize> :
     @current_offset :: usize :
     @fn_names :: Option<&HashMap<usize, String>> :
   {/params}
@@ -1132,20 +1121,20 @@ pub {fn: encode_fn}
       !return : (new EncodedFn text_bytes (fcall Vec::new) relocations (fcall Vec::new))
     {/then}
   {/flow: stmt}
-  @label_offsets :: HashMap<usize, usize> : (fcall HashMap::new)
+  @label_offsets :: Vec<usize> : (fcall Vec::new)
   @offset :: usize : 0
   @i :: usize : 0
   {flow: stmt}
     !kind : while
     !cond : (lt i (call microops len))
     {body}
-      !do : (call label_offsets insert i offset)
+      !do : (call label_offsets push offset)
       @encoded :: EncodedMicroop : (fcall encode_microop (ref (index microops i)) (ref label_offsets) offset fn_names)
       !set offset : (add offset (call (field encoded bytes) len))
       !set i : (add i 1)
     {/body}
   {/flow: stmt}
-  !do : (call label_offsets insert (call microops len) offset)
+  !do : (call label_offsets push offset)
   @result :: Vec<u8> : (fcall Vec::new)
   @relocations :: Vec<TextRelocation> : (fcall Vec::new)
   !set i : 0
@@ -1153,7 +1142,7 @@ pub {fn: encode_fn}
     !kind : while
     !cond : (lt i (call microops len))
     {body}
-      @cur_offset :: usize : (fcall lookup_label_offset label_offsets i)
+      @cur_offset :: usize : (index label_offsets i)
       @encoded :: EncodedMicroop : (fcall encode_microop (ref (index microops i)) (ref label_offsets) cur_offset fn_names)
       !do : (fcall I::push_all (refmut result) (ref (field encoded bytes)))
       {flow: stmt}
