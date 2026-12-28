@@ -2404,6 +2404,7 @@ pub {struct: LoweringResult}
   !do : (fcall dbg_dump_microops (ref (field bc_fn name)) (ref body_microops))
   @body_microops (fcall spill_patch_microops (ref body_microops) (cast (field bc_fn locals_count) usize))
   @body_microops (fcall peephole_microops (ref body_microops))
+  @body_microops (fcall peephole_microops (ref body_microops))
   !do : (fcall dbg_dump_microops (ref (field bc_fn name)) (ref body_microops))
   @callee_saved_list :: Vec<crate::self_compiler::mom::microop::PhysReg> : (fcall Vec::new)
   {flow: stmt}
@@ -5321,20 +5322,48 @@ pub {struct: LoweringResult}
                 !kind : if
                 !cond : (and (ge cpd 0) (ge cps 0))
                 {then}
-                  @root_s :: i64 : (index copy_of (cast cps usize))
+                  // Wave OPT-4: MovR d, s where s holds a known i32 constant -> LoadImm d, c
+                  // (breaks dependency on s so s's LoadImm becomes dead in pass 2; skip when
+                  // next_is_brif because LoadImm 0 emits xor which modifies flags).
+                  @mv_const_done :: bool : false
                   {flow: stmt}
                     !kind : if
-                    !cond : (ge root_s 0)
+                    !cond : (and (not next_is_brif) (and (ne (index c_valid (cast cps usize)) 0) (and (ge (index c_val (cast cps usize)) (neg 2147483648)) (le (index c_val (cast cps usize)) 2147483647))))
                     {then}
+                      @mv_cv :: i64 : (index c_val (cast cps usize))
                       {flow: stmt}
                         !kind : if
-                        !cond : (eq root_s cpd)
+                        !cond : (and (ne (index c_valid (cast cpd usize)) 0) (eq (index c_val (cast cpd usize)) mv_cv))
                         {then}
                           !set do_drop : 1
                         {/then}
                         {else}
-                          !set rewritten : (fcall Microop::with_comment MicroopKind::MovR (mac vec (call (index (field rewritten operands) 0) clone) (fcall MopOperand::Reg (fcall PhysReg::gpr (cast root_s usize)))) (call (field rewritten comment) clone))
+                          !set rewritten : (fcall Microop::with_comment MicroopKind::LoadImm (mac vec (call (index (field rewritten operands) 0) clone) (fcall MopOperand::Imm mv_cv)) (call (field rewritten comment) clone))
                         {/else}
+                      {/flow: stmt}
+                      !set mv_const_done : true
+                    {/then}
+                  {/flow: stmt}
+                  {flow: stmt}
+                    !kind : if
+                    !cond : (not mv_const_done)
+                    {then}
+                      @root_s :: i64 : (index copy_of (cast cps usize))
+                      {flow: stmt}
+                        !kind : if
+                        !cond : (ge root_s 0)
+                        {then}
+                          {flow: stmt}
+                            !kind : if
+                            !cond : (eq root_s cpd)
+                            {then}
+                              !set do_drop : 1
+                            {/then}
+                            {else}
+                              !set rewritten : (fcall Microop::with_comment MicroopKind::MovR (mac vec (call (index (field rewritten operands) 0) clone) (fcall MopOperand::Reg (fcall PhysReg::gpr (cast root_s usize)))) (call (field rewritten comment) clone))
+                            {/else}
+                          {/flow: stmt}
+                        {/then}
                       {/flow: stmt}
                     {/then}
                   {/flow: stmt}

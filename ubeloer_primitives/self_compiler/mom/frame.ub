@@ -221,14 +221,61 @@ pub {struct: FrameEmitter}
     @epilogue (call self emit_epilogue layout)
     @prologue_len (call prologue len)
     @body_len (call body_microops len)
+    // Wave OPT-4: if the final body microop is Ret and no branch targets body_len,
+    // drop that trailing Ret so execution falls directly into the epilogue (saves 1 jmp/ret).
+    {flow: stmt}
+      !kind : if
+      !cond : (and (gt body_len 0) (match (field (index body_microops (sub body_len 1)) kind) (arm MicroopKind::Ret true) (arm _ false)))
+      {then}
+        @has_end_branch :: bool : false
+        @bci :: usize : 0
+        {flow: stmt}
+          !kind : while
+          !cond : (lt bci body_len)
+          {body}
+            @bm (ref (index body_microops bci))
+            @is_br :: bool : (match (field bm kind) (arm MicroopKind::Br true) (arm MicroopKind::BrIf true) (arm _ false))
+            {flow: stmt}
+              !kind : if
+              !cond : (and is_br (ge (call (field bm operands) len) 1))
+              {then}
+                {flow: stmt}
+                  !kind : iflet
+                  !pat : MopOperand::Label(bt)
+                  !scrut : (ref (index (field bm operands) 0))
+                  {then}
+                    {flow: stmt}
+                      !kind : if
+                      !cond : (ge (deref bt) body_len)
+                      {then}
+                        !set has_end_branch : true
+                      {/then}
+                    {/flow: stmt}
+                  {/then}
+                {/flow: stmt}
+              {/then}
+            {/flow: stmt}
+            !set bci : (add bci 1)
+          {/body}
+        {/flow: stmt}
+        {flow: stmt}
+          !kind : if
+          !cond : (not has_end_branch)
+          {then}
+            !set body_len : (sub body_len 1)
+          {/then}
+        {/flow: stmt}
+      {/then}
+    {/flow: stmt}
     @epilogue_start (add prologue_len body_len)
     @adjusted_body :: Vec<Microop> : (fcall Vec::new)
+    @bi :: usize : 0
     {flow: stmt}
-      !kind : for
-      !pat : mop
-      !iter : body_microops
+      !kind : while
+      !cond : (lt bi body_len)
       {body}
-        !do : (call adjusted_body push (fcall adjust_mop_for_wrap mop prologue_len epilogue_start))
+        !do : (call adjusted_body push (fcall adjust_mop_for_wrap (ref (index body_microops bi)) prologue_len epilogue_start))
+        !set bi : (add bi 1)
       {/body}
     {/flow: stmt}
     @result :: Vec<Microop> : (fcall Vec::new)
