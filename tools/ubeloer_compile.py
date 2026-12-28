@@ -57,12 +57,51 @@ def validate_linux_elf(path):
             raise ValueError("Compiler output has no file-backed executable entry point")
 
 
+_SPAN_COLON_RE = re.compile(r"[^:\s]+:(\d+):(\d+):")
+_SPAN_LINE_RE = re.compile(r"\bline\s+(\d+)(?:\s*[:,]\s*(?:col(?:umn)?\s*)?(\d+))?", re.IGNORECASE)
+
+
+def _extract_span(stderr):
+    """Extract a 1-based source line (and optional column) from compiler stderr."""
+    lines = stderr.splitlines()
+    prioritized = [line for line in lines if "error" in line.lower()] + lines
+    for line in prioritized:
+        m = _SPAN_COLON_RE.search(line)
+        if m:
+            ln, col = int(m.group(1)), int(m.group(2))
+            if ln >= 1 and col >= 1:
+                return {"line": ln, "column": col}
+        m = _SPAN_LINE_RE.search(line)
+        if m:
+            ln = int(m.group(1))
+            if ln >= 1:
+                span = {"line": ln}
+                if m.group(2):
+                    col = int(m.group(2))
+                    if col >= 1:
+                        span["column"] = col
+                return span
+    return None
+
+
+def _classify_compiler_failure(stderr, returncode, phase):
+    match = re.search(r"\bE\d{4}\b", stderr)
+    code = match.group(0) if match else "U2001"
+    if not match and "aggregate equality is unsupported" in stderr:
+        code = "U2101"
+    message = next((line.strip() for line in stderr.splitlines()
+                    if "error" in line.lower()), f"Compiler exited with status {returncode}")
+    return BuildError(code, phase, message, returncode if returncode > 0 else 1,
+                      span=_extract_span(stderr))
+
+
 class BuildError(Exception):
-    def __init__(self, code, phase, message, exit_code=1):
+    def __init__(self, code, phase, message, exit_code=1, span=None):
         super().__init__(message)
         self.code = code
         self.phase = phase
         self.exit_code = exit_code
+        self.span = span
 
 
 def build(a, compiler_output):
@@ -109,11 +148,7 @@ def build(a, compiler_output):
             raise BuildError("U2002", "check", "Compiler timed out") from e
         compiler_output.update(stdout=result.stdout, stderr=result.stderr, exit_code=result.returncode)
         if result.returncode:
-            match = re.search(r"\bE\d{4}\b", result.stderr)
-            code = match.group(0) if match else "U2001"
-            message = next((line.strip() for line in result.stderr.splitlines()
-                            if "error" in line.lower()), f"Compiler exited with status {result.returncode}")
-            raise BuildError(code, "check", message, result.returncode if result.returncode > 0 else 1)
+            raise _classify_compiler_failure(result.stderr, result.returncode, "check")
         return "check-ok"
     with tempfile.TemporaryDirectory(prefix=".ubeloer-build-", dir=out.parent) as tmp:
         binary = Path(tmp) / "program"
@@ -130,14 +165,7 @@ def build(a, compiler_output):
             raise BuildError("U2002", "compile", "Compiler timed out") from e
         compiler_output.update(stdout=result.stdout, stderr=result.stderr, exit_code=result.returncode)
         if result.returncode:
-            match = re.search(r"\bE\d{4}\b", result.stderr)
-            code = match.group(0) if match else "U2001"
-            if not match and "aggregate equality is unsupported" in result.stderr:
-                code = "U2101"
-            message = next((line.strip() for line in result.stderr.splitlines()
-                            if "error" in line.lower()), f"Compiler exited with status {result.returncode}")
-            raise BuildError(code, "compile", message,
-                             result.returncode if result.returncode > 0 else 1)
+            raise _classify_compiler_failure(result.stderr, result.returncode, "compile")
         if not binary.is_file():
             raise BuildError("U2003", "artifact", "Compiler produced no output")
         try:
@@ -172,8 +200,11 @@ def main():
         report.update(status="ok", output=str(out))
         exit_code = 0
     except BuildError as e:
-        report["diagnostics"].append({"code": e.code, "severity": "error",
-                                      "phase": e.phase, "message": str(e)})
+        diagnostic = {"code": e.code, "severity": "error",
+                      "phase": e.phase, "message": str(e)}
+        if e.span is not None:
+            diagnostic["span"] = e.span
+        report["diagnostics"].append(diagnostic)
         exit_code = e.exit_code
     except OSError as e:
         report["diagnostics"].append({"code": "U3001", "severity": "error",

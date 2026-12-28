@@ -139,6 +139,61 @@ class CompileTests(unittest.TestCase):
         self.assertEqual(report["diagnostics"][0]["code"], "U2002")
         self.assertEqual(self.output.read_bytes(), b"previous")
 
+    def test_check_and_compile_classify_aggregate_equality_u2101(self):
+        fake = self.root / "fake_agg"
+        fake.write_text(
+            "#!/usr/bin/env python3\n"
+            "import sys\n"
+            "print('error: aggregate equality is unsupported at line 4:12', file=sys.stderr)\n"
+            "sys.exit(2)\n"
+        )
+        fake.chmod(0o755)
+        for extra, expected_phase in (
+            (["--check"], "check"),
+            ([], "compile"),
+        ):
+            result = subprocess.run(
+                [sys.executable, str(Path(compiler.__file__)), str(self.source),
+                 *([] if extra else ["-o", str(self.output)]),
+                 *extra, "--compiler", str(fake), "--diagnostics-format", "json"],
+                capture_output=True, text=True, timeout=30,
+            )
+            self.assertEqual(result.returncode, 2)
+            report = json.loads(result.stdout)
+            diag = report["diagnostics"][0]
+            self.assertEqual(diag["code"], "U2101")
+            self.assertEqual(diag["phase"], expected_phase)
+            self.assertEqual(diag["span"], {"line": 4, "column": 12})
+            self.assertFalse(self.output.exists())
+
+    def test_json_extracts_structured_span_formats_and_omits_when_absent(self):
+        fake_colon = self.root / "fake_colon"
+        fake_colon.write_text(
+            "#!/usr/bin/env python3\n"
+            "import sys\n"
+            "print('input.ub:7:19: error[E0308]: mismatched types', file=sys.stderr)\n"
+            "sys.exit(1)\n"
+        )
+        fake_colon.chmod(0o755)
+        result = self.cli("--compiler", fake_colon, "--diagnostics-format", "json")
+        self.assertEqual(result.returncode, 1)
+        diag = json.loads(result.stdout)["diagnostics"][0]
+        self.assertEqual(diag["code"], "E0308")
+        self.assertEqual(diag["span"], {"line": 7, "column": 19})
+
+        fake_nospan = self.root / "fake_nospan"
+        fake_nospan.write_text(
+            "#!/usr/bin/env python3\n"
+            "import sys\n"
+            "print('error[E0101]: bare error', file=sys.stderr)\n"
+            "sys.exit(1)\n"
+        )
+        fake_nospan.chmod(0o755)
+        result = self.cli("--compiler", fake_nospan, "--diagnostics-format", "json")
+        diag = json.loads(result.stdout)["diagnostics"][0]
+        self.assertEqual(diag["code"], "E0101")
+        self.assertNotIn("span", diag)
+
 
 if __name__ == "__main__":
     unittest.main()

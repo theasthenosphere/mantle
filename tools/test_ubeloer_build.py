@@ -1,10 +1,14 @@
 #!/usr/bin/env python3
+import hashlib
 import json
 from pathlib import Path
+import subprocess
+import sys
 import tempfile
 import unittest
 
-from ubeloer_build import build
+import ubeloer_build
+from ubeloer_build import build, verify
 
 
 class BuildContracts(unittest.TestCase):
@@ -54,6 +58,75 @@ class BuildContracts(unittest.TestCase):
         with self.assertRaises(ValueError):
             build(self.manifest, self.root / "out")
         self.assertFalse((self.root / "out").exists())
+
+    def test_verify_accepts_valid_release_and_cli(self):
+        out = build(self.manifest, self.root / "out")
+        record = verify(out, project_root=self.root, check_compiler=True)
+        self.assertEqual(record["entry"], "main.ub")
+        cli = subprocess.run(
+            [sys.executable, str(Path(ubeloer_build.__file__)),
+             "--verify", str(out), "--project-root", str(self.root), "--check-compiler"],
+            capture_output=True, text=True, timeout=30,
+        )
+        self.assertEqual(cli.returncode, 0, cli.stderr)
+        self.assertIn("verified", cli.stdout)
+
+    def test_verify_rejects_tampered_artifact_and_non_elf(self):
+        out = build(self.manifest, self.root / "out")
+        artifact = out / "program"
+        data = bytearray(artifact.read_bytes())
+        data[-1] ^= 0xFF
+        artifact.write_bytes(bytes(data))
+        with self.assertRaisesRegex(ValueError, "Artifact SHA-256"):
+            verify(out)
+        # Even if build.json digest is updated, non-ELF payload must fail closed.
+        artifact.write_bytes(b"not an elf binary")
+        record = json.loads((out / "build.json").read_text())
+        record["artifact_sha256"] = hashlib.sha256(b"not an elf binary").hexdigest()
+        (out / "build.json").write_text(json.dumps(record))
+        with self.assertRaisesRegex(ValueError, "ELF64"):
+            verify(out)
+
+    def test_verify_rejects_tampered_input_and_compiler_mismatch(self):
+        out = build(self.manifest, self.root / "out")
+        (self.root / "main.ub").write_text("fn main() -> i64 { 99 }\n")
+        with self.assertRaisesRegex(ValueError, "Input SHA-256 mismatch"):
+            verify(out, project_root=self.root)
+        record = json.loads((out / "build.json").read_text())
+        record["compiler_sha256"] = "0" * 64
+        (out / "build.json").write_text(json.dumps(record))
+        with self.assertRaisesRegex(ValueError, "compiler SHA-256"):
+            verify(out, check_compiler=True)
+
+    def test_verify_rejects_schema_traversal_and_bad_cli_flags(self):
+        out = build(self.manifest, self.root / "out")
+        base_record = json.loads((out / "build.json").read_text())
+        for mutated, pattern in (
+            ({**base_record, "extra": 1}, "exact provenance schema keys"),
+            ({**base_record, "schema_version": True}, "schema_version"),
+            ({**base_record, "target": "darwin-arm64"}, "target"),
+            ({**base_record, "entry": "missing.ub"}, "entry must be present"),
+            ({**base_record, "inputs": {"../escape.ub": "a" * 64}, "entry": "../escape.ub"}, "Invalid input path"),
+        ):
+            (out / "build.json").write_text(json.dumps(mutated))
+            with self.assertRaisesRegex(ValueError, pattern):
+                verify(out)
+        (out / "build.json").write_text(json.dumps(base_record))
+        # Symlink escaping release_dir must fail closed.
+        outside = self.root / "outside.json"
+        outside.write_text(json.dumps(base_record))
+        (out / "build.json").unlink()
+        (out / "build.json").symlink_to(outside)
+        with self.assertRaisesRegex(ValueError, "build.json"):
+            verify(out)
+        # Conflicting CLI flags fail closed.
+        bad_cli = subprocess.run(
+            [sys.executable, str(Path(ubeloer_build.__file__)),
+             str(self.manifest), "-o", str(self.root / "out2"), "--verify", str(out)],
+            capture_output=True, text=True, timeout=30,
+        )
+        self.assertNotEqual(bad_cli.returncode, 0)
+        self.assertIn("--verify cannot be combined", bad_cli.stderr)
 
 
 if __name__ == "__main__":
