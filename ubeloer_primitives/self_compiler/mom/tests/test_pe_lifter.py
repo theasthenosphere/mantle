@@ -290,6 +290,68 @@ class PeLifterTests(unittest.TestCase):
         with self.assertRaisesRegex(PeLiftError, "outside executable section"):
             parse_pe32plus(bad_oob)
 
+        # Exception directory size extending past its containing section's raw_size must fail closed
+        bad_exc_sec = bytearray(pe_bytes)
+        (e_lfanew,) = struct.unpack_from("<I", bad_exc_sec, 0x3C)
+        exc_rva, _exc_sz = struct.unpack_from("<II", bad_exc_sec, e_lfanew + 24 + 112 + 3 * 8)
+        struct.pack_into("<II", bad_exc_sec, e_lfanew + 24 + 112 + 3 * 8, exc_rva, 0x204)
+        with self.assertRaisesRegex(PeLiftError, "exceeds section bounds"):
+            parse_pe32plus(bytes(bad_exc_sec))
+
+    def test_pdata_discovers_unexported_helper_called_from_entrypoint_across_gap(self) -> None:
+        # _entry (off 0..8):   call +4 (off 10); add rax, 1; ret
+        #   bytes: e8 05 00 00 00  48 83 c0 01  c3  (10 bytes: 0..10)
+        # gap (off 10..12):    0f 0b (UD2 — unliftable if not bounded by .pdata!)
+        # unexported helper (off 12..19): mov rax, rcx; add rax, rdx; ret (7 bytes: 12..19)
+        code = bytes([
+            0xE8, 0x07, 0x00, 0x00, 0x00,  # call off 12 (next_ip=5, rel32=7)
+            0x48, 0x83, 0xC0, 0x01,        # add rax, 1
+            0xC3,                          # ret
+            0x0F, 0x0B,                    # UD2 gap
+            0x48, 0x89, 0xC8,              # mov rax, rcx
+            0x48, 0x01, 0xD0,              # add rax, rdx
+            0xC3,                          # ret
+        ])
+        pe_bytes = build_minimal_pe32plus(
+            code,
+            exports={},
+            entry_offset=0,
+            pdata_entries=[(0, 10), (12, 19)],
+        )
+        crate = lift_pe32plus_to_mom(pe_bytes, module_name="unexported_helper")
+        fn_names = [f.name for f in crate.modules[0].functions]
+        self.assertIn("_entry", fn_names)
+        self.assertIn("sub_100c", fn_names)
+        self.assertEqual(run_lifted_pe_function(crate, "_entry", [20, 21]), 42)
+
+    def test_pe32plus_nobits_bss_zero_init_and_mutation(self) -> None:
+        # .text at RVA 0x1000, .bss (raw_size=0, virtual_size=64) at RVA 0x2000 (no exports -> no .edata)
+        # Function _entry:
+        #   off 0..7:   mov rax, [rip + (0x2000 - 0x1007)]   -> reads initial 0 from .bss
+        #   off 7..10:  add rax, rcx                         -> 0 + arg0
+        #   off 10..17: mov [rip + (0x2000 - 0x1011)], rax   -> writes arg0 to .bss
+        #   off 17..24: add rax, [rip + (0x2000 - 0x1018)]   -> arg0 + arg0 (proves mutation persisted)
+        #   off 24:     ret
+        d1 = struct.pack("<i", 0x2000 - 0x1007)
+        d2 = struct.pack("<i", 0x2000 - 0x1011)
+        d3 = struct.pack("<i", 0x2000 - 0x1018)
+        code = (
+            bytes([0x48, 0x8B, 0x05]) + d1
+            + bytes([0x48, 0x01, 0xC8])
+            + bytes([0x48, 0x89, 0x05]) + d2
+            + bytes([0x48, 0x03, 0x05]) + d3
+            + bytes([0xC3])
+        )
+        pe_bytes = build_minimal_pe32plus(code, exports={}, entry_offset=0, bss_size=64)
+        img = parse_pe32plus(pe_bytes)
+        bss = img.sections_by_name[".bss"]
+        self.assertEqual(bss.raw_size, 0)
+        self.assertEqual(bss.virtual_size, 64)
+        crate = lift_pe32plus_to_mom(pe_bytes, module_name="bss_test")
+        self.assertEqual(crate.target, Target.X86_64Windows)
+        self.assertEqual(run_lifted_pe_function(crate, "_entry", [21]), 42)
+        self.assertEqual(run_lifted_pe_function(crate, "_entry", [-15]), -30)
+
     @unittest.skipUnless(shutil.which("gcc"), "gcc required for Windows x64 .rdata/.data tests")
     def test_pe32plus_rdata_lookup_tables_and_mutable_data_globals(self) -> None:
         c_code = """

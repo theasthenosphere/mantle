@@ -269,9 +269,17 @@ def parse_pe32plus(data: bytes) -> PeImage:
     if exc_rva != 0 and exc_size > 0:
         if exc_size % 12 != 0:
             raise PeLiftError(f"PE32+ exception directory size {exc_size} is not a multiple of 12")
+        exc_sec = image.rva_to_section(exc_rva)
         exc_off = image.rva_to_file_offset(exc_rva)
-        if exc_off is None or exc_off + exc_size > len(data):
-            raise PeLiftError(f"PE32+ exception directory RVA 0x{exc_rva:x} out of bounds")
+        if (
+            exc_sec is None
+            or exc_off is None
+            or (exc_rva - exc_sec.virtual_address) + exc_size > exc_sec.raw_size
+            or exc_off + exc_size > len(data)
+        ):
+            raise PeLiftError(
+                f"PE32+ exception directory RVA 0x{exc_rva:x} (size 0x{exc_size:x}) exceeds section bounds"
+            )
         pdata_intervals: List[Tuple[int, int]] = []
         for pos in range(exc_off, exc_off + exc_size, 12):
             begin_rva, end_rva, _unwind_rva = struct.unpack_from("<III", data, pos)
@@ -585,6 +593,14 @@ def lift_pe32plus_to_mom(
     if image.entry_rva != 0 and text_start <= image.entry_rva < text_start + text_limit:
         if image.entry_rva not in seen_rvas:
             candidates.append((image.entry_rva - text_start, "_entry"))
+            seen_rvas[image.entry_rva] = "_entry"
+
+    # Discover unexported internal functions from .pdata RUNTIME_FUNCTION starts
+    for begin_rva in sorted((image.pdata_bounds or {}).keys()):
+        if text_start <= begin_rva < text_start + text_limit and begin_rva not in seen_rvas:
+            synth_name = f"sub_{begin_rva:x}"
+            candidates.append((begin_rva - text_start, synth_name))
+            seen_rvas[begin_rva] = synth_name
 
     if not candidates:
         raise PeLiftError("No liftable exported functions or entrypoint found in PE32+ code section")
@@ -749,6 +765,7 @@ def build_minimal_pe32plus(
     entry_offset: int = 0,
     rdata_bytes: bytes = b"",
     data_bytes: bytes = b"",
+    bss_size: int = 0,
     pdata_entries: Optional[List[Tuple[int, int]]] = None,
     image_base: int = 0x140000000,
 ) -> bytes:
@@ -844,6 +861,15 @@ def build_minimal_pe32plus(
         ))
         next_rva = align_up(next_rva + len(data_bytes), sec_align)
 
+    if bss_size > 0:
+        sections_spec.append((
+            b".bss\x00\x00\x00\x00",
+            next_rva,
+            b"",
+            0xC0000080,  # UNINITIALIZED_DATA | READ | WRITE (raw_size=0, virtual_size=bss_size)
+        ))
+        next_rva = align_up(next_rva + bss_size, sec_align)
+
     pdata_rva = 0
     pdata_size = 0
     if pdata_entries:
@@ -904,21 +930,29 @@ def build_minimal_pe32plus(
     cur_raw_off = headers_raw_size
     body = bytearray()
     for idx, (sname, srva, sbytes, schars) in enumerate(sections_spec):
-        padded_len = align_up(len(sbytes), file_align)
+        if sname.startswith(b".bss") and not sbytes:
+            vsize = bss_size
+            padded_len = 0
+            raw_off = 0
+        else:
+            vsize = len(sbytes)
+            padded_len = align_up(len(sbytes), file_align)
+            raw_off = cur_raw_off
         struct.pack_into(
             "<8sIIIIIIHHI",
             out,
             sec_off + idx * 40,
             sname,
-            len(sbytes),
+            vsize,
             srva,
             padded_len,
-            cur_raw_off,
+            raw_off,
             0, 0, 0, 0,
             schars,
         )
-        body.extend(sbytes.ljust(padded_len, b"\x00"))
-        cur_raw_off += padded_len
+        if padded_len:
+            body.extend(sbytes.ljust(padded_len, b"\x00"))
+            cur_raw_off += padded_len
 
     out.extend(body)
     return bytes(out)
