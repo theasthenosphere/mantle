@@ -207,6 +207,30 @@ def main():
       }}
     }}""")
 
+    # The callee may be an actual C function passed through a fn pointer.
+    # Use it before returning so a narrow C result must be extended correctly.
+    for ty, cty, shift, values in [
+        ("i32", "int32_t", 1, ["-5", "5", "0", "127", "-129", "INT32_MIN", "INT32_MAX"]),
+        ("i16", "int16_t", 2, ["-5", "5", "0", "127", "-129", "INT16_MIN", "INT16_MAX"]),
+        ("i8", "int8_t", 1, ["-5", "5", "0", "127", "-128"]),
+        ("u32", "uint32_t", 3, ["0U", "1U", "0xFFFFFFFFU", "0x80000000U"]),
+        ("u16", "uint16_t", 3, ["0U", "1U", "0xFFFFU", "0x8000U"]),
+        ("u8", "uint8_t", 3, ["0U", "1U", "0xFFU", "0x80U"]),
+    ]:
+        apply = f"apply_indirect_{ty}"
+        probe = f"probe_indirect_{ty}"
+        source.append(f"fn {apply}(g: fn({ty}) -> {ty}, x: {ty}) -> {ty} {{ g(x) >> {shift} }}")
+        source.append(f"fn {probe}(x: {ty}) -> {ty} {{ {apply}(oracle_neg_{ty}, x) }}")
+        declarations.append(f"extern {cty} {probe}({cty});")
+        total_cases += len(values)
+        checks.append(f"""{{ {cty} xs[] = {{ {', '.join(values)} }};
+          for (unsigned j = 0; j < sizeof(xs)/sizeof(xs[0]); ++j) {{
+            {cty} expected = ({cty})(oracle_neg_{ty}(xs[j]) >> {shift});
+            {cty} actual = {probe}(xs[j]);
+            if (actual != expected) {{ fprintf(stderr, "{probe} case %u failed\\n", j); return 1; }}
+          }}
+        }}""")
+
     with tempfile.TemporaryDirectory() as tmp:
         d = Path(tmp)
         (d / "probe.ub").write_text("\n".join(source) + "\nfn main() -> i32 { 0 }\n")
