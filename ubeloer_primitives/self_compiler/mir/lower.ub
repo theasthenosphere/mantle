@@ -2520,6 +2520,39 @@ pub {struct: FnLowerer}
     !do : (call (field self borrow_mut_ep) push cur_m)
     !do : (call (field self borrow_sh_ep) push cur_s)
   {/fn: borrow_record}
+  {fn: borrow_owner_for_local}
+    {params}
+      @self :: refself :
+      @lid :: usize :
+    {/params}
+    @ret :: i64 :
+    @i :: usize : (call (field self borrow_locals) len)
+    {flow: stmt}
+      !kind : while
+      !cond : (gt i 0)
+      {body}
+        !set i : (sub i 1)
+        {flow: stmt}
+          !kind : if
+          !cond : (eq (index (field self borrow_locals) i) lid)
+          {then}
+            @br :: usize : (index (field self borrow_roots) i)
+            {flow: stmt}
+              !kind : if
+              !cond : (eq br 999999999)
+              {then}
+                !return : (neg 1)
+              {/then}
+              {else}
+                !return : (cast br i64)
+              {/else}
+            {/flow: stmt}
+          {/then}
+        {/flow: stmt}
+      {/body}
+    {/flow: stmt}
+    ~result (neg 1)
+  {/fn: borrow_owner_for_local}
   {fn: borrow_clear_local}
     {params}
       @self :: refmutself :
@@ -3143,6 +3176,43 @@ pub {struct: FnLowerer}
       {/arm}
     {/flow: result}
   {/fn: expr_method_receiver_root}
+  {fn: expr_is_ref_local}
+    {params}
+      @self :: refself :
+      @e :: &ast::Expr :
+    {/params}
+    @ret :: bool :
+    @eff :: &ast::Expr : (match e (arm ast::Expr::Paren(pp) (ref (deref (deref pp)))) (arm _ e))
+    {flow: result}
+      !kind : match
+      !scrut : eff
+      {arm}
+        !pat : ast::Expr::Path(p)
+        {body}
+          {flow: result}
+            !kind : if
+            !cond : (eq (call (field p segments) len) 1)
+            {then}
+              @lid (call self lookup_local (call (field (index (field p segments) 0) ident) as_str))
+              {flow: result}
+                !kind : if
+                !cond : (ge lid 0)
+                {then}
+                  @lty (call self local_ty_at (cast lid usize))
+                  @rty (call (field self type_ctx) resolve (ref lty))
+                  !return : (match (ref rty) (arm Ty::Ref(_, _, _) true) (arm _ false))
+                {/then}
+              {/flow: result}
+            {/then}
+          {/flow: result}
+        {/body}
+      {/arm}
+      {arm}
+        !pat : _
+        ~body : false
+      {/arm}
+    {/flow: result}
+  {/fn: expr_is_ref_local}
   {fn: mark_owned_receiver_root_ref}
     {params}
       @self :: refmutself :
@@ -27582,6 +27652,7 @@ pub {struct: FnLowerer}
     @ret :: Place :
     // Preserve nested field places so writes reach the original storage.
     @base_place :: Option<Place> : None
+    @inner_eff :: &ast::Expr : (match inner (arm ast::Expr::Paren(pp) (ref (deref (deref pp)))) (arm _ inner))
     {flow: nested_base}
       !kind : iflet
       !pat : ast::Expr::Field(parent, name)
@@ -27590,51 +27661,93 @@ pub {struct: FnLowerer}
         !set base_place : (fcall Some (call self lower_field_place (ref (deref (deref parent))) (call name as_str)))
       {/then}
       {else}
+        @handled_deref :: bool : false
+        {flow: deref_base}
+          !kind : match
+          !scrut : inner_eff
+          {arm}
+            !pat : ast::Expr::Deref(din)
+            {body}
+              {flow: stmt}
+                !kind : if
+                !cond : (call self expr_is_ref_local (ref (deref (deref din))))
+                {then}
+                  !set base_place : (fcall Some (call self lower_deref_place (ref (deref (deref din)))))
+                  !set handled_deref : true
+                {/then}
+              {/flow: stmt}
+            {/body}
+          {/arm}
+          {arm}
+            !pat : ast::Expr::Unary(ast::UnaryOp::Deref, din)
+            {body}
+              {flow: stmt}
+                !kind : if
+                !cond : (call self expr_is_ref_local (ref (deref (deref din))))
+                {then}
+                  !set base_place : (fcall Some (call self lower_deref_place (ref (deref (deref din)))))
+                  !set handled_deref : true
+                {/then}
+              {/flow: stmt}
+            {/body}
+          {/arm}
+          {arm}
+            !pat : _
+            {body}
+            {/body}
+          {/arm}
+        {/flow: deref_base}
         @inline_index :: bool : false
         {flow: indexed_base}
-          !kind : iflet
-          !pat : ast::Expr::Index(array, idx)
-          !scrut : inner
+          !kind : if
+          !cond : (not handled_deref)
           {then}
-            {flow: pure_base}
-              !kind : if
-              !cond : (call self is_field_chain (ref (deref (deref array))))
+            {flow: stmt}
+              !kind : iflet
+              !pat : ast::Expr::Index(array, idx)
+              !scrut : inner
               {then}
-                @ap (call self lower_index_base_place (ref (deref (deref array))))
-                {flow: available}
-                  !kind : iflet
-                  !pat : Some(p)
-                  !scrut : ap
+                {flow: pure_base}
+                  !kind : if
+                  !cond : (call self is_field_chain (ref (deref (deref array))))
                   {then}
-                    @n (call (field p projection) len)
-                    {flow: nonempty}
-                      !kind : if
-                      !cond : (gt n 0)
+                    @ap (call self lower_index_base_place (ref (deref (deref array))))
+                    {flow: available}
+                      !kind : iflet
+                      !pat : Some(p)
+                      !scrut : ap
                       {then}
-                        !set inline_index : (match (ref (index (field p projection) (sub n 1))) (arm PlaceElem::FieldArray(_, _, _, _) true) (arm _ false))
+                        @n (call (field p projection) len)
+                        {flow: nonempty}
+                          !kind : if
+                          !cond : (gt n 0)
+                          {then}
+                            !set inline_index : (match (ref (index (field p projection) (sub n 1))) (arm PlaceElem::FieldArray(_, _, _, _) true) (arm _ false))
+                          {/then}
+                        {/flow: nonempty}
                       {/then}
-                    {/flow: nonempty}
+                    {/flow: available}
                   {/then}
-                {/flow: available}
-              {/then}
-            {/flow: pure_base}
-            {flow: choose}
-              !kind : if
-              !cond : inline_index
-              {then}
-                !set base_place : (fcall Some (call self lower_index_place (ref (deref (deref array))) (ref (deref (deref idx)))))
+                {/flow: pure_base}
+                {flow: choose}
+                  !kind : if
+                  !cond : inline_index
+                  {then}
+                    !set base_place : (fcall Some (call self lower_index_place (ref (deref (deref array))) (ref (deref (deref idx)))))
+                  {/then}
+                  {else}
+                    !set base_place : (call self lower_expr inner)
+                  {/else}
+                {/flow: choose}
               {/then}
               {else}
+                @__lfp_saved_fb :: bool : (field self uam_in_field_base)
+                !set (field self uam_in_field_base) : true
                 !set base_place : (call self lower_expr inner)
+                !set (field self uam_in_field_base) : __lfp_saved_fb
               {/else}
-            {/flow: choose}
+            {/flow: stmt}
           {/then}
-          {else}
-            @__lfp_saved_fb :: bool : (field self uam_in_field_base)
-            !set (field self uam_in_field_base) : true
-            !set base_place : (call self lower_expr inner)
-            !set (field self uam_in_field_base) : __lfp_saved_fb
-          {/else}
         {/flow: indexed_base}
       {/else}
     {/flow: nested_base}
@@ -27724,10 +27837,10 @@ pub {struct: FnLowerer}
       !cond : (lt (field base local) (call (field (field self body) locals) len))
       {then}
         @base_ty_chk (call (field self type_ctx) resolve (ref (call self local_ty_at (field base local))))
+        @__lfp_tail_deref :: bool : (if (gt (call proj len) 0) (match (ref (index proj (sub (call proj len) 1))) (arm PlaceElem::Deref true) (arm _ false)) false)
         {flow: stmt}
-          !kind : iflet
-          !pat : Ty::Ref(_, _, _)
-          !scrut : (ref base_ty_chk)
+          !kind : if
+          !cond : (and (not __lfp_tail_deref) (match (ref base_ty_chk) (arm Ty::Ref(_, _, _) true) (arm _ false)))
           {then}
             !do : (call proj push PlaceElem::Deref)
           {/then}
@@ -42712,6 +42825,7 @@ pub {struct: FnLowerer}
           {/then}
           {else}
             @__asn_pr :: i64 : (call self expr_local_root lhs)
+            @__asn_owner :: i64 : (call self borrow_owner_for_local (field lp_val local))
             {flow: stmt}
               !kind : if
               !cond : (and (call (field rp_val projection) is_empty) (call self is_local_ref (field rp_val local)))
@@ -42722,6 +42836,13 @@ pub {struct: FnLowerer}
                   !cond : (and (ge __asn_pr 0) (not (call self local_is_ref_or_ptr (cast __asn_pr usize))))
                   {then}
                     !do : (call self mark_local_ref (cast __asn_pr usize))
+                  {/then}
+                {/flow: stmt}
+                {flow: stmt}
+                  !kind : if
+                  !cond : (ge __asn_owner 0)
+                  {then}
+                    !do : (call self mark_local_ref (cast __asn_owner usize))
                   {/then}
                 {/flow: stmt}
               {/then}

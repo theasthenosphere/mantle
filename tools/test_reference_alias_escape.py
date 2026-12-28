@@ -89,6 +89,17 @@ class ReferenceAliasEscape(unittest.TestCase):
             "assign-array-elem-ref": (
                 "fn bad() -> &i32 { let x = 42; let mut a = [&0, &0]; a[0] = &x; a[0] }"
             ),
+            "assign-ref-struct-field": (
+                "struct S { p: &i32 } fn bad() -> &i32 { let x = 42; "
+                "let mut s = S { p: &0 }; let r = &mut s; r.p = &x; s.p }"
+            ),
+            "assign-deref-ref-struct-field": (
+                "struct S { p: &i32 } fn bad() -> &i32 { let x = 42; "
+                "let mut s = S { p: &0 }; let r = &mut s; (*r).p = &x; s.p }"
+            ),
+            "assign-ref-tuple-field": (
+                "fn bad() -> &i32 { let x = 42; let mut t = (&0,); let r = &mut t; r.0 = &x; t.0 }"
+            ),
             "vec-pop-local-ref": (
                 "fn bad() -> &i32 { let x = 42; let v = vec![&x]; v.pop().unwrap() }"
             ),
@@ -173,12 +184,16 @@ fn vec_insert_scalar_ok() -> i32 { let mut v = Vec::new(); v.insert(0, 42); v[0]
 // Compile-only controls: Vec::extend runtime panics independently on baseline.
 fn vec_extend_scalar_control() -> i32 { let mut v = Vec::new(); v.extend([42]); v[0] }
 fn vec_extend_borrowed_control(x: &i32) -> i32 { let mut v = Vec::new(); v.extend([x]); if v.len() == 1 { *x } else { 1 } }
+struct RefHolder { p: &i32 }
+fn ref_assign_ok(s: &mut RefHolder, x: &i32) -> &i32 { s.p = x; s.p }
+fn ref_assign_local_ok(x: &i32) -> i32 { let mut s = RefHolder { p: &0 }; let r = &mut s; r.p = x; *s.p }
 fn main() -> i32 {
     let x = 42;
     let (p, n) = pair_ok(&x);
     let q = match question_ok(&x) { Some(v) => *v, None => 0 };
     let vec = vec![&x];
-    if *cast_ok(&x) + *unwrap_ok(&x) + *p + q + *vec_ok(&vec) + n + *closure_ok(&x) + closure_scalar_ok(&x) + vec_push_ok(&x) + vec_push_scalar_ok() + vec_insert_ok(&x) + vec_insert_scalar_ok() == 463 {
+    let mut rs = RefHolder { p: &0 };
+    if *cast_ok(&x) + *unwrap_ok(&x) + *p + q + *vec_ok(&vec) + n + *closure_ok(&x) + closure_scalar_ok(&x) + vec_push_ok(&x) + vec_push_scalar_ok() + vec_insert_ok(&x) + vec_insert_scalar_ok() + *ref_assign_ok(&mut rs, &x) + ref_assign_local_ok(&x) == 547 {
         42
     } else { 1 }
 }
