@@ -142,6 +142,57 @@ Exit codes: 5 = no input file argument (argc < 2), 10 = argv[1] null, 11 = canno
   @ :: usize : 0
 {/static: __compile_src_path}
 
+{static mut: __check_only_mode}
+  @ :: bool : false
+{/static: __check_only_mode}
+
+{static mut: __timings_mode}
+  @ :: bool : false
+{/static: __timings_mode}
+
+{static mut: __cli_out_path}
+  @ :: usize : 0
+{/static: __cli_out_path}
+
+{static mut: __t_lex_ms}
+  @ :: usize : 0
+{/static: __t_lex_ms}
+
+{static mut: __t_parse_ms}
+  @ :: usize : 0
+{/static: __t_parse_ms}
+
+{static mut: __t_mir_ms}
+  @ :: usize : 0
+{/static: __t_mir_ms}
+
+{static mut: __t_codegen_ms}
+  @ :: usize : 0
+{/static: __t_codegen_ms}
+
+{static mut: __t_mom_ms}
+  @ :: usize : 0
+{/static: __t_mom_ms}
+
+{static mut: __ts_buf}
+  @ :: usize : 0
+{/static: __ts_buf}
+
+{fn: monotonic_ms}
+  @ret :: usize :
+  {flow: stmt}
+    !kind : if
+    !cond : (eq __ts_buf 0)
+    {then}
+      !set __ts_buf : (fcall alloc::alloc 16 8)
+    {/then}
+  {/flow: stmt}
+  !do : (fcall __ubeloer_syscall3 228 1 __ts_buf 0)
+  @sec :: usize : (fcall ptr::read __ts_buf)
+  @nsec :: usize : (fcall ptr::read (add __ts_buf 8))
+  ~result (add (mul sec 1000) (div nsec 1000000))
+{/fn: monotonic_ms}
+
 // =============================================================================
 // SECTION 2 -- Syscall Wrappers
 // =============================================================================
@@ -549,6 +600,7 @@ Exit codes: 5 = no input file argument (argc < 2), 10 = argv[1] null, 11 = canno
     @source_len :: usize :
   {/params}
   @ret :: i32 :
+  @t0 :: usize : (if __timings_mode (fcall monotonic_ms) 0)
   @tokens :: usize : (fcall pipeline_lex source_buf source_len)
   {flow: stmt}
     !kind : if
@@ -557,6 +609,8 @@ Exit codes: 5 = no input file argument (argc < 2), 10 = argv[1] null, 11 = canno
       !return : 40
     {/then}
   {/flow: stmt}
+  @t1 :: usize : (if __timings_mode (fcall monotonic_ms) 0)
+  !set __t_lex_ms : (sub t1 t0)
   @std_flags :: usize : (fcall stdmod_scan_tokens tokens)
   @ast :: usize : (fcall pipeline_parse tokens)
   {flow: stmt}
@@ -573,6 +627,8 @@ Exit codes: 5 = no input file argument (argc < 2), 10 = argv[1] null, 11 = canno
       !do : (fcall stdmod_attach_modules ast std_flags)
     {/then}
   {/flow: stmt}
+  @t2 :: usize : (if __timings_mode (fcall monotonic_ms) 0)
+  !set __t_parse_ms : (sub t2 t1)
   @mir :: usize : (fcall pipeline_mir ast)
   {flow: stmt}
     !kind : if
@@ -580,6 +636,23 @@ Exit codes: 5 = no input file argument (argc < 2), 10 = argv[1] null, 11 = canno
     {then}
       !do : (mac eprintln "ubeloer: error: MIR lowering failed")
       !return : 60
+    {/then}
+  {/flow: stmt}
+  @t3 :: usize : (if __timings_mode (fcall monotonic_ms) 0)
+  !set __t_mir_ms : (sub t3 t2)
+  {flow: stmt}
+    !kind : if
+    !cond : __check_only_mode
+    {then}
+      {flow: stmt}
+        !kind : if
+        !cond : __timings_mode
+        {then}
+          @tot_chk :: usize : (sub t3 t0)
+          !do : (mac eprintln "anvil-timings: mode=check lex={}ms parse={}ms mir={}ms total={}ms" __t_lex_ms __t_parse_ms __t_mir_ms tot_chk)
+        {/then}
+      {/flow: stmt}
+      !return : 0
     {/then}
   {/flow: stmt}
   @bc :: usize : (fcall pipeline_codegen mir)
@@ -591,6 +664,8 @@ Exit codes: 5 = no input file argument (argc < 2), 10 = argv[1] null, 11 = canno
       !return : 70
     {/then}
   {/flow: stmt}
+  @t4 :: usize : (if __timings_mode (fcall monotonic_ms) 0)
+  !set __t_codegen_ms : (sub t4 t3)
   @mom :: usize : (fcall pipeline_mom bc)
   {flow: stmt}
     !kind : if
@@ -600,6 +675,8 @@ Exit codes: 5 = no input file argument (argc < 2), 10 = argv[1] null, 11 = canno
       !return : 80
     {/then}
   {/flow: stmt}
+  @t5 :: usize : (if __timings_mode (fcall monotonic_ms) 0)
+  !set __t_mom_ms : (sub t5 t4)
   !set __pipeline_mom_crate : mom
   ~result 0
 {/fn: compile_source}
@@ -972,6 +1049,129 @@ Exit codes: 5 = no input file argument (argc < 2), 10 = argv[1] null, 11 = canno
   ~result (and (and (eq b0 45) (eq b1 45)) (and (eq b2 111) (eq b3 115)))
 {/fn: flag_is_os}
 
+{fn: flag_is_check}
+  {params}
+    @p :: usize :
+  {/params}
+  @ret :: bool :
+  {flow: stmt}
+    !kind : if
+    !cond : (eq p 0)
+    {then}
+      !return : false
+    {/then}
+  {/flow: stmt}
+  @n :: usize : (fcall cstr_scan_len p 0)
+  {flow: stmt}
+    !kind : if
+    !cond : (ne n 7)
+    {then}
+      !return : false
+    {/then}
+  {/flow: stmt}
+  @b0 :: usize : (bitand (fcall __ubeloer_volatile_read8 p) 255)
+  @b1 :: usize : (bitand (fcall __ubeloer_volatile_read8 (add p 1)) 255)
+  @b2 :: usize : (bitand (fcall __ubeloer_volatile_read8 (add p 2)) 255)
+  @b3 :: usize : (bitand (fcall __ubeloer_volatile_read8 (add p 3)) 255)
+  @b4 :: usize : (bitand (fcall __ubeloer_volatile_read8 (add p 4)) 255)
+  @b5 :: usize : (bitand (fcall __ubeloer_volatile_read8 (add p 5)) 255)
+  @b6 :: usize : (bitand (fcall __ubeloer_volatile_read8 (add p 6)) 255)
+  ~result (and (and (and (eq b0 45) (eq b1 45)) (and (eq b2 99) (eq b3 104))) (and (and (eq b4 101) (eq b5 99)) (eq b6 107)))
+{/fn: flag_is_check}
+
+{fn: flag_is_timings}
+  {params}
+    @p :: usize :
+  {/params}
+  @ret :: bool :
+  {flow: stmt}
+    !kind : if
+    !cond : (eq p 0)
+    {then}
+      !return : false
+    {/then}
+  {/flow: stmt}
+  @n :: usize : (fcall cstr_scan_len p 0)
+  {flow: stmt}
+    !kind : if
+    !cond : (ne n 9)
+    {then}
+      !return : false
+    {/then}
+  {/flow: stmt}
+  @b0 :: usize : (bitand (fcall __ubeloer_volatile_read8 p) 255)
+  @b1 :: usize : (bitand (fcall __ubeloer_volatile_read8 (add p 1)) 255)
+  @b2 :: usize : (bitand (fcall __ubeloer_volatile_read8 (add p 2)) 255)
+  @b3 :: usize : (bitand (fcall __ubeloer_volatile_read8 (add p 3)) 255)
+  @b4 :: usize : (bitand (fcall __ubeloer_volatile_read8 (add p 4)) 255)
+  @b5 :: usize : (bitand (fcall __ubeloer_volatile_read8 (add p 5)) 255)
+  @b6 :: usize : (bitand (fcall __ubeloer_volatile_read8 (add p 6)) 255)
+  @b7 :: usize : (bitand (fcall __ubeloer_volatile_read8 (add p 7)) 255)
+  @b8 :: usize : (bitand (fcall __ubeloer_volatile_read8 (add p 8)) 255)
+  ~result (and (and (and (eq b0 45) (eq b1 45)) (and (eq b2 116) (eq b3 105))) (and (and (eq b4 109) (eq b5 105)) (and (and (eq b6 110) (eq b7 103)) (eq b8 115))))
+{/fn: flag_is_timings}
+
+{fn: scan_cli_args}
+  {params}
+    @argc :: i32 :
+  {/params}
+  @ret :: usize :
+  @src :: usize : 0
+  @i :: i32 : 1
+  {flow: stmt}
+    !kind : while
+    !cond : (lt i argc)
+    {body}
+      @a :: usize : (fcall arg_at_raw i)
+      {flow: stmt}
+        !kind : if
+        !cond : (fcall flag_is_check a)
+        {then}
+          !set __check_only_mode : true
+        {/then}
+        {else}
+          {flow: stmt}
+            !kind : if
+            !cond : (fcall flag_is_timings a)
+            {then}
+              !set __timings_mode : true
+            {/then}
+            {else}
+              {flow: stmt}
+                !kind : if
+                !cond : (fcall flag_is_os a)
+                {then}
+                  !do : (fcall set_os_target_mode true)
+                {/then}
+                {else}
+                  {flow: stmt}
+                    !kind : if
+                    !cond : (eq src 0)
+                    {then}
+                      !set src : a
+                    {/then}
+                    {else}
+                      {flow: stmt}
+                        !kind : if
+                        !cond : (eq __cli_out_path 0)
+                        {then}
+                          !set __cli_out_path : a
+                        {/then}
+                      {/flow: stmt}
+                    {/else}
+                  {/flow: stmt}
+                {/else}
+              {/flow: stmt}
+            {/else}
+          {/flow: stmt}
+        {/else}
+      {/flow: stmt}
+      !set i : (add i 1)
+    {/body}
+  {/flow: stmt}
+  ~result src
+{/fn: scan_cli_args}
+
 // What: Emit a RELOCATABLE ELF .o (crate_to_elf_relocatable) instead of an
 //       executable — the ring0 lane's linkable-object path (2026-09-27).
 //       0 on success; 91 = null/empty image, 30 = open fail, 90 = write fail.
@@ -1073,7 +1273,7 @@ Exit codes: 5 = no input file argument (argc < 2), 10 = argv[1] null, 11 = canno
       !return : 5
     {/then}
   {/flow: stmt}
-  @src_path :: usize : (fcall arg_at_raw 1)
+  @src_path :: usize : (fcall scan_cli_args argc)
   {flow: stmt}
     !kind : if
     !cond : (eq src_path 0)
@@ -1130,12 +1330,13 @@ Exit codes: 5 = no input file argument (argc < 2), 10 = argv[1] null, 11 = canno
 
   {flow: stmt}
     !kind : if
-    !cond : (lt argc 3)
+    !cond : __check_only_mode
     {then}
       !return : 0
     {/then}
   {/flow: stmt}
-  @out_path :: usize : (fcall arg_at_raw 2)
+
+  @out_path :: usize : __cli_out_path
   {flow: stmt}
     !kind : if
     !cond : (eq out_path 0)
@@ -1149,55 +1350,49 @@ Exit codes: 5 = no input file argument (argc < 2), 10 = argv[1] null, 11 = canno
   // argv entries are raw NUL-terminated C strings (see arg_at_raw), so scan
   // for the terminator — do NOT read a {ptr,len} header off the pointer
   // (that misread is why the earlier gate never fired).
+  @path_len :: usize : (fcall cstr_scan_len out_path 0)
   {flow: stmt}
     !kind : if
-    !cond : (ge argc 3)
+    !cond : (ge path_len 2)
     {then}
-      @path_len :: usize : (fcall cstr_scan_len out_path 0)
+      @dot_byte :: usize : (bitand (fcall __ubeloer_volatile_read8 (add out_path (sub path_len 2))) 255)
+      @tail_byte :: usize : (bitand (fcall __ubeloer_volatile_read8 (add out_path (sub path_len 1))) 255)
       {flow: stmt}
         !kind : if
-        !cond : (ge path_len 2)
+        !cond : (and (eq dot_byte 46) (eq tail_byte 111))
         {then}
-          @dot_byte :: usize : (bitand (fcall __ubeloer_volatile_read8 (add out_path (sub path_len 2))) 255)
-          @tail_byte :: usize : (bitand (fcall __ubeloer_volatile_read8 (add out_path (sub path_len 1))) 255)
+          @t_eo0 :: usize : (if __timings_mode (fcall monotonic_ms) 0)
+          @rc_eo :: i32 : (fcall emit_elf_relocatable_to_file out_path)
           {flow: stmt}
             !kind : if
-            !cond : (and (eq dot_byte 46) (eq tail_byte 111))
+            !cond : __timings_mode
             {then}
-              !return : (fcall emit_elf_relocatable_to_file out_path)
+              @t_eo1 :: usize : (fcall monotonic_ms)
+              @em_o :: usize : (sub t_eo1 t_eo0)
+              @tot_o :: usize : (add (add (add __t_lex_ms __t_parse_ms) (add __t_mir_ms __t_codegen_ms)) (add __t_mom_ms em_o))
+              !do : (mac eprintln "anvil-timings: mode=obj lex={}ms parse={}ms mir={}ms codegen={}ms mom={}ms emit={}ms total={}ms" __t_lex_ms __t_parse_ms __t_mir_ms __t_codegen_ms __t_mom_ms em_o tot_o)
             {/then}
           {/flow: stmt}
+          !return : rc_eo
         {/then}
       {/flow: stmt}
     {/then}
   {/flow: stmt}
 
-  {flow: stmt}
-    !kind : if
-    !cond : (ge argc 4)
-    {then}
-      {flow: stmt}
-        !kind : if
-        !cond : (fcall flag_is_os (fcall arg_at_raw 3))
-        {then}
-          !do : (fcall set_os_target_mode true)
-        {/then}
-      {/flow: stmt}
-    {/then}
-  {/flow: stmt}
-
+  @t_em0 :: usize : (if __timings_mode (fcall monotonic_ms) 0)
   @mom_crate :: usize : __pipeline_mom_crate
+  @rc_em :: i32 : (if (ne mom_crate 0) (fcall emit_elf_via_crate_to_elf out_path mom_crate) (fcall emit_elf_to_file out_path 0))
   {flow: stmt}
     !kind : if
-    !cond : (ne mom_crate 0)
+    !cond : __timings_mode
     {then}
-      !return : (fcall emit_elf_via_crate_to_elf out_path mom_crate)
+      @t_em1 :: usize : (fcall monotonic_ms)
+      @em_ms :: usize : (sub t_em1 t_em0)
+      @tot_b :: usize : (add (add (add __t_lex_ms __t_parse_ms) (add __t_mir_ms __t_codegen_ms)) (add __t_mom_ms em_ms))
+      !do : (mac eprintln "anvil-timings: mode=build lex={}ms parse={}ms mir={}ms codegen={}ms mom={}ms emit={}ms total={}ms" __t_lex_ms __t_parse_ms __t_mir_ms __t_codegen_ms __t_mom_ms em_ms tot_b)
     {/then}
-    {else}
-      !return : (fcall emit_elf_to_file out_path 0)
-    {/else}
   {/flow: stmt}
-  ~result 0
+  ~result rc_em
 {/fn: do_compile_and_emit}
 
 // =============================================================================

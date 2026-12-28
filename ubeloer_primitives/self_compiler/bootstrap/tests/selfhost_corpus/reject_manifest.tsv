@@ -148,3 +148,7 @@ move-own_deref_ref_ret	reject	move-own	E0507: cannot move out of shared referenc
 move-own_loop_while	reject	move-own	E0382: use of moved value in previous iteration of while loop
 move-own_loop_for	reject	move-own	E0382: use of moved value in previous iteration of for loop
 move-own_for_vec	reject	move-own	E0382: use of moved Vec after consuming for-loop iteration
+borrow-alias_read_mut	reject	borrow-alias	E0503: reading variable directly while mutable borrow is still live
+move-own_vec_index	reject	move-own	E0507: cannot move out of index of non-Copy Vec<String>
+move-own_ref_field	reject	move-own	E0507: cannot move out of field behind shared reference
+move-own_match_scrut	reject	move-own	E0382: use of moved String after by-value match arm binding

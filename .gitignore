@@ -2,6 +2,7 @@
 __pycache__/
 *.pyc
 .pytest_cache/
+.anvil_cache/
 .sigil-journal/
 *.o
 *.elf

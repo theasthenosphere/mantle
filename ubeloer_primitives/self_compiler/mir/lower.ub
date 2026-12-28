@@ -3005,29 +3005,74 @@ pub {struct: FnLowerer}
       {then}
         @__e :: &ast::Expr : (match expr (arm ast::Expr::Paren(pin) (ref (deref (deref pin)))) (arm _ expr))
         {flow: stmt}
-          !kind : iflet
-          !pat : ast::Expr::Unary(ast::UnaryOp::Deref, inner)
+          !kind : match
           !scrut : __e
-          {then}
-            @__ir :: i64 : (call self expr_local_root (ref (deref (deref inner))))
-            {flow: stmt}
-              !kind : if
-              !cond : (ge __ir 0)
-              {then}
-                @__irty :: Ty : (call (field self type_ctx) resolve (ref (call self local_ty_at (cast __ir usize))))
-                @__is_ref_ty :: bool : (match (ref __irty) (arm Ty::Ref(_, _, _) true) (arm _ false))
-                {flow: stmt}
-                  !kind : if
-                  !cond : __is_ref_ty
-                  {then}
-                    !do : (mac eprintln "ubeloer: error[E0507]: cannot move out of a shared or mutable reference")
-                    !do : (mac eprintln "  while lowering {}" (field self current_fn_name))
-                    !do : (fcall exit_group 89)
-                  {/then}
-                {/flow: stmt}
-              {/then}
-            {/flow: stmt}
-          {/then}
+          {arm}
+            !pat : ast::Expr::Unary(ast::UnaryOp::Deref, inner)
+            {body}
+              @__ir :: i64 : (call self expr_local_root (ref (deref (deref inner))))
+              {flow: stmt}
+                !kind : if
+                !cond : (ge __ir 0)
+                {then}
+                  @__irty :: Ty : (call (field self type_ctx) resolve (ref (call self local_ty_at (cast __ir usize))))
+                  @__is_ref_ty :: bool : (match (ref __irty) (arm Ty::Ref(_, _, _) true) (arm _ false))
+                  {flow: stmt}
+                    !kind : if
+                    !cond : __is_ref_ty
+                    {then}
+                      !do : (mac eprintln "ubeloer: error[E0507]: cannot move out of a shared or mutable reference")
+                      !do : (mac eprintln "  while lowering {}" (field self current_fn_name))
+                      !do : (fcall exit_group 89)
+                    {/then}
+                  {/flow: stmt}
+                {/then}
+              {/flow: stmt}
+            {/body}
+          {/arm}
+          {arm}
+            !pat : ast::Expr::Index(_, _)
+            {body}
+              @__idx_is_box :: bool : (match val_ty (arm Ty::Path(bn, _) (fcall str_eq_ub (call bn as_str) "Box")) (arm _ false))
+              {flow: stmt}
+                !kind : if
+                !cond : (not __idx_is_box)
+                {then}
+                  !do : (mac eprintln "ubeloer: error[E0507]: cannot move out of index of non-Copy collection")
+                  !do : (mac eprintln "  while lowering {}" (field self current_fn_name))
+                  !do : (fcall exit_group 89)
+                {/then}
+              {/flow: stmt}
+            {/body}
+          {/arm}
+          {arm}
+            !pat : ast::Expr::Field(frecv, _)
+            {body}
+              @__fr :: i64 : (call self expr_local_root (ref (deref (deref frecv))))
+              {flow: stmt}
+                !kind : if
+                !cond : (ge __fr 0)
+                {then}
+                  @__fru :: usize : (cast __fr usize)
+                  @__fr_is_ref :: bool : (or (call self uam_is_ref_binding __fru) (or (and (eq __fru 1) (field self self_is_ref)) (match (ref (call (field self type_ctx) resolve (ref (call self local_ty_at __fru)))) (arm Ty::Ref(_, _, _) true) (arm _ false))))
+                  {flow: stmt}
+                    !kind : if
+                    !cond : __fr_is_ref
+                    {then}
+                      !do : (mac eprintln "ubeloer: error[E0507]: cannot move out of field behind a reference")
+                      !do : (mac eprintln "  while lowering {}" (field self current_fn_name))
+                      !do : (fcall exit_group 89)
+                    {/then}
+                  {/flow: stmt}
+                {/then}
+              {/flow: stmt}
+            {/body}
+          {/arm}
+          {arm}
+            !pat : _
+            {body}
+            {/body}
+          {/arm}
         {/flow: stmt}
       {/then}
     {/flow: stmt}
@@ -3982,6 +4027,13 @@ pub {struct: FnLowerer}
                   !cond : (not (call (field self borrow_locals) is_empty))
                   {then}
                     !do : (call self borrow_check_use (cast lid_local usize))
+                    {flow: stmt}
+                      !kind : if
+                      !cond : (not (call self local_is_ref_or_ptr (cast lid_local usize)))
+                      {then}
+                        !do : (call self borrow_bump_sh (cast lid_local usize))
+                      {/then}
+                    {/flow: stmt}
                   {/then}
                 {/flow: stmt}
                 !return : (new Place local (cast lid_local usize) projection (fcall Vec::new))
@@ -37769,13 +37821,50 @@ pub {struct: FnLowerer}
     {/flow: stmt}
     @__m_uam_base :: Vec<LocalId> : (call (field self uam_moved) clone)
     @__m_uam_union :: Vec<LocalId> : (call (field self uam_moved) clone)
+    @__mb_has :: bool : (not (call (field self borrow_locals) is_empty))
+    @__mb_mids_base :: Vec<usize> : (if __mb_has (call (field self borrow_mut_ep_ids) clone) (fcall Vec::new))
+    @__mb_mvals_base :: Vec<usize> : (if __mb_has (call (field self borrow_mut_ep_vals) clone) (fcall Vec::new))
+    @__mb_mkinds_base :: Vec<usize> : (if __mb_has (call (field self borrow_mut_ep_kinds) clone) (fcall Vec::new))
+    @__mb_sids_base :: Vec<usize> : (if __mb_has (call (field self borrow_sh_ep_ids) clone) (fcall Vec::new))
+    @__mb_svals_base :: Vec<usize> : (if __mb_has (call (field self borrow_sh_ep_vals) clone) (fcall Vec::new))
+    @__mb_mids_union :: Vec<usize> : (if __mb_has (call __mb_mids_base clone) (fcall Vec::new))
+    @__mb_mvals_union :: Vec<usize> : (if __mb_has (call __mb_mvals_base clone) (fcall Vec::new))
+    @__mb_mkinds_union :: Vec<usize> : (if __mb_has (call __mb_mkinds_base clone) (fcall Vec::new))
+    @__mb_sids_union :: Vec<usize> : (if __mb_has (call __mb_sids_base clone) (fcall Vec::new))
+    @__mb_svals_union :: Vec<usize> : (if __mb_has (call __mb_svals_base clone) (fcall Vec::new))
     @__m_scrut_ref :: bool : (match (ref scrutinee_place) (arm Some(refbind sp0) (or (call self local_is_ref_or_ptr (field sp0 local)) (call self uam_is_ref_binding (field sp0 local)))) (arm None false))
+    @__m_arm_moves_scrut :: bool : false
     {flow: stmt}
       !kind : for
       !pat : (i arm)
       !iter : (call (call arms iter) enumerate)
       {body}
         !set (field self uam_moved) : (call __m_uam_base clone)
+        {flow: stmt}
+          !kind : if
+          !cond : __mb_has
+          {then}
+            !set (field self borrow_mut_ep_ids) : (call __mb_mids_base clone)
+            !set (field self borrow_mut_ep_vals) : (call __mb_mvals_base clone)
+            !set (field self borrow_mut_ep_kinds) : (call __mb_mkinds_base clone)
+            !set (field self borrow_sh_ep_ids) : (call __mb_sids_base clone)
+            !set (field self borrow_sh_ep_vals) : (call __mb_svals_base clone)
+          {/then}
+        {/flow: stmt}
+        {flow: stmt}
+          !kind : iflet
+          !pat : ast::Pattern::Ident(_, _, is_ref_p, _)
+          !scrut : (ref (field arm pattern))
+          {then}
+            {flow: stmt}
+              !kind : if
+              !cond : (not (deref is_ref_p))
+              {then}
+                !set __m_arm_moves_scrut : true
+              {/then}
+            {/flow: stmt}
+          {/then}
+        {/flow: stmt}
         !set (field self uam_diverged) : false
         !set (field self current_block) : (index arm_blocks i)
         @__m_pat_start :: usize : (call (field (field self body) locals) len)
@@ -38010,6 +38099,28 @@ pub {struct: FnLowerer}
                     !set __mui : (add __mui 1)
                   {/body}
                 {/flow: stmt}
+                {flow: stmt}
+                  !kind : if
+                  !cond : __mb_has
+                  {then}
+                    @__arm_mids :: Vec<usize> : (call (field self borrow_mut_ep_ids) clone)
+                    @__arm_mvals :: Vec<usize> : (call (field self borrow_mut_ep_vals) clone)
+                    @__arm_mkinds :: Vec<usize> : (call (field self borrow_mut_ep_kinds) clone)
+                    @__arm_sids :: Vec<usize> : (call (field self borrow_sh_ep_ids) clone)
+                    @__arm_svals :: Vec<usize> : (call (field self borrow_sh_ep_vals) clone)
+                    !set (field self borrow_mut_ep_ids) : __mb_mids_union
+                    !set (field self borrow_mut_ep_vals) : __mb_mvals_union
+                    !set (field self borrow_mut_ep_kinds) : __mb_mkinds_union
+                    !set (field self borrow_sh_ep_ids) : __mb_sids_union
+                    !set (field self borrow_sh_ep_vals) : __mb_svals_union
+                    !do : (call self borrow_merge_from (ref __arm_mids) (ref __arm_mvals) (ref __arm_mkinds) (ref __arm_sids) (ref __arm_svals))
+                    !set __mb_mids_union : (call (field self borrow_mut_ep_ids) clone)
+                    !set __mb_mvals_union : (call (field self borrow_mut_ep_vals) clone)
+                    !set __mb_mkinds_union : (call (field self borrow_mut_ep_kinds) clone)
+                    !set __mb_sids_union : (call (field self borrow_sh_ep_ids) clone)
+                    !set __mb_svals_union : (call (field self borrow_sh_ep_vals) clone)
+                  {/then}
+                {/flow: stmt}
               {/then}
             {/flow: stmt}
             !do : (call self push_stmt (field self current_block) (fcall Statement::Assign (new Place local result projection (fcall Vec::new)) (fcall Rvalue::Use (fcall Operand::Copy ap))))
@@ -38019,6 +38130,38 @@ pub {struct: FnLowerer}
       {/body}
     {/flow: stmt}
     !set (field self uam_moved) : __m_uam_union
+    {flow: stmt}
+      !kind : if
+      !cond : __mb_has
+      {then}
+        !set (field self borrow_mut_ep_ids) : __mb_mids_union
+        !set (field self borrow_mut_ep_vals) : __mb_mvals_union
+        !set (field self borrow_mut_ep_kinds) : __mb_mkinds_union
+        !set (field self borrow_sh_ep_ids) : __mb_sids_union
+        !set (field self borrow_sh_ep_vals) : __mb_svals_union
+      {/then}
+    {/flow: stmt}
+    {flow: stmt}
+      !kind : if
+      !cond : (and __m_arm_moves_scrut (not __m_scrut_ref))
+      {then}
+        @__m_sroot :: i64 : (call self expr_local_root scrutinee)
+        {flow: stmt}
+          !kind : if
+          !cond : (ge __m_sroot 0)
+          {then}
+            @__m_srty :: Ty : (call self local_ty_at (cast __m_sroot usize))
+            {flow: stmt}
+              !kind : if
+              !cond : (call self ty_is_move_only (ref __m_srty))
+              {then}
+                !do : (call self uam_mark_moved (cast __m_sroot usize))
+              {/then}
+            {/flow: stmt}
+          {/then}
+        {/flow: stmt}
+      {/then}
+    {/flow: stmt}
     !set (field self uam_diverged) : false
     !set (field self current_block) : merge_block
     ~result (new Place local result projection (fcall Vec::new))

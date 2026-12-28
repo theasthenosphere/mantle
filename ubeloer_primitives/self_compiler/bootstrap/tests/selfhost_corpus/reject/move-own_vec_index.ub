@@ -1,0 +1,2 @@
+// E0507: cannot move out of index of non-Copy Vec<String>.
+fn main() -> i32 { let v = vec![String::from("hi")]; let s = v[0]; s.len() as i32 }

@@ -1,0 +1,2 @@
+// E0503/E0502: reading `x` directly while `&mut x` is still live.
+fn main() -> i32 { let mut x: i32 = 10; let r = &mut x; let y = x; *r = 20; y + x }

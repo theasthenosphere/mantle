@@ -3219,3 +3219,4 @@ nll_borrow_seq	42
 move_reinit_branch	42
 nll_branch_method	42
 move_loop_for_ref	42
+nll_match_and_peephole	42

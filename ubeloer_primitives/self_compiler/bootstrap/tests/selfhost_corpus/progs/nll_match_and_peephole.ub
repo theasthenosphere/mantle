@@ -1,0 +1,32 @@
+// Positive NLL + MOM peephole test: disjoint match borrow epochs, NLL read after
+// last &mut use, wildcard match non-move, and power-of-2 mul/identity folding.
+fn kernel(n: i64) -> i64 {
+    let mut acc: i64 = 0;
+    let mut i: i64 = 0;
+    while i < n {
+        let a = (i * 8 + 0) * 1;
+        let b = (a ^ 0) + (i * 4);
+        acc = acc + b;
+        i = i + 1;
+    }
+    acc
+}
+fn main() -> i32 {
+    let mut x: i32 = 10;
+    let r = &mut x;
+    *r = 12;
+    let a = x;
+    let mut y: i32 = 15;
+    let ry = &y;
+    let tag: i32 = 1;
+    let mut b: i32 = 0;
+    match tag {
+        0 => { y = 99; }
+        _ => { b = *ry; }
+    }
+    let s = String::from("12345");
+    let c = match s { _ => 10 };
+    let d = s.len() as i32;
+    if kernel(4) != 72 { return 1; }
+    a + b + c + d
+}

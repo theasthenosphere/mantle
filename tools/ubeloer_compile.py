@@ -69,17 +69,25 @@ def build(a, compiler_output):
     if platform.system() != "Linux" or platform.machine() not in ("x86_64", "AMD64"):
         raise BuildError("U1001", "platform", "The bundled native compiler requires Linux x86-64")
     src = a.source.resolve()
-    out = a.output.absolute()
+    check_only = bool(getattr(a, "check", False))
+    timings = bool(getattr(a, "timings", False))
     if not src.is_file():
         raise BuildError("U1002", "input", "Source file does not exist")
-    if src == out.resolve():
-        raise BuildError("U1004", "output", "Output must differ from the source")
+    if not check_only:
+        if a.output is None:
+            raise BuildError("U1004", "output", "Output path (-o/--output) is required unless --check is set")
+        out = a.output.absolute()
+        if src == out.resolve():
+            raise BuildError("U1004", "output", "Output must differ from the source")
+    else:
+        out = None
     if src.stat().st_size > MAX_SOURCE_BYTES:
         raise BuildError("U1003", "input", f"Source exceeds the native limit of {MAX_SOURCE_BYTES} bytes")
-    if out.exists() and not a.force:
-        raise BuildError("U1004", "output", "Output exists. Use --force to replace it")
-    if not out.parent.is_dir():
-        raise BuildError("U1004", "output", "Output directory does not exist")
+    if not check_only:
+        if out.exists() and not a.force:
+            raise BuildError("U1004", "output", "Output exists. Use --force to replace it")
+        if not out.parent.is_dir():
+            raise BuildError("U1004", "output", "Output directory does not exist")
     if a.timeout <= 0:
         raise BuildError("U1006", "configuration", "Timeout must be positive")
     try:
@@ -88,10 +96,33 @@ def build(a, compiler_output):
             raise ValueError("Compiler is missing or not executable")
     except (OSError, ValueError) as e:
         raise BuildError("U1005", "compiler-configuration", str(e)) from e
+    if check_only:
+        cmd = [str(compiler), "--check"]
+        if timings:
+            cmd.append("--timings")
+        cmd.append(str(src))
+        try:
+            result = subprocess.run(cmd, timeout=a.timeout, capture_output=True, text=True, errors="replace")
+        except subprocess.TimeoutExpired as e:
+            for key, value in (("stdout", e.stdout), ("stderr", e.stderr)):
+                compiler_output[key] = value.decode(errors="replace") if isinstance(value, bytes) else (value or "")
+            raise BuildError("U2002", "check", "Compiler timed out") from e
+        compiler_output.update(stdout=result.stdout, stderr=result.stderr, exit_code=result.returncode)
+        if result.returncode:
+            match = re.search(r"\bE\d{4}\b", result.stderr)
+            code = match.group(0) if match else "U2001"
+            message = next((line.strip() for line in result.stderr.splitlines()
+                            if "error" in line.lower()), f"Compiler exited with status {result.returncode}")
+            raise BuildError(code, "check", message, result.returncode if result.returncode > 0 else 1)
+        return "check-ok"
     with tempfile.TemporaryDirectory(prefix=".ubeloer-build-", dir=out.parent) as tmp:
         binary = Path(tmp) / "program"
+        cmd = [str(compiler)]
+        if timings:
+            cmd.append("--timings")
+        cmd.extend([str(src), str(binary)])
         try:
-            result = subprocess.run([str(compiler), str(src), str(binary)], timeout=a.timeout,
+            result = subprocess.run(cmd, timeout=a.timeout,
                                     capture_output=True, text=True, errors="replace")
         except subprocess.TimeoutExpired as e:
             for key, value in (("stdout", e.stdout), ("stderr", e.stderr)):
@@ -124,7 +155,9 @@ def build(a, compiler_output):
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("source", type=Path)
-    p.add_argument("-o", "--output", type=Path, required=True)
+    p.add_argument("-o", "--output", type=Path, default=None)
+    p.add_argument("--check", action="store_true", help="Run front-end + MIR/ownership check only (skip codegen/ELF)")
+    p.add_argument("--timings", action="store_true", help="Print per-phase monotonic compiler timings to stderr")
     p.add_argument("--compiler", type=Path, help="Use a separately trusted compiler")
     p.add_argument("--force", action="store_true", help="Replace an existing output")
     p.add_argument("--timeout", type=int, default=180, help="Compiler timeout in seconds")

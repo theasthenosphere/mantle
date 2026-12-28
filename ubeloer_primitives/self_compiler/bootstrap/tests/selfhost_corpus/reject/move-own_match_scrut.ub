@@ -1,0 +1,2 @@
+// E0382: use of moved String after by-value match arm binding.
+fn main() -> i32 { let s = String::from("hi"); let n = match s { x => x.len() as i32 }; n + (s.len() as i32) }
