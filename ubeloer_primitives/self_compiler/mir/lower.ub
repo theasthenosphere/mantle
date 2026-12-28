@@ -2786,6 +2786,156 @@ pub {struct: FnLowerer}
     {/flow: stmt}
     ~result (neg 1)
   {/fn: expr_local_root}
+  // Literal promotion: constant literal expressions whose address may outlive the
+  // current stack frame without referring to a local binding.
+  {fn: ref_lit_promotable}
+    {params}
+      @self :: refself :
+      @expr :: &ast::Expr :
+    {/params}
+    @ret :: bool :
+    @eff :: &ast::Expr : (match expr (arm ast::Expr::Paren(pp) (ref (deref (deref pp)))) (arm _ expr))
+    {flow: result}
+      !kind : match
+      !scrut : eff
+      {arm}
+        !pat : ast::Expr::Lit(_)
+        ~body : true
+      {/arm}
+      {arm}
+        !pat : ast::Expr::Unary(ast::UnaryOp::Neg, inner)
+        ~body : (call self ref_lit_promotable (ref (deref (deref inner))))
+      {/arm}
+      {arm}
+        !pat : ast::Expr::Array(elems)
+        {body}
+          @ok :: bool : true
+          @ai :: usize : 0
+          {flow: stmt}
+            !kind : while
+            !cond : (and ok (lt ai (call elems len)))
+            {body}
+              {flow: stmt}
+                !kind : if
+                !cond : (not (call self ref_lit_promotable (ref (index elems ai))))
+                {then}
+                  !set ok : false
+                {/then}
+              {/flow: stmt}
+              !set ai : (add ai 1)
+            {/body}
+          {/flow: stmt}
+          ~result ok
+        {/body}
+      {/arm}
+      {arm}
+        !pat : ast::Expr::Repeat(elem, _)
+        ~body : (call self ref_lit_promotable (ref (deref (deref elem))))
+      {/arm}
+      {arm}
+        !pat : _
+        ~body : false
+      {/arm}
+    {/flow: result}
+  {/fn: ref_lit_promotable}
+  // Enum variant construction with literal arguments (e.g. `Value::Int 0`) is
+  // promoted like a literal; self-host read_reg returns `&Value::Int 0` as its
+  // missing-register default. Resolve the variant so ordinary function calls
+  // with the same syntax stay temporaries and reject on escape.
+  {fn: ref_enum_literal_promotable}
+    {params}
+      @self :: refself :
+      @func :: &ast::Expr :
+      @args :: &Vec<ast::Expr> :
+    {/params}
+    @ret :: bool :
+    @ok :: bool : false
+    {flow: stmt}
+      !kind : iflet
+      !pat : ast::Expr::Path(fpath)
+      !scrut : func
+      {then}
+        @enm :: String : (fcall ti_enum_from_path (ref (field self type_ctx)) fpath)
+        {flow: stmt}
+          !kind : if
+          !cond : (and (ge (call (field fpath segments) len) 2) (call (field self type_ctx) enum_variants_contains (ref enm)))
+          {then}
+            @vnm :: String : (call (field (index (field fpath segments) (sub (call (field fpath segments) len) 1)) ident) clone)
+            {flow: stmt}
+              !kind : if
+              !cond : (call (call (field self type_ctx) lookup_variant_tag (call enm as_str) (call vnm as_str)) is_some)
+              {then}
+                !set ok : true
+                @ai :: usize : 0
+                {flow: stmt}
+                  !kind : while
+                  !cond : (and ok (lt ai (call args len)))
+                  {body}
+                    {flow: stmt}
+                      !kind : if
+                      !cond : (not (call self ref_lit_promotable (ref (index args ai))))
+                      {then}
+                        !set ok : false
+                      {/then}
+                    {/flow: stmt}
+                    !set ai : (add ai 1)
+                  {/body}
+                {/flow: stmt}
+              {/then}
+            {/flow: stmt}
+          {/then}
+        {/flow: stmt}
+      {/then}
+    {/flow: stmt}
+    ~result ok
+  {/fn: ref_enum_literal_promotable}
+  // True iff `&inner` borrows an existing place or a promotable literal rather
+  // than producing a stack temporary. Used only to mark escaping ref temps
+  // (existing E0515 return checks reject marked locals).
+  {fn: ref_inner_place_or_literal}
+    {params}
+      @self :: refself :
+      @expr :: &ast::Expr :
+    {/params}
+    @ret :: bool :
+    @eff :: &ast::Expr : (match expr (arm ast::Expr::Paren(pp) (ref (deref (deref pp)))) (arm _ expr))
+    {flow: result}
+      !kind : match
+      !scrut : eff
+      {arm}
+        !pat : ast::Expr::Lit(_) | ast::Expr::Path(_) | ast::Expr::Deref(_)
+        ~body : true
+      {/arm}
+      {arm}
+        !pat : ast::Expr::Field(inner, _)
+        ~body : (call self ref_inner_place_or_literal (ref (deref (deref inner))))
+      {/arm}
+      {arm}
+        !pat : ast::Expr::Index(inner, _)
+        ~body : (call self ref_inner_place_or_literal (ref (deref (deref inner))))
+      {/arm}
+      {arm}
+        !pat : ast::Expr::Unary(ast::UnaryOp::Deref, _)
+        ~body : true
+      {/arm}
+      {arm}
+        !pat : ast::Expr::Unary(ast::UnaryOp::Neg, _)
+        ~body : (call self ref_lit_promotable eff)
+      {/arm}
+      {arm}
+        !pat : ast::Expr::Array(_) | ast::Expr::Repeat(_, _)
+        ~body : (call self ref_lit_promotable eff)
+      {/arm}
+      {arm}
+        !pat : ast::Expr::Call(func, args)
+        ~body : (call self ref_enum_literal_promotable func args)
+      {/arm}
+      {arm}
+        !pat : _
+        ~body : false
+      {/arm}
+    {/flow: result}
+  {/fn: ref_inner_place_or_literal}
   {fn: check_call_arg_borrows}
     {params}
       @self :: refself :
@@ -29463,11 +29613,19 @@ pub {struct: FnLowerer}
     @__bm_kinds_then :: Vec<usize> : (if __b_has (call (field self borrow_mut_ep_kinds) clone) (fcall Vec::new))
     @__bs_ids_then :: Vec<usize> : (if __b_has (call (field self borrow_sh_ep_ids) clone) (fcall Vec::new))
     @__bs_vals_then :: Vec<usize> : (if __b_has (call (field self borrow_sh_ep_vals) clone) (fcall Vec::new))
+    @__then_ref :: bool : false
     {flow: stmt}
       !kind : iflet
       !pat : Some(tp)
       !scrut : then_place
       {then}
+        {flow: stmt}
+          !kind : if
+          !cond : (and (call (field tp projection) is_empty) (call self is_local_ref (field tp local)))
+          {then}
+            !set __then_ref : true
+          {/then}
+        {/flow: stmt}
         !do : (call self push_stmt (field self current_block) (fcall Statement::Assign (new Place local result projection (fcall Vec::new)) (fcall Rvalue::Use (fcall Operand::Copy tp))))
       {/then}
     {/flow: stmt}
@@ -29487,6 +29645,7 @@ pub {struct: FnLowerer}
     !set (field self uam_diverged) : false
     !set (field self current_block) : else_block
     @__else_div :: bool : false
+    @__else_ref :: bool : false
     {flow: stmt}
       !kind : iflet
       !pat : Some(else_expr)
@@ -29505,6 +29664,13 @@ pub {struct: FnLowerer}
           !pat : Some(ep)
           !scrut : else_place
           {then}
+            {flow: stmt}
+              !kind : if
+              !cond : (and (call (field ep projection) is_empty) (call self is_local_ref (field ep local)))
+              {then}
+                !set __else_ref : true
+              {/then}
+            {/flow: stmt}
             !do : (call self push_stmt (field self current_block) (fcall Statement::Assign (new Place local result projection (fcall Vec::new)) (fcall Rvalue::Use (fcall Operand::Copy ep))))
           {/then}
         {/flow: result}
@@ -29550,6 +29716,13 @@ pub {struct: FnLowerer}
     !set (field self uam_diverged) : (and __then_div __else_div)
     !do : (call self set_terminator (field self current_block) (fcall Terminator::Goto merge_block))
     !set (field self current_block) : merge_block
+    {flow: stmt}
+      !kind : if
+      !cond : (or __then_ref __else_ref)
+      {then}
+        !do : (call self mark_local_ref result)
+      {/then}
+    {/flow: stmt}
     ~result (new Place local result projection (fcall Vec::new))
   {/fn: lower_if}
   {fn: lower_while}
@@ -37655,6 +37828,7 @@ pub {struct: FnLowerer}
     @result_ty (call (field self type_ctx) resolve (ref match_ty_raw))
     @resolved result_ty
     @result (call self new_temp resolved)
+    @__m_result_ref :: bool : false
     @arm_blocks :: Vec<BasicBlockId> : (fcall Vec::new)
     {flow: stmt}
       !kind : for
@@ -38943,6 +39117,13 @@ pub {struct: FnLowerer}
                 {/flow: stmt}
               {/then}
             {/flow: stmt}
+            {flow: stmt}
+              !kind : if
+              !cond : (and (call (field ap projection) is_empty) (call self is_local_ref (field ap local)))
+              {then}
+                !set __m_result_ref : true
+              {/then}
+            {/flow: stmt}
             !do : (call self push_stmt (field self current_block) (fcall Statement::Assign (new Place local result projection (fcall Vec::new)) (fcall Rvalue::Use (fcall Operand::Copy ap))))
           {/then}
         {/flow: stmt}
@@ -38984,6 +39165,13 @@ pub {struct: FnLowerer}
     {/flow: stmt}
     !set (field self uam_diverged) : false
     !set (field self current_block) : merge_block
+    {flow: stmt}
+      !kind : if
+      !cond : __m_result_ref
+      {then}
+        !do : (call self mark_local_ref result)
+      {/then}
+    {/flow: stmt}
     ~result (new Place local result projection (fcall Vec::new))
   {/fn: lower_match}
   {fn: is_enum_variant_pattern}
@@ -39944,6 +40132,13 @@ pub {struct: FnLowerer}
     {flow: stmt}
       !kind : if
       !cond : (and (ge __ref_root 0) (not (call self local_is_ref_or_ptr (cast __ref_root usize))))
+      {then}
+        !do : (call self mark_local_ref tmp)
+      {/then}
+    {/flow: stmt}
+    {flow: stmt}
+      !kind : if
+      !cond : (and (lt __ref_root 0) (not (call self ref_inner_place_or_literal inner)))
       {then}
         !do : (call self mark_local_ref tmp)
       {/then}
