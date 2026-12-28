@@ -110,6 +110,15 @@ class ReferenceAliasEscape(unittest.TestCase):
             "vec-push-local-ref-return": (
                 "fn bad() -> Vec<&i32> { let x = 42; let mut v = Vec::new(); v.push(&x); v }"
             ),
+            "string-as-ref-return": (
+                "fn bad() -> &str { let s = String::from(\"hi\"); s.as_ref() }"
+            ),
+            "vec-as-ref-return": (
+                "fn bad() -> &[i32] { let v = vec![1, 2]; v.as_ref() }"
+            ),
+            "box-as-ref-return": (
+                "fn bad() -> &i32 { let b = Box::new(42); b.as_ref() }"
+            ),
             "vec-insert-local-ref-index": (
                 "fn bad() -> &i32 { let x = 42; let mut v = Vec::new(); v.insert(0, &x); v[0] }"
             ),
@@ -179,6 +188,9 @@ fn slice_ok(a: &[i32; 2]) -> &i32 { &a[0] }
 fn array_slice_ok(a: &[i32; 2]) -> &[i32] { &a[..] }
 fn vec_slice_ok(v: &Vec<i32>) -> &[i32] { &v[..] }
 fn str_slice_ok(s: &String) -> &str { &s[..] }
+// Compile-only controls: as_ref runtime behavior is independent.
+fn str_as_ref_control(s: &String) -> &str { s.as_ref() }
+fn box_as_ref_control(b: &Box<i32>) -> &i32 { b.as_ref() }
 fn main() -> i32 {
     let s = String::from("hi");
     let a = [40, 2];
