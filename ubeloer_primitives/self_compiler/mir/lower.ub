@@ -5070,9 +5070,40 @@ pub {struct: FnLowerer}
       !kind : if
       !cond : (match e (arm ast::Expr::Field(_, _) true) (arm ast::Expr::Index(_, _) true) (arm _ false))
       {then}
+        // The lowering context tracks vector element types even when expression
+        // inference loses the generic argument, including nested indexing.
+        {flow: vector_element}
+          !kind : iflet
+          !pat : ast::Expr::Index(base, idx)
+          !scrut : e
+          {then}
+            {flow: integer_index}
+              !kind : if
+              !cond : (not (match idx (arm ast::Expr::Range(_, _, _) true) (arm _ false)))
+              {then}
+                @vty :: Ty : (call self vec_source_elem_type base)
+                {flow: struct_element}
+                  !kind : if
+                  !cond : (match (ref vty) (arm Ty::Path(name, _) (call (field self type_ctx) struct_fields_contains (ref name))) (arm _ false))
+                  {then}
+                    !return : true
+                  {/then}
+                {/flow: struct_element}
+              {/then}
+            {/flow: integer_index}
+          {/then}
+        {/flow: vector_element}
         @(raw_ty _) (fcall infer_expr e (refmut (field self type_ctx)) None)
         @ty :: Ty : (call (field self type_ctx) resolve (ref raw_ty))
-        ~result (match (ref ty) (arm Ty::Path(name, _) (call (field self type_ctx) struct_fields_contains (ref name))) (arm _ false))
+        // Integer indexing represents the element as Slice<T>.
+        // Range indexing retains the slice itself.
+        @elem_ty :: Ty : (match e
+          (arm ast::Expr::Index(_, idx)
+            (match idx
+              (arm ast::Expr::Range(_, _, _) (call ty clone))
+              (arm _ (match (ref ty) (arm Ty::Slice(inner) (call (field self type_ctx) resolve inner)) (arm _ (call ty clone))))))
+          (arm _ (call ty clone)))
+        ~result (match (ref elem_ty) (arm Ty::Path(name, _) (call (field self type_ctx) struct_fields_contains (ref name))) (arm _ false))
       {/then}
       {else}
         ~result false
