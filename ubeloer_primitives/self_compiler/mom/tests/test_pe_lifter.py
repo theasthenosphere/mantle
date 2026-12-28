@@ -401,6 +401,38 @@ class PeLifterTests(unittest.TestCase):
         with self.assertRaisesRegex(PeLiftError, "thunk table RVA"):
             parse_pe32plus(bytes(bad_thunk))
 
+        # Section-boundary C-string tests: DLL name / hint-name lacking NUL before section raw_size end
+        # (even though NUL bytes exist after the section in the file!)
+        idata_sec = img.sections_by_name[".idata"]
+        idata_end = idata_sec.raw_offset + idata_sec.raw_size
+        # Place non-NUL bytes at the last 6 bytes of .idata and append a NUL byte in trailing file data
+        bad_dll_str = bytearray(pe_bytes) + b"\x00" * 16
+        bad_dll_str[idata_end - 6 : idata_end] = b"ABCDEF"
+        struct.pack_into("<I", bad_dll_str, imp_off + 12, idata_sec.virtual_address + idata_sec.raw_size - 6)
+        with self.assertRaisesRegex(PeLiftError, "exceeds section '.idata' raw bounds"):
+            parse_pe32plus(bytes(bad_dll_str))
+
+        # Hint/name C-string crossing .idata raw_size end into trailing file NUL fails closed
+        bad_hn_str = bytearray(pe_bytes) + b"\x00" * 16
+        bad_hn_str[idata_end - 6 : idata_end] = b"\x00\x00ABCD"
+        orig_ft_rva = struct.unpack_from("<I", bad_hn_str, imp_off)[0]
+        orig_ft_off = img.rva_to_file_offset(orig_ft_rva)
+        struct.pack_into("<Q", bad_hn_str, orig_ft_off, idata_sec.virtual_address + idata_sec.raw_size - 6)
+        with self.assertRaisesRegex(PeLiftError, "exceeds section '.idata' raw bounds"):
+            parse_pe32plus(bytes(bad_hn_str))
+
+        # Derived 8-byte IAT slot extending past .idata raw_size end fails closed
+        bad_iat = bytearray(pe_bytes) + b"\x00" * 16
+        struct.pack_into("<I", bad_iat, imp_off + 16, idata_sec.virtual_address + idata_sec.raw_size - 4)
+        with self.assertRaisesRegex(PeLiftError, "IAT slot 0.*exceeds section bounds"):
+            parse_pe32plus(bytes(bad_iat))
+
+        # Missing null-terminator descriptor (shrink import_size to exclude the trailing zero descriptor)
+        bad_unterm = bytearray(pe_bytes)
+        struct.pack_into("<II", bad_unterm, e_lfanew + 24 + 120, imp_rva, 40)
+        with self.assertRaisesRegex(PeLiftError, "missing null terminator descriptor"):
+            parse_pe32plus(bytes(bad_unterm))
+
     @unittest.skipUnless(shutil.which("gcc"), "gcc required for Windows x64 .rdata/.data tests")
     def test_pe32plus_rdata_lookup_tables_and_mutable_data_globals(self) -> None:
         c_code = """

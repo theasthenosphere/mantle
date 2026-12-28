@@ -176,6 +176,20 @@ def _read_cstr_checked(blob: bytes, offset: int, max_len: int = 4096) -> str:
     return blob[offset:end].decode("utf-8", errors="replace")
 
 
+def _read_cstr_in_section(blob: bytes, sec: PeSection, offset: int, max_len: int = 4096) -> str:
+    sec_end = min(sec.raw_offset + sec.raw_size, len(blob))
+    if offset < sec.raw_offset or offset >= sec_end:
+        raise PeLiftError(
+            f"C string offset 0x{offset:x} outside section '{sec.name}' raw bounds"
+        )
+    end = blob.find(b"\x00", offset, min(sec_end, offset + max_len))
+    if end == -1:
+        raise PeLiftError(
+            f"Unterminated C string at offset 0x{offset:x} exceeds section '{sec.name}' raw bounds"
+        )
+    return blob[offset:end].decode("utf-8", errors="replace")
+
+
 def parse_pe32plus(data: bytes) -> PeImage:
     """Parse a Windows PE32+ (x86-64) image fail-closed."""
     if len(data) < 64:
@@ -303,20 +317,23 @@ def parse_pe32plus(data: bytes) -> PeImage:
                 f"PE32+ import directory RVA 0x{import_rva:x} (size 0x{import_size:x}) exceeds section bounds"
             )
         desc_count = 0
+        terminated = False
         pos = imp_off
         end = imp_off + import_size
         while pos + 20 <= end:
             orig_ft, _its, _fwd, dll_name_rva, first_thunk = struct.unpack_from("<IIIII", data, pos)
             pos += 20
             if orig_ft == 0 and _its == 0 and _fwd == 0 and dll_name_rva == 0 and first_thunk == 0:
+                terminated = True
                 break
             desc_count += 1
             if desc_count > _MAX_IMPORT_DESCRIPTORS:
                 raise PeLiftError(f"Excessive PE32+ import descriptors (>{_MAX_IMPORT_DESCRIPTORS})")
+            dll_sec = image.rva_to_section(dll_name_rva)
             dll_off = image.rva_to_file_offset(dll_name_rva)
-            if dll_off is None:
+            if dll_sec is None or dll_off is None:
                 raise PeLiftError(f"PE32+ import DLL name RVA 0x{dll_name_rva:x} out of bounds")
-            dll_name = _read_cstr_checked(data, dll_off)
+            dll_name = _read_cstr_in_section(data, dll_sec, dll_off)
             if not dll_name:
                 raise PeLiftError("Empty DLL name in PE32+ import descriptor")
             thunk_rva = orig_ft if orig_ft != 0 else first_thunk
@@ -328,7 +345,14 @@ def parse_pe32plus(data: bytes) -> PeImage:
                 raise PeLiftError(
                     f"PE32+ import thunk table RVA 0x{thunk_rva:x} for '{dll_name}' out of bounds"
                 )
+            iat_sec = image.rva_to_section(first_thunk)
+            iat_base_off = image.rva_to_file_offset(first_thunk)
+            if iat_sec is None or iat_base_off is None:
+                raise PeLiftError(
+                    f"PE32+ import IAT RVA 0x{first_thunk:x} for '{dll_name}' out of bounds"
+                )
             thunk_sec_end = thunk_sec.raw_offset + thunk_sec.raw_size
+            iat_sec_end = iat_sec.raw_offset + iat_sec.raw_size
             tpos = thunk_off
             tidx = 0
             while True:
@@ -338,6 +362,11 @@ def parse_pe32plus(data: bytes) -> PeImage:
                     )
                 (thunk_val,) = struct.unpack_from("<Q", data, tpos)
                 tpos += 8
+                iat_slot_off = iat_base_off + tidx * 8
+                if iat_slot_off + 8 > iat_sec_end or iat_slot_off + 8 > len(data):
+                    raise PeLiftError(
+                        f"PE32+ import IAT slot {tidx} for '{dll_name}' exceeds section bounds"
+                    )
                 if thunk_val == 0:
                     break
                 if len(image.imports) >= _MAX_IMPORTS:
@@ -364,12 +393,14 @@ def parse_pe32plus(data: bytes) -> PeImage:
                         raise PeLiftError(
                             f"PE32+ import hint/name RVA 0x{hn_rva:x} for '{dll_name}' out of bounds"
                         )
-                    sym_name = _read_cstr_checked(data, hn_off + 2)
+                    sym_name = _read_cstr_in_section(data, hn_sec, hn_off + 2)
                     if not sym_name:
                         raise PeLiftError(f"Empty imported symbol name for '{dll_name}'")
                     image.imports.append(
                         PeImport(dll=dll_name, name=sym_name, ordinal=None, iat_rva=iat_slot_rva)
                     )
+        if not terminated:
+            raise PeLiftError("PE32+ import directory missing null terminator descriptor")
 
     # Parse Base Relocation Directory (.reloc): support ABSOLUTE (0) padding and DIR64 (10)
     if reloc_rva != 0 and reloc_size > 0:
