@@ -25731,6 +25731,7 @@ pub {struct: FnLowerer}
     @func_op (fcall Operand::Constant (fcall Const::Unevaluated (fcall container_method_symbol (ref (field self type_ctx)) (call qualified_name as_str))))
     @recv_place_for_writeback (call recv_place clone)
     @all_args :: Vec<Operand> : (fcall Vec::new)
+    @__mc_arg_lref :: bool : (call self places_carry_local_ref (ref arg_places))
     !do : (call all_args push (match recv_place (arm Some(p) (fcall Operand::Copy p)) (arm None (fcall Operand::Constant (fcall Const::Scalar 0 Ty::Unit)))))
     {flow: stmt}
       !kind : for
@@ -25821,6 +25822,20 @@ pub {struct: FnLowerer}
             {/flow: result}
           {/then}
         {/flow: result}
+      {/then}
+    {/flow: stmt}
+    {flow: stmt}
+      !kind : if
+      !cond : (and (fcall str_eq_ub method "push") __mc_arg_lref)
+      {then}
+        @__push_root :: i64 : (call self expr_method_receiver_root receiver)
+        {flow: stmt}
+          !kind : if
+          !cond : (and (ge __push_root 0) (or (not (call self local_is_ref_or_ptr (cast __push_root usize))) (call self is_local_ref (cast __push_root usize))))
+          {then}
+            !do : (call self mark_local_ref (cast __push_root usize))
+          {/then}
+        {/flow: stmt}
       {/then}
     {/flow: stmt}
     ~result (new Place local result projection (fcall Vec::new))
