@@ -70,6 +70,9 @@ class ReferenceAliasEscape(unittest.TestCase):
             "method-chain-trim-as-str": (
                 "fn bad() -> &str { let s = String::from(\" hi \"); s.trim().as_str() }"
             ),
+            "box-deref-return": (
+                "fn bad() -> &i32 { let b = Box::new(42); &*b }"
+            ),
         }
         with tempfile.TemporaryDirectory() as tmp:
             for name, source in cases.items():

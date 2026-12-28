@@ -40820,7 +40820,7 @@ pub {struct: FnLowerer}
     @tmp (call self new_temp ref_ty)
     !do : (call self push_stmt (field self current_block) (fcall Statement::Assign (new Place local tmp projection (fcall Vec::new)) (fcall Rvalue::Ref (new Region name (fcall String::from "'_")) mutability ip)))
     !do : (call self propagate_local_ref_to_temp (field ip local) tmp (ref ref_ty))
-    @__ref_root :: i64 : (call self expr_local_root inner)
+    @__ref_root :: i64 : (match inner (arm ast::Expr::Deref(dop) (call self expr_local_root (ref (deref (deref dop))))) (arm ast::Expr::Unary(ast::UnaryOp::Deref, dop) (call self expr_local_root (ref (deref (deref dop))))) (arm _ (call self expr_local_root inner)))
     {flow: stmt}
       !kind : if
       !cond : (and (ge __ref_root 0) (or (not (call self local_is_ref_or_ptr (cast __ref_root usize))) (call self is_local_ref (cast __ref_root usize))))
