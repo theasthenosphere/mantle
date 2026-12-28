@@ -3065,6 +3065,9 @@ def test_segment_override_and_stack_canary() -> None:
     for label, raw in (
         ("fs_rip_relative", bytes.fromhex("64 48 8b 05 00 00 00 00 c3")),
         ("fs_gs_combined", bytes.fromhex("64 65 48 8b 00 c3")),
+        ("fs_rep_movsb", bytes.fromhex("64 f3 a4 c3")),
+        ("gs_rep_lodsd", bytes.fromhex("65 f3 ad c3")),
+        ("fs_rep_cmpsb", bytes.fromhex("64 f3 a6 c3")),
     ):
         try:
             lift_function_bytes(label, raw, 0, {}, {}, {})

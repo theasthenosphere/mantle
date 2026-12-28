@@ -1313,6 +1313,10 @@ def lift_function_bytes(
 
         # String instructions (implicit RSI/RDI/RCX/RAX; DF=0).
         if op in _STRING_OPCODES:
+            if current_segment_base != 0:
+                raise ElfLiftError(
+                    f"{fn_name}+0x{insn_off:x}: FS/GS segment override on string opcode 0x{op:02x} unsupported"
+                )
             if has_66 and rex_w:
                 raise ElfLiftError(
                     f"{fn_name}+0x{insn_off:x}: unsupported 0x66+REX.W prefix before string opcode 0x{op:02x}"
