@@ -1,0 +1,149 @@
+// std::chacha20_rng -- stateful byte generator built on native std::chacha20.
+//
+// The caller supplies a 32-byte key and 12-byte nonce. This module does not
+// acquire entropy or claim that caller input is unpredictable. Use a fresh,
+// cryptographically random key/nonce pair per stream. State is caller-owned,
+// 124 bytes; it must not overlap key/nonce during init or output during fill,
+// and must not be shared concurrently.
+// This module does not reseed or provide backtracking resistance: disclosure of
+// live state exposes future output until the caller reinitializes it. The
+// volatile wipe clears caller-owned state but cannot guarantee erasure of
+// temporary stack or register copies made inside ChaCha block generation.
+//
+// State layout (little-endian): key[32], nonce[12], next_counter:u64,
+// cached_block[64], used:u32, magic:u32. Counter 2^32 means exhausted.
+// init returns false without changing state if first_counter exceeds u32 max.
+// fill returns false without changing state or output if uninitialized, corrupt,
+// or if the request would exceed the RFC 8439 counter space. zeroize uses the
+// compiler's volatile wipe for the whole key, nonce, counter, and cached block.
+
+fn __ubc20_rng_load8(addr: usize) -> u32 {
+    let p: &u8 = addr as &u8;
+    (*p) as u32
+}
+
+fn __ubc20_rng_store8(addr: usize, v: u32) {
+    let p: &mut u8 = addr as &mut u8;
+    *p = (v & 255u32) as u8;
+}
+
+fn __ubc20_rng_load32(addr: usize) -> u32 {
+    __ubc20_rng_load8(addr)
+        | (__ubc20_rng_load8(addr + 1) << 8)
+        | (__ubc20_rng_load8(addr + 2) << 16)
+        | (__ubc20_rng_load8(addr + 3) << 24)
+}
+
+fn __ubc20_rng_store32(addr: usize, v: u32) {
+    __ubc20_rng_store8(addr, v & 255u32);
+    __ubc20_rng_store8(addr + 1, (v >> 8) & 255u32);
+    __ubc20_rng_store8(addr + 2, (v >> 16) & 255u32);
+    __ubc20_rng_store8(addr + 3, (v >> 24) & 255u32);
+}
+
+fn __ubc20_rng_load64(addr: usize) -> u64 {
+    (__ubc20_rng_load8(addr) as u64)
+        | ((__ubc20_rng_load8(addr + 1) as u64) << 8)
+        | ((__ubc20_rng_load8(addr + 2) as u64) << 16)
+        | ((__ubc20_rng_load8(addr + 3) as u64) << 24)
+        | ((__ubc20_rng_load8(addr + 4) as u64) << 32)
+        | ((__ubc20_rng_load8(addr + 5) as u64) << 40)
+        | ((__ubc20_rng_load8(addr + 6) as u64) << 48)
+        | ((__ubc20_rng_load8(addr + 7) as u64) << 56)
+}
+
+fn __ubc20_rng_store64(addr: usize, v: u64) {
+    __ubc20_rng_store8(addr, (v & 255u64) as u32);
+    __ubc20_rng_store8(addr + 1, ((v >> 8) & 255u64) as u32);
+    __ubc20_rng_store8(addr + 2, ((v >> 16) & 255u64) as u32);
+    __ubc20_rng_store8(addr + 3, ((v >> 24) & 255u64) as u32);
+    __ubc20_rng_store8(addr + 4, ((v >> 32) & 255u64) as u32);
+    __ubc20_rng_store8(addr + 5, ((v >> 40) & 255u64) as u32);
+    __ubc20_rng_store8(addr + 6, ((v >> 48) & 255u64) as u32);
+    __ubc20_rng_store8(addr + 7, ((v >> 56) & 255u64) as u32);
+}
+
+pub fn state_bytes() -> usize {
+    124
+}
+
+pub fn init(state_addr: usize, key_addr: usize, nonce_addr: usize, first_counter: u64) -> bool {
+    if first_counter > 0xFFFFFFFFu64 {
+        return false;
+    }
+    __ubeloer_volatile_zeroize(state_addr, 124);
+    let mut i: usize = 0;
+    while i < 32 {
+        __ubc20_rng_store8(state_addr + i, __ubc20_rng_load8(key_addr + i));
+        i = i + 1;
+    }
+    i = 0;
+    while i < 12 {
+        __ubc20_rng_store8(state_addr + 32 + i, __ubc20_rng_load8(nonce_addr + i));
+        i = i + 1;
+    }
+    __ubc20_rng_store64(state_addr + 44, first_counter);
+    __ubc20_rng_store32(state_addr + 116, 64);
+    __ubc20_rng_store32(state_addr + 120, 0x43325231u32);
+    true
+}
+
+pub fn fill(state_addr: usize, out_addr: usize, len: usize) -> bool {
+    if __ubc20_rng_load32(state_addr + 120) != 0x43325231u32 {
+        return false;
+    }
+    let mut used: u32 = __ubc20_rng_load32(state_addr + 116);
+    if used > 64 {
+        return false;
+    }
+    if len == 0 {
+        return true;
+    }
+    let next_counter: u64 = __ubc20_rng_load64(state_addr + 44);
+    if next_counter > 0x100000000u64 {
+        return false;
+    }
+    let available: usize = if used < 64 { (64 - used) as usize } else { 0 };
+    if len > available {
+        let extra: usize = len - available;
+        let blocks: usize = ((extra - 1) / 64) + 1;
+        if next_counter > 0xFFFFFFFFu64 {
+            return false;
+        }
+        if ((blocks - 1) as u64) > (0xFFFFFFFFu64 - next_counter) {
+            return false;
+        }
+    }
+
+    let mut dst: usize = out_addr;
+    let mut rem: usize = len;
+    while rem > 0 {
+        used = __ubc20_rng_load32(state_addr + 116);
+        if used == 64 {
+            let ctr: u64 = __ubc20_rng_load64(state_addr + 44);
+            std::chacha20::block(state_addr, state_addr + 32, ctr as u32, state_addr + 52);
+            __ubc20_rng_store64(state_addr + 44, ctr + 1);
+            used = 0;
+            __ubc20_rng_store32(state_addr + 116, used);
+        }
+        let mut take: usize = rem;
+        let room: usize = (64 - used) as usize;
+        if take > room {
+            take = room;
+        }
+        let mut i: usize = 0;
+        while i < take {
+            __ubc20_rng_store8(dst + i, __ubc20_rng_load8(state_addr + 52 + (used as usize) + i));
+            i = i + 1;
+        }
+        used = used + (take as u32);
+        __ubc20_rng_store32(state_addr + 116, used);
+        dst = dst + take;
+        rem = rem - take;
+    }
+    true
+}
+
+pub fn zeroize(state_addr: usize) {
+    __ubeloer_volatile_zeroize(state_addr, 124);
+}

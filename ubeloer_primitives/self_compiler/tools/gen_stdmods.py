@@ -34,6 +34,7 @@ modules = [
     ("regex", "ub_stdmod_regex_src"),
     ("alloc", "ub_stdmod_alloc_src"),
     ("chacha20", "ub_stdmod_chacha20_src"),
+    ("chacha20_rng", "ub_stdmod_chacha20_rng_src"),
 ]
 
 parts = [
