@@ -158,6 +158,22 @@ class ReferenceAliasEscape(unittest.TestCase):
                 "fn bad() -> HashMap<String, &i32> { let x = 42; let mut m = HashMap::new(); "
                 "m.insert(String::from(\"k\"), &x); m }"
             ),
+            "vec-push-through-ref-return": (
+                "fn bad() -> Vec<&i32> { let x = 42; let mut v = Vec::new(); "
+                "let r = &mut v; r.push(&x); v }"
+            ),
+            "vec-push-through-ref-index": (
+                "fn bad() -> &i32 { let x = 42; let mut v = Vec::new(); "
+                "let r = &mut v; r.push(&x); v[0] }"
+            ),
+            "vec-insert-through-ref-return": (
+                "fn bad() -> Vec<&i32> { let x = 42; let mut v = Vec::new(); "
+                "let r = &mut v; r.insert(0, &x); v }"
+            ),
+            "hashmap-insert-through-ref-return": (
+                "fn bad() -> HashMap<String, &i32> { let x = 42; let mut m = HashMap::new(); "
+                "let r = &mut m; r.insert(String::from(\"k\"), &x); m }"
+            ),
             "closure-return-local-ref": (
                 "fn bad() -> &i32 { let x = 42; let f = |y: &i32| y; f(&x) }"
             ),
@@ -205,6 +221,29 @@ fn main() -> i32 {
     if *cast_ok(&x) + *unwrap_ok(&x) + *p + q + *vec_ok(&vec) + n + *closure_ok(&x) + closure_scalar_ok(&x) + vec_push_ok(&x) + vec_push_scalar_ok() + vec_insert_ok(&x) + vec_insert_scalar_ok() + *ref_assign_ok(&mut rs, &x) + ref_assign_local_ok(&x) + *ref_array_assign_ok(&mut ra, &x) + ref_array_local_ok(&x) == 631 {
         42
     } else { 1 }
+}
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            result, exe = self.compile(Path(tmp), source)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(subprocess.run([str(exe)], timeout=10).returncode, 42)
+
+    def test_mutating_ref_controls_work(self):
+        source = """
+fn push_borrowed_ok(v: &mut Vec<&i32>, x: &i32) -> i32 {
+    v.push(x);
+    if v.len() == 1 { *x } else { 1 }
+}
+fn push_local_ref_ok(x: &i32) -> i32 {
+    let mut v = Vec::new();
+    let r = &mut v;
+    r.push(x);
+    if r.len() == 1 { *x } else { 1 }
+}
+fn main() -> i32 {
+    let x = 42;
+    let mut v = Vec::new();
+    if push_borrowed_ok(&mut v, &x) == 42 && push_local_ref_ok(&x) == 42 { 42 } else { 1 }
 }
 """
         with tempfile.TemporaryDirectory() as tmp:

@@ -2808,6 +2808,38 @@ pub {struct: FnLowerer}
     @ret :: bool :
     ~result (call self is_local_ref (field p local))
   {/fn: place_carries_local_ref}
+  {fn: places_may_contain_ref_ty}
+    {params}
+      @self :: refmutself :
+      @places :: &Vec<Option<Place>> :
+    {/params}
+    @ret :: bool :
+    @i :: usize : 0
+    @n :: usize : (call places len)
+    {flow: stmt}
+      !kind : while
+      !cond : (lt i n)
+      {body}
+        {flow: stmt}
+          !kind : iflet
+          !pat : Some(refbind p)
+          !scrut : (ref (index places i))
+          {then}
+            @pt (call self local_ty_at (field p local))
+            {flow: stmt}
+              !kind : if
+              !cond : (call self ty_known_ref_bearing (ref pt) 0)
+              {then}
+                !return : true
+              {/then}
+            {/flow: stmt}
+          {/then}
+        {/flow: stmt}
+        !set i : (add i 1)
+      {/body}
+    {/flow: stmt}
+    ~result false
+  {/fn: places_may_contain_ref_ty}
   {fn: places_carry_local_ref}
     {params}
       @self :: refself :
@@ -3034,6 +3066,103 @@ pub {struct: FnLowerer}
       {/arm}
     {/flow: result}
   {/fn: ty_may_contain_ref_inner}
+  // Strict variant for ownership propagation gates: unresolved Infer is NOT
+  // treated as reference-bearing, so inlined scalar helpers do not taint owners.
+  {fn: ty_known_ref_bearing}
+    {params}
+      @self :: refmutself :
+      @ty :: &Ty :
+      @depth :: usize :
+    {/params}
+    @ret :: bool :
+    {flow: stmt}
+      !kind : if
+      !cond : (gt depth 8)
+      {then}
+        !return : false
+      {/then}
+    {/flow: stmt}
+    {flow: result}
+      !kind : match
+      !scrut : ty
+      {arm}
+        !pat : Ty::Ref(_, _, _)
+        ~body : true
+      {/arm}
+      {arm}
+        !pat : Ty::RawPtr(_, _)
+        ~body : true
+      {/arm}
+      {arm}
+        !pat : Ty::Infer(_)
+        {body}
+          @ri :: Ty : (call (field self type_ctx) resolve ty)
+          {flow: stmt}
+            !kind : if
+            !cond : (match (ref ri) (arm Ty::Infer(_) true) (arm _ false))
+            {then}
+              !return : false
+            {/then}
+          {/flow: stmt}
+          ~result (call self ty_known_ref_bearing (ref ri) (add depth 1))
+        {/body}
+      {/arm}
+      {arm}
+        !pat : Ty::Tuple(elems)
+        {body}
+          @ti :: usize : 0
+          {flow: stmt}
+            !kind : while
+            !cond : (lt ti (call elems len))
+            {body}
+              {flow: stmt}
+                !kind : if
+                !cond : (call self ty_known_ref_bearing (ref (index elems ti)) (add depth 1))
+                {then}
+                  !return : true
+                {/then}
+              {/flow: stmt}
+              !set ti : (add ti 1)
+            {/body}
+          {/flow: stmt}
+          ~result false
+        {/body}
+      {/arm}
+      {arm}
+        !pat : Ty::Array(elem, _)
+        ~body : (call self ty_known_ref_bearing elem (add depth 1))
+      {/arm}
+      {arm}
+        !pat : Ty::Slice(elem)
+        ~body : (call self ty_known_ref_bearing elem (add depth 1))
+      {/arm}
+      {arm}
+        !pat : Ty::Path(_, gargs)
+        {body}
+          @gi :: usize : 0
+          {flow: stmt}
+            !kind : while
+            !cond : (lt gi (call (field gargs args) len))
+            {body}
+              {flow: stmt}
+                !kind : if
+                !cond : (call self ty_known_ref_bearing (ref (index (field gargs args) gi)) (add depth 1))
+                {then}
+                  !return : true
+                {/then}
+              {/flow: stmt}
+              !set gi : (add gi 1)
+            {/body}
+          {/flow: stmt}
+          ~result false
+        {/body}
+      {/arm}
+      {arm}
+        !pat : _
+        ~body : false
+      {/arm}
+    {/flow: result}
+  {/fn: ty_known_ref_bearing}
   {fn: propagate_local_ref_to_temp}
     {params}
       @self :: refmutself :
@@ -3217,6 +3346,7 @@ pub {struct: FnLowerer}
     {params}
       @self :: refmutself :
       @receiver :: &ast::Expr :
+      @arg_may_ref :: bool :
     {/params}
     @root :: i64 : (call self expr_method_receiver_root receiver)
     {flow: stmt}
@@ -3224,6 +3354,14 @@ pub {struct: FnLowerer}
       !cond : (and (ge root 0) (or (not (call self local_is_ref_or_ptr (cast root usize))) (call self is_local_ref (cast root usize))))
       {then}
         !do : (call self mark_local_ref (cast root usize))
+      {/then}
+    {/flow: stmt}
+    @owner :: i64 : (if (and (and arg_may_ref (ge root 0)) (call self local_is_ref_or_ptr (cast root usize))) (call self borrow_owner_for_local (cast root usize)) (neg 1))
+    {flow: stmt}
+      !kind : if
+      !cond : (and (ge owner 0) (or (not (call self local_is_ref_or_ptr (cast owner usize))) (call self is_local_ref (cast owner usize))))
+      {then}
+        !do : (call self mark_local_ref (cast owner usize))
       {/then}
     {/flow: stmt}
   {/fn: mark_owned_receiver_root_ref}
@@ -14745,7 +14883,8 @@ pub {struct: FnLowerer}
               !kind : if
               !cond : (call self is_local_ref (field __vmi_xp local))
               {then}
-                !do : (call self mark_owned_receiver_root_ref receiver)
+                @__vmi_x_ty (call self local_ty_at (field __vmi_xp local))
+                !do : (call self mark_owned_receiver_root_ref receiver (call self ty_known_ref_bearing (ref __vmi_x_ty) 0))
               {/then}
             {/flow: stmt}
           {/then}
@@ -14860,7 +14999,8 @@ pub {struct: FnLowerer}
           !kind : if
           !cond : (call self is_local_ref (field other_place local))
           {then}
-            !do : (call self mark_owned_receiver_root_ref receiver)
+            @__vmi_ext_ty (call self local_ty_at (field other_place local))
+            !do : (call self mark_owned_receiver_root_ref receiver (call self ty_known_ref_bearing (ref __vmi_ext_ty) 0))
           {/then}
         {/flow: stmt}
         @other_n (call self vec_len_into (ref other_place) (ref i64_ty))
@@ -25886,6 +26026,7 @@ pub {struct: FnLowerer}
     @recv_place_for_writeback (call recv_place clone)
     @all_args :: Vec<Operand> : (fcall Vec::new)
     @__mc_arg_lref :: bool : (call self places_carry_local_ref (ref arg_places))
+    @__mc_arg_ref_ty :: bool : (call self places_may_contain_ref_ty (ref arg_places))
     !do : (call all_args push (match recv_place (arm Some(p) (fcall Operand::Copy p)) (arm None (fcall Operand::Constant (fcall Const::Scalar 0 Ty::Unit)))))
     {flow: stmt}
       !kind : for
@@ -25982,7 +26123,7 @@ pub {struct: FnLowerer}
       !kind : if
       !cond : (and (or (or (fcall str_eq_ub method "push") (fcall str_eq_ub method "insert")) (fcall str_eq_ub method "extend")) __mc_arg_lref)
       {then}
-        !do : (call self mark_owned_receiver_root_ref receiver)
+        !do : (call self mark_owned_receiver_root_ref receiver __mc_arg_ref_ty)
       {/then}
     {/flow: stmt}
     ~result (new Place local result projection (fcall Vec::new))
