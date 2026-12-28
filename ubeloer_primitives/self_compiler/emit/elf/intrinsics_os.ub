@@ -105,6 +105,11 @@
   // ---- fxsave / fxrstor (x87+SSE context; SysV rdi = buffer ptr) ----
   !do : (fcall emit_os_intrinsic_one (refmut text_data) (refmut fn_offsets) "__ubeloer_fxsave" (mac vec (cast 72 u8) (cast 15 u8) (cast 174 u8) (cast 7 u8)))
   !do : (fcall emit_os_intrinsic_one (refmut text_data) (refmut fn_offsets) "__ubeloer_fxrstor" (mac vec (cast 72 u8) (cast 15 u8) (cast 174 u8) (cast 15 u8)))
+  // xsave / xrstor (full XCR0-enabled state; rdi=buffer must be 64-byte aligned;
+  // requires XSAVE + OSXSAVE and a buffer of CPUID(0xD) size).
+  // xsave [rdi]: 0F AE 27 ; xrstor [rdi]: 0F AE 2F
+  !do : (fcall emit_os_intrinsic_one (refmut text_data) (refmut fn_offsets) "__ubeloer_xsave" (mac vec (cast 15 u8) (cast 174 u8) (cast 39 u8)))
+  !do : (fcall emit_os_intrinsic_one (refmut text_data) (refmut fn_offsets) "__ubeloer_xrstor" (mac vec (cast 15 u8) (cast 174 u8) (cast 47 u8)))
   // ---- MSR ----
   !do : (fcall emit_os_intrinsic_one (refmut text_data) (refmut fn_offsets) "__ubeloer_rdmsr" (mac vec (cast 137 u8) (cast 249 u8) (cast 15 u8) (cast 50 u8) (cast 72 u8) (cast 193 u8) (cast 226 u8) (cast 32 u8) (cast 72 u8) (cast 9 u8) (cast 208 u8)))
   !do : (fcall emit_os_intrinsic_one (refmut text_data) (refmut fn_offsets) "__ubeloer_wrmsr" (mac vec (cast 137 u8) (cast 249 u8) (cast 137 u8) (cast 240 u8) (cast 72 u8) (cast 137 u8) (cast 242 u8) (cast 72 u8) (cast 193 u8) (cast 234 u8) (cast 32 u8) (cast 15 u8) (cast 48 u8)))
