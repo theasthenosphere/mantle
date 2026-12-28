@@ -42,7 +42,7 @@ pub {fn: modidx_empty}
   ~result (new ModuleIndex mods (fcall Vec::new) sym_names (fcall Vec::new) sym_modules (fcall Vec::new) sym_bare (fcall Vec::new) sym_pubs (fcall Vec::new) sym_kinds (fcall Vec::new) alias_names (fcall Vec::new) alias_targets (fcall Vec::new) alias_kinds (fcall Vec::new) alias_modules (fcall Vec::new) mod_priv_paths (fcall Vec::new) mod_priv_roots (fcall Vec::new))
 {/fn: modidx_empty}
 pub {struct: TypeContext}
-  @subst_keys :: Vec<usize> :
+  @subst_map :: HashMap<usize, usize> :
   @subst_vals :: Vec<Ty> :
   @next_infer :: Vec<usize> :
   @obligations :: Vec<TraitObligation> :
@@ -120,7 +120,7 @@ pub {struct: TypeContext}
     !set __UB_NEXT_INFER : 0
     @next_infer :: Vec<usize> : (fcall Vec::new)
     !do : (call next_infer push 0)
-    ~result (new TypeContext subst_keys (fcall Vec::new) subst_vals (fcall Vec::new) next_infer next_infer obligations (fcall Vec::new) scopes scopes return_ty None type_registry (fcall HashMap::new) fn_registry (fcall HashMap::new) struct_fields (fcall HashMap::new) sf_struct (fcall Vec::new) sf_field (fcall Vec::new) sf_index (fcall Vec::new) sf_field_ty (fcall Vec::new) sf_field_float (fcall Vec::new) ev_enum (fcall Vec::new) ev_variant (fcall Vec::new) ev_field_ty (fcall Vec::new) ev_field_float (fcall Vec::new) ev_field_string (fcall Vec::new) ev_field_name (fcall Vec::new) evt_enum (fcall Vec::new) evt_variant (fcall Vec::new) evt_tag (fcall Vec::new) evt_disc (fcall Vec::new) enum_variants (fcall HashMap::new) errors (fcall Vec::new) const_names (fcall Vec::new) const_vals (fcall Vec::new) fn_name_shadow (fcall Vec::new) free_fn_names (fcall Vec::new) const_aggr_names (fcall Vec::new) const_aggr_exprs (fcall Vec::new) method_ret_names (fcall Vec::new) method_ret_tys (fcall Vec::new) mms_type (fcall Vec::new) mms_method (fcall Vec::new) qual_fn_names (fcall Vec::new) qual_fn_rets (fcall Vec::new) trait_impl_names (fcall Vec::new) trait_impl_types (fcall Vec::new) self_type_name (fcall String::new) fn_slice_fn (fcall Vec::new) fn_slice_idx (fcall Vec::new) fn_slice_stride (fcall Vec::new) use_fn_from (fcall Vec::new) use_fn_to (fcall Vec::new) extern_static_names (fcall Vec::new) extern_static_tys (fcall Vec::new) seen_binds (fcall Vec::new) enforce_names false nonmut_binds nonmut_binds in_let false current_module (fcall String::new) mod_alias_from (fcall Vec::new) mod_alias_to (fcall Vec::new) mod_index (fcall modidx_empty) union_names (fcall Vec::new) struct_reprs (fcall Vec::new))
+    ~result (new TypeContext subst_map (fcall HashMap::new) subst_vals (fcall Vec::new) next_infer next_infer obligations (fcall Vec::new) scopes scopes return_ty None type_registry (fcall HashMap::new) fn_registry (fcall HashMap::new) struct_fields (fcall HashMap::new) sf_struct (fcall Vec::new) sf_field (fcall Vec::new) sf_index (fcall Vec::new) sf_field_ty (fcall Vec::new) sf_field_float (fcall Vec::new) ev_enum (fcall Vec::new) ev_variant (fcall Vec::new) ev_field_ty (fcall Vec::new) ev_field_float (fcall Vec::new) ev_field_string (fcall Vec::new) ev_field_name (fcall Vec::new) evt_enum (fcall Vec::new) evt_variant (fcall Vec::new) evt_tag (fcall Vec::new) evt_disc (fcall Vec::new) enum_variants (fcall HashMap::new) errors (fcall Vec::new) const_names (fcall Vec::new) const_vals (fcall Vec::new) fn_name_shadow (fcall Vec::new) free_fn_names (fcall Vec::new) const_aggr_names (fcall Vec::new) const_aggr_exprs (fcall Vec::new) method_ret_names (fcall Vec::new) method_ret_tys (fcall Vec::new) mms_type (fcall Vec::new) mms_method (fcall Vec::new) qual_fn_names (fcall Vec::new) qual_fn_rets (fcall Vec::new) trait_impl_names (fcall Vec::new) trait_impl_types (fcall Vec::new) self_type_name (fcall String::new) fn_slice_fn (fcall Vec::new) fn_slice_idx (fcall Vec::new) fn_slice_stride (fcall Vec::new) use_fn_from (fcall Vec::new) use_fn_to (fcall Vec::new) extern_static_names (fcall Vec::new) extern_static_tys (fcall Vec::new) seen_binds (fcall Vec::new) enforce_names false nonmut_binds nonmut_binds in_let false current_module (fcall String::new) mod_alias_from (fcall Vec::new) mod_alias_to (fcall Vec::new) mod_index (fcall modidx_empty) union_names (fcall Vec::new) struct_reprs (fcall Vec::new))
   {/fn: new}
   pub {fn: record_trait_impl}
     {params}
@@ -493,8 +493,9 @@ pub {struct: TypeContext}
       @id :: usize :
       @ty :: Ty :
     {/params}
-    !do : (call (field self subst_keys) push id)
+    @idx :: usize : (call (field self subst_vals) len)
     !do : (call (field self subst_vals) push ty)
+    !do : (call (field self subst_map) insert id idx)
   {/fn: subst_insert}
   pub {fn: subst_find}
     {params}
@@ -502,22 +503,18 @@ pub {struct: TypeContext}
       @id :: usize :
     {/params}
     @ret :: Option<usize> :
-    @i :: usize : (call (field self subst_keys) len)
-    {flow: stmt}
-      !kind : while
-      !cond : (gt i 0)
-      {body}
-        !set i : (sub i 1)
-        {flow: result}
-          !kind : if
-          !cond : (eq (index (field self subst_keys) i) id)
-          {then}
-            !return : (fcall Some i)
-          {/then}
-        {/flow: result}
-      {/body}
-    {/flow: stmt}
-    ~result None
+    {flow: result}
+      !kind : match
+      !scrut : (call (field self subst_map) get (ref id))
+      {arm}
+        !pat : Some(idx)
+        ~body : (fcall Some (deref idx))
+      {/arm}
+      {arm}
+        !pat : None
+        ~body : None
+      {/arm}
+    {/flow: result}
   {/fn: subst_find}
   pub {fn: resolve}
     {params}

@@ -1893,6 +1893,86 @@ pub {struct: LoweringResult}
       !set jj : (add jj 1)
     {/body}
   {/flow: stmt}
+  // Wave PERF-4: O(n) pre-pass counting non-nonvreg operand occurrences per vreg
+  // in a contiguous Vec<usize> so the candidate check below is O(1) (no O(n^2) scan,
+  // no negative-key HashMap hazard).
+  @max_v :: i64 : (neg 1)
+  @mi :: usize : 0
+  {flow: stmt}
+    !kind : while
+    !cond : (lt mi n)
+    {body}
+      @mins (ref (index (field bc_fn instructions) mi))
+      @mnops :: usize : (call (field mins operands) len)
+      @mk :: usize : 0
+      {flow: stmt}
+        !kind : while
+        !cond : (lt mk mnops)
+        {body}
+          {flow: stmt}
+            !kind : if
+            !cond : (not (fcall o1b_operand_is_nonvreg mins mk))
+            {then}
+              @mv :: i64 : (index (field mins operands) mk)
+              {flow: stmt}
+                !kind : if
+                !cond : (and (ge mv 0) (and (le mv 65535) (gt mv max_v)))
+                {then}
+                  !set max_v : mv
+                {/then}
+              {/flow: stmt}
+            {/then}
+          {/flow: stmt}
+          !set mk : (add mk 1)
+        {/body}
+      {/flow: stmt}
+      !set mi : (add mi 1)
+    {/body}
+  {/flow: stmt}
+  @vreg_use_count :: Vec<usize> : (fcall Vec::new)
+  @vc_len :: usize : (if (ge max_v 0) (add (cast max_v usize) 1) 0)
+  @vci :: usize : 0
+  {flow: stmt}
+    !kind : while
+    !cond : (lt vci vc_len)
+    {body}
+      !do : (call vreg_use_count push 0)
+      !set vci : (add vci 1)
+    {/body}
+  {/flow: stmt}
+  @ui :: usize : 0
+  {flow: stmt}
+    !kind : while
+    !cond : (lt ui n)
+    {body}
+      @uins (ref (index (field bc_fn instructions) ui))
+      @unops :: usize : (call (field uins operands) len)
+      @uk :: usize : 0
+      {flow: stmt}
+        !kind : while
+        !cond : (lt uk unops)
+        {body}
+          {flow: stmt}
+            !kind : if
+            !cond : (not (fcall o1b_operand_is_nonvreg uins uk))
+            {then}
+              @uv :: i64 : (index (field uins operands) uk)
+              {flow: stmt}
+                !kind : if
+                !cond : (and (ge uv 0) (lt (cast uv usize) vc_len))
+                {then}
+                  @uvu :: usize : (cast uv usize)
+                  !set (index vreg_use_count uvu) : (add (index vreg_use_count uvu) 1)
+                {/then}
+              {/flow: stmt}
+            {/then}
+          {/flow: stmt}
+          !set uk : (add uk 1)
+        {/body}
+      {/flow: stmt}
+      !set ui : (add ui 1)
+    {/body}
+  {/flow: stmt}
   @i :: usize : 0
   {flow: stmt}
     !kind : while
@@ -1944,34 +2024,45 @@ pub {struct: LoweringResult}
                     !kind : if
                     !cond : (eq (index is_jump_target (add i 1)) 0)
                     {then}
-                      @other_use :: bool : false
-                      @j :: usize : 0
+                      @other_use :: bool : true
                       {flow: stmt}
-                        !kind : while
-                        !cond : (lt j n)
-                        {body}
+                        !kind : if
+                        !cond : (and (ge dst 0) (lt (cast dst usize) vc_len))
+                        {then}
+                          @total_occ :: usize : (index vreg_use_count (cast dst usize))
+                          @self_occ :: usize : 0
+                          @ck :: usize : 0
                           {flow: stmt}
-                            !kind : if
-                            !cond : (and (ne j i) (ne j (add i 1)))
-                            {then}
-                              {flow: result}
+                            !kind : while
+                            !cond : (lt ck (call (field ci operands) len))
+                            {body}
+                              {flow: stmt}
                                 !kind : if
-                                !cond : (fcall o1b_reads_vreg (ref (index (field bc_fn instructions) j)) dst)
+                                !cond : (and (eq (index (field ci operands) ck) dst) (not (fcall o1b_operand_is_nonvreg ci ck)))
                                 {then}
-                                  !set other_use : true
-                                  !set j : n
+                                  !set self_occ : (add self_occ 1)
                                 {/then}
-                              {/flow: result}
-                            {/then}
+                              {/flow: stmt}
+                              !set ck : (add ck 1)
+                            {/body}
                           {/flow: stmt}
-                          {flow: result}
-                            !kind : if
-                            !cond : (lt j n)
-                            {then}
-                              !set j : (add j 1)
-                            {/then}
-                          {/flow: result}
-                        {/body}
+                          @bk :: usize : 0
+                          {flow: stmt}
+                            !kind : while
+                            !cond : (lt bk (call (field bi operands) len))
+                            {body}
+                              {flow: stmt}
+                                !kind : if
+                                !cond : (and (eq (index (field bi operands) bk) dst) (not (fcall o1b_operand_is_nonvreg bi bk)))
+                                {then}
+                                  !set self_occ : (add self_occ 1)
+                                {/then}
+                              {/flow: stmt}
+                              !set bk : (add bk 1)
+                            {/body}
+                          {/flow: stmt}
+                          !set other_use : (gt total_occ self_occ)
+                        {/then}
                       {/flow: stmt}
                       {flow: result}
                         !kind : if
