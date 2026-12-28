@@ -2700,6 +2700,95 @@ pub {struct: FnLowerer}
       {/body}
     {/flow: stmt}
   {/fn: clear_local_ref}
+  {fn: place_carries_local_ref}
+    {params}
+      @self :: refself :
+      @p :: &Place :
+    {/params}
+    @ret :: bool :
+    ~result (call self is_local_ref (field p local))
+  {/fn: place_carries_local_ref}
+  {fn: places_carry_local_ref}
+    {params}
+      @self :: refself :
+      @places :: &Vec<Option<Place>> :
+    {/params}
+    @ret :: bool :
+    @i :: usize : 0
+    @n :: usize : (call places len)
+    {flow: stmt}
+      !kind : while
+      !cond : (lt i n)
+      {body}
+        @hit :: bool : false
+        {flow: stmt}
+          !kind : iflet
+          !pat : Some(p)
+          !scrut : (ref (index places i))
+          {then}
+            {flow: stmt}
+              !kind : if
+              !cond : (call self is_local_ref (field p local))
+              {then}
+                !set hit : true
+              {/then}
+            {/flow: stmt}
+          {/then}
+        {/flow: stmt}
+        {flow: stmt}
+          !kind : if
+          !cond : hit
+          {then}
+            !return : true
+          {/then}
+        {/flow: stmt}
+        !set i : (add i 1)
+      {/body}
+    {/flow: stmt}
+    ~result false
+  {/fn: places_carry_local_ref}
+  {fn: call_is_builtin_aggregate_ctor}
+    {params}
+      @self :: refself :
+      @func :: &ast::Expr :
+    {/params}
+    @ret :: bool :
+    {flow: result}
+      !kind : match
+      !scrut : func
+      {arm}
+        !pat : ast::Expr::Path(p)
+        {body}
+          @n :: usize : (call (field p segments) len)
+          {flow: result}
+            !kind : if
+            !cond : (ge n 1)
+            {then}
+              @last :: &str : (call (field (index (field p segments) (sub n 1)) ident) as_str)
+              {flow: result}
+                !kind : if
+                !cond : (eq n 1)
+                {then}
+                  ~result (or (or (fcall str_eq_ub last "Some") (fcall str_eq_ub last "Ok")) (fcall str_eq_ub last "Err"))
+                {/then}
+                {else}
+                  @prev :: &str : (call (field (index (field p segments) (sub n 2)) ident) as_str)
+                  ~result (or (or (and (fcall str_eq_ub prev "Option") (fcall str_eq_ub last "Some")) (and (fcall str_eq_ub prev "Result") (fcall str_eq_ub last "Ok"))) (and (fcall str_eq_ub prev "Result") (fcall str_eq_ub last "Err")))
+                {/else}
+              {/flow: result}
+            {/then}
+            {else}
+              ~result false
+            {/else}
+          {/flow: result}
+        {/body}
+      {/arm}
+      {arm}
+        !pat : _
+        ~body : false
+      {/arm}
+    {/flow: result}
+  {/fn: call_is_builtin_aggregate_ctor}
   {fn: local_is_ref_or_ptr}
     {params}
       @self :: refself :
@@ -8267,6 +8356,7 @@ pub {struct: FnLowerer}
       {/then}
     {/flow: stmt}
     @arg_places :: Vec<Option<Place>> : (call (call (call args iter) map (closure a : (call self lower_expr a))) collect)
+    @__arg_lref :: bool : (call self places_carry_local_ref (ref arg_places))
     @ops :: Vec<Operand> : (fcall Vec::new)
     !do : (call ops push (fcall Operand::Constant (fcall Const::Scalar (cast idx u128) (fcall Ty::Int IntTy::I64))))
     {flow: stmt}
@@ -8291,6 +8381,13 @@ pub {struct: FnLowerer}
     @result_ty (fcall Ty::Path (fcall String::from enum_seg) (new GenericArgs args (fcall Vec::new)))
     @result (call self new_temp result_ty)
     !do : (call self push_stmt (field self current_block) (fcall Statement::Assign (new Place local result projection (fcall Vec::new)) (fcall Rvalue::Aggregate AggregateKind::Enum (fcall Some (fcall String::from fn_name)) ops)))
+    {flow: stmt}
+      !kind : if
+      !cond : __arg_lref
+      {then}
+        !do : (call self mark_local_ref result)
+      {/then}
+    {/flow: stmt}
     ~result (fcall Some (new Place local result projection (fcall Vec::new)))
   {/fn: try_lower_enum_variant_aggregate}
   {fn: lower_call}
@@ -8423,6 +8520,20 @@ pub {struct: FnLowerer}
                     !do : (call rep_generics push (call rep_elem_ty clone))
                     @rep_vec_ty (fcall Ty::Path (fcall String::from "Vec") (new GenericArgs args rep_generics))
                     @rep_vec (call self new_temp rep_vec_ty)
+                    {flow: stmt}
+                      !kind : iflet
+                      !pat : Some(rp)
+                      !scrut : (ref rep_place)
+                      {then}
+                        {flow: stmt}
+                          !kind : if
+                          !cond : (call self is_local_ref (field rp local))
+                          {then}
+                            !do : (call self mark_local_ref rep_vec)
+                          {/then}
+                        {/flow: stmt}
+                      {/then}
+                    {/flow: stmt}
                     @rep_new_cont (call self new_block)
                     !do : (call self set_terminator (field self current_block) (fcall Terminator::Call (fcall Operand::Constant (fcall Const::Unevaluated (fcall String::from "Vec::new"))) (fcall Vec::new) (fcall Some (new Place local rep_vec projection (fcall Vec::new))) (fcall Some rep_new_cont)))
                     !set (field self current_block) : rep_new_cont
@@ -8538,6 +8649,13 @@ pub {struct: FnLowerer}
         !do : (call vec_generics push (call elem_ty clone))
         @vec_ty (fcall Ty::Path (fcall String::from "Vec") (new GenericArgs args vec_generics))
         @vec_local (call self new_temp vec_ty)
+        {flow: stmt}
+          !kind : if
+          !cond : (call self places_carry_local_ref (ref arg_places))
+          {then}
+            !do : (call self mark_local_ref vec_local)
+          {/then}
+        {/flow: stmt}
         @new_cont (call self new_block)
         !do : (call self set_terminator (field self current_block) (fcall Terminator::Call (fcall Operand::Constant (fcall Const::Unevaluated (fcall String::from "Vec::new"))) (fcall Vec::new) (fcall Some (new Place local vec_local projection (fcall Vec::new))) (fcall Some new_cont)))
         !set (field self current_block) : new_cont
@@ -9710,6 +9828,7 @@ pub {struct: FnLowerer}
                   !cond : (and (gt sfc 0) (eq sfc (call args len)))
                   {then}
                     @arg_places :: Vec<Option<Place>> : (call (call (call args iter) map (closure a : (call self lower_expr a))) collect)
+                    @__sarg_lref :: bool : (call self places_carry_local_ref (ref arg_places))
                     @sops :: Vec<Operand> : (fcall Vec::new)
                     {flow: stmt}
                       !kind : for
@@ -9733,6 +9852,13 @@ pub {struct: FnLowerer}
                     @sresult_ty (fcall Ty::Path (call fn_name clone) (new GenericArgs args (fcall Vec::new)))
                     @sresult (call self new_temp sresult_ty)
                     !do : (call self push_stmt (field self current_block) (fcall Statement::Assign (new Place local sresult projection (fcall Vec::new)) (fcall Rvalue::Aggregate AggregateKind::Struct (fcall Some (call fn_name clone)) sops)))
+                    {flow: stmt}
+                      !kind : if
+                      !cond : __sarg_lref
+                      {then}
+                        !do : (call self mark_local_ref sresult)
+                      {/then}
+                    {/flow: stmt}
                     !return : (new Place local sresult projection (fcall Vec::new))
                   {/then}
                 {/flow: result}
@@ -9809,6 +9935,8 @@ pub {struct: FnLowerer}
       {/else}
     {/flow: func_op}
     @callee_name :: String : (call self call_callee_name func)
+    @__call_agg_ctor :: bool : (call self call_is_builtin_aggregate_ctor func)
+    @__call_lref :: bool : false
     @arg_ops :: Vec<Operand> : (fcall Vec::new)
     @__sai :: usize : 0
     {flow: stmt}
@@ -9860,6 +9988,13 @@ pub {struct: FnLowerer}
               {arm}
                 !pat : Some(p)
                 {body}
+                  {flow: stmt}
+                    !kind : if
+                    !cond : (and __call_agg_ctor (call self is_local_ref (field p local)))
+                    {then}
+                      !set __call_lref : true
+                    {/then}
+                  {/flow: stmt}
                   {flow: stmt}
                     !kind : if
                     !cond : (call (field p projection) is_empty)
@@ -10029,6 +10164,13 @@ pub {struct: FnLowerer}
       {/arm}
     {/flow: stmt}
     @result (call self new_temp result_ty)
+    {flow: stmt}
+      !kind : if
+      !cond : (and __call_agg_ctor __call_lref)
+      {then}
+        !do : (call self mark_local_ref result)
+      {/then}
+    {/flow: stmt}
     @cont_block (call self new_block)
     !do : (call self set_terminator (field self current_block) (fcall Terminator::Call func_op arg_ops (fcall Some (new Place local result projection (fcall Vec::new))) (fcall Some cont_block)))
     !set (field self current_block) : cont_block
@@ -28716,9 +28858,17 @@ pub {struct: FnLowerer}
       {/body}
     {/flow: stmt}
     @result_ty (fcall Ty::Tuple elem_tys)
+    @__tuple_lref :: bool : (call self places_carry_local_ref (ref elem_places))
     @tmp (call self new_temp result_ty)
     @ops :: Vec<Operand> : (call (call (call elem_places into_iter) map (closure p : (match p (arm Some(place) (fcall Operand::Copy place)) (arm None (fcall Operand::Constant (fcall Const::Scalar 0 Ty::Unit)))))) collect)
     !do : (call self push_stmt (field self current_block) (fcall Statement::Assign (new Place local tmp projection (fcall Vec::new)) (fcall Rvalue::Aggregate AggregateKind::Tuple None ops)))
+    {flow: stmt}
+      !kind : if
+      !cond : __tuple_lref
+      {then}
+        !do : (call self mark_local_ref tmp)
+      {/then}
+    {/flow: stmt}
     ~result (new Place local tmp projection (fcall Vec::new))
   {/fn: lower_tuple}
   {fn: lower_array}
@@ -28785,9 +28935,17 @@ pub {struct: FnLowerer}
       {/else}
     {/flow: elem_ty}
     @result_ty (fcall Ty::Array (fcall Box::new (call elem_ty clone)) (call elems len))
+    @__array_lref :: bool : (call self places_carry_local_ref (ref elem_places))
     @tmp (call self new_temp result_ty)
     @ops :: Vec<Operand> : (call (call (call elem_places into_iter) map (closure p : (match p (arm Some(place) (fcall Operand::Copy place)) (arm None (fcall Operand::Constant (fcall Const::Scalar 0 (call elem_ty clone))))))) collect)
     !do : (call self push_stmt (field self current_block) (fcall Statement::Assign (new Place local tmp projection (fcall Vec::new)) (fcall Rvalue::Aggregate AggregateKind::Array None ops)))
+    {flow: stmt}
+      !kind : if
+      !cond : __array_lref
+      {then}
+        !do : (call self mark_local_ref tmp)
+      {/then}
+    {/flow: stmt}
     ~result (new Place local tmp projection (fcall Vec::new))
   {/fn: lower_array}
   {fn: lower_repeat}
@@ -28798,6 +28956,21 @@ pub {struct: FnLowerer}
     {/params}
     @ret :: Place :
     @elem_place (call self lower_expr elem)
+    @__rep_lref :: bool : false
+    {flow: stmt}
+      !kind : iflet
+      !pat : Some(rp)
+      !scrut : (ref elem_place)
+      {then}
+        {flow: stmt}
+          !kind : if
+          !cond : (call self is_local_ref (field rp local))
+          {then}
+            !set __rep_lref : true
+          {/then}
+        {/flow: stmt}
+      {/then}
+    {/flow: stmt}
     {flow: elem_ty}
       !kind : iflet
       !pat : Some(refbind p)
@@ -28868,6 +29041,13 @@ pub {struct: FnLowerer}
                   !scrut : (ref rrp)
                   {then}
                     !do : (call agg_ops push (fcall Operand::Copy (call pp clone)))
+                    {flow: stmt}
+                      !kind : if
+                      !cond : (call self is_local_ref (field pp local))
+                      {then}
+                        !set __rep_lref : true
+                      {/then}
+                    {/flow: stmt}
                   {/then}
                 {/flow: stmt}
                 !set rri : (add rri 1)
@@ -28875,6 +29055,13 @@ pub {struct: FnLowerer}
             {/flow: stmt}
             @agg_tmp (call self new_temp (call result_ty clone))
             !do : (call self push_stmt (field self current_block) (fcall Statement::Assign (new Place local agg_tmp projection (fcall Vec::new)) (fcall Rvalue::Aggregate AggregateKind::Array None agg_ops)))
+            {flow: stmt}
+              !kind : if
+              !cond : __rep_lref
+              {then}
+                !do : (call self mark_local_ref agg_tmp)
+              {/then}
+            {/flow: stmt}
             !return : (new Place local agg_tmp projection (fcall Vec::new))
           {/then}
         {/flow: stmt}
@@ -28894,6 +29081,13 @@ pub {struct: FnLowerer}
       {/arm}
     {/flow: op}
     !do : (call self push_stmt (field self current_block) (fcall Statement::Assign (new Place local tmp projection (fcall Vec::new)) (fcall Rvalue::Repeat op rep_count)))
+    {flow: stmt}
+      !kind : if
+      !cond : __rep_lref
+      {then}
+        !do : (call self mark_local_ref tmp)
+      {/then}
+    {/flow: stmt}
     ~result (new Place local tmp projection (fcall Vec::new))
   {/fn: lower_repeat}
   {fn: lower_struct_expr}
@@ -29056,6 +29250,13 @@ pub {struct: FnLowerer}
             @enum_ty (fcall Ty::Path (call enum_nm clone) (new GenericArgs args (fcall Vec::new)))
             @etmp (call self new_temp enum_ty)
             !do : (call self push_stmt (field self current_block) (fcall Statement::Assign (new Place local etmp projection (fcall Vec::new)) (fcall Rvalue::Aggregate AggregateKind::Enum (fcall Some label) ops)))
+            {flow: stmt}
+              !kind : if
+              !cond : (call self places_carry_local_ref (ref field_places))
+              {then}
+                !do : (call self mark_local_ref etmp)
+              {/then}
+            {/flow: stmt}
             !return : (new Place local etmp projection (fcall Vec::new))
           {/then}
         {/flow: result}
@@ -29084,6 +29285,21 @@ pub {struct: FnLowerer}
         !set base_place_opt : (call self lower_expr bexpr)
       {/then}
     {/flow: stmt}
+    @__struct_lref :: bool : (call self places_carry_local_ref (ref field_places))
+    {flow: stmt}
+      !kind : iflet
+      !pat : Some(bp)
+      !scrut : (ref base_place_opt)
+      {then}
+        {flow: stmt}
+          !kind : if
+          !cond : (call self is_local_ref (field bp local))
+          {then}
+            !set __struct_lref : true
+          {/then}
+        {/flow: stmt}
+      {/then}
+    {/flow: stmt}
     @ops :: Vec<Operand> : (call self struct_literal_ops (ref name) fields (ref field_places) (ref base_place_opt))
     // The aggregate allocator uses eight-byte cells. Reserve enough cells for
     // an embedded declared struct before writing the declared field offsets.
@@ -29102,6 +29318,13 @@ pub {struct: FnLowerer}
       {/then}
     {/flow: stmt}
     !do : (call self push_stmt (field self current_block) (fcall Statement::Assign (new Place local tmp projection (fcall Vec::new)) (fcall Rvalue::Aggregate AggregateKind::Struct (fcall Some name) ops)))
+    {flow: stmt}
+      !kind : if
+      !cond : __struct_lref
+      {then}
+        !do : (call self mark_local_ref tmp)
+      {/then}
+    {/flow: stmt}
     // Declared layout: the Aggregate above wrote operand i to cell i, which is
     // only right for the default cell layout. Store every provided field again
     // at its declared BYTE offset; padding keeps whatever the Aggregate left.
