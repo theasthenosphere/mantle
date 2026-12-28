@@ -74,6 +74,9 @@ IMAGE_SCN_MEM_EXECUTE = 0x20000000
 IMAGE_SCN_MEM_READ = 0x40000000
 IMAGE_SCN_MEM_WRITE = 0x80000000
 
+IMAGE_REL_BASED_ABSOLUTE = 0
+IMAGE_REL_BASED_DIR64 = 10
+
 _MAX_SECTIONS = 96
 _MAX_DATA_DIRS = 16
 _MAX_EXPORTS = 65536
@@ -128,6 +131,7 @@ class PeImage:
     tls_present: bool = False
     delay_imports_present: bool = False
     pdata_bounds: Optional[Dict[int, int]] = None
+    dir64_relocs: Optional[List[int]] = None
 
     def rva_to_section(self, rva: int) -> Optional[PeSection]:
         for sec in self.sections:
@@ -263,7 +267,45 @@ def parse_pe32plus(data: bytes) -> PeImage:
         tls_present=(tls_rva != 0 and tls_size > 0),
         delay_imports_present=(delay_import_rva != 0 and delay_import_size > 0),
         pdata_bounds={},
+        dir64_relocs=[],
     )
+
+    # Parse Base Relocation Directory (.reloc): support ABSOLUTE (0) padding and DIR64 (10)
+    if reloc_rva != 0 and reloc_size > 0:
+        reloc_sec = image.rva_to_section(reloc_rva)
+        reloc_off = image.rva_to_file_offset(reloc_rva)
+        if (
+            reloc_sec is None
+            or reloc_off is None
+            or (reloc_rva - reloc_sec.virtual_address) + reloc_size > reloc_sec.raw_size
+            or reloc_off + reloc_size > len(data)
+        ):
+            raise PeLiftError(
+                f"PE32+ base relocations directory RVA 0x{reloc_rva:x} (size 0x{reloc_size:x}) exceeds section bounds"
+            )
+        pos = reloc_off
+        end = reloc_off + reloc_size
+        while pos < end:
+            if pos + 8 > end:
+                raise PeLiftError("Truncated PE32+ base relocations block header")
+            page_rva, block_size = struct.unpack_from("<II", data, pos)
+            if block_size < 8 or block_size % 2 != 0 or pos + block_size > end:
+                raise PeLiftError(
+                    f"Invalid PE32+ base relocations block size {block_size} at offset 0x{pos:x}"
+                )
+            for entry_off in range(pos + 8, pos + block_size, 2):
+                (entry,) = struct.unpack_from("<H", data, entry_off)
+                rtype = entry >> 12
+                roff = entry & 0x0FFF
+                if rtype == IMAGE_REL_BASED_ABSOLUTE:
+                    continue
+                if rtype == IMAGE_REL_BASED_DIR64:
+                    image.dir64_relocs.append(page_rva + roff)
+                else:
+                    raise PeLiftError(
+                        f"Unsupported PE32+ base relocations entry type {rtype} at RVA 0x{page_rva + roff:x}"
+                    )
+            pos += block_size
 
     # Parse .pdata / Exception Directory (RUNTIME_FUNCTION: BeginRVA, EndRVA, UnwindInfoRVA)
     if exc_rva != 0 and exc_size > 0:
@@ -563,8 +605,6 @@ def lift_pe32plus_to_mom(
     image = parse_pe32plus(data)
     if image.imports_present or image.delay_imports_present:
         raise PeLiftError("PE32+ images with external DLL imports are not yet supported")
-    if image.relocs_present:
-        raise PeLiftError("PE32+ images requiring base relocations are not yet supported")
     if image.tls_present:
         raise PeLiftError("PE32+ images with TLS callbacks are not yet supported")
     text_sec = image.sections_by_name.get(".text")
@@ -654,6 +694,33 @@ def lift_pe32plus_to_mom(
             if start_rva <= rva < end_rva:
                 return GLOBAL_DATA_BASE + blob_off + (rva - start_rva)
         return None
+
+    def _map_rva_to_blob_off(rva: int, width: int) -> Optional[int]:
+        for start_rva, end_rva, blob_off in mapped_data_ranges:
+            if start_rva <= rva and rva + width <= end_rva:
+                return blob_off + (rva - start_rva)
+        return None
+
+    # Apply supported DIR64 base relocations strictly within mapped PE data sections.
+    # Code relocations (.text) or relocations targeting unmapped/non-data RVAs fail closed.
+    for slot_rva in (image.dir64_relocs or []):
+        blob_off = _map_rva_to_blob_off(slot_rva, 8)
+        if blob_off is None:
+            raise PeLiftError(
+                f"PE32+ base relocations DIR64 slot at RVA 0x{slot_rva:x} is outside mapped data sections"
+            )
+        (orig_va,) = struct.unpack_from("<Q", data_blob, blob_off)
+        if orig_va < image.image_base:
+            raise PeLiftError(
+                f"PE32+ base relocations DIR64 value 0x{orig_va:x} below ImageBase 0x{image.image_base:x}"
+            )
+        target_rva = orig_va - image.image_base
+        target_addr = _map_rva_to_data_addr(target_rva)
+        if target_addr is None:
+            raise PeLiftError(
+                f"PE32+ base relocations DIR64 target RVA 0x{target_rva:x} is outside mapped data sections"
+            )
+        struct.pack_into("<Q", data_blob, blob_off, target_addr)
 
     pdata_bounds = image.pdata_bounds or {}
     relocs_by_sec_off: Dict[int, ElfReloc] = {}
@@ -767,6 +834,7 @@ def build_minimal_pe32plus(
     data_bytes: bytes = b"",
     bss_size: int = 0,
     pdata_entries: Optional[List[Tuple[int, int]]] = None,
+    reloc_dir64_rvas: Optional[List[int]] = None,
     image_base: int = 0x140000000,
 ) -> bytes:
     """Build a spec-compliant minimal PE32+ x86-64 image from raw .text and export offsets.
@@ -886,6 +954,31 @@ def build_minimal_pe32plus(
         ))
         next_rva = align_up(pdata_rva + len(pbuf), sec_align)
 
+    reloc_rva = 0
+    reloc_size = 0
+    if reloc_dir64_rvas:
+        reloc_rva = next_rva
+        by_page: Dict[int, List[int]] = {}
+        for rva in sorted(reloc_dir64_rvas):
+            by_page.setdefault(rva & ~0xFFF, []).append(rva & 0xFFF)
+        rbuf = bytearray()
+        for page_rva, offs in sorted(by_page.items()):
+            entries = [(IMAGE_REL_BASED_DIR64 << 12) | o for o in offs]
+            if len(entries) % 2 == 1:
+                entries.append(0)  # IMAGE_REL_BASED_ABSOLUTE padding to 4-byte block alignment
+            block_size = 8 + len(entries) * 2
+            rbuf.extend(struct.pack("<II", page_rva, block_size))
+            for e in entries:
+                rbuf.extend(struct.pack("<H", e))
+        reloc_size = len(rbuf)
+        sections_spec.append((
+            b".reloc\x00\x00",
+            reloc_rva,
+            bytes(rbuf),
+            0x42000040,  # INITIALIZED_DATA | DISCARDABLE | READ
+        ))
+        next_rva = align_up(reloc_rva + len(rbuf), sec_align)
+
     num_sections = len(sections_spec)
     e_lfanew = 0x80
     opt_size = 240  # 112 + 16 * 8 data directories
@@ -924,6 +1017,8 @@ def build_minimal_pe32plus(
         struct.pack_into("<II", out, opt_off + 112, export_rva, export_size)
     if pdata_rva:
         struct.pack_into("<II", out, opt_off + 112 + 3 * 8, pdata_rva, pdata_size)
+    if reloc_rva:
+        struct.pack_into("<II", out, opt_off + 112 + 5 * 8, reloc_rva, reloc_size)
 
     # Section table + section data
     sec_off = opt_off + opt_size
