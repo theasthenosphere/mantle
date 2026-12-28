@@ -3046,6 +3046,30 @@ pub {struct: FnLowerer}
       {/arm}
     {/flow: result}
   {/fn: method_receiver_borrows_local}
+  {fn: expr_method_receiver_root}
+    {params}
+      @self :: refself :
+      @expr :: &ast::Expr :
+    {/params}
+    @ret :: i64 :
+    @eff :: &ast::Expr : (match expr (arm ast::Expr::Paren(pp) (ref (deref (deref pp)))) (arm _ expr))
+    {flow: result}
+      !kind : match
+      !scrut : eff
+      {arm}
+        !pat : ast::Expr::MethodCall(recv, _, _)
+        ~body : (call self expr_method_receiver_root (ref (deref (deref recv))))
+      {/arm}
+      {arm}
+        !pat : ast::Expr::Ref(inner, _)
+        ~body : (call self expr_method_receiver_root (ref (deref (deref inner))))
+      {/arm}
+      {arm}
+        !pat : _
+        ~body : (call self expr_local_root eff)
+      {/arm}
+    {/flow: result}
+  {/fn: expr_method_receiver_root}
   {fn: method_receiver_borrows_local_expr}
     {params}
       @self :: refself :
@@ -3060,7 +3084,7 @@ pub {struct: FnLowerer}
         !return : true
       {/then}
     {/flow: stmt}
-    @root :: i64 : (call self expr_local_root receiver)
+    @root :: i64 : (call self expr_method_receiver_root receiver)
     {flow: stmt}
       !kind : if
       !cond : (and (ge root 0) (call self local_is_ref_or_ptr (cast root usize)))
@@ -3077,7 +3101,7 @@ pub {struct: FnLowerer}
       @method :: &str :
       @result :: &Place :
     {/params}
-    @root :: i64 : (call self expr_local_root receiver)
+    @root :: i64 : (call self expr_method_receiver_root receiver)
     {flow: stmt}
       !kind : if
       !cond : (and (ge root 0) (call (field result projection) is_empty))

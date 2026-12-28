@@ -63,6 +63,13 @@ class ReferenceAliasEscape(unittest.TestCase):
                 "fn bad() -> &i32 { let x = 42; let a = [&x]; "
                 "for p in a.iter() { return p; } &0 }"
             ),
+            "method-chain-as-str-get": (
+                "fn bad() -> Option<&str> { let s = String::from(\"hi\"); "
+                "s.as_str().get(0..1) }"
+            ),
+            "method-chain-trim-as-str": (
+                "fn bad() -> &str { let s = String::from(\" hi \"); s.trim().as_str() }"
+            ),
         }
         with tempfile.TemporaryDirectory() as tmp:
             for name, source in cases.items():
