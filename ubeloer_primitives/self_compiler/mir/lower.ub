@@ -10141,6 +10141,7 @@ pub {struct: FnLowerer}
     @callee_name :: String : (call self call_callee_name func)
     @__call_agg_ctor :: bool : (call self call_is_builtin_aggregate_ctor func)
     @__call_lref :: bool : false
+    @__call_any_lref :: bool : false
     @arg_ops :: Vec<Operand> : (fcall Vec::new)
     @__sai :: usize : 0
     {flow: stmt}
@@ -10197,6 +10198,13 @@ pub {struct: FnLowerer}
                     !cond : (and __call_agg_ctor (call self is_local_ref (field p local)))
                     {then}
                       !set __call_lref : true
+                    {/then}
+                  {/flow: stmt}
+                  {flow: stmt}
+                    !kind : if
+                    !cond : (call self is_local_ref (field p local))
+                    {then}
+                      !set __call_any_lref : true
                     {/then}
                   {/flow: stmt}
                   {flow: stmt}
@@ -10370,7 +10378,7 @@ pub {struct: FnLowerer}
     @result (call self new_temp result_ty)
     {flow: stmt}
       !kind : if
-      !cond : (and __call_agg_ctor __call_lref)
+      !cond : (or (and __call_agg_ctor __call_lref) (and __call_any_lref (match (ref result_ty) (arm Ty::Infer(_) false) (arm _ (call self ty_may_contain_ref (ref result_ty) 0)))))
       {then}
         !do : (call self mark_local_ref result)
       {/then}
@@ -14942,6 +14950,7 @@ pub {struct: FnLowerer}
     !do : (call self push_stmt none_block (fcall Statement::Assign (new Place local result_local projection (fcall Vec::new)) (fcall Rvalue::Aggregate AggregateKind::Enum (fcall Some (fcall String::from "None")) none_ops)))
     !do : (call self set_terminator none_block (fcall Terminator::Goto join_block))
     !set (field self current_block) : join_block
+    !do : (call self propagate_local_ref_to_temp (field recv_place local) result_local (ref opt_ty))
     ~result (fcall Some (new Place local result_local projection (fcall Vec::new)))
   {/fn: try_lower_vec_get}
   {fn: try_lower_str_get_range}
@@ -25414,6 +25423,20 @@ pub {struct: FnLowerer}
           !cond : (and (gt clone_size_bytes 0) (not (call (field self type_ctx) is_known_fn (call qualified_name as_str))))
           {then}
             !set qualified_name : (fcall String::from "__ubeloer_clone")
+          {/then}
+        {/flow: stmt}
+      {/then}
+    {/flow: stmt}
+    {flow: stmt}
+      !kind : iflet
+      !pat : Some(refbind __mlr_rp)
+      !scrut : (ref recv_place)
+      {then}
+        {flow: stmt}
+          !kind : if
+          !cond : (match (ref result_ty) (arm Ty::Infer(_) false) (arm _ true))
+          {then}
+            !do : (call self propagate_local_ref_to_temp (field __mlr_rp local) result (ref result_ty))
           {/then}
         {/flow: stmt}
       {/then}
@@ -40560,6 +40583,7 @@ pub {struct: FnLowerer}
     @ref_ty (fcall Ty::Ref (new Region name (fcall String::from "'_")) (fcall Box::new inner_ty) (call mutability clone))
     @tmp (call self new_temp ref_ty)
     !do : (call self push_stmt (field self current_block) (fcall Statement::Assign (new Place local tmp projection (fcall Vec::new)) (fcall Rvalue::Ref (new Region name (fcall String::from "'_")) mutability ip)))
+    !do : (call self propagate_local_ref_to_temp (field ip local) tmp (ref ref_ty))
     @__ref_root :: i64 : (call self expr_local_root inner)
     {flow: stmt}
       !kind : if
@@ -40674,6 +40698,7 @@ pub {struct: FnLowerer}
     @proj (call (field ip projection) clone)
     !do : (call proj push PlaceElem::Deref)
     !do : (call self push_stmt (field self current_block) (fcall Statement::Assign (new Place local tmp projection (fcall Vec::new)) (fcall Rvalue::Use (fcall Operand::Copy (new Place local (field ip local) projection proj)))))
+    !do : (call self propagate_local_ref_to_temp (field ip local) tmp (ref target_ty))
     ~result (new Place local tmp projection (fcall Vec::new))
   {/fn: lower_deref}
   {fn: cast_inner_deref_is_float}
@@ -41362,6 +41387,14 @@ pub {struct: FnLowerer}
       {/else}
     {/flow: cast_kind}
     @tmp (call self new_temp (call resolved_target clone))
+    {flow: stmt}
+      !kind : iflet
+      !pat : Some(refbind ip_as)
+      !scrut : (ref inner_place)
+      {then}
+        !do : (call self propagate_local_ref_to_temp (field ip_as local) tmp (ref resolved_target))
+      {/then}
+    {/flow: stmt}
     {flow: inner_op}
       !kind : match
       !scrut : inner_place
@@ -42006,6 +42039,14 @@ pub {struct: FnLowerer}
       {/else}
     {/flow: stmt}
     !set (field self current_block) : cont_block
+    {flow: stmt}
+      !kind : iflet
+      !pat : Some(refbind ip_try)
+      !scrut : (ref inner_place)
+      {then}
+        !do : (call self propagate_local_ref_to_temp (field ip_try local) result (ref resolved))
+      {/then}
+    {/flow: stmt}
     ~result (new Place local result projection (fcall Vec::new))
   {/fn: lower_try}
   {fn: lower_assign}
