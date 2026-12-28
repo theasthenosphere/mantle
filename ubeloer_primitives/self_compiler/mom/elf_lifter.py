@@ -254,16 +254,21 @@ def parse_elf64(data: bytes) -> ElfObject:
         target_shndx = sec.sh_info
         rlist: List[ElfReloc] = []
         count = len(sec.data) // sec.sh_entsize
+        is_dynamic_rela = sec.name in (".rela.dyn", ".rela.plt") or sec.sh_info == 0
         for i in range(count):
             off = i * sec.sh_entsize
             r_offset, r_info, r_addend = struct.unpack_from("<QQq", sec.data, off)
             r_sym = r_info >> 32
             r_type = r_info & 0xFFFFFFFF
             if r_sym >= len(symbols):
-                raise ElfLiftError(f"Relocation symbol index {r_sym} out of bounds in {sec.name}")
+                if not is_dynamic_rela:
+                    raise ElfLiftError(f"Relocation symbol index {r_sym} out of bounds in {sec.name}")
+                sym_name = ""
+            else:
+                sym_name = "" if is_dynamic_rela else symbols[r_sym].name
             rlist.append(ElfReloc(
                 r_offset=r_offset, r_sym=r_sym, r_type=r_type,
-                r_addend=r_addend, sym_name=symbols[r_sym].name,
+                r_addend=r_addend, sym_name=sym_name,
             ))
         relocs_by_section[target_shndx] = rlist
 
@@ -289,6 +294,7 @@ def _decode_modrm_mem(
     code_vaddr_base: Optional[int] = None,
     vaddr_resolver: Optional[Callable[[int], Optional[int]]] = None,
     segment_base: int = 0,
+    import_got_by_vaddr: Optional[Dict[int, str]] = None,
 ) -> Tuple[Optional[PhysReg], Optional[PhysReg], int, int, int]:
     """Decode ModRM memory operand. Returns (base, index, scale, disp, new_pos).
 
@@ -336,6 +342,13 @@ def _decode_modrm_mem(
             raw = struct.unpack_from("<i", code, pos)[0]
             pos += 4
             resolved = _abs_disp(disp_pos)
+            if resolved is None and segment_base == 0 and import_got_by_vaddr is not None:
+                raw_vaddr = raw & 0xFFFFFFFFFFFFFFFF
+                if raw_vaddr in import_got_by_vaddr:
+                    raise ElfLiftError(
+                        f"{fn_name}+0x{insn_off:x}: unsupported GOT/PLT import reference to "
+                        f"'{import_got_by_vaddr[raw_vaddr]}' at 0x{raw_vaddr:x} (dynamic imports fail closed)"
+                    )
             if resolved is None and segment_base == 0 and vaddr_resolver is not None:
                 resolved = vaddr_resolver(raw & 0xFFFFFFFFFFFFFFFF)
                 if resolved is None:
@@ -365,6 +378,11 @@ def _decode_modrm_mem(
             # Linked ET_EXEC/ET_DYN code has its RIP-relative displacement already
             # resolved to a link-time virtual address.
             target_vaddr = (code_vaddr_base + pos + trailing_len + raw_disp) & 0xFFFFFFFFFFFFFFFF
+            if import_got_by_vaddr is not None and target_vaddr in import_got_by_vaddr:
+                raise ElfLiftError(
+                    f"{fn_name}+0x{insn_off:x}: unsupported GOT/PLT import reference to "
+                    f"'{import_got_by_vaddr[target_vaddr]}' at 0x{target_vaddr:x} (dynamic imports fail closed)"
+                )
             resolved = vaddr_resolver(target_vaddr)
             if resolved is None:
                 raise ElfLiftError(
@@ -929,6 +947,9 @@ def lift_function_bytes(
     code_vaddr_base: Optional[int] = None,
     vaddr_resolver: Optional[Callable[[int], Optional[int]]] = None,
     discovered_calls: Optional[set] = None,
+    plt_symbol_by_vaddr: Optional[Dict[int, str]] = None,
+    plt_section_ranges: Optional[List[Tuple[int, int, str]]] = None,
+    import_got_by_vaddr: Optional[Dict[int, str]] = None,
 ) -> MicroopFn:
     """Decode x86-64 machine code for one function into a MOM MicroopFn. Fail-closed."""
     mops: List[Microop] = []
@@ -962,7 +983,23 @@ def lift_function_bytes(
             reloc_targets=reloc_targets, trailing_len=trailing_len,
             code_vaddr_base=code_vaddr_base, vaddr_resolver=vaddr_resolver,
             segment_base=current_segment_base,
+            import_got_by_vaddr=import_got_by_vaddr,
         )
+
+    def _raise_if_plt_target(target_vaddr: int, insn_off_val: int, mnemonic: str) -> None:
+        if plt_symbol_by_vaddr and target_vaddr in plt_symbol_by_vaddr:
+            sym = plt_symbol_by_vaddr[target_vaddr]
+            raise ElfLiftError(
+                f"{fn_name}+0x{insn_off_val:x}: unsupported imported PLT {mnemonic} to '{sym}' "
+                f"at 0x{target_vaddr:x} (PLT/GOT imports fail closed)"
+            )
+        if plt_section_ranges:
+            for start, end, secname in plt_section_ranges:
+                if start <= target_vaddr < end:
+                    raise ElfLiftError(
+                        f"{fn_name}+0x{insn_off_val:x}: unsupported imported PLT {mnemonic} "
+                        f"at 0x{target_vaddr:x} in {secname} (PLT/GOT imports fail closed)"
+                    )
 
     def _abs_imm(field_pos: int, raw: int, insn_off_val: int) -> int:
         """Apply an absolute data relocation to an immediate field, if present.
@@ -1433,6 +1470,8 @@ def lift_function_bytes(
             rel = struct.unpack_from("<i", code, pos)[0]
             pos += 4
             target_off = pos + rel
+            if code_vaddr_base is not None:
+                _raise_if_plt_target(code_vaddr_base + target_off, insn_off, "jmp")
             mop_idx = len(mops)
             mops.append(Microop(MicroopKind.BR, [Operand.label(0)]))
             branch_fixups.append((mop_idx, 0, target_off, insn_off))
@@ -1475,6 +1514,9 @@ def lift_function_bytes(
                 callee_id = fn_ids_by_name[rl.sym_name]
             else:
                 target_sec_off = fn_section_offset + pos + rel
+                if code_vaddr_base is not None:
+                    target_vaddr = code_vaddr_base + pos + rel
+                    _raise_if_plt_target(target_vaddr, insn_off, "call")
                 if target_sec_off not in fn_ids_by_section_off:
                     if discovered_calls is not None:
                         discovered_calls.add(target_sec_off)
@@ -2379,13 +2421,25 @@ def lift_function_bytes(
                     _emit_zext32(mops, RAX)
             continue
 
-        # Group 5 (0xFF): /0 INC r/m, /1 DEC r/m
+        # Group 5 (0xFF): /0 INC r/m, /1 DEC r/m; /2,/4 indirect call/jmp fail closed with diagnostics.
         if op == 0xFF:
             if pos >= n:
                 raise ElfLiftError(f"{fn_name}+0x{insn_off:x}: truncated ModRM for 0xFF")
             modrm = code[pos]
             pos += 1
             mod, subop, rm = (modrm >> 6) & 3, (modrm >> 3) & 7, modrm & 7
+            if subop in (2, 4):
+                mnemonic = "call" if subop == 2 else "jmp"
+                if mod == 3:
+                    reg = _GPRS[rm | (rex_b << 3)]
+                    raise ElfLiftError(
+                        f"{fn_name}+0x{insn_off:x}: unsupported indirect register {mnemonic} "
+                        f"(0xFF /{subop} via {reg})"
+                    )
+                _decode_mem(pos, mod, rm, rex_b, rex_x, insn_off)
+                raise ElfLiftError(
+                    f"{fn_name}+0x{insn_off:x}: unsupported indirect memory {mnemonic} (0xFF /{subop})"
+                )
             if subop not in (0, 1):
                 raise ElfLiftError(f"{fn_name}+0x{insn_off:x}: unsupported 0xFF /{subop}")
             inc_kind = MicroopKind.ADD_R if subop == 0 else MicroopKind.SUB_R
@@ -2511,9 +2565,23 @@ def lift_elf64_to_mom(
                 return blob_off + (vaddr - start)
         return None
 
-    # Apply dynamic relocations to the synthetic data blob. Static-PIE binaries
-    # use R_X86_64_RELATIVE for pointer initializers; any imported/GOT/PLT/TLS
-    # relocation is rejected explicitly rather than silently mis-lifted.
+    # Resolve dynamic symbol names for import diagnostics.
+    dyn_names: List[str] = []
+    dynsym_sec = next((s for s in obj.sections if s.sh_type == 11), None)  # SHT_DYNSYM
+    if dynsym_sec is not None and dynsym_sec.sh_entsize >= 24:
+        dynstr = (
+            obj.sections[dynsym_sec.sh_link].data
+            if dynsym_sec.sh_link < len(obj.sections) else b""
+        )
+        for i in range(len(dynsym_sec.data) // dynsym_sec.sh_entsize):
+            st_name = struct.unpack_from("<I", dynsym_sec.data, i * dynsym_sec.sh_entsize)[0]
+            dyn_names.append(_read_cstr(dynstr, st_name) if st_name else "")
+
+    # Apply dynamic relocations to the synthetic data blob. R_X86_64_RELATIVE
+    # pointer initializers are applied; GLOB_DAT/JUMP_SLOT imports are recorded
+    # for call-site diagnostics (the GOT slot itself stays unresolved and any
+    # reference fails closed with the symbol name); all other types fail closed.
+    import_got_by_vaddr: Dict[int, str] = {}
     for sec in obj.sections:
         if sec.sh_type != SHT_RELA:
             continue
@@ -2525,23 +2593,47 @@ def lift_elf64_to_mom(
             r_offset, r_info, r_addend = struct.unpack_from("<QQq", sec.data, i * sec.sh_entsize)
             r_type = r_info & 0xFFFFFFFF
             r_sym = r_info >> 32
-            if r_type != 8:  # R_X86_64_RELATIVE
+            sym_name = dyn_names[r_sym] if r_sym < len(dyn_names) and dyn_names[r_sym] else f"dynsym#{r_sym}"
+            if r_type == 8:  # R_X86_64_RELATIVE
+                field_off = _blob_offset_for_vaddr(r_offset)
+                if field_off is None or field_off + 8 > len(data_blob):
+                    raise ElfLiftError(
+                        f"Dynamic R_X86_64_RELATIVE at 0x{r_offset:x} is outside mapped data"
+                    )
+                target_vaddr = r_addend & 0xFFFFFFFFFFFFFFFF
+                synth_target = _resolve_vaddr(target_vaddr)
+                if synth_target is None:
+                    raise ElfLiftError(
+                        f"Dynamic R_X86_64_RELATIVE target 0x{target_vaddr:x} is outside mapped data"
+                    )
+                struct.pack_into("<Q", data_blob, field_off, synth_target)
+            elif r_type in (6, 7):  # R_X86_64_GLOB_DAT / R_X86_64_JUMP_SLOT
+                import_got_by_vaddr[r_offset] = sym_name
+            else:
                 raise ElfLiftError(
-                    f"Unsupported dynamic relocation type {r_type} (sym {r_sym}) "
+                    f"Unsupported dynamic relocation type {r_type} (sym {r_sym} '{sym_name}') "
                     f"in {sec.name} at 0x{r_offset:x}"
                 )
-            field_off = _blob_offset_for_vaddr(r_offset)
-            if field_off is None or field_off + 8 > len(data_blob):
-                raise ElfLiftError(
-                    f"Dynamic R_X86_64_RELATIVE at 0x{r_offset:x} is outside mapped data"
-                )
-            target_vaddr = r_addend & 0xFFFFFFFFFFFFFFFF
-            synth_target = _resolve_vaddr(target_vaddr)
-            if synth_target is None:
-                raise ElfLiftError(
-                    f"Dynamic R_X86_64_RELATIVE target 0x{target_vaddr:x} is outside mapped data"
-                )
-            struct.pack_into("<Q", data_blob, field_off, synth_target)
+
+    # Build PLT entry -> import symbol diagnostics from jmp *got(%rip) stubs.
+    plt_symbol_by_vaddr: Dict[int, str] = {}
+    plt_section_ranges: List[Tuple[int, int, str]] = []
+    for sec in obj.sections:
+        if not sec.name.startswith(".plt") or sec.sh_size == 0:
+            continue
+        plt_section_ranges.append((sec.sh_addr, sec.sh_addr + sec.sh_size, sec.name))
+        pdata = sec.data
+        for off in range(0, max(0, len(pdata) - 6)):
+            if pdata[off] == 0xFF and pdata[off + 1] == 0x25:
+                disp = struct.unpack_from("<i", pdata, off + 2)[0]
+                got_vaddr = sec.sh_addr + off + 6 + disp
+                sym = import_got_by_vaddr.get(got_vaddr)
+                if not sym:
+                    continue
+                block_start = sec.sh_addr + (off & ~15)
+                block_end = min(sec.sh_addr + sec.sh_size, block_start + 16)
+                for addr in range(block_start, block_end):
+                    plt_symbol_by_vaddr.setdefault(addr, sym)
 
     data_sym_addrs: Dict[int, int] = {}
     for sym in obj.symbols:
@@ -2627,6 +2719,9 @@ def lift_elf64_to_mom(
                     code_vaddr_base=text_vaddr_base + start,
                     vaddr_resolver=_resolve_vaddr,
                     discovered_calls=discovered,
+                    plt_symbol_by_vaddr=plt_symbol_by_vaddr,
+                    plt_section_ranges=plt_section_ranges,
+                    import_got_by_vaddr=import_got_by_vaddr,
                 )
             except ElfLiftError as exc:
                 raise ElfLiftError(
@@ -2678,6 +2773,9 @@ def lift_elf64_to_mom(
             data_sym_addrs=data_sym_addrs,
             code_vaddr_base=(text_vaddr_base + text_off) if linked else None,
             vaddr_resolver=_resolve_vaddr if linked else None,
+            plt_symbol_by_vaddr=plt_symbol_by_vaddr,
+            plt_section_ranges=plt_section_ranges,
+            import_got_by_vaddr=import_got_by_vaddr,
         )
         functions.append(fn)
 

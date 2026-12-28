@@ -3051,7 +3051,8 @@ g_ptr: .quad g_msg
         try:
             lift_elf64_to_mom(so_path.read_bytes(), module_name="dynlib")
         except ElfLiftError as exc:
-            assert "dynamic relocation" in str(exc).lower(), str(exc)
+            msg = str(exc)
+            assert "ext_fn" in msg and ("PLT" in msg or "GOT" in msg), msg
         else:
             raise AssertionError("expected imported dynamic relocation to fail closed")
 
@@ -3169,6 +3170,70 @@ void _start(void) {
             assert MicroopInterpreter().run(crate_exec, "helper", [7]) == 47
 
     print("segment_override_and_stack_canary: PASS (FS:/GS: roundtrip + stack-protector + shim + fail-closed)")
+
+
+def test_import_plt_got_call_diagnostics() -> None:
+    """Unsupported indirect/PLT/GOT calls fail closed with concrete symbol diagnostics."""
+    for label, raw, needle in (
+        ("call_rax", bytes.fromhex("ff d0 c3"), "indirect register call"),
+        ("jmp_rax", bytes.fromhex("ff e0 c3"), "indirect register jmp"),
+        ("call_mem_rax", bytes.fromhex("ff 10 c3"), "indirect memory call"),
+    ):
+        try:
+            lift_function_bytes(label, raw, 0, {}, {}, {})
+        except ElfLiftError as exc:
+            assert needle in str(exc), str(exc)
+        else:
+            raise AssertionError(f"expected ElfLiftError for {label}")
+
+    implib_c = r"""
+extern int ext_fn(int);
+int local_fn(int x) { return x + 1; }
+int call_ext(int x) { int v = ext_fn(x); return v + 1; }
+int tail_ext(int x) { return ext_fn(x); }
+"""
+    dynmain_c = r"""
+#include <stdio.h>
+int main(void) { puts("hi"); return 0; }
+"""
+    with tempfile.TemporaryDirectory(prefix="mom_imports_") as td:
+        root = pathlib.Path(td)
+        c_path = root / "implib.c"
+        c_path.write_text(implib_c)
+        for tag, extra in (("plt", []), ("noplt", ["-fno-plt"])):
+            so_path = root / f"libimplib_{tag}.so"
+            subprocess.run([
+                "gcc", "-O2", *extra, "-shared", "-fPIC", "-nostdlib",
+                str(c_path), "-o", str(so_path),
+            ], check=True)
+            raw = so_path.read_bytes()
+            # Independent local function still lifts even when the file has imports.
+            crate_local = lift_elf64_to_mom(raw, module_name=f"implib_{tag}", fn_filter=["local_fn"])
+            assert MicroopInterpreter().run(crate_local, "local_fn", [7]) == 8
+            for filt, mnemonic in ((["call_ext"], "call"), (["tail_ext"], "jmp")):
+                try:
+                    lift_elf64_to_mom(raw, module_name=f"implib_{tag}", fn_filter=filt)
+                except ElfLiftError as exc:
+                    msg = str(exc)
+                    assert "ext_fn" in msg, msg
+                    assert (tag == "plt" and "PLT" in msg) or (tag == "noplt" and "GOT" in msg), msg
+                    assert mnemonic in msg.lower() or "import" in msg.lower(), msg
+                else:
+                    raise AssertionError(f"expected {tag} import call to fail closed")
+
+        main_c = root / "dynmain.c"
+        main_c.write_text(dynmain_c)
+        exe = root / "dynmain"
+        subprocess.run(["gcc", "-O2", "-no-pie", str(main_c), "-o", str(exe)], check=True)
+        try:
+            lift_elf64_to_mom(exe.read_bytes(), module_name="dynmain", fn_filter=["main"])
+        except ElfLiftError as exc:
+            msg = str(exc)
+            assert "puts" in msg and "PLT" in msg, msg
+        else:
+            raise AssertionError("expected imported puts PLT call to fail closed")
+
+    print("import_plt_got_call_diagnostics: PASS (register/memory indirect + PLT/GOT symbol diagnostics)")
 
 
 def test_dead_alu_flag_cmp_pruning() -> None:
