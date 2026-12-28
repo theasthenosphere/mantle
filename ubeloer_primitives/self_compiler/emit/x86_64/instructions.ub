@@ -206,11 +206,13 @@ pub {fn: emit_mov_r_imm}
   @ret :: Vec<u8> :
   {flow: stmt}
     !kind : if
-    !cond : (and (ge imm 0) (le imm 2147483647))
+    !cond : (and (ge imm 0) (le imm 4294967295))
     {then}
-      @rex :: u8 : (fcall rex_for_opext_rm true dst)
-      @modrm :: u8 : (fcall modrm_reg_opext 0 dst)
-      @result :: Vec<u8> : (mac vec (cast rex u8) (cast 199 u8) (cast modrm u8))
+      // Wave OPT-5: compact flag-preserving `mov r32, imm32` (5B for RAX..RDI, 6B for R8..R15;
+      // zero-extends to 64-bit on x86-64, replacing 7B C7/0 and 10B movabs for 0..0xFFFFFFFF).
+      @rd :: u8 : (cast (bitand (field dst idx) 7) u8)
+      @op :: u8 : (add 184 rd)
+      @result :: Vec<u8> : (if (ge (field dst idx) 8) (mac vec (cast 65 u8) op) (mac vec op))
       !do : (fcall push_all (refmut result) (ref (fcall pack_i32 imm)))
       !return : result
     {/then}
@@ -378,6 +380,13 @@ pub {fn: emit_and_r_imm}
   @ret :: Vec<u8> :
   @rex :: u8 : (fcall rex_for_opext_rm true dst)
   @modrm :: u8 : (fcall modrm_reg_opext 4 dst)
+  {flow: stmt}
+    !kind : if
+    !cond : (and (ge imm (neg 128)) (le imm 127))
+    {then}
+      !return : (mac vec (cast rex u8) (cast 131 u8) (cast modrm u8) (cast (bitand imm 255) u8))
+    {/then}
+  {/flow: stmt}
   @result :: Vec<u8> : (mac vec (cast rex u8) (cast 129 u8) (cast modrm u8))
   !do : (fcall push_all (refmut result) (ref (fcall pack_i32 imm)))
   ~result result
@@ -390,6 +399,13 @@ pub {fn: emit_or_r_imm}
   @ret :: Vec<u8> :
   @rex :: u8 : (fcall rex_for_opext_rm true dst)
   @modrm :: u8 : (fcall modrm_reg_opext 1 dst)
+  {flow: stmt}
+    !kind : if
+    !cond : (and (ge imm (neg 128)) (le imm 127))
+    {then}
+      !return : (mac vec (cast rex u8) (cast 131 u8) (cast modrm u8) (cast (bitand imm 255) u8))
+    {/then}
+  {/flow: stmt}
   @result :: Vec<u8> : (mac vec (cast rex u8) (cast 129 u8) (cast modrm u8))
   !do : (fcall push_all (refmut result) (ref (fcall pack_i32 imm)))
   ~result result
@@ -402,6 +418,13 @@ pub {fn: emit_xor_r_imm}
   @ret :: Vec<u8> :
   @rex :: u8 : (fcall rex_for_opext_rm true dst)
   @modrm :: u8 : (fcall modrm_reg_opext 6 dst)
+  {flow: stmt}
+    !kind : if
+    !cond : (and (ge imm (neg 128)) (le imm 127))
+    {then}
+      !return : (mac vec (cast rex u8) (cast 131 u8) (cast modrm u8) (cast (bitand imm 255) u8))
+    {/then}
+  {/flow: stmt}
   @result :: Vec<u8> : (mac vec (cast rex u8) (cast 129 u8) (cast modrm u8))
   !do : (fcall push_all (refmut result) (ref (fcall pack_i32 imm)))
   ~result result
@@ -499,6 +522,13 @@ pub {fn: emit_cmp_r_imm}
   @ret :: Vec<u8> :
   @rex :: u8 : (fcall rex_for_opext_rm true lhs)
   @modrm :: u8 : (fcall modrm_reg_opext 7 lhs)
+  {flow: stmt}
+    !kind : if
+    !cond : (and (ge imm (neg 128)) (le imm 127))
+    {then}
+      !return : (mac vec (cast rex u8) (cast 131 u8) (cast modrm u8) (cast (bitand imm 255) u8))
+    {/then}
+  {/flow: stmt}
   @result :: Vec<u8> : (mac vec (cast rex u8) (cast 129 u8) (cast modrm u8))
   !do : (fcall push_all (refmut result) (ref (fcall pack_i32 imm)))
   ~result result
@@ -672,6 +702,13 @@ pub {fn: emit_sub_r_imm}
   @ret :: Vec<u8> :
   @rex :: u8 : (fcall rex_for_opext_rm true dst)
   @modrm :: u8 : (fcall modrm_reg_opext 5 dst)
+  {flow: stmt}
+    !kind : if
+    !cond : (and (ge imm (neg 128)) (le imm 127))
+    {then}
+      !return : (mac vec (cast rex u8) (cast 131 u8) (cast modrm u8) (cast (bitand imm 255) u8))
+    {/then}
+  {/flow: stmt}
   @result :: Vec<u8> : (mac vec (cast rex u8) (cast 129 u8) (cast modrm u8))
   !do : (fcall push_all (refmut result) (ref (fcall pack_i32 imm)))
   ~result result
@@ -684,6 +721,13 @@ pub {fn: emit_add_r_imm}
   @ret :: Vec<u8> :
   @rex :: u8 : (fcall rex_for_opext_rm true dst)
   @modrm :: u8 : (fcall modrm_reg_opext 0 dst)
+  {flow: stmt}
+    !kind : if
+    !cond : (and (ge imm (neg 128)) (le imm 127))
+    {then}
+      !return : (mac vec (cast rex u8) (cast 131 u8) (cast modrm u8) (cast (bitand imm 255) u8))
+    {/then}
+  {/flow: stmt}
   @result :: Vec<u8> : (mac vec (cast rex u8) (cast 129 u8) (cast modrm u8))
   !do : (fcall push_all (refmut result) (ref (fcall pack_i32 imm)))
   ~result result
