@@ -2852,6 +2852,25 @@ def test_elf_exec_and_static_pie_ingest() -> None:
     sys_fn = lift_function_bytes("sys_exit", b"\x0f\x05\xc3", 0, {}, {}, {})
     assert any(m.kind == MicroopKind.SYSCALL for m in sys_fn.microops)
 
+    # Unrelocated immediate literals that happen to equal a mapped data vaddr must
+    # stay raw (not silently rewritten as synthetic pointers); address operands
+    # (RIP-relative/absolute memory) are the only linked vaddr resolution path.
+    literal_fn = lift_function_bytes(
+        "literal", b"\xb8\x00\x20\x40\x00\xc3", 0, {}, {}, {},
+        code_vaddr_base=0x401000,
+        vaddr_resolver=lambda addr: 0x20000000 if addr == 0x402000 else None,
+    )
+    assert literal_fn.microops[0].operands[1].value == 0x402000
+    rip_fn = lift_function_bytes(
+        "rip_load", bytes.fromhex("48 8b 05 f9 0f 00 00 c3"), 0, {}, {}, {},
+        code_vaddr_base=0x401000,
+        vaddr_resolver=lambda addr: 0x20000000 if addr == 0x402000 else None,
+    )
+    assert any(
+        op.tag == "imm" and op.value == 0x20000000
+        for m in rip_fn.microops for op in m.operands
+    )
+
     c_src = r"""
 #include <stdint.h>
 volatile long g_val = 35;

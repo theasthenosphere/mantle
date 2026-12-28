@@ -953,15 +953,19 @@ def lift_function_bytes(
         )
 
     def _abs_imm(field_pos: int, raw: int, insn_off_val: int) -> int:
-        """Apply an absolute data relocation to an immediate field, if present."""
+        """Apply an absolute data relocation to an immediate field, if present.
+
+        Immediate fields without a relocation are intentionally left raw: a
+        linked binary's integer literal and a link-time pointer immediate are
+        indistinguishable here, so silently rewriting a matching vaddr would
+        miscompile literals. Unrelocated immediate pointer references are a
+        documented limitation; address operands resolve via RIP-relative or
+        absolute memory forms instead.
+        """
+        if not data_sym_addrs:
+            return raw
         rl = relocs_by_sec_off.get(fn_section_offset + field_pos)
         if rl is None:
-            if vaddr_resolver is not None:
-                resolved = vaddr_resolver(raw & 0xFFFFFFFFFFFFFFFF)
-                if resolved is not None:
-                    return resolved
-            return raw
-        if not data_sym_addrs:
             return raw
         if rl.r_type not in (R_X86_64_32, R_X86_64_32S, R_X86_64_64):
             raise ElfLiftError(
@@ -2441,10 +2445,11 @@ def lift_elf64_to_mom(
     # Materialize allocated non-executable data sections into a synthetic data
     # blob mapped at GLOBAL_DATA_BASE by MicroopInterpreter. For linked
     # ET_EXEC/ET_DYN, vaddr_ranges maps link-time section virtual addresses to
-    # that blob so RIP-relative/absolute data references resolve. Dynamic
+    # that blob so RIP-relative/absolute memory references resolve. Dynamic
     # relocations, GOT/PLT imports and link-time pointer initializers are not
-    # rewritten here; external/imported calls remain fail-closed and pointer
-    # initializers remain a known limitation of this ingest stage.
+    # rewritten here; external/imported calls remain fail-closed, unrelocated
+    # pointer immediates are left raw, and pointer initializers remain a known
+    # limitation of this ingest stage.
     data_blob = bytearray()
     section_bases: Dict[int, int] = {}
     vaddr_ranges: List[Tuple[int, int, int]] = []
