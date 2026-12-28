@@ -2294,6 +2294,252 @@ int cas32(uint32_t *p, uint32_t *exp, uint32_t des) {
     print("atomic_xchg_xadd_cmpxchg_parity: PASS (-O0/-O1/-O2 64/32-bit + fail-closed)")
 
 
+def test_shld_shrd_parity() -> None:
+    """Lift SHLD/SHRD (imm8 and CL, 32/64-bit) and match native GCC flags/results."""
+    import ctypes
+    from ubeloer_primitives.self_compiler.mom.microop import MicroopKind
+
+    # Unsupported double-shift forms must stay fail-closed.
+    for label, raw in (
+        ("shld_mem", bytes.fromhex("48 0f a4 07 03 c3")),
+        ("shrd_mem", bytes.fromhex("48 0f ac 07 03 c3")),
+        ("shld_word", bytes.fromhex("66 0f a4 c2 03 c3")),
+        ("shrd_word", bytes.fromhex("66 0f ac c2 03 c3")),
+        ("shld_lock", bytes.fromhex("f0 48 0f a4 c2 03 c3")),
+        ("shld_f3", bytes.fromhex("f3 48 0f a4 c2 03 c3")),
+    ):
+        try:
+            lift_function_bytes(label, raw, 0, {}, {}, {})
+        except ElfLiftError:
+            continue
+        raise AssertionError(f"expected ElfLiftError for {label}")
+
+    c_src = r"""
+#include <stdint.h>
+uint64_t shl128_hi(uint64_t hi, uint64_t lo, unsigned n) {
+    __uint128_t x = ((__uint128_t)hi << 64) | lo;
+    x <<= (n & 127u);
+    return (uint64_t)(x >> 64);
+}
+uint64_t shl128_hi13(uint64_t hi, uint64_t lo) {
+    __uint128_t x = ((__uint128_t)hi << 64) | lo;
+    x <<= 13;
+    return (uint64_t)(x >> 64);
+}
+uint64_t shr128_lo(uint64_t hi, uint64_t lo, unsigned n) {
+    __uint128_t x = ((__uint128_t)hi << 64) | lo;
+    x >>= (n & 127u);
+    return (uint64_t)x;
+}
+uint64_t shr128_lo13(uint64_t hi, uint64_t lo) {
+    __uint128_t x = ((__uint128_t)hi << 64) | lo;
+    x >>= 13;
+    return (uint64_t)x;
+}
+uint32_t shld32(uint32_t d, uint32_t s, uint32_t n) {
+    uint32_t r = d;
+    __asm__("movl %2, %%ecx\n\tshldl %%cl, %1, %0" : "+r"(r) : "r"(s), "r"(n) : "ecx", "cc");
+    return r;
+}
+uint32_t shrd32(uint32_t d, uint32_t s, uint32_t n) {
+    uint32_t r = d;
+    __asm__("movl %2, %%ecx\n\tshrdl %%cl, %1, %0" : "+r"(r) : "r"(s), "r"(n) : "ecx", "cc");
+    return r;
+}
+"""
+    asm_src = r"""
+.text
+.globl shld_flags
+.type shld_flags, @function
+shld_flags:
+  mov %rdi, %rax
+  shld $1, %rsi, %rax
+  mov %rax, (%rdx)
+  setc %al
+  movzbl %al, %eax
+  mov %rax, 8(%rdx)
+  setz %al
+  movzbl %al, %eax
+  mov %rax, 16(%rdx)
+  sets %al
+  movzbl %al, %eax
+  mov %rax, 24(%rdx)
+  setl %al
+  movzbl %al, %eax
+  mov %rax, 32(%rdx)
+  ret
+.size shld_flags, .-shld_flags
+.globl shrd_flags
+.type shrd_flags, @function
+shrd_flags:
+  mov %rdi, %rax
+  shrd $1, %rsi, %rax
+  mov %rax, (%rdx)
+  setc %al
+  movzbl %al, %eax
+  mov %rax, 8(%rdx)
+  setz %al
+  movzbl %al, %eax
+  mov %rax, 16(%rdx)
+  sets %al
+  movzbl %al, %eax
+  mov %rax, 24(%rdx)
+  setl %al
+  movzbl %al, %eax
+  mov %rax, 32(%rdx)
+  ret
+.size shrd_flags, .-shrd_flags
+.globl shld_cl_flags
+.type shld_cl_flags, @function
+shld_cl_flags:
+  mov %rdi, %rax
+  cmp %rsi, %rdi
+  shld %cl, %rsi, %rax
+  mov %rax, (%rdx)
+  setc %al
+  movzbl %al, %eax
+  mov %rax, 8(%rdx)
+  setz %al
+  movzbl %al, %eax
+  mov %rax, 16(%rdx)
+  sets %al
+  movzbl %al, %eax
+  mov %rax, 24(%rdx)
+  setl %al
+  movzbl %al, %eax
+  mov %rax, 32(%rdx)
+  ret
+.size shld_cl_flags, .-shld_cl_flags
+.globl shrd_cl_flags
+.type shrd_cl_flags, @function
+shrd_cl_flags:
+  mov %rdi, %rax
+  cmp %rsi, %rdi
+  shrd %cl, %rsi, %rax
+  mov %rax, (%rdx)
+  setc %al
+  movzbl %al, %eax
+  mov %rax, 8(%rdx)
+  setz %al
+  movzbl %al, %eax
+  mov %rax, 16(%rdx)
+  sets %al
+  movzbl %al, %eax
+  mov %rax, 24(%rdx)
+  setl %al
+  movzbl %al, %eax
+  mov %rax, 32(%rdx)
+  ret
+.size shrd_cl_flags, .-shrd_cl_flags
+.section .note.GNU-stack,"",@progbits
+"""
+    with tempfile.TemporaryDirectory(prefix="mom_shld_") as td:
+        root = pathlib.Path(td)
+        c_path = root / "shld.c"
+        c_path.write_text(c_src)
+        for opt in ("-O0", "-O1", "-O2"):
+            o_path = root / ("shld%s.o" % opt)
+            so_path = root / ("shld%s.so" % opt)
+            subprocess.run([
+                "gcc", opt, "-fno-asynchronous-unwind-tables", "-fno-stack-protector",
+                "-fno-pic", "-c", str(c_path), "-o", str(o_path),
+            ], check=True)
+            subprocess.run([
+                "gcc", opt, "-shared", "-fPIC", str(c_path), "-o", str(so_path),
+            ], check=True)
+            crate = lift_elf64_to_mom(o_path.read_bytes(), module_name=f"shld_{opt}")
+            kinds = {m.kind for mod in crate.modules for fn in mod.functions for m in fn.microops}
+            for kind in (MicroopKind.SHLD_R, MicroopKind.SHRD_R):
+                assert kind in kinds, f"{opt}: missing lifted {kind.name}"
+            lib = ctypes.CDLL(str(so_path))
+            for name in ("shl128_hi", "shr128_lo"):
+                fn = getattr(lib, name)
+                fn.argtypes = [ctypes.c_uint64, ctypes.c_uint64, ctypes.c_uint32]
+                fn.restype = ctypes.c_uint64
+                for hi, lo, n in (
+                    (0x0123456789ABCDEF, 0xFEDCBA9876543210, 0),
+                    (0x0123456789ABCDEF, 0xFEDCBA9876543210, 1),
+                    (0x8000000000000000, 1, 31),
+                    (0x8000000000000000, 1, 32),
+                    (0x8000000000000000, 1, 63),
+                    (0x8000000000000000, 1, 64),
+                    (0x8000000000000000, 1, 65),
+                    (0xFFFFFFFFFFFFFFFF, 0xFFFFFFFFFFFFFFFF, 127),
+                ):
+                    exp = fn(hi, lo, n)
+                    got = MicroopInterpreter().run(crate, name, [hi, lo, n]) & 0xFFFFFFFFFFFFFFFF
+                    assert got == exp, f"{opt} {name}({hi:#x},{lo:#x},{n}) {got:#x} != {exp:#x}"
+            for name in ("shl128_hi13", "shr128_lo13"):
+                fn = getattr(lib, name)
+                fn.argtypes = [ctypes.c_uint64, ctypes.c_uint64]
+                fn.restype = ctypes.c_uint64
+                for hi, lo in (
+                    (0x0123456789ABCDEF, 0xFEDCBA9876543210),
+                    (0x8000000000000000, 1),
+                    (0xFFFFFFFFFFFFFFFF, 0xFFFFFFFFFFFFFFFF),
+                ):
+                    exp = fn(hi, lo)
+                    got = MicroopInterpreter().run(crate, name, [hi, lo]) & 0xFFFFFFFFFFFFFFFF
+                    assert got == exp, f"{opt} {name}({hi:#x},{lo:#x}) {got:#x} != {exp:#x}"
+            for name in ("shld32", "shrd32"):
+                fn = getattr(lib, name)
+                fn.argtypes = [ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint32]
+                fn.restype = ctypes.c_uint32
+                for d, s, n in (
+                    (0x80000001, 0x12345678, 0),
+                    (0x80000001, 0x12345678, 1),
+                    (0x80000001, 0xFFFFFFFF, 15),
+                    (0x80000001, 0x12345678, 31),
+                    (0x80000001, 0x12345678, 32),
+                    (0x80000001, 0x12345678, 33),
+                ):
+                    exp = fn(d, s, n)
+                    got = MicroopInterpreter().run(crate, name, [d, s, n])
+                    assert got == exp, f"{opt} {name}({d:#x},{s:#x},{n}) {got:#x} != {exp:#x}"
+
+        asm_path = root / "flags.s"
+        asm_path.write_text(asm_src)
+        flags_o = root / "flags.o"
+        flags_so = root / "flags.so"
+        subprocess.run(["gcc", "-c", str(asm_path), "-o", str(flags_o)], check=True)
+        subprocess.run(["gcc", "-shared", str(flags_o), "-o", str(flags_so)], check=True)
+        flags_crate = lift_elf64_to_mom(flags_o.read_bytes(), module_name="shld_flags")
+        flags_lib = ctypes.CDLL(str(flags_so))
+        for name in ("shld_flags", "shrd_flags"):
+            fn = getattr(flags_lib, name)
+            fn.argtypes = [ctypes.c_uint64, ctypes.c_uint64, ctypes.c_void_p]
+            for d, s in (
+                (0x8000000000000001, 0x123456789ABCDEF0),
+                (0xFFFFFFFFFFFFFFFF, 0),
+                (1, 2),
+                (0x8000000000000000, 0),
+            ):
+                out = (ctypes.c_uint64 * 5)()
+                fn(d, s, ctypes.addressof(out))
+                it = MicroopInterpreter()
+                it.run(flags_crate, name, [d, s, 8192])
+                got = struct.unpack("<5Q", bytes(it._stack[8192:8192 + 40]))
+                exp = tuple(out[i] for i in range(5))
+                assert got == exp, f"{name} d={d:#x} s={s:#x}: {got} != {exp}"
+        for name in ("shld_cl_flags", "shrd_cl_flags"):
+            fn = getattr(flags_lib, name)
+            fn.argtypes = [ctypes.c_uint64, ctypes.c_uint64, ctypes.c_void_p, ctypes.c_uint64]
+            for d, s in (
+                (0x8000000000000001, 0x123456789ABCDEF0),
+                (0xFFFFFFFFFFFFFFFF, 0),
+            ):
+                for n in (0, 1, 2, 64):
+                    out = (ctypes.c_uint64 * 5)()
+                    fn(d, s, ctypes.addressof(out), n)
+                    it = MicroopInterpreter()
+                    it.run(flags_crate, name, [d, s, 8192, n])
+                    got = struct.unpack("<5Q", bytes(it._stack[8192:8192 + 40]))
+                    exp = tuple(out[i] for i in range(5))
+                    assert got == exp, f"{name} d={d:#x} s={s:#x} n={n}: {got} != {exp}"
+
+    print("shld_shrd_parity: PASS (-O0/-O1/-O2 64/32-bit + flags + fail-closed)")
+
+
 def test_dead_alu_flag_cmp_pruning() -> None:
     """Dead synthetic ALU flag CMPs are pruned; live ones stay and branch correctly."""
     from ubeloer_primitives.self_compiler.mom.elf_lifter import _SYNTH_FLAGS_COMMENT

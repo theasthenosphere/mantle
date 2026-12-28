@@ -1527,6 +1527,34 @@ def lift_function_bytes(
                 dst = _GPRS[(op2 - 0xC8) | (rex_b << 3)]
                 _emit_bswap(mops, dst, 64 if rex_w else 32)
                 continue
+            # Double-precision shifts: SHLD (0F A4 imm8 / 0F A5 CL) and
+            # SHRD (0F AC imm8 / 0F AD CL). Register destination only; the
+            # 0x66 word form is rejected by the earlier has_66 guard.
+            if op2 in (0xA4, 0xA5, 0xAC, 0xAD):
+                if pos >= n:
+                    raise ElfLiftError(f"{fn_name}+0x{insn_off:x}: truncated double-shift ModRM")
+                modrm = code[pos]
+                pos += 1
+                mod, reg_f, rm = (modrm >> 6) & 3, (modrm >> 3) & 7, modrm & 7
+                if mod != 3:
+                    raise ElfLiftError(
+                        f"{fn_name}+0x{insn_off:x}: memory operand in double-precision shift 0F {op2:02x} unsupported"
+                    )
+                src = _GPRS[reg_f | (rex_r << 3)]
+                dst = _GPRS[rm | (rex_b << 3)]
+                kind = MicroopKind.SHLD_R if op2 in (0xA4, 0xA5) else MicroopKind.SHRD_R
+                width = 8 if rex_w else 4
+                if op2 in (0xA4, 0xAC):
+                    if pos >= n:
+                        raise ElfLiftError(f"{fn_name}+0x{insn_off:x}: truncated double-shift imm8")
+                    count_op = Operand.imm(code[pos])
+                    pos += 1
+                else:
+                    count_op = Operand.reg(RCX)
+                mops.append(Microop(kind, [
+                    Operand.reg(dst), Operand.reg(src), count_op, Operand.imm(width),
+                ]))
+                continue
             # XADD r/m, r (0F C1): memory += reg, reg = old memory.
             if op2 == 0xC1:
                 if pos >= n:

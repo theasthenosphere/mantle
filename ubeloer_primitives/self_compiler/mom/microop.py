@@ -242,6 +242,13 @@ class MicroopKind(IntEnum):
     #       for an indirect call. Appended at the end to keep prior discriminants stable.
     LEA_SYM = 0x94
 
+    # What: Double-precision shifts (x86 SHLD/SHRD), lifted-only like the atomic
+    #       microops. Operands: [dst_reg, src_reg, count (imm8 or RCX reg),
+    #       width_bytes (4 or 8)]. Count is masked per operand width; count 0
+    #       leaves the destination and flags unchanged.
+    SHLD_R = 0x95
+    SHRD_R = 0x96
+
 
 # =============================================================================
 # SECTION 4 -- Microop Operand

@@ -608,6 +608,44 @@ class MicroopInterpreter:
         if k == MicroopKind.SAR_R:
             return self._binary_gpr(ops, lambda a, b: a >> (b & 63))
 
+        # What: Double-precision shifts (`shld`/`shrd`): shift dst while pulling
+        #       bits from src. Operands: [dst, src, count (imm8 or RCX), width].
+        if k in (MicroopKind.SHLD_R, MicroopKind.SHRD_R):
+            if len(ops) < 2:
+                return None
+            dst = self._resolve_reg(ops[0])
+            src = self._resolve_reg(ops[1])
+            if len(ops) >= 3 and ops[2].tag == "imm":
+                raw_count = ops[2].value & 0xFF
+            elif len(ops) >= 3:
+                raw_count = self._read_gpr(self._resolve_reg(ops[2])) & 0xFF
+            else:
+                raw_count = 0
+            width = ops[3].value if len(ops) >= 4 and ops[3].tag == "imm" else 8
+            bits = width * 8
+            mask = (1 << bits) - 1
+            count = raw_count & (0x3F if bits == 64 else 0x1F)
+            if count == 0:
+                return None
+            d = self._read_gpr(dst) & mask
+            s = self._read_gpr(src) & mask
+            if k == MicroopKind.SHLD_R:
+                result = ((d << count) | (s >> (bits - count))) & mask
+                carry = (d >> (bits - count)) & 1
+            else:
+                result = ((d >> count) | (s << (bits - count))) & mask
+                carry = (d >> (count - 1)) & 1
+            self._write_gpr(dst, result)
+            zero = result == 0
+            sign = ((result >> (bits - 1)) & 1) != 0
+            # OF is defined only for count == 1; hardware clears it for count > 1.
+            overflow = (((d >> (bits - 1)) ^ (result >> (bits - 1))) & 1) != 0 if count == 1 else False
+            self._flags_zero = zero
+            self._flags_sign = sign
+            self._flags_below = bool(carry)
+            self._flags_less = sign != overflow
+            return None
+
         # What: Compare.
         if k == MicroopKind.CMP_R:
             l = self._resolve_reg(ops[0])
