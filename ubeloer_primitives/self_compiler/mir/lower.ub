@@ -39417,6 +39417,9 @@ pub {struct: FnLowerer}
             !set i : (sub i 1)
           {/body}
         {/flow: stmt}
+        !do : (mac eprintln "ubeloer: error[E0426]: use of undeclared label `{}`" want)
+        !do : (mac eprintln "  while lowering {}" (field self current_fn_name))
+        !do : (fcall exit_group 68)
       {/then}
     {/flow: stmt}
     ~result (sub n 1)
@@ -39454,7 +39457,9 @@ pub {struct: FnLowerer}
         !do : (call self set_terminator (field self current_block) (fcall Terminator::Goto after))
       {/then}
       {else}
-        !do : (call self set_terminator (field self current_block) Terminator::Unreachable)
+        !do : (mac eprintln "ubeloer: error[E0268]: `break` outside of a loop")
+        !do : (mac eprintln "  while lowering {}" (field self current_fn_name))
+        !do : (fcall exit_group 68)
       {/else}
     {/flow: stmt}
     @dead (call self new_block)
@@ -39477,7 +39482,9 @@ pub {struct: FnLowerer}
         !do : (call self set_terminator (field self current_block) (fcall Terminator::Goto header))
       {/then}
       {else}
-        !do : (call self set_terminator (field self current_block) Terminator::Unreachable)
+        !do : (mac eprintln "ubeloer: error[E0268]: `continue` outside of a loop")
+        !do : (mac eprintln "  while lowering {}" (field self current_fn_name))
+        !do : (fcall exit_group 68)
       {/else}
     {/flow: stmt}
     @dead (call self new_block)

@@ -174,3 +174,8 @@ drop_use_after_drop	reject	move	E0382: use of non-Copy variable after bare prelu
 mem_drop_use_after_drop	reject	move	E0382: use of non-Copy variable after std::mem::drop(x)
 drop_while_borrowed	reject	borrow-alias	E0505: explicit drop(x) while shared reference to x is still live
 drop_out_of_ref	reject	move	E0507: explicit drop(*r) cannot move out of a shared reference
+trait_missing_supertrait	reject	type	E0277: impl Sub for Item without implementing supertrait Base
+trait_duplicate_impl	reject	type	E0119: conflicting duplicate trait implementation for same concrete type
+break_outside_loop	reject	control-flow	E0268: break statement outside of any enclosing loop
+continue_outside_loop	reject	control-flow	E0268: continue statement outside of any enclosing loop
+undeclared_loop_label	reject	control-flow	E0426: break targeting an undeclared loop label

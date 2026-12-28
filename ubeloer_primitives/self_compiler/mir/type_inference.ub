@@ -8692,17 +8692,21 @@ pub {fn: ti_validate_trait_impl_assoc_types}
     @items :: &Vec<ast::Item> :
     @ctx :: &mut TypeContext :
   {/params}
+  @im_idx :: usize : 0
   {flow: stmt}
-    !kind : for
-    !pat : item
-    !iter : items
+    !kind : while
+    !cond : (lt im_idx (call items len))
     {body}
+      @item (ref (index items im_idx))
+      @cur_im_idx :: usize : im_idx
+      !set im_idx : (add im_idx 1)
       {flow: stmt}
         !kind : iflet
         !pat : ast::Item::Impl(im)
         !scrut : item
         {then}
           @trait_name :: String : (fcall String::new)
+          @trait_has_gargs :: bool : false
           {flow: stmt}
             !kind : iflet
             !pat : Some(tp)
@@ -8713,6 +8717,7 @@ pub {fn: ti_validate_trait_impl_assoc_types}
                 !cond : (not (call (field tp segments) is_empty))
                 {then}
                   !set trait_name : (call (field (index (field tp segments) 0) ident) clone)
+                  !set trait_has_gargs : (not (call (field (index (field tp segments) 0) generic_args) is_empty))
                 {/then}
               {/flow: stmt}
             {/then}
@@ -8751,6 +8756,149 @@ pub {fn: ti_validate_trait_impl_assoc_types}
             !pat : Some(tr)
             !scrut : found_trait
             {then}
+              // Wave MAT-6: supertrait bound verification (E0277) and duplicate trait impl detection (E0119).
+              @self_ty_s :: String : (fcall ti_type_path_to_string (ref (field im self_type)))
+              {flow: stmt}
+                !kind : if
+                !cond : (and (call (field (field im generics) type_params) is_empty) (not (call self_ty_s is_empty)))
+                {then}
+                  {flow: stmt}
+                    !kind : for
+                    !pat : sup_p
+                    !iter : (ref (field tr supertraits))
+                    {body}
+                      {flow: stmt}
+                        !kind : if
+                        !cond : (not (call (field sup_p segments) is_empty))
+                        {then}
+                          @sup_nm :: &str : (call (field (index (field sup_p segments) 0) ident) as_str)
+                          @sup_is_user :: bool : false
+                          {flow: stmt}
+                            !kind : for
+                            !pat : tc
+                            !iter : items
+                            {body}
+                              {flow: stmt}
+                                !kind : iflet
+                                !pat : ast::Item::Trait(utr)
+                                !scrut : tc
+                                {then}
+                                  {flow: stmt}
+                                    !kind : if
+                                    !cond : (fcall ti_str_eq (call (field utr name) as_str) sup_nm)
+                                    {then}
+                                      !set sup_is_user : true
+                                    {/then}
+                                  {/flow: stmt}
+                                {/then}
+                              {/flow: stmt}
+                            {/body}
+                          {/flow: stmt}
+                          {flow: stmt}
+                            !kind : if
+                            !cond : sup_is_user
+                            {then}
+                              @sup_impl_ok :: bool : false
+                              {flow: stmt}
+                                !kind : for
+                                !pat : ic
+                                !iter : items
+                                {body}
+                                  {flow: stmt}
+                                    !kind : iflet
+                                    !pat : ast::Item::Impl(sim)
+                                    !scrut : ic
+                                    {then}
+                                      {flow: stmt}
+                                        !kind : iflet
+                                        !pat : Some(stp)
+                                        !scrut : (ref (field sim trait_path))
+                                        {then}
+                                          {flow: stmt}
+                                            !kind : if
+                                            !cond : (and (not (call (field stp segments) is_empty)) (fcall ti_str_eq (call (field (index (field stp segments) 0) ident) as_str) sup_nm))
+                                            {then}
+                                              @sim_sty :: String : (fcall ti_type_path_to_string (ref (field sim self_type)))
+                                              {flow: stmt}
+                                                !kind : if
+                                                !cond : (or (not (call (field (field sim generics) type_params) is_empty)) (fcall ti_str_eq (call sim_sty as_str) (call self_ty_s as_str)))
+                                                {then}
+                                                  !set sup_impl_ok : true
+                                                {/then}
+                                              {/flow: stmt}
+                                            {/then}
+                                          {/flow: stmt}
+                                        {/then}
+                                      {/flow: stmt}
+                                    {/then}
+                                  {/flow: stmt}
+                                {/body}
+                              {/flow: stmt}
+                              {flow: stmt}
+                                !kind : if
+                                !cond : (not sup_impl_ok)
+                                {then}
+                                  !do : (mac eprintln "ubeloer: error[E0277]: the trait bound `{}: {}` is not satisfied (required by supertrait of `{}`)" self_ty_s sup_nm trait_name)
+                                  !do : (fcall exit_group 70)
+                                {/then}
+                              {/flow: stmt}
+                            {/then}
+                          {/flow: stmt}
+                        {/then}
+                      {/flow: stmt}
+                    {/body}
+                  {/flow: stmt}
+                  {flow: stmt}
+                    !kind : if
+                    !cond : (and (not trait_has_gargs) (call (field (field tr generics) type_params) is_empty))
+                    {then}
+                      @pi :: usize : 0
+                      {flow: stmt}
+                        !kind : while
+                        !cond : (lt pi cur_im_idx)
+                        {body}
+                          {flow: stmt}
+                            !kind : iflet
+                            !pat : ast::Item::Impl(pim)
+                            !scrut : (ref (index items pi))
+                            {then}
+                              {flow: stmt}
+                                !kind : if
+                                !cond : (call (field (field pim generics) type_params) is_empty)
+                                {then}
+                                  {flow: stmt}
+                                    !kind : iflet
+                                    !pat : Some(ptp)
+                                    !scrut : (ref (field pim trait_path))
+                                    {then}
+                                      {flow: stmt}
+                                        !kind : if
+                                        !cond : (and (not (call (field ptp segments) is_empty)) (and (call (field (index (field ptp segments) 0) generic_args) is_empty) (fcall ti_str_eq (call (field (index (field ptp segments) 0) ident) as_str) (call trait_name as_str))))
+                                        {then}
+                                          @pim_sty :: String : (fcall ti_type_path_to_string (ref (field pim self_type)))
+                                          {flow: stmt}
+                                            !kind : if
+                                            !cond : (fcall ti_str_eq (call pim_sty as_str) (call self_ty_s as_str))
+                                            {then}
+                                              !do : (mac eprintln "ubeloer: error[E0119]: conflicting implementations of trait `{}` for type `{}`" trait_name self_ty_s)
+                                              !do : (fcall exit_group 70)
+                                            {/then}
+                                          {/flow: stmt}
+                                        {/then}
+                                      {/flow: stmt}
+                                    {/then}
+                                  {/flow: stmt}
+                                {/then}
+                              {/flow: stmt}
+                            {/then}
+                          {/flow: stmt}
+                          !set pi : (add pi 1)
+                        {/body}
+                      {/flow: stmt}
+                    {/then}
+                  {/flow: stmt}
+                {/then}
+              {/flow: stmt}
               // Wave MAT-1: validate trait method completeness (E0046), unknown impl methods (E0407),
               // and parameter count mismatches (E0050) for ALL trait impls.
               {flow: stmt}

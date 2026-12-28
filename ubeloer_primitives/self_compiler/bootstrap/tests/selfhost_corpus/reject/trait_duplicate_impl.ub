@@ -1,0 +1,24 @@
+trait Measurable {
+    fn measure(&self) -> i32;
+}
+
+struct Boxed {
+    v: i32,
+}
+
+impl Measurable for Boxed {
+    fn measure(&self) -> i32 {
+        self.v
+    }
+}
+
+impl Measurable for Boxed {
+    fn measure(&self) -> i32 {
+        self.v + 1
+    }
+}
+
+fn main() -> i32 {
+    let b = Boxed { v: 1 };
+    b.measure()
+}
