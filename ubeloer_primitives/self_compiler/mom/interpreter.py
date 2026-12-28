@@ -76,6 +76,8 @@ class MicroopInterpreter:
 
     MAX_STEPS = 500_000  # What: Safety limit.
     STACK_SIZE = 65536   # What: 64KB stack.
+    DATA_BASE = 0x20000000   # What: Synthetic mapped base for lifted ELF data/rodata/bss.
+    DATA_STRIDE = 0x01000000
 
     def __init__(self) -> None:
         # What: 16 architectural GPRs (0..15) + 4 lifter scratch GPRs (16..19) + 16 XMM registers.
@@ -163,8 +165,12 @@ class MicroopInterpreter:
 
     def _load_crate(self, crate: MicroopCrate) -> None:
         """What: Load all modules and functions into the function table."""
-        for mod in crate.modules:
+        for mod_idx, mod in enumerate(crate.modules):
             self._data_segments[mod.name] = mod.data_segment.data
+            data = mod.data_segment.data
+            if data:
+                base = self.DATA_BASE + mod_idx * self.DATA_STRIDE
+                self._heap[base] = bytearray(data)
             for fn_idx, fn in enumerate(mod.functions):
                 self._fn_table[fn.name] = (fn, mod.name)
                 self._fn_by_idx[fn_idx] = (fn, mod.name)
@@ -277,7 +283,9 @@ class MicroopInterpreter:
                 addr = self._read_gpr(base_reg) + offset
                 src = self._resolve_reg(ops[1])
                 width_bytes = ops[2].value if len(ops) >= 3 and ops[2].tag == "imm" else 8
-                if width_bytes == 4:
+                if width_bytes == 2:
+                    self._write_mem16(addr, self._read_gpr(src))
+                elif width_bytes == 4:
                     self._write_mem32(addr, self._read_gpr(src))
                 else:
                     self._write_mem(addr, self._read_gpr(src))
@@ -720,7 +728,7 @@ class MicroopInterpreter:
         if 0 <= addr and addr + 8 <= len(self._stack):
             self._write_stack(addr, val)
             return
-        packed = struct.pack("<q", val)
+        packed = struct.pack("<Q", val & 0xFFFFFFFFFFFFFFFF)
         for base, buf in self._heap.items():
             if base <= addr < base + len(buf):
                 offset = addr - base
@@ -765,6 +773,20 @@ class MicroopInterpreter:
         for base, buf in self._heap.items():
             if base <= addr < base + len(buf):
                 buf[addr - base] = byte
+                return
+
+    def _write_mem16(self, addr: int, val: int) -> None:
+        """What: Write 2 bytes (little-endian 16-bit store) to stack or heap memory."""
+        packed = struct.pack("<H", val & 0xFFFF)
+        if 0 <= addr and addr + 2 <= len(self._stack):
+            self._stack[addr:addr + 2] = packed
+            return
+        for base, buf in self._heap.items():
+            if base <= addr < base + len(buf):
+                offset = addr - base
+                for i, byte in enumerate(packed):
+                    if offset + i < len(buf):
+                        buf[offset + i] = byte
                 return
 
     def _binary_gpr(self, ops, func) -> None:
