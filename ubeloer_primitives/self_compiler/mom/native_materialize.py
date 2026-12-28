@@ -60,16 +60,21 @@ from ubeloer_primitives.self_compiler.mom.microop import (
 # data segments (typically 0x402000..0x602000) never collide with code.
 CODE_VADDR = 0x10000000
 # 4KB RW scratch page layout (all slots strictly disjoint):
-#   [0..31]  GPR16..GPR19 virtual scratch registers
-#   [32..39] _SAVE_VREG0_ADDR (owned exclusively by _resolve_regs slot 0)
-#   [40..47] _SAVE_VREG1_ADDR (owned exclusively by _resolve_regs slot 1)
-#   [48..55] _SAVE_IMM_TMP_ADDR (owned exclusively by _encode_alu_ri >i32 imm temp)
-#   [56..63] _RESULT_ADDR (owned exclusively by _start return-value writeback)
+#   [0..31]    GPR16..GPR19 virtual scratch registers
+#   [32..39]   _SAVE_VREG0_ADDR (owned exclusively by _resolve_regs slot 0)
+#   [40..47]   _SAVE_VREG1_ADDR (owned exclusively by _resolve_regs slot 1)
+#   [48..55]   _SAVE_IMM_TMP_ADDR (owned exclusively by _encode_alu_ri >i32 imm temp)
+#   [56..63]   _RESULT_ADDR (owned exclusively by _start return-value writeback)
+#   [64..71]   _SAVE_RSP_ADDR (owned exclusively by red-zone-safe flag save/restore)
+#   [120..127] _FLAGS_SLOT_ADDR (dedicated 8-byte flag save slot; _FLAGS_STACK_TOP = +128)
 SCRATCH_BASE = 0x21000000
 _SAVE_VREG0_ADDR = SCRATCH_BASE + 32
 _SAVE_VREG1_ADDR = SCRATCH_BASE + 40
 _SAVE_IMM_TMP_ADDR = SCRATCH_BASE + 48
 _RESULT_ADDR = SCRATCH_BASE + 56
+_SAVE_RSP_ADDR = SCRATCH_BASE + 64
+_FLAGS_SLOT_ADDR = SCRATCH_BASE + 120
+_FLAGS_STACK_TOP = SCRATCH_BASE + 128
 
 FS_TLS_BASE = int(getattr(_microop_mod, "FS_TLS_BASE", 0x30000000))
 GS_TLS_BASE = int(getattr(_microop_mod, "GS_TLS_BASE", 0x30100000))
@@ -326,6 +331,23 @@ def _compute_flags_live_after(mops: List[Microop]) -> List[bool]:
     return live_out
 
 
+def _emit_save_flags_redzone_safe(buf: bytearray) -> None:
+    """Save RFLAGS into _FLAGS_SLOT_ADDR without writing to program stack or SysV red zone,
+    and restore original program RSP before the guarded instruction executes."""
+    _emit_mov_abs32_store(buf, _SAVE_RSP_ADDR, 4)        # mov [_SAVE_RSP_ADDR], rsp
+    _emit_mov_r64_imm64(buf, 4, _FLAGS_STACK_TOP)        # mov rsp, _FLAGS_STACK_TOP
+    buf.append(0x9C)                                     # pushfq -> [_FLAGS_SLOT_ADDR]
+    _emit_mov_abs32_load(buf, 4, _SAVE_RSP_ADDR)         # mov rsp, [_SAVE_RSP_ADDR]
+
+
+def _emit_restore_flags_redzone_safe(buf: bytearray) -> None:
+    """Restore RFLAGS from _FLAGS_SLOT_ADDR without touching program stack or SysV red zone."""
+    _emit_mov_abs32_store(buf, _SAVE_RSP_ADDR, 4)        # mov [_SAVE_RSP_ADDR], rsp
+    _emit_mov_r64_imm64(buf, 4, _FLAGS_SLOT_ADDR)        # mov rsp, _FLAGS_SLOT_ADDR
+    buf.append(0x9D)                                     # popfq <- [_FLAGS_SLOT_ADDR]
+    _emit_mov_abs32_load(buf, 4, _SAVE_RSP_ADDR)         # mov rsp, [_SAVE_RSP_ADDR]
+
+
 def _encode_function(
     fn: MicroopFn,
     fn_ids_to_name: Dict[int, str],
@@ -364,7 +386,7 @@ def _encode_function(
                 raise MaterializeError(
                     f"{fn.name}@{mop_idx}: cannot preserve live flags across {k.name} mutating RSP"
                 )
-            buf.append(0x9C)  # PUSHFQ
+            _emit_save_flags_redzone_safe(buf)
 
         if k is MicroopKind.NOP:
             buf.append(0x90)
@@ -421,7 +443,7 @@ def _encode_function(
             else:
                 raise MaterializeError(f"{fn.name}@{mop_idx}: unsupported ALU rhs {ops[1]!r}")
             if preserve_flags:
-                buf.append(0x9D)  # POPFQ
+                _emit_restore_flags_redzone_safe(buf)
             continue
 
         if k is MicroopKind.MUL_R:
@@ -451,7 +473,7 @@ def _encode_function(
             else:
                 raise MaterializeError(f"{fn.name}@{mop_idx}: unsupported MUL_R rhs {ops[1]!r}")
             if preserve_flags:
-                buf.append(0x9D)  # POPFQ
+                _emit_restore_flags_redzone_safe(buf)
             continue
 
         if k in (MicroopKind.SHL_R, MicroopKind.SHR_R, MicroopKind.SAR_R):
@@ -476,7 +498,7 @@ def _encode_function(
             else:
                 raise MaterializeError(f"{fn.name}@{mop_idx}: unsupported shift operand {ops[1]!r}")
             if preserve_flags:
-                buf.append(0x9D)  # POPFQ
+                _emit_restore_flags_redzone_safe(buf)
             continue
 
         if k in (MicroopKind.NEG_R, MicroopKind.BIT_NOT_R):
@@ -488,7 +510,7 @@ def _encode_function(
             buf.extend((0xF7, _modrm(3, ext, hd & 7)))
             _finish_regs(buf, rplan)
             if preserve_flags:
-                buf.append(0x9D)  # POPFQ
+                _emit_restore_flags_redzone_safe(buf)
             continue
 
         if k in (MicroopKind.INC_R, MicroopKind.DEC_R):
@@ -500,7 +522,7 @@ def _encode_function(
             buf.extend((0xFF, _modrm(3, ext, hd & 7)))
             _finish_regs(buf, rplan)
             if preserve_flags:
-                buf.append(0x9D)  # POPFQ
+                _emit_restore_flags_redzone_safe(buf)
             continue
 
         if k is MicroopKind.PUSH_R:

@@ -249,6 +249,48 @@ class NativeMaterializeTests(unittest.TestCase):
                 run_dropin_crate(crate2, "rsp_flags", [arg]),
             )
 
+    def test_red_zone_preserved_across_flag_guarded_alu(self) -> None:
+        """Regression for OpenCode re-review dc72 / Codex blocker ae85:
+        store a sentinel at [RSP-8] (SysV red zone), keep CMP_R flags live across
+        flag-inert ALU/SHL ops, branch on those flags, and read [RSP-8] back."""
+        rax = Operand.reg(PhysReg(RegClass.GPR, 0))
+        rdi = Operand.reg(PhysReg(RegClass.GPR, 7))
+        r8 = Operand.reg(PhysReg(RegClass.GPR, 8))
+        rsp_reg = PhysReg(RegClass.GPR, 4)
+        mops = [
+            # Store 64-bit sentinel into SysV red zone [RSP - 8]
+            Microop(MicroopKind.LOAD_IMM, [r8, Operand.imm(0x1122334455667700)]),
+            Microop(MicroopKind.STORE_R, [Operand.mem(rsp_reg, -8), r8, Operand.imm(8)]),
+            # Set flags via CMP_R, then run flag-inert SHL_R + ADD_R while flags are live
+            Microop(MicroopKind.CMP_R, [rdi, Operand.imm(5), Operand.imm(64)]),
+            Microop(MicroopKind.SHL_R, [rdi, Operand.imm(1)]),
+            Microop(MicroopKind.ADD_R, [rdi, Operand.imm(3)]),
+            Microop(MicroopKind.BR_IF, [Operand.label(8), Operand.cond(CC_EQ)]),
+            # Not-equal path: read [RSP - 8] + 1
+            Microop(MicroopKind.LOAD_R, [rax, Operand.mem(rsp_reg, -8), Operand.imm(8)]),
+            Microop(MicroopKind.ADD_R, [rax, Operand.imm(1)]),
+            Microop(MicroopKind.RET, []),
+            # Equal path (label 8 -> wait, index 9!):
+        ]
+        # Fix target label index cleanly:
+        mops[5] = Microop(MicroopKind.BR_IF, [Operand.label(9), Operand.cond(CC_EQ)])
+        mops.extend([
+            # Equal path (index 9): read [RSP - 8] + rdi (proving both red-zone and SHL/ADD result)
+            Microop(MicroopKind.LOAD_R, [rax, Operand.mem(rsp_reg, -8), Operand.imm(8)]),
+            Microop(MicroopKind.ADD_R, [rax, rdi]),
+            Microop(MicroopKind.RET, []),
+        ])
+        fn = MicroopFn(name="red_zone_flags", microops=mops)
+        crate = MicroopCrate(
+            name="rz", target=Target.X86_64Linux,
+            modules=[MicroopModule(name="m", functions=[fn], data_segment=DataSegment(data=b""))],
+        )
+        for arg, expected in ((5, 0x1122334455667700 + 13), (6, 0x1122334455667700 + 1)):
+            oracle = run_dropin_crate(crate, "red_zone_flags", [arg])
+            native = _run_materialized_native(crate, "red_zone_flags", [arg])
+            self.assertEqual(oracle, expected)
+            self.assertEqual(native, oracle, f"red-zone/flag mismatch for arg={arg}")
+
     def test_explicit_data_segment_data_base_honored_and_overlap_rejected(self) -> None:
         """Regression for OpenCode review blocker #2: honor DataSegment.data_base
         (both page-aligned and non-page-aligned ET_EXEC vaddrs) and reject overlaps."""
