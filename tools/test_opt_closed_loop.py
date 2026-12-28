@@ -16,7 +16,7 @@ CLI:
   python3 tools/test_opt_closed_loop.py [--compiler PATH] [--ext .ub|.sigil]
   python3 tools/test_opt_closed_loop.py --compare BASELINE OPT [--ext .ub|.sigil]
 
-`--compare` runs all 13 suites against two compiler binaries, asserts identical
+`--compare` runs all 15 suites against two compiler binaries, asserts identical
 function outputs across every case, and prints a before/after table of .text
 bytes, lifted microops, and dynamic MOM interpreter steps.
 """
@@ -487,6 +487,137 @@ fn main() -> i32 {
 }
 """
 
+PROGRAM_Q4_QUANT_DOT = r"""
+fn unpack_s4(nib: i64) -> i64 {
+    let v = nib & 15;
+    if v >= 8 { v - 16 } else { v }
+}
+
+fn pack_s4_pair(lo: i64, hi: i64) -> u64 {
+    ((lo & 15) as u64) | (((hi & 15) as u64) << 4)
+}
+
+fn pack_s4_8(a: i64, b: i64, c: i64, d: i64, e: i64, f: i64, g: i64, h: i64) -> u64 {
+    let p0 = (a & 15) as u64;
+    let p1 = ((b & 15) as u64) << 4;
+    let p2 = ((c & 15) as u64) << 8;
+    let p3 = ((d & 15) as u64) << 12;
+    let p4 = ((e & 15) as u64) << 16;
+    let p5 = ((f & 15) as u64) << 20;
+    let p6 = ((g & 15) as u64) << 24;
+    let p7 = ((h & 15) as u64) << 28;
+    p0 | p1 | p2 | p3 | p4 | p5 | p6 | p7
+}
+
+fn q4_dot_sym(ap: u64, wp: u64, lanes: i64) -> i64 {
+    let mut acc: i64 = 0;
+    let mut x: u64 = ap;
+    let mut w: u64 = wp;
+    let mut i: i64 = 0;
+    while i < lanes {
+        let av = unpack_s4((x & 15u64) as i64);
+        let wv = unpack_s4((w & 15u64) as i64);
+        acc = acc + av * wv;
+        x = x >> 4;
+        w = w >> 4;
+        i = i + 1;
+    }
+    acc
+}
+
+fn q4_dot_affine(ap: u64, wp: u64, lanes: i64, zero_point: i64) -> i64 {
+    let mut acc: i64 = 0;
+    let mut x: u64 = ap;
+    let mut w: u64 = wp;
+    let mut i: i64 = 0;
+    while i < lanes {
+        let aq = ((x & 15u64) as i64) - zero_point;
+        let wv = unpack_s4((w & 15u64) as i64);
+        acc = acc + aq * wv;
+        x = x >> 4;
+        w = w >> 4;
+        i = i + 1;
+    }
+    acc
+}
+
+fn quant_s4(x: i64, scale: i64) -> i64 {
+    if scale <= 0 { return 0; }
+    let q = x / scale;
+    if q < -8 { -8 } else { if q > 7 { 7 } else { q } }
+}
+
+fn main() -> i32 {
+    let ap = pack_s4_8(3, 5, 2, 1, 7, 4, 6, 2);
+    let wp = pack_s4_8(1, -2, 3, -4, 5, -6, 7, -8);
+    let sym = q4_dot_sym(ap, wp, 8);
+    let aff = q4_dot_affine(ap, wp, 8, 8);
+    let qa = quant_s4(93, 13);
+    let qb = quant_s4(-105, 13);
+    let qc = quant_s4(7, 0);
+    let pair = pack_s4_pair(-1, 7);
+    let test = unpack_s4(15) + unpack_s4(7);
+    ((sym + aff + qa + qb + qc + (pair as i64) + test) & 127) as i32
+}
+"""
+
+PROGRAM_CRC32_BITWISE = r"""
+fn crc32_byte(crc: u64, byte: u64) -> u64 {
+    let mut c: u64 = (crc ^ byte) & 4294967295u64;
+    let mut i: i64 = 0;
+    while i < 8 {
+        if (c & 1u64) != 0u64 {
+            c = (c >> 1) ^ 3988292384u64;
+        } else {
+            c = c >> 1;
+        }
+        c = c & 4294967295u64;
+        i = i + 1;
+    }
+    c
+}
+
+fn crc32_word(crc: u64, word: u64, nbytes: i64) -> u64 {
+    let mut c: u64 = crc & 4294967295u64;
+    let mut w: u64 = word;
+    let mut i: i64 = 0;
+    while i < nbytes {
+        c = crc32_byte(c, w & 255u64);
+        w = w >> 8;
+        i = i + 1;
+    }
+    c
+}
+
+fn crc32_bitwise(data: u64, nbytes: i64) -> u64 {
+    let mut c: u64 = 4294967295u64;
+    c = crc32_word(c, data, nbytes);
+    (c ^ 4294967295u64) & 4294967295u64
+}
+
+fn crc32_words(w0: u64, w1: u64, n0: i64, n1: i64) -> u64 {
+    let mut c: u64 = 4294967295u64;
+    c = crc32_word(c, w0, n0);
+    c = crc32_word(c, w1, n1);
+    (c ^ 4294967295u64) & 4294967295u64
+}
+
+fn frame_checksum(seq: u64, payload: u64, nbytes: i64) -> u64 {
+    let mut c: u64 = 4294967295u64;
+    c = crc32_word(c, seq, 4);
+    c = crc32_word(c, payload, nbytes);
+    (c ^ 4294967295u64) & 4294967295u64
+}
+
+fn main() -> i32 {
+    let a = crc32_bitwise(305419896u64, 4);
+    let b = crc32_words(4050765991979987505u64, 57u64, 8, 1);
+    let d = frame_checksum(7u64, 1311768467463790320u64, 8);
+    let e = crc32_word(0u64, 12345678901234567890u64, 8);
+    ((a ^ b ^ d ^ e) & 127) as i32
+}
+"""
+
 PROGRAM_WIDTHS = r"""
 fn mix16(a: i16, b: i16) -> i32 {
     let c: i16 = a + b;
@@ -785,6 +916,114 @@ def _expected_block_header_main() -> int:
     n = _mine_nonce(r, 9223372036854775808, 0, 64)
     ok = _meets_target(_merkle_combine(r, 7), 10000000000000000000)
     return (n + ok + ((r >> 56) & 255)) & 127
+
+
+def _unpack_s4(nib: int) -> int:
+    v = _s64(nib) & 15
+    return v - 16 if v >= 8 else v
+
+
+def _pack_s4_pair(lo: int, hi: int) -> int:
+    return _u64((lo & 15) | ((hi & 15) << 4))
+
+
+def _pack_s4_8(*vals: int) -> int:
+    r = 0
+    for i, v in enumerate(vals):
+        r |= (v & 15) << (4 * i)
+    return _u64(r)
+
+
+def _q4_dot_sym(ap: int, wp: int, lanes: int) -> int:
+    x, w = _u64(ap), _u64(wp)
+    acc = 0
+    for _ in range(max(0, lanes)):
+        acc = _s64(acc + _unpack_s4(x & 15) * _unpack_s4(w & 15))
+        x = _u64(x >> 4)
+        w = _u64(w >> 4)
+    return acc
+
+
+def _q4_dot_affine(ap: int, wp: int, lanes: int, zero_point: int) -> int:
+    x, w = _u64(ap), _u64(wp)
+    zp = _s64(zero_point)
+    acc = 0
+    for _ in range(max(0, lanes)):
+        aq = (x & 15) - zp
+        acc = _s64(acc + aq * _unpack_s4(w & 15))
+        x = _u64(x >> 4)
+        w = _u64(w >> 4)
+    return acc
+
+
+def _quant_s4(x: int, scale: int) -> int:
+    x, scale = _s64(x), _s64(scale)
+    if scale <= 0:
+        return 0
+    q = _trunc_div(x, scale)
+    if q < -8:
+        return -8
+    if q > 7:
+        return 7
+    return q
+
+
+def _expected_q4_main() -> int:
+    ap = _pack_s4_8(3, 5, 2, 1, 7, 4, 6, 2)
+    wp = _pack_s4_8(1, -2, 3, -4, 5, -6, 7, -8)
+    sym = _q4_dot_sym(ap, wp, 8)
+    aff = _q4_dot_affine(ap, wp, 8, 8)
+    qa = _quant_s4(93, 13)
+    qb = _quant_s4(-105, 13)
+    qc = _quant_s4(7, 0)
+    pair = _pack_s4_pair(-1, 7)
+    test = _unpack_s4(15) + _unpack_s4(7)
+    return (sym + aff + qa + qb + qc + _s64(pair) + test) & 127
+
+
+def _crc32_byte(crc: int, byte: int) -> int:
+    c = (_u64(crc) ^ _u64(byte)) & 0xFFFFFFFF
+    for _ in range(8):
+        if c & 1:
+            c = (c >> 1) ^ 0xEDB88320
+        else:
+            c >>= 1
+        c &= 0xFFFFFFFF
+    return c
+
+
+def _crc32_word(crc: int, word: int, nbytes: int) -> int:
+    c = _u64(crc) & 0xFFFFFFFF
+    w = _u64(word)
+    for _ in range(max(0, nbytes)):
+        c = _crc32_byte(c, w & 0xFF)
+        w = _u64(w >> 8)
+    return c
+
+
+def _crc32_bitwise(data: int, nbytes: int) -> int:
+    c = _crc32_word(0xFFFFFFFF, data, nbytes)
+    return _u64(c ^ 0xFFFFFFFF) & 0xFFFFFFFF
+
+
+def _crc32_words(w0: int, w1: int, n0: int, n1: int) -> int:
+    c = _crc32_word(0xFFFFFFFF, w0, n0)
+    c = _crc32_word(c, w1, n1)
+    return _u64(c ^ 0xFFFFFFFF) & 0xFFFFFFFF
+
+
+def _frame_checksum(seq: int, payload: int, nbytes: int) -> int:
+    c = _crc32_word(0xFFFFFFFF, seq, 4)
+    c = _crc32_word(c, payload, nbytes)
+    return _u64(c ^ 0xFFFFFFFF) & 0xFFFFFFFF
+
+
+def _expected_crc_main() -> int:
+    a = _crc32_bitwise(305419896, 4)
+    b = _crc32_words(4050765991979987505, 57, 8, 1)
+    d = _frame_checksum(7, 1311768467463790320, 8)
+    e = _crc32_word(0, 12345678901234567890, 8)
+    return _u64(a ^ b ^ d ^ e) & 127
 
 
 def _expected_shifts_main() -> int:
@@ -1293,6 +1532,159 @@ def _programs() -> List[Dict[str, Any]]:
                     ],
                 ),
                 "main": ("i32", [([], _expected_block_header_main())]),
+            },
+        },
+        {
+            "name": "q4_quant_dot",
+            "source": PROGRAM_Q4_QUANT_DOT,
+            "main_exit": _expected_q4_main(),
+            "functions": {
+                "unpack_s4": (
+                    "i64",
+                    [([v], _unpack_s4(v)) for v in (0, 1, 7, 8, 9, 15, -1, 23)],
+                ),
+                "pack_s4_pair": (
+                    "u64",
+                    [
+                        ([lo, hi], _pack_s4_pair(lo, hi))
+                        for lo, hi in (
+                            (0, 0), (-1, 7), (7, -8), (15, 15), (-8, -8), (3, 5)
+                        )
+                    ],
+                ),
+                "pack_s4_8": (
+                    "u64",
+                    [
+                        (list(vals), _pack_s4_8(*vals))
+                        for vals in (
+                            (1, 2, 3, 4, 5, 6, 7, 8),
+                            (0, 1, 2, 3, 4, 5, 6, 7),
+                            (-8, -7, -6, -5, -4, -3, -2, -1),
+                            (15, 15, 15, 15, 15, 15, 15, 15),
+                            (3, 5, 2, 1, 7, 4, 6, 2),
+                        )
+                    ],
+                ),
+                "q4_dot_sym": (
+                    "i64",
+                    [
+                        ([ap, wp, lanes], _q4_dot_sym(ap, wp, lanes))
+                        for ap, wp, lanes in (
+                            (_pack_s4_8(3, 5, 2, 1, 7, 4, 6, 2),
+                             _pack_s4_8(1, -2, 3, -4, 5, -6, 7, -8), 8),
+                            (_pack_s4_8(3, 5, 2, 1, 7, 4, 6, 2),
+                             _pack_s4_8(1, -2, 3, -4, 5, -6, 7, -8), 4),
+                            (_pack_s4_8(-1, -2, -3, -4, 5, 6, 7, 0),
+                             _pack_s4_8(7, -8, 6, -7, 5, -6, 4, -5), 8),
+                            (_pack_s4_8(-8, -8, -8, -8, -8, -8, -8, -8),
+                             _pack_s4_8(-8, -8, -8, -8, -8, -8, -8, -8), 8),
+                            (_pack_s4_8(1, 1, 1, 1, 1, 1, 1, 1),
+                             _pack_s4_8(1, 1, 1, 1, 1, 1, 1, 1), 0),
+                            (_pack_s4_pair(-1, 7), _pack_s4_pair(-8, 7), 2),
+                        )
+                    ],
+                ),
+                "q4_dot_affine": (
+                    "i64",
+                    [
+                        ([ap, wp, lanes, zp], _q4_dot_affine(ap, wp, lanes, zp))
+                        for ap, wp, lanes, zp in (
+                            (_pack_s4_8(3, 5, 2, 1, 7, 4, 6, 2),
+                             _pack_s4_8(1, -2, 3, -4, 5, -6, 7, -8), 8, 8),
+                            (_pack_s4_8(15, 0, 15, 0, 7, 8, 1, 2),
+                             _pack_s4_8(-8, 7, -6, 5, -4, 3, -2, 1), 8, 0),
+                            (_pack_s4_8(15, 0, 15, 0, 7, 8, 1, 2),
+                             _pack_s4_8(-8, 7, -6, 5, -4, 3, -2, 1), 4, 15),
+                            (_pack_s4_8(8, 8, 8, 8, 8, 8, 8, 8),
+                             _pack_s4_8(7, 7, 7, 7, 7, 7, 7, 7), 8, 7),
+                            (_pack_s4_8(1, 2, 3, 4, 5, 6, 7, 8),
+                             _pack_s4_8(-1, -2, -3, -4, -5, -6, -7, -8), 8, 4),
+                            (_pack_s4_pair(2, 13), _pack_s4_pair(-3, 5), 2, 8),
+                        )
+                    ],
+                ),
+                "quant_s4": (
+                    "i64",
+                    [
+                        ([x, scale], _quant_s4(x, scale))
+                        for x, scale in (
+                            (93, 13), (-105, 13), (7, 0), (200, 5), (-200, 7),
+                            (0, 5), (8, 1), (-8, 1), (100, -3), (-1, 1),
+                        )
+                    ],
+                ),
+                "main": ("i32", [([], _expected_q4_main())]),
+            },
+        },
+        {
+            "name": "crc32_bitwise",
+            "source": PROGRAM_CRC32_BITWISE,
+            "main_exit": _expected_crc_main(),
+            "functions": {
+                "crc32_byte": (
+                    "u64",
+                    [
+                        ([crc, byte], _crc32_byte(crc, byte))
+                        for crc, byte in (
+                            (0, 0), (0xFFFFFFFF, 0), (0x12345678, 0xAB),
+                            (0xDEADBEEF, 0), (0x80000000, 0xFF),
+                            (0xFFFFFFFF, 0xFF), (1, 0x80),
+                        )
+                    ],
+                ),
+                "crc32_word": (
+                    "u64",
+                    [
+                        ([crc, word, nbytes], _crc32_word(crc, word, nbytes))
+                        for crc, word, nbytes in (
+                            (0, 0, 0), (0xFFFFFFFF, 0x12345678, 4),
+                            (0x12345678, 0xFEDCBA9876543210, 8),
+                            (0, 0xAB, 1), (0xFFFFFFFF, 0x1122334455667788, 5),
+                            (0xCAFEBABE, 0, 0),
+                        )
+                    ],
+                ),
+                "crc32_bitwise": (
+                    "u64",
+                    [
+                        ([data, nbytes], _crc32_bitwise(data, nbytes))
+                        for data, nbytes in (
+                            (0, 0), (0x12345678, 4),
+                            (0xFEDCBA9876543210, 8), (0xDEADBEEF, 3),
+                            (0x0102030405060708, 7),
+                            (0xFFFFFFFFFFFFFFFF, 8),
+                        )
+                    ],
+                ),
+                "crc32_words": (
+                    "u64",
+                    [
+                        ([w0, w1, n0, n1], _crc32_words(w0, w1, n0, n1))
+                        for w0, w1, n0, n1 in (
+                            (4050765991979987505, 57, 8, 1),
+                            (0, 0, 0, 0),
+                            (0x1111111111111111, 0x2222222222222222, 8, 8),
+                            (0xAB, 0xCD, 1, 1),
+                            (4050765991979987505, 57, 8, 0),
+                            (0x123456789ABCDEF0, 0x0FEDCBA987654321, 8, 4),
+                        )
+                    ],
+                ),
+                "frame_checksum": (
+                    "u64",
+                    [
+                        ([seq, payload, nbytes], _frame_checksum(seq, payload, nbytes))
+                        for seq, payload, nbytes in (
+                            (0, 0, 0),
+                            (7, 1311768467463790320, 8),
+                            (0xFFFFFFFF, 0xDEADBEEF, 4),
+                            (1, 0xAA, 1),
+                            (42, 0x123456789ABCDEF0, 0),
+                            (0x7FFFFFFF, 0xFFFFFFFFFFFFFFFF, 8),
+                        )
+                    ],
+                ),
+                "main": ("i32", [([], _expected_crc_main())]),
             },
         },
     ]
