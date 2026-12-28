@@ -16,7 +16,7 @@ CLI:
   python3 tools/test_opt_closed_loop.py [--compiler PATH] [--ext .ub|.sigil]
   python3 tools/test_opt_closed_loop.py --compare BASELINE OPT [--ext .ub|.sigil]
 
-`--compare` runs all 8 suites against two compiler binaries, asserts identical
+`--compare` runs all 11 suites against two compiler binaries, asserts identical
 function outputs across every case, and prints a before/after table of .text
 bytes, lifted microops, and dynamic MOM interpreter steps.
 """
@@ -295,6 +295,116 @@ fn main() -> i32 {
 }
 """
 
+PROGRAM_TERNARY_DOT = r"""
+fn decode2(bits: i64) -> i64 {
+    let v = bits & 3;
+    if v == 1 { return 1; }
+    if v == 2 { return -1; }
+    0
+}
+
+fn ternary_dot(packed: i64, n: i64, seed: i64) -> i64 {
+    let mut acc: i64 = 0;
+    let mut j: i64 = 0;
+    while j < n {
+        let lane = (packed >> ((j & 31) * 2)) & 3;
+        let t = decode2(lane);
+        let w = ((seed + j * 5) & 7) - 3;
+        acc = acc + t * w;
+        j = j + 1;
+    }
+    acc
+}
+
+fn main() -> i32 {
+    ((ternary_dot(182371, 10, 3) + ternary_dot(-12345, 8, -2)) & 127) as i32
+}
+"""
+
+PROGRAM_RING_BUFFER = r"""
+struct Ring {
+    buf: [i64; 8],
+    head: i64,
+    tail: i64,
+    count: i64,
+    sum: i64,
+}
+
+fn ring_sequence(n: i64, seed: i64) -> i64 {
+    let mut r = Ring { buf: [0, 0, 0, 0, 0, 0, 0, 0], head: 0, tail: 0, count: 0, sum: 0 };
+    let mut i: i64 = 0;
+    let mut popped: i64 = 0;
+    let mut checksum: i64 = 0;
+    while i < n {
+        let x = (seed + i * 3) & 255;
+        if r.count == 8 {
+            let old = r.buf[r.head];
+            r.sum = r.sum - old;
+            r.head = (r.head + 1) & 7;
+            r.count = r.count - 1;
+            popped = popped + old;
+        }
+        r.buf[r.tail] = x;
+        r.tail = (r.tail + 1) & 7;
+        r.count = r.count + 1;
+        r.sum = r.sum + x;
+        if (i & 1) == 1 {
+            if r.count > 2 {
+                let y = r.buf[r.head];
+                r.sum = r.sum - y;
+                r.head = (r.head + 1) & 7;
+                r.count = r.count - 1;
+                popped = popped + y;
+            }
+        }
+        checksum = checksum + r.sum + r.count * 17 + r.head * 3 + r.tail * 5;
+        i = i + 1;
+    }
+    checksum + r.sum * 13 + popped * 7 + r.count * 101 + r.head * 1009 + r.tail * 10007
+}
+
+fn main() -> i32 {
+    ((ring_sequence(17, 5) + ring_sequence(9, -3)) & 127) as i32
+}
+"""
+
+PROGRAM_HASH_MIX = r"""
+fn fnv1a_mix(n: i64, seed: i64) -> u64 {
+    let mut h: u64 = 14695981039346656037u64;
+    let mut i: i64 = 0;
+    while i < n {
+        let b: u64 = ((seed + i * 37) & 255) as u64;
+        h = (h ^ b).wrapping_mul(1099511628211u64);
+        i = i + 1;
+    }
+    h
+}
+
+fn splitmix64(x: u64) -> u64 {
+    let mut z: u64 = x.wrapping_add(11400714819323198485u64);
+    z = (z ^ (z >> 30)).wrapping_mul(13787848793156543929u64);
+    z = (z ^ (z >> 27)).wrapping_mul(10723151780598845931u64);
+    z ^ (z >> 31)
+}
+
+fn hash_mix(n: i64, seed: i64) -> u64 {
+    let mut h: u64 = fnv1a_mix(n, seed);
+    let mut i: i64 = 0;
+    while i < n {
+        h = splitmix64(h ^ ((seed + i) as u64));
+        i = i + 1;
+    }
+    h
+}
+
+fn main() -> i32 {
+    let a = fnv1a_mix(12, 7);
+    let b = splitmix64(9876543210123456789u64);
+    let c = hash_mix(9, 3);
+    (((a ^ b ^ c) & 127) as i32)
+}
+"""
+
 PROGRAM_WIDTHS = r"""
 fn mix16(a: i16, b: i16) -> i32 {
     let c: i16 = a + b;
@@ -408,6 +518,92 @@ def _rotl_u(a: int, k: int) -> int:
     a = _u64(a)
     s = k & 63
     return a if s == 0 else _u64((a << s) | (a >> (64 - s)))
+
+
+def _decode2(bits: int) -> int:
+    v = bits & 3
+    if v == 1:
+        return 1
+    if v == 2:
+        return -1
+    return 0
+
+
+def _field_ternary_dot(packed: int, n: int, seed: int) -> int:
+    u = _u64(packed)
+    acc = 0
+    for j in range(max(n, 0)):
+        lane = (u >> ((j & 31) * 2)) & 3
+        t = _decode2(lane)
+        w = ((seed + j * 5) & 7) - 3
+        acc += t * w
+    return _s64(acc)
+
+
+def _expected_ternary_main() -> int:
+    return (_field_ternary_dot(182371, 10, 3) + _field_ternary_dot(-12345, 8, -2)) & 127
+
+
+def _expected_ring_sequence(n: int, seed: int) -> int:
+    buf = [0] * 8
+    head = tail = count = total = 0
+    popped = checksum = 0
+    i = 0
+    while i < n:
+        x = (seed + i * 3) & 255
+        if count == 8:
+            old = buf[head]
+            total -= old
+            head = (head + 1) & 7
+            count -= 1
+            popped += old
+        buf[tail] = x
+        tail = (tail + 1) & 7
+        count += 1
+        total += x
+        if (i & 1) == 1 and count > 2:
+            y = buf[head]
+            total -= y
+            head = (head + 1) & 7
+            count -= 1
+            popped += y
+        checksum = checksum + total + count * 17 + head * 3 + tail * 5
+        i += 1
+    return (checksum + total * 13 + popped * 7 + count * 101
+            + head * 1009 + tail * 10007)
+
+
+def _expected_ring_main() -> int:
+    return (_expected_ring_sequence(17, 5) + _expected_ring_sequence(9, -3)) & 127
+
+
+def _fnv1a_mix(n: int, seed: int) -> int:
+    h = 14695981039346656037
+    for i in range(max(n, 0)):
+        b = (seed + i * 37) & 255
+        h = _u64((h ^ b) * 1099511628211)
+    return h
+
+
+def _splitmix64(x: int) -> int:
+    z = _u64(_u64(x) + 11400714819323198485)
+    z = _u64((z ^ (z >> 30)) * 13787848793156543929)
+    z = _u64((z ^ (z >> 27)) * 10723151780598845931)
+    return _u64(z ^ (z >> 31))
+
+
+def _expected_hash_mix(n: int, seed: int) -> int:
+    h = _fnv1a_mix(n, seed)
+    for i in range(max(n, 0)):
+        h = _splitmix64(_u64(h ^ _u64(seed + i)))
+    return h
+
+
+def _expected_hash_main() -> int:
+    a = _fnv1a_mix(12, 7)
+    b = _splitmix64(9876543210123456789)
+    c = _expected_hash_mix(9, 3)
+    return _u64(a ^ b ^ c) & 127
 
 
 def _expected_shifts_main() -> int:
@@ -716,6 +912,79 @@ def _programs() -> List[Dict[str, Any]]:
                     ],
                 ),
                 "main": ("i32", [([], _expected_shifts_main())]),
+            },
+        },
+        {
+            "name": "ternary_dot",
+            "source": PROGRAM_TERNARY_DOT,
+            "main_exit": _expected_ternary_main(),
+            "functions": {
+                "decode2": (
+                    "i64",
+                    [([v], _decode2(v)) for v in (0, 1, 2, 3, 4, -1, 182371)],
+                ),
+                "ternary_dot": (
+                    "i64",
+                    [
+                        ([packed, n, seed], _field_ternary_dot(packed, n, seed))
+                        for packed, n, seed in (
+                            (0, 0, 3),
+                            (0b01_10_00_01, 4, 0),
+                            (182371, 10, 3),
+                            (-12345, 8, -2),
+                            (0x123456789ABCDEF, 12, 7),
+                            (0x5555555555555555, 32, 5),
+                        )
+                    ],
+                ),
+                "main": ("i32", [([], _expected_ternary_main())]),
+            },
+        },
+        {
+            "name": "ring_buffer",
+            "source": PROGRAM_RING_BUFFER,
+            "main_exit": _expected_ring_main(),
+            "functions": {
+                "ring_sequence": (
+                    "i64",
+                    [
+                        ([n, seed], _expected_ring_sequence(n, seed))
+                        for n, seed in (
+                            (0, 5), (1, 5), (2, 0), (3, -3), (8, 5),
+                            (9, -3), (17, 5), (25, 11),
+                        )
+                    ],
+                ),
+                "main": ("i32", [([], _expected_ring_main())]),
+            },
+        },
+        {
+            "name": "hash_mix",
+            "source": PROGRAM_HASH_MIX,
+            "main_exit": _expected_hash_main(),
+            "functions": {
+                "fnv1a_mix": (
+                    "u64",
+                    [
+                        ([n, seed], _fnv1a_mix(n, seed))
+                        for n, seed in ((0, 0), (1, 7), (3, -3), (12, 7), (32, 0))
+                    ],
+                ),
+                "splitmix64": (
+                    "u64",
+                    [
+                        ([x], _splitmix64(x))
+                        for x in (0, 1, 9876543210123456789, (1 << 64) - 1)
+                    ],
+                ),
+                "hash_mix": (
+                    "u64",
+                    [
+                        ([n, seed], _expected_hash_mix(n, seed))
+                        for n, seed in ((0, 0), (1, 0), (3, 7), (9, 3), (16, 1))
+                    ],
+                ),
+                "main": ("i32", [([], _expected_hash_main())]),
             },
         },
     ]

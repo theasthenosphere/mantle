@@ -207,6 +207,25 @@ class TestMicroopInterpreterDirect:
         interp = MicroopInterpreter()
         assert interp.run(crate, "main") == 42
 
+    def test_u64_wrap_and_logical_shift(self):
+        """What: 64-bit GPR arithmetic wraps and SHR_R is a logical shift."""
+        crate = self._make_simple_fn([
+            Microop(MicroopKind.LOAD_IMM, (Operand.reg(RAX), Operand.imm(-1))),
+            Microop(MicroopKind.LOAD_IMM, (Operand.reg(RCX), Operand.imm(1))),
+            Microop(MicroopKind.SHR_R, (Operand.reg(RAX), Operand.reg(RCX))),
+            Microop(MicroopKind.RET, ()),
+        ])
+        interp = MicroopInterpreter()
+        assert interp.run(crate, "main") == 0x7FFFFFFFFFFFFFFF
+
+        crate = self._make_simple_fn([
+            Microop(MicroopKind.LOAD_IMM, (Operand.reg(RAX), Operand.imm(0x7FFFFFFFFFFFFFFF))),
+            Microop(MicroopKind.LOAD_IMM, (Operand.reg(RCX), Operand.imm(1))),
+            Microop(MicroopKind.ADD_R, (Operand.reg(RAX), Operand.reg(RCX))),
+            Microop(MicroopKind.RET, ()),
+        ])
+        assert MicroopInterpreter().run(crate, "main") == -(1 << 63)
+
     def test_cmp_and_branch(self):
         """What: CMP sets flags, BR_IF branches accordingly."""
         crate = self._make_simple_fn([

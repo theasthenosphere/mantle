@@ -43,6 +43,14 @@ from ubeloer_primitives.self_compiler.mom.microop import (
     RAX, RCX, RDX, RBX, RSP, RBP, RSI, RDI,
 )
 
+_MASK64 = 0xFFFFFFFFFFFFFFFF
+
+
+def _to_i64(value: int) -> int:
+    """What: Normalize a 64-bit GPR value to signed two's complement."""
+    value &= _MASK64
+    return value - (1 << 64) if value >= (1 << 63) else value
+
 
 # =============================================================================
 # SECTION 1 -- Interpreter State
@@ -139,7 +147,7 @@ class MicroopInterpreter:
         arg_regs = [RDI.idx, RSI.idx, RDX.idx, RCX.idx, 8, 9]  # R8=8, R9=9
         for i, arg in enumerate(args):
             if i < 6:
-                self._gprs[arg_regs[i]] = arg
+                self._gprs[arg_regs[i]] = _to_i64(arg)
 
         # What: Execute the entry function.
         return self._execute_fn(fn, mod_name)
@@ -499,7 +507,7 @@ class MicroopInterpreter:
         if k == MicroopKind.SHL_R:
             return self._binary_gpr(ops, lambda a, b: a << (b & 63))
         if k == MicroopKind.SHR_R:
-            return self._binary_gpr(ops, lambda a, b: a >> (b & 63))
+            return self._binary_gpr(ops, lambda a, b: (a & _MASK64) >> (b & 63))
         if k == MicroopKind.SAR_R:
             return self._binary_gpr(ops, lambda a, b: a >> (b & 63))
 
@@ -655,11 +663,11 @@ class MicroopInterpreter:
         return 0
 
     def _write_gpr(self, reg: PhysReg, val: int) -> None:
-        """What: Write a GPR value."""
+        """What: Write a GPR value (64-bit two's-complement wrap)."""
         if reg.cls == RegClass.GPR and 0 <= reg.idx < len(self._gprs):
-            self._gprs[reg.idx] = val
+            self._gprs[reg.idx] = _to_i64(val)
         elif reg.cls == RegClass.STACK:
-            self._locals[reg.idx] = val
+            self._locals[reg.idx] = _to_i64(val)
 
     def _read_data(self, data: bytes, offset: int) -> int:
         """What: Read an i64 from the data segment."""
