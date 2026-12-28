@@ -368,7 +368,7 @@ Exit codes: 5 = no input file argument (argc < 2), 10 = argv[1] null, 11 = canno
   @ret :: usize :
   // Construct a data-segment-format &str: [u32_len (4 bytes LE)][bytes].
   !do : (fcall store_u32 source_buf source_len)
-  @lexer :: usize : (fcall Lexer::new source_buf)
+  @lexer :: usize : (fcall Lexer::new (cast source_buf &str))
   {flow: stmt}
     !kind : if
     !cond : (eq lexer 0)
@@ -885,7 +885,7 @@ Exit codes: 5 = no input file argument (argc < 2), 10 = argv[1] null, 11 = canno
   !do : (fcall store_byte (add entry_buf 5) 97)
   !do : (fcall store_byte (add entry_buf 6) 105)
   !do : (fcall store_byte (add entry_buf 7) 110)
-  @elf_vec :: usize : (fcall crate_to_elf_executable mom_crate entry_buf)
+  @elf_vec :: usize : (fcall crate_to_elf_executable mom_crate (cast entry_buf &str))
   {flow: stmt}
     !kind : if
     !cond : (eq elf_vec 0)
