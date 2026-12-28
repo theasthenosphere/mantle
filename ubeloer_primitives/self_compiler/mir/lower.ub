@@ -42554,6 +42554,23 @@ pub {struct: FnLowerer}
               {/then}
             {/flow: stmt}
           {/then}
+          {else}
+            @__asn_pr :: i64 : (call self expr_local_root lhs)
+            {flow: stmt}
+              !kind : if
+              !cond : (and (call (field rp_val projection) is_empty) (call self is_local_ref (field rp_val local)))
+              {then}
+                !do : (call self mark_local_ref (field lp_val local))
+                {flow: stmt}
+                  !kind : if
+                  !cond : (and (ge __asn_pr 0) (not (call self local_is_ref_or_ptr (cast __asn_pr usize))))
+                  {then}
+                    !do : (call self mark_local_ref (cast __asn_pr usize))
+                  {/then}
+                {/flow: stmt}
+              {/then}
+            {/flow: stmt}
+          {/else}
         {/flow: stmt}
         !do : (call self push_stmt (field self current_block) (fcall Statement::Assign lp_val (fcall Rvalue::Use (fcall Operand::Copy rp_val))))
       {/then}

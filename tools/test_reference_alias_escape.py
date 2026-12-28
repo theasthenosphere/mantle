@@ -79,6 +79,16 @@ class ReferenceAliasEscape(unittest.TestCase):
             "loop-break-let-ref": (
                 "fn bad() -> &i32 { let x = 42; loop { let r = &x; break r; } }"
             ),
+            "assign-tuple-field-ref": (
+                "fn bad() -> &i32 { let x = 42; let mut t = (&0, 0); t.0 = &x; t.0 }"
+            ),
+            "assign-struct-field-ref": (
+                "struct S { p: &i32 } fn bad() -> &i32 { let x = 42; "
+                "let mut s = S { p: &0 }; s.p = &x; s.p }"
+            ),
+            "assign-array-elem-ref": (
+                "fn bad() -> &i32 { let x = 42; let mut a = [&0, &0]; a[0] = &x; a[0] }"
+            ),
         }
         with tempfile.TemporaryDirectory() as tmp:
             for name, source in cases.items():
