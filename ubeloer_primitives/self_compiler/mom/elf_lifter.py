@@ -430,6 +430,102 @@ _SCRATCH_VAL = PhysReg(RegClass.GPR, 17)
 _SCRATCH_TMP1 = PhysReg(RegClass.GPR, 18)
 _SCRATCH_TMP2 = PhysReg(RegClass.GPR, 19)
 
+# Marker comment on synthetic CMP_R microops that only model architectural
+# condition flags after a non-CMP ALU instruction. The MicroopInterpreter
+# updates its flag state only in CMP_R/TEST_R/FCMP, so the lifter inserts one
+# of these after every ALU operation; a post-lift dead-flag pass removes them
+# when no BR_IF can observe the flags.
+_SYNTH_FLAGS_COMMENT = "flags:alu"
+
+
+def _emit_alu_flags_cmp(mops: List[Microop], reg: PhysReg, width: int) -> None:
+    mops.append(Microop(
+        MicroopKind.CMP_R,
+        [Operand.reg(reg), Operand.imm(0), Operand.imm(width)],
+        _SYNTH_FLAGS_COMMENT,
+    ))
+
+
+_FLAG_SETTER_KINDS = frozenset({
+    MicroopKind.CMP_R,
+    MicroopKind.TEST_R,
+    MicroopKind.FCMP,
+})
+
+_FLAG_PATH_BARRIER_KINDS = frozenset({
+    MicroopKind.CALL_DIRECT,
+    MicroopKind.CALL_INDIRECT,
+    MicroopKind.SYSCALL,
+    MicroopKind.BR_TABLE,
+    MicroopKind.TRAP,
+    MicroopKind.BRK,
+})
+
+
+def _alu_flags_are_dead(mops: List[Microop], start: int) -> bool:
+    """Return True iff no control path from `start` reads flags before they are overwritten."""
+    seen = set()
+    i = start
+    n = len(mops)
+    while 0 <= i < n:
+        if i in seen:
+            # Flag-neutral infinite cycle: no BR_IF anywhere on the path.
+            return True
+        seen.add(i)
+        mop = mops[i]
+        k = mop.kind
+        if k == MicroopKind.BR_IF:
+            return False
+        if k in _FLAG_SETTER_KINDS:
+            return True
+        if k == MicroopKind.RET:
+            return True
+        if k == MicroopKind.BR:
+            if not mop.operands:
+                return False
+            target = mop.operands[0].value
+            if not isinstance(target, int):
+                return False
+            i = target
+            continue
+        if k in _FLAG_PATH_BARRIER_KINDS:
+            return False
+        i += 1
+    return True
+
+
+def _prune_dead_alu_flag_cmps(mops: List[Microop]) -> List[Microop]:
+    """Drop synthetic post-ALU CMP_R flag models when no BR_IF can observe them."""
+    drop = [
+        i for i, mop in enumerate(mops)
+        if mop.kind == MicroopKind.CMP_R
+        and mop.comment == _SYNTH_FLAGS_COMMENT
+        and _alu_flags_are_dead(mops, i + 1)
+    ]
+    if not drop:
+        return mops
+    drop_set = set(drop)
+    old_to_new: List[int] = [0] * (len(mops) + 1)
+    new_idx = 0
+    for i in range(len(mops)):
+        old_to_new[i] = new_idx
+        if i not in drop_set:
+            new_idx += 1
+    old_to_new[len(mops)] = new_idx
+    out: List[Microop] = []
+    for i, mop in enumerate(mops):
+        if i in drop_set:
+            continue
+        if any(op.tag == "label" for op in mop.operands):
+            ops = [
+                Operand.label(old_to_new[op.value]) if op.tag == "label" else op
+                for op in mop.operands
+            ]
+            out.append(Microop(mop.kind, ops, mop.comment))
+        else:
+            out.append(mop)
+    return out
+
 
 def _emit_sext_width(mops: List[Microop], reg: PhysReg, bits: int, to_width: int) -> None:
     """Sign-extend a `bits`-wide low field in reg to 32 or 64 bits."""
@@ -500,7 +596,7 @@ def _emit_word_alu_reg(mops: List[Microop], kind: MicroopKind, dst: PhysReg, src
     mops.append(Microop(kind, [Operand.reg(t1), Operand.reg(t2)]))
     mops.append(Microop(MicroopKind.AND_R, [Operand.reg(t1), Operand.imm(0xFFFF)]))
     _emit_set_low_word_reg(mops, dst, t1)
-    mops.append(Microop(MicroopKind.CMP_R, [Operand.reg(t1), Operand.imm(0), Operand.imm(16)]))
+    _emit_alu_flags_cmp(mops, t1, 16)
 
 
 def _emit_word_alu_imm_reg(mops: List[Microop], kind: MicroopKind, dst: PhysReg, imm16: int) -> None:
@@ -516,7 +612,7 @@ def _emit_word_alu_imm_reg(mops: List[Microop], kind: MicroopKind, dst: PhysReg,
     mops.append(Microop(kind, [Operand.reg(t1), Operand.imm(imm16)]))
     mops.append(Microop(MicroopKind.AND_R, [Operand.reg(t1), Operand.imm(0xFFFF)]))
     _emit_set_low_word_reg(mops, dst, t1)
-    mops.append(Microop(MicroopKind.CMP_R, [Operand.reg(t1), Operand.imm(0), Operand.imm(16)]))
+    _emit_alu_flags_cmp(mops, t1, 16)
 
 
 def _emit_word_alu_mem(
@@ -548,7 +644,7 @@ def _emit_word_alu_mem(
         mops.append(Microop(kind, [Operand.reg(t1), Operand.imm(imm)]))
     mops.append(Microop(MicroopKind.AND_R, [Operand.reg(t1), Operand.imm(0xFFFF)]))
     mops.append(Microop(MicroopKind.STORE_R, [Operand.mem(base, disp), Operand.reg(t1), Operand.imm(2)]))
-    mops.append(Microop(MicroopKind.CMP_R, [Operand.reg(t1), Operand.imm(0), Operand.imm(16)]))
+    _emit_alu_flags_cmp(mops, t1, 16)
 
 
 def _emit_word_alu_mem_src(
@@ -568,7 +664,7 @@ def _emit_word_alu_mem_src(
     mops.append(Microop(kind, [Operand.reg(t1), Operand.reg(t2)]))
     mops.append(Microop(MicroopKind.AND_R, [Operand.reg(t1), Operand.imm(0xFFFF)]))
     _emit_set_low_word_reg(mops, dst, t1)
-    mops.append(Microop(MicroopKind.CMP_R, [Operand.reg(t1), Operand.imm(0), Operand.imm(16)]))
+    _emit_alu_flags_cmp(mops, t1, 16)
 
 
 def _emit_word_incdec(
@@ -584,14 +680,14 @@ def _emit_word_incdec(
         mops.append(Microop(kind, [Operand.reg(t1), Operand.imm(mag)]))
         mops.append(Microop(MicroopKind.AND_R, [Operand.reg(t1), Operand.imm(0xFFFF)]))
         _emit_set_low_word_reg(mops, dst, t1)
-        mops.append(Microop(MicroopKind.CMP_R, [Operand.reg(t1), Operand.imm(0), Operand.imm(16)]))
+        _emit_alu_flags_cmp(mops, t1, 16)
     else:
         assert base is not None
         mops.append(Microop(MicroopKind.LOAD_R, [Operand.reg(t1), Operand.mem(base, disp), Operand.imm(2)]))
         mops.append(Microop(kind, [Operand.reg(t1), Operand.imm(mag)]))
         mops.append(Microop(MicroopKind.AND_R, [Operand.reg(t1), Operand.imm(0xFFFF)]))
         mops.append(Microop(MicroopKind.STORE_R, [Operand.mem(base, disp), Operand.reg(t1), Operand.imm(2)]))
-        mops.append(Microop(MicroopKind.CMP_R, [Operand.reg(t1), Operand.imm(0), Operand.imm(16)]))
+        _emit_alu_flags_cmp(mops, t1, 16)
 
 
 def _emit_byte_alu_reg(mops: List[Microop], kind: MicroopKind, dst: PhysReg, src: PhysReg) -> None:
@@ -607,7 +703,7 @@ def _emit_byte_alu_reg(mops: List[Microop], kind: MicroopKind, dst: PhysReg, src
     mops.append(Microop(kind, [Operand.reg(t1), Operand.reg(t2)]))
     mops.append(Microop(MicroopKind.AND_R, [Operand.reg(t1), Operand.imm(0xFF)]))
     _emit_set_low_byte_reg(mops, dst, t1)
-    mops.append(Microop(MicroopKind.CMP_R, [Operand.reg(t1), Operand.imm(0), Operand.imm(8)]))
+    _emit_alu_flags_cmp(mops, t1, 8)
 
 
 def _emit_byte_alu_imm_reg(mops: List[Microop], kind: MicroopKind, dst: PhysReg, imm8: int) -> None:
@@ -621,7 +717,7 @@ def _emit_byte_alu_imm_reg(mops: List[Microop], kind: MicroopKind, dst: PhysReg,
     mops.append(Microop(kind, [Operand.reg(t1), Operand.imm(imm)]))
     mops.append(Microop(MicroopKind.AND_R, [Operand.reg(t1), Operand.imm(0xFF)]))
     _emit_set_low_byte_reg(mops, dst, t1)
-    mops.append(Microop(MicroopKind.CMP_R, [Operand.reg(t1), Operand.imm(0), Operand.imm(8)]))
+    _emit_alu_flags_cmp(mops, t1, 8)
 
 
 def _emit_byte_alu_mem(
@@ -653,7 +749,7 @@ def _emit_byte_alu_mem(
         mops.append(Microop(kind, [Operand.reg(t1), Operand.imm(imm)]))
     mops.append(Microop(MicroopKind.AND_R, [Operand.reg(t1), Operand.imm(0xFF)]))
     mops.append(Microop(MicroopKind.STORE_BYTE_R, [Operand.mem(base, disp), Operand.reg(t1)]))
-    mops.append(Microop(MicroopKind.CMP_R, [Operand.reg(t1), Operand.imm(0), Operand.imm(8)]))
+    _emit_alu_flags_cmp(mops, t1, 8)
 
 
 def _emit_byte_alu_mem_src(
@@ -670,7 +766,7 @@ def _emit_byte_alu_mem_src(
     mops.append(Microop(kind, [Operand.reg(t1), Operand.reg(t2)]))
     mops.append(Microop(MicroopKind.AND_R, [Operand.reg(t1), Operand.imm(0xFF)]))
     _emit_set_low_byte_reg(mops, dst, t1)
-    mops.append(Microop(MicroopKind.CMP_R, [Operand.reg(t1), Operand.imm(0), Operand.imm(8)]))
+    _emit_alu_flags_cmp(mops, t1, 8)
 
 
 def _emit_bit_scan(
@@ -680,7 +776,7 @@ def _emit_bit_scan(
     """Emit BSF/BSR/TZCNT/LZCNT (src already loaded/masked; dst gets bit index)."""
     t1, t2 = src, _SCRATCH_TMP2
     mops.append(Microop(MicroopKind.LOAD_IMM, [Operand.reg(t2), Operand.imm(0)]))
-    mops.append(Microop(MicroopKind.CMP_R, [Operand.reg(t1), Operand.imm(0), Operand.imm(width)]))
+    _emit_alu_flags_cmp(mops, t1, width)
     br_zero_idx = len(mops)
     mops.append(Microop(MicroopKind.BR_IF, [Operand.label(0), Operand.cond(CC_EQ)]))
     loop_idx = len(mops)
@@ -690,7 +786,7 @@ def _emit_bit_scan(
         mops.append(Microop(MicroopKind.BR_IF, [Operand.label(0), Operand.cond(CC_NE)]))
         mops.append(Microop(MicroopKind.SHR_R, [Operand.reg(t1), Operand.imm(1)]))
     else:
-        mops.append(Microop(MicroopKind.CMP_R, [Operand.reg(t1), Operand.imm(0), Operand.imm(width)]))
+        _emit_alu_flags_cmp(mops, t1, width)
         br_done_idx = len(mops)
         mops.append(Microop(MicroopKind.BR_IF, [Operand.label(0), Operand.cond(CC_LT)]))
         mops.append(Microop(MicroopKind.SHL_R, [Operand.reg(t1), Operand.imm(1)]))
@@ -1102,7 +1198,7 @@ def lift_function_bytes(
                         mops.append(Microop(MicroopKind.AND_R, [Operand.reg(tmp), Operand.imm(0xFFFF)]))
                         _emit_set_low_word_reg(mops, dst, tmp)
                         if reg_f == 3:
-                            mops.append(Microop(MicroopKind.CMP_R, [Operand.reg(tmp), Operand.imm(0), Operand.imm(16)]))
+                            _emit_alu_flags_cmp(mops, tmp, 16)
                     else:
                         eff_base, eff_disp = _emit_mem_addr_begin(mops, base, index, scale, disp)
                         mops.append(Microop(MicroopKind.LOAD_R, [Operand.reg(tmp), Operand.mem(eff_base, eff_disp), Operand.imm(2)]))
@@ -1113,7 +1209,7 @@ def lift_function_bytes(
                         mops.append(Microop(MicroopKind.AND_R, [Operand.reg(tmp), Operand.imm(0xFFFF)]))
                         mops.append(Microop(MicroopKind.STORE_R, [Operand.mem(eff_base, eff_disp), Operand.reg(tmp), Operand.imm(2)]))
                         if reg_f == 3:
-                            mops.append(Microop(MicroopKind.CMP_R, [Operand.reg(tmp), Operand.imm(0), Operand.imm(16)]))
+                            _emit_alu_flags_cmp(mops, tmp, 16)
                     continue
                 raise ElfLiftError(f"{fn_name}+0x{insn_off:x}: unsupported 0x66 0xF7 /{reg_f}")
         if has_f3 and op != 0x0F:
@@ -1610,7 +1706,7 @@ def lift_function_bytes(
                 if not rex_w and kind not in (MicroopKind.CMP_R, MicroopKind.TEST_R):
                     _emit_zext32(mops, dst)
                 if kind in (MicroopKind.ADD_R, MicroopKind.SUB_R, MicroopKind.AND_R, MicroopKind.OR_R, MicroopKind.XOR_R):
-                    mops.append(Microop(MicroopKind.CMP_R, [Operand.reg(dst), Operand.imm(0), Operand.imm(width_bits)]))
+                    _emit_alu_flags_cmp(mops, dst, width_bits)
             else:
                 base, index, scale, disp, pos = _decode_mem(pos, mod, rm, rex_b, rex_x, insn_off)
                 eff_base, eff_disp = _emit_mem_addr_begin(mops, base, index, scale, disp)
@@ -1631,7 +1727,7 @@ def lift_function_bytes(
                             _emit_zext32(mops, scratch)
                             store_ops.append(Operand.imm(4))
                         mops.append(Microop(MicroopKind.STORE_R, store_ops))
-                        mops.append(Microop(MicroopKind.CMP_R, [Operand.reg(scratch), Operand.imm(0), Operand.imm(width_bits)]))
+                        _emit_alu_flags_cmp(mops, scratch, width_bits)
             continue
 
         if op in _ALU_R_RM:
@@ -1657,7 +1753,7 @@ def lift_function_bytes(
                 elif not rex_w and kind != MicroopKind.CMP_R:
                     _emit_zext32(mops, dst)
                 if kind in (MicroopKind.ADD_R, MicroopKind.SUB_R, MicroopKind.AND_R, MicroopKind.OR_R, MicroopKind.XOR_R):
-                    mops.append(Microop(MicroopKind.CMP_R, [Operand.reg(dst), Operand.imm(0), Operand.imm(width_bits)]))
+                    _emit_alu_flags_cmp(mops, dst, width_bits)
             else:
                 base, index, scale, disp, pos = _decode_mem(pos, mod, rm, rex_b, rex_x, insn_off)
                 eff_base, eff_disp = _emit_mem_addr_begin(mops, base, index, scale, disp)
@@ -1681,7 +1777,7 @@ def lift_function_bytes(
                     if not rex_w and kind != MicroopKind.CMP_R:
                         _emit_zext32(mops, dst)
                     if kind in (MicroopKind.ADD_R, MicroopKind.SUB_R, MicroopKind.AND_R, MicroopKind.OR_R, MicroopKind.XOR_R):
-                        mops.append(Microop(MicroopKind.CMP_R, [Operand.reg(dst), Operand.imm(0), Operand.imm(width_bits)]))
+                        _emit_alu_flags_cmp(mops, dst, width_bits)
             continue
 
         # LEA r32/r64, [mem] (0x8D)
@@ -1745,7 +1841,7 @@ def lift_function_bytes(
                 if not rex_w and kind != MicroopKind.CMP_R:
                     _emit_zext32(mops, dst)
                 if kind != MicroopKind.CMP_R:
-                    mops.append(Microop(MicroopKind.CMP_R, [Operand.reg(dst), Operand.imm(0), Operand.imm(width_bits)]))
+                    _emit_alu_flags_cmp(mops, dst, width_bits)
             else:
                 eff_base, eff_disp = _emit_mem_addr_begin(mops, base, index, scale, disp)
                 scratch = _SCRATCH_VAL
@@ -1759,7 +1855,7 @@ def lift_function_bytes(
                         _emit_zext32(mops, scratch)
                         store_ops.append(Operand.imm(4))
                     mops.append(Microop(MicroopKind.STORE_R, store_ops))
-                    mops.append(Microop(MicroopKind.CMP_R, [Operand.reg(scratch), Operand.imm(0), Operand.imm(width_bits)]))
+                    _emit_alu_flags_cmp(mops, scratch, width_bits)
             continue
 
         # MOV r/m8, imm8 (0xC6 /0)
@@ -1931,7 +2027,7 @@ def lift_function_bytes(
                     mops.append(Microop(MicroopKind.AND_R, [Operand.reg(t1), Operand.imm(0xFF)]))
                     _emit_set_low_byte_reg(mops, dst, t1)
                     if subop == 3:
-                        mops.append(Microop(MicroopKind.CMP_R, [Operand.reg(t1), Operand.imm(0), Operand.imm(8)]))
+                        _emit_alu_flags_cmp(mops, t1, 8)
                 else:
                     eff_base, eff_disp = _emit_mem_addr_begin(mops, base, index, scale, disp)
                     mops.append(Microop(MicroopKind.LOAD_BYTE_R, [Operand.reg(t1), Operand.mem(eff_base, eff_disp)]))
@@ -1942,7 +2038,7 @@ def lift_function_bytes(
                     mops.append(Microop(MicroopKind.AND_R, [Operand.reg(t1), Operand.imm(0xFF)]))
                     mops.append(Microop(MicroopKind.STORE_BYTE_R, [Operand.mem(eff_base, eff_disp), Operand.reg(t1)]))
                     if subop == 3:
-                        mops.append(Microop(MicroopKind.CMP_R, [Operand.reg(t1), Operand.imm(0), Operand.imm(8)]))
+                        _emit_alu_flags_cmp(mops, t1, 8)
             else:
                 raise ElfLiftError(f"{fn_name}+0x{insn_off:x}: unsupported 0xF6 /{subop}")
             continue
@@ -2017,7 +2113,7 @@ def lift_function_bytes(
                     if not rex_w:
                         _emit_zext32(mops, dst)
                     if subop == 3:
-                        mops.append(Microop(MicroopKind.CMP_R, [Operand.reg(dst), Operand.imm(0), Operand.imm(width_bits)]))
+                        _emit_alu_flags_cmp(mops, dst, width_bits)
                 else:
                     base, index, scale, disp, pos = _decode_mem(pos, mod, rm, rex_b, rex_x, insn_off)
                     eff_base, eff_disp = _emit_mem_addr_begin(mops, base, index, scale, disp)
@@ -2033,7 +2129,7 @@ def lift_function_bytes(
                         store_ops.append(Operand.imm(4))
                     mops.append(Microop(MicroopKind.STORE_R, store_ops))
                     if subop == 3:
-                        mops.append(Microop(MicroopKind.CMP_R, [Operand.reg(scr), Operand.imm(0), Operand.imm(width_bits)]))
+                        _emit_alu_flags_cmp(mops, scr, width_bits)
             else:
                 raise ElfLiftError(f"{fn_name}+0x{insn_off:x}: unsupported 0xF7 /{subop}")
             continue
@@ -2078,7 +2174,7 @@ def lift_function_bytes(
                 mops.append(Microop(inc_kind, [Operand.reg(dst), Operand.imm(1)]))
                 if not rex_w:
                     _emit_zext32(mops, dst)
-                mops.append(Microop(MicroopKind.CMP_R, [Operand.reg(dst), Operand.imm(0), Operand.imm(width_bits)]))
+                _emit_alu_flags_cmp(mops, dst, width_bits)
             else:
                 base, index, scale, disp, pos = _decode_mem(pos, mod, rm, rex_b, rex_x, insn_off)
                 eff_base, eff_disp = _emit_mem_addr_begin(mops, base, index, scale, disp)
@@ -2090,7 +2186,7 @@ def lift_function_bytes(
                     _emit_zext32(mops, scratch)
                     store_ops.append(Operand.imm(4))
                 mops.append(Microop(MicroopKind.STORE_R, store_ops))
-                mops.append(Microop(MicroopKind.CMP_R, [Operand.reg(scratch), Operand.imm(0), Operand.imm(width_bits)]))
+                _emit_alu_flags_cmp(mops, scratch, width_bits)
             continue
 
         raise ElfLiftError(
@@ -2105,6 +2201,8 @@ def lift_function_bytes(
                 f"{fn_name}+0x{src_off:x}: branch target 0x{target_off:x} does not land on an instruction boundary"
             )
         mops[mop_idx].operands[op_idx] = Operand.label(off_to_mop[target_off])
+
+    mops = _prune_dead_alu_flag_cmps(mops)
 
     return MicroopFn(name=fn_name, microops=mops)
 

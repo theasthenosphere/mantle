@@ -2107,6 +2107,45 @@ def test_relocatable_o_static_mut_data_initializers() -> None:
     print("relocatable_o_static_mut_data_initializers: PASS (MAT-7 .data/.bss split + lift)")
 
 
+def test_dead_alu_flag_cmp_pruning() -> None:
+    """Dead synthetic ALU flag CMPs are pruned; live ones stay and branch correctly."""
+    from ubeloer_primitives.self_compiler.mom.elf_lifter import _SYNTH_FLAGS_COMMENT
+    from ubeloer_primitives.self_compiler.mom.microop import (
+        MicroopCrate,
+        MicroopModule,
+    )
+
+    # add rsi,rdi ; mov rax,rdi ; ret -- flags never consumed, synthetic CMP dies.
+    dead = lift_function_bytes(
+        "dead_flags",
+        bytes.fromhex("48 01 f7 48 89 f8 c3"),
+        0, {}, {}, {},
+    )
+    assert [m.kind.name for m in dead.microops] == ["ADD_R", "MOV_R", "RET"], (
+        f"dead flag CMP not pruned: {dead.microops}"
+    )
+
+    # add rsi,rdi ; je +6 ; mov eax,1 ; ret ; xor eax,eax ; ret
+    live = lift_function_bytes(
+        "live_flags",
+        bytes.fromhex("48 01 f7 74 06 b8 01 00 00 00 c3 31 c0 c3"),
+        0, {}, {}, {},
+    )
+    synth = [m for m in live.microops if m.comment == _SYNTH_FLAGS_COMMENT]
+    assert len(synth) == 1 and synth[0].kind.name == "CMP_R", (
+        f"live ALU flag CMP should remain exactly once: {live.microops}"
+    )
+    crate = MicroopCrate(
+        name="prune_flags",
+        modules=[MicroopModule(name="prune_flags", functions=[dead, live])],
+    )
+    interp = MicroopInterpreter()
+    assert interp.run(crate, "dead_flags", [0, 0]) == 0
+    assert interp.run(crate, "live_flags", [0, 0]) == 0
+    assert interp.run(crate, "live_flags", [1, 0]) == 1
+    print("dead_alu_flag_cmp_pruning: PASS (dead pruned, live preserved)")
+
+
 if __name__ == "__main__":
     test_differential_native_vs_mom()
     test_adversarial_fail_closed()
@@ -2124,4 +2163,5 @@ if __name__ == "__main__":
     test_compact_load_imm_encodings()
     test_compact_alu_imm8_encodings()
     test_relocatable_o_static_mut_data_initializers()
+    test_dead_alu_flag_cmp_pruning()
     print("ALL MOM ELF LIFTER TESTS PASSED!")
