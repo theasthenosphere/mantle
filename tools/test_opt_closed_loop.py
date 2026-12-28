@@ -11,17 +11,26 @@ Also reports .text bytes, lifted microop count, and dynamic interpreter steps.
 By default uses /tmp/mantle_ms/latest_seed when present (the active partner
 seed during the optimization campaign), else the repo seed from CURRENT_SEED.
 Override with MANTLE_OPT_COMPILER or UBELOER_TEST_COMPILER.
+
+CLI:
+  python3 tools/test_opt_closed_loop.py [--compiler PATH]
+  python3 tools/test_opt_closed_loop.py --compare BASELINE OPT
+
+`--compare` runs all 5 suites against two compiler binaries, asserts identical
+function outputs across every case, and prints a before/after table of .text
+bytes, lifted microops, and dynamic MOM interpreter steps.
 """
 
 from __future__ import annotations
 
+import argparse
 import os
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
 import unittest
-from typing import Any, Dict, List, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 ROOT = Path(__file__).resolve().parents[1]
 TOOLS_DIR = Path(__file__).resolve().parent
@@ -412,6 +421,7 @@ def run_closed_loop_suite(compiler: Path) -> Tuple[List[Dict[str, Any]], bool]:
                 "ok": True,
                 "mismatches": [],
                 "cases_checked": 0,
+                "outputs": [],
             }
 
             r_obj = subprocess.run([str(compiler), str(src), str(obj_path)], capture_output=True, text=True, timeout=60)
@@ -461,11 +471,17 @@ def run_closed_loop_suite(compiler: Path) -> Tuple[List[Dict[str, Any]], bool]:
                         report["mismatches"].append(
                             {"fn": fn_name, "args": args, "expected": expected, "error": str(exc)}
                         )
+                        report["outputs"].append(
+                            {"fn": fn_name, "args": list(args), "kind": kind, "error": str(exc)}
+                        )
                         continue
                     total_steps += interp._steps
                     got = _normalize(kind, raw)
                     exp = _normalize(kind, expected)
                     report["cases_checked"] += 1
+                    report["outputs"].append(
+                        {"fn": fn_name, "args": list(args), "kind": kind, "value": got}
+                    )
                     if got != exp:
                         report["ok"] = False
                         report["mismatches"].append(
@@ -493,7 +509,104 @@ def run_closed_loop_suite(compiler: Path) -> Tuple[List[Dict[str, Any]], bool]:
     return reports, all_ok
 
 
+def _output_key(program: str, entry: Dict[str, Any]) -> Tuple[Any, ...]:
+    value = entry["value"] if "value" in entry else ("ERROR", entry.get("error"))
+    return (program, entry["fn"], tuple(entry["args"]), entry["kind"])
+
+
+def compare_suite_outputs(
+    baseline_reports: List[Dict[str, Any]],
+    opt_reports: List[Dict[str, Any]],
+) -> List[Dict[str, Any]]:
+    """Return output differences between two closed-loop suite runs."""
+    base: Dict[Tuple[Any, ...], Any] = {}
+    opt: Dict[Tuple[Any, ...], Any] = {}
+    for r in baseline_reports:
+        for entry in r["outputs"]:
+            base[_output_key(r["name"], entry)] = entry.get("value", ("ERROR", entry.get("error")))
+    for r in opt_reports:
+        for entry in r["outputs"]:
+            opt[_output_key(r["name"], entry)] = entry.get("value", ("ERROR", entry.get("error")))
+    diffs: List[Dict[str, Any]] = []
+    for key in sorted(set(base) | set(opt), key=repr):
+        if key not in base:
+            diffs.append({"key": key, "baseline": "<missing>", "opt": opt[key]})
+        elif key not in opt:
+            diffs.append({"key": key, "baseline": base[key], "opt": "<missing>"})
+        elif base[key] != opt[key]:
+            diffs.append({"key": key, "baseline": base[key], "opt": opt[key]})
+    return diffs
+
+
+def _print_compare_table(
+    baseline_reports: List[Dict[str, Any]],
+    opt_reports: List[Dict[str, Any]],
+    diffs: List[Dict[str, Any]],
+) -> None:
+    diff_programs = {d["key"][0] for d in diffs}
+    header = (
+        f"{'program':<12} {'cases':>5}  {'text(B) base->opt (Δ)':<26} "
+        f"{'microops base->opt (Δ)':<26} {'steps base->opt (Δ)':<28} status"
+    )
+    print(header)
+    print("-" * len(header))
+    tot_cases = tot_bt = tot_ot = tot_bm = tot_om = tot_bs = tot_os = 0
+    opt_by_name = {r["name"]: r for r in opt_reports}
+    for br in baseline_reports:
+        orr = opt_by_name.get(br["name"])
+        if orr is None:
+            print(f"{br['name']:<12} {br['cases_checked']:>5}  (missing in opt run)")
+            continue
+        status = "IDENTICAL"
+        if not br["ok"] or not orr["ok"]:
+            status = "FAIL"
+        if br["name"] in diff_programs:
+            status = "DIFF"
+        print(
+            f"{br['name']:<12} {br['cases_checked']:>5}  "
+            f"{br['text_bytes']:>5} -> {orr['text_bytes']:<5} ({orr['text_bytes'] - br['text_bytes']:+d})       "
+            f"{br['lifted_microops']:>4} -> {orr['lifted_microops']:<4} ({orr['lifted_microops'] - br['lifted_microops']:+d})       "
+            f"{br['total_dynamic_steps']:>6} -> {orr['total_dynamic_steps']:<6} ({orr['total_dynamic_steps'] - br['total_dynamic_steps']:+d})      "
+            f"{status}"
+        )
+        tot_cases += br["cases_checked"]
+        tot_bt += br["text_bytes"]
+        tot_ot += orr["text_bytes"]
+        tot_bm += br["lifted_microops"]
+        tot_om += orr["lifted_microops"]
+        tot_bs += br["total_dynamic_steps"]
+        tot_os += orr["total_dynamic_steps"]
+    print("-" * len(header))
+    total_status = "IDENTICAL" if not diffs else "DIFF"
+    print(
+        f"{'TOTAL':<12} {tot_cases:>5}  "
+        f"{tot_bt:>5} -> {tot_ot:<5} ({tot_ot - tot_bt:+d})       "
+        f"{tot_bm:>4} -> {tot_om:<4} ({tot_om - tot_bm:+d})       "
+        f"{tot_bs:>6} -> {tot_os:<6} ({tot_os - tot_bs:+d})      "
+        f"{total_status}"
+    )
+
+
 class OptClosedLoopTests(unittest.TestCase):
+    def test_compare_suite_outputs_detects_mismatch(self) -> None:
+        base = [{"name": "p", "outputs": [
+            {"fn": "f", "args": [1], "kind": "i64", "value": 7},
+            {"fn": "g", "args": [], "kind": "i32", "value": 3},
+        ]}]
+        same = [{"name": "p", "outputs": [
+            {"fn": "f", "args": [1], "kind": "i64", "value": 7},
+            {"fn": "g", "args": [], "kind": "i32", "value": 3},
+        ]}]
+        self.assertEqual(compare_suite_outputs(base, same), [])
+        changed = [{"name": "p", "outputs": [
+            {"fn": "f", "args": [1], "kind": "i64", "value": 8},
+            {"fn": "g", "args": [], "kind": "i32", "value": 3},
+        ]}]
+        diffs = compare_suite_outputs(base, changed)
+        self.assertEqual(len(diffs), 1)
+        self.assertEqual(diffs[0]["baseline"], 7)
+        self.assertEqual(diffs[0]["opt"], 8)
+
     def test_multi_case_closed_loop_against_active_seed(self) -> None:
         compiler = _select_compiler()
         self.assertTrue(compiler.is_file(), f"compiler not found: {compiler}")
@@ -513,8 +626,51 @@ class OptClosedLoopTests(unittest.TestCase):
         self.assertTrue(all_ok, "closed-loop mismatches:\n" + "\n".join(lines))
 
 
-def main() -> int:
-    compiler = _select_compiler()
+def main(argv: Optional[List[str]] = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--compiler", type=Path, default=None, help="Compiler path for a single-suite run")
+    parser.add_argument(
+        "--compare",
+        nargs=2,
+        metavar=("BASELINE", "OPT"),
+        type=Path,
+        default=None,
+        help="Run the 5-suite suite against BASELINE and OPT, assert identical outputs, print before/after table",
+    )
+    args = parser.parse_args(argv)
+
+    if args.compare is not None:
+        baseline, opt = args.compare
+        for label, path in (("baseline", baseline), ("opt", opt)):
+            if not path.is_file():
+                print(f"ERROR: {label} compiler not found: {path}", file=sys.stderr)
+                return 2
+        base_reports, base_ok = run_closed_loop_suite(baseline)
+        opt_reports, opt_ok = run_closed_loop_suite(opt)
+        diffs = compare_suite_outputs(base_reports, opt_reports)
+        print("OPT closed-loop COMPARE")
+        print(f"  baseline = {baseline}")
+        print(f"  opt      = {opt}")
+        _print_compare_table(base_reports, opt_reports, diffs)
+        for r in base_reports + opt_reports:
+            for mm in r["mismatches"]:
+                print(f"  MISMATCH [{r['name']}] {mm}", file=sys.stderr)
+        for d in diffs:
+            print(f"  OUTPUT DIFF {d}", file=sys.stderr)
+        if not base_ok or not opt_ok:
+            print("COMPARE FAIL: one or both suite runs had mismatches", file=sys.stderr)
+            return 1
+        if diffs:
+            print(f"COMPARE FAIL: {len(diffs)} output difference(s) across baseline/opt", file=sys.stderr)
+            return 1
+        total_cases = sum(r["cases_checked"] for r in base_reports)
+        print(f"COMPARE PASS: outputs identical across all {total_cases} cases")
+        return 0
+
+    compiler = args.compiler if args.compiler is not None else _select_compiler()
+    if not compiler.is_file():
+        print(f"ERROR: compiler not found: {compiler}", file=sys.stderr)
+        return 2
     reports, all_ok = run_closed_loop_suite(compiler)
     print(f"OPT closed-loop suite compiler={compiler}")
     for r in reports:
