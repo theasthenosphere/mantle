@@ -7,6 +7,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import unittest
 
 _REPO_ROOT = pathlib.Path(__file__).resolve().parents[4]
 if str(_REPO_ROOT) not in sys.path:
@@ -1709,6 +1710,80 @@ load_const_at:
     print("rodata_abs64_text_relocation: PASS")
 
 
+def test_relocatable_o_static_mut_data_initializers() -> None:
+    """Verify relocatable .o non-zero static mut initializers land in .data and lift cleanly (MAT-7)."""
+    src = (
+        "static mut SEED: i64 = 12345;\n"
+        "static mut NEG: i64 = -7;\n"
+        "static mut ZERO: i64 = 0;\n"
+        "fn get_seed() -> i64 { SEED }\n"
+        "fn sum_statics() -> i64 { SEED + NEG + ZERO }\n"
+        "fn bump_seed(delta: i64) -> i64 { SEED = SEED + delta; SEED }\n"
+        "fn main() -> i32 { (get_seed() + sum_statics() + bump_seed(5)) as i32 }\n"
+    )
+    override = os.environ.get("MANTLE_OPT_COMPILER") or os.environ.get("UBELOER_TEST_COMPILER")
+    latest = pathlib.Path("/tmp/mantle_ms/latest_seed")
+    active_compiler = True
+    if override:
+        compiler = pathlib.Path(override)
+    elif latest.is_file():
+        compiler = latest
+    else:
+        active_compiler = False
+        rel = (_REPO_ROOT / "ubeloer_primitives/self_compiler/tools/CURRENT_SEED").read_text().strip()
+        compiler = (_REPO_ROOT / "ubeloer_primitives/self_compiler" / rel).resolve()
+
+    with tempfile.TemporaryDirectory(prefix="mom_static_data_") as td:
+        root = pathlib.Path(td)
+        src_path = root / "static_data.ub"
+        obj_path = root / "static_data.o"
+        src_path.write_text(src)
+        r = subprocess.run(
+            [str(compiler), str(src_path), str(obj_path)],
+            capture_output=True, text=True,
+        )
+        assert r.returncode == 0, f"compiler failed ({r.returncode}): {r.stderr}\n{r.stdout}"
+        raw = obj_path.read_bytes()
+        obj = parse_elf64(raw)
+        data_sec = obj.sections_by_name.get(".data")
+        bss_sec = obj.sections_by_name.get(".bss")
+        if data_sec is None:
+            if not active_compiler:
+                raise unittest.SkipTest(
+                    "fallback repo seed predates MAT-7 .data emission; "
+                    "active /tmp/mantle_ms/latest_seed does live verification"
+                )
+            raise AssertionError("compiler did not emit .data for non-zero static mut initializers")
+        syms = {s.name: s for s in obj.symbols if s.name}
+        for name, value in (("SEED", 12345), ("NEG", -7)):
+            sym = syms[name]
+            assert sym.st_shndx == data_sec.index, (
+                f"{name} symbol not in .data (shndx={sym.st_shndx}, data={data_sec.index})"
+            )
+            off = sym.st_value
+            assert data_sec.data[off:off + 8] == struct.pack("<q", value), (
+                f"{name} .data bytes {data_sec.data[off:off + 8]!r} != {struct.pack('<q', value)!r}"
+            )
+        assert bss_sec is not None, "expected zero static mut ZERO to stay in .bss"
+        zero = syms["ZERO"]
+        assert zero.st_shndx == bss_sec.index, (
+            f"ZERO should be in .bss (shndx={zero.st_shndx}, bss={bss_sec.index})"
+        )
+        assert bss_sec.sh_size >= 8
+
+        crate = lift_elf64_to_mom(raw, module_name="static_mut_data")
+        blob = crate.modules[0].data_segment.data
+        assert struct.pack("<q", 12345) in blob
+        assert struct.pack("<q", -7) in blob
+        interp = MicroopInterpreter()
+        assert interp.run(crate, "get_seed", []) == 12345
+        assert interp.run(crate, "sum_statics", []) == 12345 - 7
+        assert interp.run(crate, "bump_seed", [5]) == 12350
+        assert interp.run(crate, "main", []) == 37033
+
+    print("relocatable_o_static_mut_data_initializers: PASS (MAT-7 .data/.bss split + lift)")
+
+
 if __name__ == "__main__":
     test_differential_native_vs_mom()
     test_adversarial_fail_closed()
@@ -1723,4 +1798,5 @@ if __name__ == "__main__":
     test_0x66_word_prefix_parity()
     test_runtime_shim_calls_and_unknown_symbol_fail_closed()
     test_rodata_abs64_text_relocation()
+    test_relocatable_o_static_mut_data_initializers()
     print("ALL MOM ELF LIFTER TESTS PASSED!")

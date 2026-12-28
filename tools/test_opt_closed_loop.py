@@ -16,7 +16,7 @@ CLI:
   python3 tools/test_opt_closed_loop.py [--compiler PATH] [--ext .ub|.sigil]
   python3 tools/test_opt_closed_loop.py --compare BASELINE OPT [--ext .ub|.sigil]
 
-`--compare` runs all 15 suites against two compiler binaries, asserts identical
+`--compare` runs all 17 suites against two compiler binaries, asserts identical
 function outputs across every case, and prints a before/after table of .text
 bytes, lifted microops, and dynamic MOM interpreter steps.
 """
@@ -618,6 +618,139 @@ fn main() -> i32 {
 }
 """
 
+PROGRAM_UTF8_VALIDATE = r"""
+fn utf8_byte(data: u64, pos: i64) -> i64 {
+    if pos < 0 { return 0; }
+    if pos >= 8 { return 0; }
+    let sh = ((pos & 7) * 8) as u64;
+    ((data >> sh) & 255u64) as i64
+}
+
+fn utf8_seq_len(lead: i64) -> i64 {
+    let b = lead & 255;
+    if b < 128 { return 1; }
+    if b < 194 { return 0; }
+    if b < 224 { return 2; }
+    if b < 240 { return 3; }
+    if b < 245 { return 4; }
+    0
+}
+
+fn utf8_decode_at(data: u64, pos: i64, nbytes: i64) -> i64 {
+    if pos < 0 { return -1; }
+    if pos >= nbytes { return -1; }
+    let b0 = utf8_byte(data, pos);
+    let n = utf8_seq_len(b0);
+    if n == 0 { return -1; }
+    if pos + n > nbytes { return -1; }
+    if n == 1 { return (b0 << 3) | 1; }
+    let b1 = utf8_byte(data, pos + 1);
+    if (b1 & 192) != 128 { return -1; }
+    if n == 2 {
+        let cp = ((b0 & 31) << 6) | (b1 & 63);
+        if cp < 128 { return -1; }
+        return (cp << 3) | 2;
+    }
+    let b2 = utf8_byte(data, pos + 2);
+    if (b2 & 192) != 128 { return -1; }
+    if n == 3 {
+        if b0 == 224 { if b1 < 160 { return -1; } }
+        if b0 == 237 { if b1 >= 160 { return -1; } }
+        let cp = ((b0 & 15) << 12) | ((b1 & 63) << 6) | (b2 & 63);
+        if cp < 2048 { return -1; }
+        if cp >= 55296 { if cp <= 57343 { return -1; } }
+        return (cp << 3) | 3;
+    }
+    let b3 = utf8_byte(data, pos + 3);
+    if (b3 & 192) != 128 { return -1; }
+    if b0 == 240 { if b1 < 144 { return -1; } }
+    if b0 == 244 { if b1 >= 144 { return -1; } }
+    let cp = ((b0 & 7) << 18) | ((b1 & 63) << 12) | ((b2 & 63) << 6) | (b3 & 63);
+    if cp < 65536 { return -1; }
+    if cp > 1114111 { return -1; }
+    (cp << 3) | 4
+}
+
+fn utf8_codepoint(data: u64, nbytes: i64) -> i64 {
+    let dec = utf8_decode_at(data, 0, nbytes);
+    if dec < 0 { -1 } else { dec >> 3 }
+}
+
+fn utf8_validate(data: u64, nbytes: i64) -> i64 {
+    let mut pos: i64 = 0;
+    while pos < nbytes {
+        let dec = utf8_decode_at(data, pos, nbytes);
+        if dec < 0 { return 0; }
+        pos = pos + (dec & 7);
+    }
+    1
+}
+
+fn main() -> i32 {
+    let good = utf8_validate(34529625307202369u64, 7);
+    let cp = utf8_codepoint(34529625307202369u64, 7);
+    let bad = utf8_validate(8429805u64, 3);
+    ((good * 13 + cp + bad * 5) & 127) as i32
+}
+"""
+
+PROGRAM_MOD_ARITH = r"""
+fn mul_mod_u64(a: u64, b: u64, m: u64) -> u64 {
+    if m == 0u64 { return 0u64; }
+    let mut aa: u64 = a % m;
+    let mut bb: u64 = b % m;
+    let mut res: u64 = 0u64;
+    let mut i: i64 = 0;
+    while i < 64 {
+        if (bb & 1u64) != 0u64 {
+            if res >= m - aa { res = res - (m - aa); } else { res = res + aa; }
+        }
+        bb = bb >> 1;
+        if aa >= m - aa { aa = aa - (m - aa); } else { aa = aa + aa; }
+        i = i + 1;
+    }
+    res
+}
+
+fn pow_mod_u64(base: u64, exp: u64, m: u64) -> u64 {
+    if m == 0u64 { return 0u64; }
+    if m == 1u64 { return 0u64; }
+    let mut result: u64 = 1u64;
+    let mut b: u64 = base % m;
+    let mut e: u64 = exp;
+    while e != 0u64 {
+        if (e & 1u64) != 0u64 {
+            result = mul_mod_u64(result, b, m);
+        }
+        b = mul_mod_u64(b, b, m);
+        e = e >> 1;
+    }
+    result
+}
+
+fn mod_add_u64(a: u64, b: u64, m: u64) -> u64 {
+    if m == 0u64 { return 0u64; }
+    let x: u64 = a % m;
+    let y: u64 = b % m;
+    if x >= m - y { x - (m - y) } else { x + y }
+}
+
+fn mod_arith_sum(a: u64, b: u64, exp: u64, m: u64) -> u64 {
+    let p = pow_mod_u64(a, exp, m);
+    let q = mul_mod_u64(a, b, m);
+    let r = mod_add_u64(p, q, m);
+    mod_add_u64(r, b, m)
+}
+
+fn main() -> i32 {
+    let a = pow_mod_u64(2u64, 65537u64, 1000000007u64);
+    let b = mul_mod_u64(18446744073709551615u64, 12345678901234567890u64, 18446744073709551557u64);
+    let c = pow_mod_u64(123456789u64, 987654321u64, 18446744073709551557u64);
+    let d = mod_arith_sum(7u64, 9u64, 13u64, 1000003u64);
+    ((a ^ b ^ c ^ d) & 127u64) as i32
+}
+"""
+
 PROGRAM_WIDTHS = r"""
 fn mix16(a: i16, b: i16) -> i32 {
     let c: i16 = a + b;
@@ -1024,6 +1157,162 @@ def _expected_crc_main() -> int:
     d = _frame_checksum(7, 1311768467463790320, 8)
     e = _crc32_word(0, 12345678901234567890, 8)
     return _u64(a ^ b ^ d ^ e) & 127
+
+
+def _pack_bytes(bs: List[int]) -> int:
+    v = 0
+    for i, b in enumerate(bs):
+        v |= (b & 255) << (8 * i)
+    return _u64(v)
+
+
+def _utf8_byte(data: int, pos: int) -> int:
+    if pos < 0 or pos >= 8:
+        return 0
+    return (_u64(data) >> ((pos & 7) * 8)) & 255
+
+
+def _utf8_seq_len(lead: int) -> int:
+    b = _s64(lead) & 255
+    if b < 128:
+        return 1
+    if b < 194:
+        return 0
+    if b < 224:
+        return 2
+    if b < 240:
+        return 3
+    if b < 245:
+        return 4
+    return 0
+
+
+def _utf8_decode_at(data: int, pos: int, nbytes: int) -> int:
+    pos, nbytes = _s64(pos), _s64(nbytes)
+    if pos < 0 or pos >= nbytes:
+        return -1
+    b0 = _utf8_byte(data, pos)
+    n = _utf8_seq_len(b0)
+    if n == 0 or pos + n > nbytes:
+        return -1
+    if n == 1:
+        return _s64((b0 << 3) | 1)
+    b1 = _utf8_byte(data, pos + 1)
+    if (b1 & 192) != 128:
+        return -1
+    if n == 2:
+        cp = ((b0 & 31) << 6) | (b1 & 63)
+        if cp < 128:
+            return -1
+        return _s64((cp << 3) | 2)
+    b2 = _utf8_byte(data, pos + 2)
+    if (b2 & 192) != 128:
+        return -1
+    if n == 3:
+        if b0 == 224 and b1 < 160:
+            return -1
+        if b0 == 237 and b1 >= 160:
+            return -1
+        cp = ((b0 & 15) << 12) | ((b1 & 63) << 6) | (b2 & 63)
+        if cp < 2048 or 55296 <= cp <= 57343:
+            return -1
+        return _s64((cp << 3) | 3)
+    b3 = _utf8_byte(data, pos + 3)
+    if (b3 & 192) != 128:
+        return -1
+    if b0 == 240 and b1 < 144:
+        return -1
+    if b0 == 244 and b1 >= 144:
+        return -1
+    cp = ((b0 & 7) << 18) | ((b1 & 63) << 12) | ((b2 & 63) << 6) | (b3 & 63)
+    if cp < 65536 or cp > 1114111:
+        return -1
+    return _s64((cp << 3) | 4)
+
+
+def _utf8_codepoint(data: int, nbytes: int) -> int:
+    dec = _utf8_decode_at(data, 0, nbytes)
+    return -1 if dec < 0 else dec >> 3
+
+
+def _utf8_validate(data: int, nbytes: int) -> int:
+    pos = 0
+    while pos < _s64(nbytes):
+        dec = _utf8_decode_at(data, pos, nbytes)
+        if dec < 0:
+            return 0
+        pos += dec & 7
+    return 1
+
+
+def _expected_utf8_main() -> int:
+    packed = _pack_bytes([0x41, 0xC3, 0xA9, 0xE2, 0x82, 0xAC, 0x7A])
+    good = _utf8_validate(packed, 7)
+    cp = _utf8_codepoint(packed, 7)
+    bad = _utf8_validate(_pack_bytes([0xED, 0xA0, 0x80]), 3)
+    return (good * 13 + cp + bad * 5) & 127
+
+
+_U64_MAX_PRIME = 18446744073709551557
+
+
+def _mul_mod_u64(a: int, b: int, m: int) -> int:
+    a, b, m = _u64(a), _u64(b), _u64(m)
+    if m == 0:
+        return 0
+    aa, bb, res = a % m, b % m, 0
+    for _ in range(64):
+        if bb & 1:
+            if res >= m - aa:
+                res = res - (m - aa)
+            else:
+                res = res + aa
+        bb >>= 1
+        if aa >= m - aa:
+            aa = aa - (m - aa)
+        else:
+            aa = aa + aa
+    return _u64(res)
+
+
+def _pow_mod_u64(base: int, exp: int, m: int) -> int:
+    base, exp, m = _u64(base), _u64(exp), _u64(m)
+    if m == 0 or m == 1:
+        return 0
+    result = 1
+    b = base % m
+    e = exp
+    while e != 0:
+        if e & 1:
+            result = _mul_mod_u64(result, b, m)
+        b = _mul_mod_u64(b, b, m)
+        e >>= 1
+    return _u64(result)
+
+
+def _mod_add_u64(a: int, b: int, m: int) -> int:
+    a, b, m = _u64(a), _u64(b), _u64(m)
+    if m == 0:
+        return 0
+    x, y = a % m, b % m
+    if x >= m - y:
+        return _u64(x - (m - y))
+    return _u64(x + y)
+
+
+def _mod_arith_sum(a: int, b: int, exp: int, m: int) -> int:
+    p = _pow_mod_u64(a, exp, m)
+    q = _mul_mod_u64(a, b, m)
+    r = _mod_add_u64(p, q, m)
+    return _mod_add_u64(r, b, m)
+
+
+def _expected_mod_main() -> int:
+    a = _pow_mod_u64(2, 65537, 1000000007)
+    b = _mul_mod_u64(18446744073709551615, 12345678901234567890, _U64_MAX_PRIME)
+    c = _pow_mod_u64(123456789, 987654321, _U64_MAX_PRIME)
+    d = _mod_arith_sum(7, 9, 13, 1000003)
+    return (a ^ b ^ c ^ d) & 127
 
 
 def _expected_shifts_main() -> int:
@@ -1685,6 +1974,128 @@ def _programs() -> List[Dict[str, Any]]:
                     ],
                 ),
                 "main": ("i32", [([], _expected_crc_main())]),
+            },
+        },
+        {
+            "name": "utf8_validate",
+            "source": PROGRAM_UTF8_VALIDATE,
+            "main_exit": _expected_utf8_main(),
+            "functions": {
+                "utf8_seq_len": (
+                    "i64",
+                    [
+                        ([lead], _utf8_seq_len(lead))
+                        for lead in (0, 65, 127, 128, 193, 194, 223, 224, 239, 240, 244, 245, 255)
+                    ],
+                ),
+                "utf8_validate": (
+                    "i64",
+                    [
+                        ([_pack_bytes(bs), nbytes], _utf8_validate(_pack_bytes(bs), nbytes))
+                        for bs, nbytes in (
+                            ([0x41, 0xC3, 0xA9, 0xE2, 0x82, 0xAC, 0x7A], 7),
+                            ([0xC2, 0x80], 2), ([0xDF, 0xBF], 2),
+                            ([0xC0, 0x80], 2), ([0xC1, 0xBF], 2),
+                            ([0xC2, 0x7F], 2), ([0xC2], 1),
+                            ([0x80], 1), ([0xFF], 1),
+                            ([0xE0, 0xA0, 0x80], 3), ([0xE0, 0x9F, 0xBF], 3),
+                            ([0xE2, 0x82, 0xAC], 3), ([0xED, 0x9F, 0xBF], 3),
+                            ([0xED, 0xA0, 0x80], 3), ([0xE2, 0x82], 2),
+                            ([0xF0, 0x90, 0x80, 0x80], 4), ([0xF0, 0x8F, 0xBF, 0xBF], 4),
+                            ([0xF3, 0xBF, 0xBF, 0xBF], 4), ([0xF4, 0x8F, 0xBF, 0xBF], 4),
+                            ([0xF4, 0x90, 0x80, 0x80], 4), ([0xF5, 0x80, 0x80, 0x80], 4),
+                            ([0xF0, 0x90, 0x80], 3),
+                            ([0x41, 0xC3, 0xA9, 0xE2, 0x82, 0xAC, 0x7A], 6),
+                            ([0xC3, 0xA9, 0xE2, 0x82, 0xAC, 0x41], 6),
+                        )
+                    ],
+                ),
+                "utf8_codepoint": (
+                    "i64",
+                    [
+                        ([_pack_bytes(bs), nbytes], _utf8_codepoint(_pack_bytes(bs), nbytes))
+                        for bs, nbytes in (
+                            ([0x41], 1), ([0xC3, 0xA9], 2), ([0xE2, 0x82, 0xAC], 3),
+                            ([0xF0, 0x9F, 0x98, 0x80], 4), ([0xF4, 0x8F, 0xBF, 0xBF], 4),
+                            ([0xED, 0xA0, 0x80], 3), ([0xC0, 0x80], 2), ([0xF0, 0x9F, 0x98], 3),
+                        )
+                    ],
+                ),
+                "utf8_decode_at": (
+                    "i64",
+                    [
+                        ([_pack_bytes(bs), pos, nbytes], _utf8_decode_at(_pack_bytes(bs), pos, nbytes))
+                        for bs, pos, nbytes in (
+                            ([0x41, 0xC3, 0xA9, 0xE2, 0x82, 0xAC, 0x7A], 0, 7),
+                            ([0x41, 0xC3, 0xA9, 0xE2, 0x82, 0xAC, 0x7A], 1, 7),
+                            ([0x41, 0xC3, 0xA9, 0xE2, 0x82, 0xAC, 0x7A], 3, 7),
+                            ([0x41, 0xC3, 0xA9, 0xE2, 0x82, 0xAC, 0x7A], 6, 7),
+                            ([0x41, 0xC3, 0xA9, 0xE2, 0x82, 0xAC, 0x7A], 7, 7),
+                            ([0x41, 0xC3, 0xA9, 0xE2, 0x82, 0xAC, 0x7A], -1, 7),
+                        )
+                    ],
+                ),
+                "main": ("i32", [([], _expected_utf8_main())]),
+            },
+        },
+        {
+            "name": "mod_arith",
+            "source": PROGRAM_MOD_ARITH,
+            "main_exit": _expected_mod_main(),
+            "functions": {
+                "mul_mod_u64": (
+                    "u64",
+                    [
+                        ([a, b, m], _mul_mod_u64(a, b, m))
+                        for a, b, m in (
+                            (0, 0, 0), (1, 1, 1), (2, 3, 5),
+                            (123456789, 987654321, 1000000007),
+                            (_U64_MAX_PRIME - 1, _U64_MAX_PRIME - 1, _U64_MAX_PRIME),
+                            (_U64_MAX_PRIME - 1, 2, _U64_MAX_PRIME),
+                            (18446744073709551615, 12345678901234567890, _U64_MAX_PRIME),
+                            (12345678901234567890, 9876543210987654321, _U64_MAX_PRIME),
+                            (0, 5, _U64_MAX_PRIME), (5, 0, _U64_MAX_PRIME),
+                            (5, 7, 0), (5, 7, 2),
+                        )
+                    ],
+                ),
+                "pow_mod_u64": (
+                    "u64",
+                    [
+                        ([base, exp, m], _pow_mod_u64(base, exp, m))
+                        for base, exp, m in (
+                            (2, 10, 1000), (2, 0, 1000), (0, 0, 7),
+                            (3, 200, 1000000007), (2, 65537, 1000000007),
+                            (2, 64, _U64_MAX_PRIME),
+                            (123456789, 987654321, _U64_MAX_PRIME),
+                            (3, 5, 0), (2, 5, 1),
+                        )
+                    ],
+                ),
+                "mod_add_u64": (
+                    "u64",
+                    [
+                        ([a, b, m], _mod_add_u64(a, b, m))
+                        for a, b, m in (
+                            (0, 0, 7), (3, 4, 7),
+                            (18446744073709551615, 18446744073709551615, _U64_MAX_PRIME),
+                            (_U64_MAX_PRIME - 1, _U64_MAX_PRIME - 1, _U64_MAX_PRIME),
+                            (5, 7, 0), (5, 7, 1),
+                        )
+                    ],
+                ),
+                "mod_arith_sum": (
+                    "u64",
+                    [
+                        ([a, b, exp, m], _mod_arith_sum(a, b, exp, m))
+                        for a, b, exp, m in (
+                            (7, 9, 13, 1000003), (2, 3, 10, 1000),
+                            (123456789, 987654321, 12, _U64_MAX_PRIME),
+                            (0, 0, 0, 7), (5, 5, 5, 0),
+                        )
+                    ],
+                ),
+                "main": ("i32", [([], _expected_mod_main())]),
             },
         },
     ]
