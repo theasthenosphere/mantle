@@ -16,7 +16,7 @@ CLI:
   python3 tools/test_opt_closed_loop.py [--compiler PATH] [--ext .ub|.sigil]
   python3 tools/test_opt_closed_loop.py --compare BASELINE OPT [--ext .ub|.sigil]
 
-`--compare` runs all 17 suites against two compiler binaries, asserts identical
+`--compare` runs all 19 suites against two compiler binaries, asserts identical
 function outputs across every case, and prints a before/after table of .text
 bytes, lifted microops, and dynamic MOM interpreter steps.
 """
@@ -751,6 +751,149 @@ fn main() -> i32 {
 }
 """
 
+PROGRAM_BASE64_CODEC = r"""
+fn b64_val(ch: i64) -> i64 {
+    let c = ch & 255;
+    if c >= 65 { if c <= 90 { return c - 65; } }
+    if c >= 97 { if c <= 122 { return c - 97 + 26; } }
+    if c >= 48 { if c <= 57 { return c - 48 + 52; } }
+    if c == 43 { return 62; }
+    if c == 47 { return 63; }
+    -1
+}
+
+fn b64_char(v: i64) -> i64 {
+    let x = v & 63;
+    if x < 26 { return 65 + x; }
+    if x < 52 { return 97 + (x - 26); }
+    if x < 62 { return 48 + (x - 52); }
+    if x == 62 { return 43; }
+    47
+}
+
+fn b64_encode3(b0: i64, b1: i64, b2: i64, nbytes: i64) -> u64 {
+    let g = ((b0 & 255) << 16) | ((b1 & 255) << 8) | (b2 & 255);
+    let p0 = b64_char((g >> 18) & 63);
+    let p1 = b64_char((g >> 12) & 63);
+    let mut p2: i64 = 61;
+    if nbytes >= 2 { p2 = b64_char((g >> 6) & 63); }
+    let mut p3: i64 = 61;
+    if nbytes >= 3 { p3 = b64_char(g & 63); }
+    (p0 as u64) | ((p1 as u64) << 8) | ((p2 as u64) << 16) | ((p3 as u64) << 24)
+}
+
+fn b64_decode_quad(w: u64) -> i64 {
+    let c0 = (w & 255u64) as i64;
+    let c1 = ((w >> 8) & 255u64) as i64;
+    let c2 = ((w >> 16) & 255u64) as i64;
+    let c3 = ((w >> 24) & 255u64) as i64;
+    if c0 == 61 { return -1; }
+    if c1 == 61 { return -1; }
+    let v0 = b64_val(c0);
+    let v1 = b64_val(c1);
+    if v0 < 0 { return -1; }
+    if v1 < 0 { return -1; }
+    if c2 == 61 {
+        if c3 != 61 { return -1; }
+        if (v1 & 15) != 0 { return -1; }
+        let g0 = (v0 << 18) | (v1 << 12);
+        return 16777216 | (g0 >> 16);
+    }
+    let v2 = b64_val(c2);
+    if v2 < 0 { return -1; }
+    if c3 == 61 {
+        if (v2 & 3) != 0 { return -1; }
+        let g1 = (v0 << 18) | (v1 << 12) | (v2 << 6);
+        return 33554432 | (g1 >> 8);
+    }
+    let v3 = b64_val(c3);
+    if v3 < 0 { return -1; }
+    50331648 | (v0 << 18) | (v1 << 12) | (v2 << 6) | v3
+}
+
+fn b64_roundtrip(b0: i64, b1: i64, b2: i64, nbytes: i64) -> i64 {
+    let enc = b64_encode3(b0, b1, b2, nbytes);
+    b64_decode_quad(enc)
+}
+
+fn main() -> i32 {
+    let enc = b64_encode3(77, 97, 110, 3);
+    let dec = b64_decode_quad(enc);
+    let one = b64_encode3(102, 0, 0, 1);
+    let bad = b64_decode_quad(1027434586u64);
+    let vals = b64_val(90) + b64_val(97) + b64_val(57) + b64_val(43) + b64_val(47) + b64_char(62) + b64_char(63);
+    let e0 = (enc & 255u64) as i64;
+    let o0 = (one & 255u64) as i64;
+    let d0 = dec & 255;
+    ((e0 + o0 + d0 + bad * 3 + vals) & 127) as i32
+}
+"""
+
+PROGRAM_SHA256_ROUND = r"""
+fn rotr32(x: u32, n: u32) -> u32 {
+    let s = n & 31u32;
+    if s == 0u32 { return x; }
+    (x >> s) | (x << (32u32 - s))
+}
+
+fn small_sigma0(x: u32) -> u32 {
+    rotr32(x, 7u32) ^ rotr32(x, 18u32) ^ (x >> 3u32)
+}
+
+fn small_sigma1(x: u32) -> u32 {
+    rotr32(x, 17u32) ^ rotr32(x, 19u32) ^ (x >> 10u32)
+}
+
+fn big_sigma0(x: u32) -> u32 {
+    rotr32(x, 2u32) ^ rotr32(x, 13u32) ^ rotr32(x, 22u32)
+}
+
+fn big_sigma1(x: u32) -> u32 {
+    rotr32(x, 6u32) ^ rotr32(x, 11u32) ^ rotr32(x, 25u32)
+}
+
+fn ch32(e: u32, f: u32, g: u32) -> u32 {
+    (e & f) ^ ((!e) & g)
+}
+
+fn maj32(a: u32, b: u32, c: u32) -> u32 {
+    (a & b) ^ (a & c) ^ (b & c)
+}
+
+fn sha256_t1(h: u32, e: u32, f: u32, g: u32, k: u32, w: u32) -> u32 {
+    h.wrapping_add(big_sigma1(e)).wrapping_add(ch32(e, f, g)).wrapping_add(k).wrapping_add(w)
+}
+
+fn sha256_t2(a: u32, b: u32, c: u32) -> u32 {
+    big_sigma0(a).wrapping_add(maj32(a, b, c))
+}
+
+fn sha256_round_ae(a: u32, b: u32, c: u32, d: u32, e: u32, f: u32, g: u32, h: u32, k: u32, w: u32) -> u64 {
+    let t1 = sha256_t1(h, e, f, g, k, w);
+    let t2 = sha256_t2(a, b, c);
+    let na = t1.wrapping_add(t2);
+    let ne = d.wrapping_add(t1);
+    ((na as u64) << 32) | (ne as u64)
+}
+
+fn main() -> i32 {
+    let a: u32 = 0x6a09e667u32;
+    let b: u32 = 0xbb67ae85u32;
+    let c: u32 = 0x3c6ef372u32;
+    let d: u32 = 0xa54ff53au32;
+    let e: u32 = 0x510e527fu32;
+    let f: u32 = 0x9b05688cu32;
+    let g: u32 = 0x1f83d9abu32;
+    let h: u32 = 0x5be0cd19u32;
+    let r = sha256_round_ae(a, b, c, d, e, f, g, h, 0x428a2f98u32, 0x61626380u32);
+    let s0 = small_sigma0(0x61626380u32);
+    let s1 = small_sigma1(0x5be0cd19u32);
+    let mix = (s0 ^ s1 ^ ch32(e, f, g) ^ maj32(a, b, c)) & 127u32;
+    let v = ((r & 127u64) as i64) + (((r >> 32) & 127u64) as i64) + (mix as i64);
+    (v & 127) as i32
+}
+"""
+
 PROGRAM_WIDTHS = r"""
 fn mix16(a: i16, b: i16) -> i32 {
     let c: i16 = a + b;
@@ -1313,6 +1456,154 @@ def _expected_mod_main() -> int:
     c = _pow_mod_u64(123456789, 987654321, _U64_MAX_PRIME)
     d = _mod_arith_sum(7, 9, 13, 1000003)
     return (a ^ b ^ c ^ d) & 127
+
+
+def _b64_val(ch: int) -> int:
+    c = _s64(ch) & 255
+    if 65 <= c <= 90:
+        return c - 65
+    if 97 <= c <= 122:
+        return c - 97 + 26
+    if 48 <= c <= 57:
+        return c - 48 + 52
+    if c == 43:
+        return 62
+    if c == 47:
+        return 63
+    return -1
+
+
+def _b64_char(v: int) -> int:
+    x = _s64(v) & 63
+    if x < 26:
+        return 65 + x
+    if x < 52:
+        return 97 + (x - 26)
+    if x < 62:
+        return 48 + (x - 52)
+    if x == 62:
+        return 43
+    return 47
+
+
+def _b64_encode3(b0: int, b1: int, b2: int, nbytes: int) -> int:
+    g = ((_s64(b0) & 255) << 16) | ((_s64(b1) & 255) << 8) | (_s64(b2) & 255)
+    p0 = _b64_char((g >> 18) & 63)
+    p1 = _b64_char((g >> 12) & 63)
+    p2 = _b64_char((g >> 6) & 63) if nbytes >= 2 else 61
+    p3 = _b64_char(g & 63) if nbytes >= 3 else 61
+    return _u64(p0 | (p1 << 8) | (p2 << 16) | (p3 << 24))
+
+
+def _b64_decode_quad(w: int) -> int:
+    w = _u64(w)
+    c0, c1 = w & 255, (w >> 8) & 255
+    c2, c3 = (w >> 16) & 255, (w >> 24) & 255
+    if c0 == 61 or c1 == 61:
+        return -1
+    v0, v1 = _b64_val(c0), _b64_val(c1)
+    if v0 < 0 or v1 < 0:
+        return -1
+    if c2 == 61:
+        if c3 != 61 or (v1 & 15):
+            return -1
+        g0 = (v0 << 18) | (v1 << 12)
+        return _s64(16777216 | (g0 >> 16))
+    v2 = _b64_val(c2)
+    if v2 < 0:
+        return -1
+    if c3 == 61:
+        if v2 & 3:
+            return -1
+        g1 = (v0 << 18) | (v1 << 12) | (v2 << 6)
+        return _s64(33554432 | (g1 >> 8))
+    v3 = _b64_val(c3)
+    if v3 < 0:
+        return -1
+    return _s64(50331648 | (v0 << 18) | (v1 << 12) | (v2 << 6) | v3)
+
+
+def _b64_roundtrip(b0: int, b1: int, b2: int, nbytes: int) -> int:
+    return _b64_decode_quad(_b64_encode3(b0, b1, b2, nbytes))
+
+
+def _expected_base64_main() -> int:
+    enc = _b64_encode3(77, 97, 110, 3)
+    dec = _b64_decode_quad(enc)
+    one = _b64_encode3(102, 0, 0, 1)
+    bad = _b64_decode_quad(_pack_bytes([0x5A, 0x68, 0x3D, 0x3D]))
+    vals = (
+        _b64_val(90) + _b64_val(97) + _b64_val(57) + _b64_val(43)
+        + _b64_val(47) + _b64_char(62) + _b64_char(63)
+    )
+    return ((enc & 255) + (one & 255) + (dec & 255) + bad * 3 + vals) & 127
+
+
+def _rotr32(x: int, n: int) -> int:
+    x = _u32(x)
+    s = _u32(n) & 31
+    if s == 0:
+        return x
+    return _u32((x >> s) | (x << (32 - s)))
+
+
+def _small_sigma0(x: int) -> int:
+    x = _u32(x)
+    return _u32(_rotr32(x, 7) ^ _rotr32(x, 18) ^ (x >> 3))
+
+
+def _small_sigma1(x: int) -> int:
+    x = _u32(x)
+    return _u32(_rotr32(x, 17) ^ _rotr32(x, 19) ^ (x >> 10))
+
+
+def _big_sigma0(x: int) -> int:
+    x = _u32(x)
+    return _u32(_rotr32(x, 2) ^ _rotr32(x, 13) ^ _rotr32(x, 22))
+
+
+def _big_sigma1(x: int) -> int:
+    x = _u32(x)
+    return _u32(_rotr32(x, 6) ^ _rotr32(x, 11) ^ _rotr32(x, 25))
+
+
+def _ch32(e: int, f: int, g: int) -> int:
+    e, f, g = _u32(e), _u32(f), _u32(g)
+    return _u32((e & f) ^ ((~e) & g))
+
+
+def _maj32(a: int, b: int, c: int) -> int:
+    a, b, c = _u32(a), _u32(b), _u32(c)
+    return _u32((a & b) ^ (a & c) ^ (b & c))
+
+
+def _sha256_t1(h: int, e: int, f: int, g: int, k: int, w: int) -> int:
+    h, e, f, g, k, w = map(_u32, (h, e, f, g, k, w))
+    return _u32(h + _big_sigma1(e) + _ch32(e, f, g) + k + w)
+
+
+def _sha256_t2(a: int, b: int, c: int) -> int:
+    a, b, c = _u32(a), _u32(b), _u32(c)
+    return _u32(_big_sigma0(a) + _maj32(a, b, c))
+
+
+def _sha256_round_ae(a: int, b: int, c: int, d: int, e: int, f: int, g: int, h: int, k: int, w: int) -> int:
+    t1 = _sha256_t1(h, e, f, g, k, w)
+    t2 = _sha256_t2(a, b, c)
+    na = _u32(t1 + t2)
+    ne = _u32(_u32(d) + t1)
+    return _u64((na << 32) | ne)
+
+
+def _expected_sha256_main() -> int:
+    a, b, c, d = 0x6A09E667, 0xBB67AE85, 0x3C6EF372, 0xA54FF53A
+    e, f, g, h = 0x510E527F, 0x9B05688C, 0x1F83D9AB, 0x5BE0CD19
+    r = _sha256_round_ae(a, b, c, d, e, f, g, h, 0x428A2F98, 0x61626380)
+    mix = (
+        _small_sigma0(0x61626380) ^ _small_sigma1(0x5BE0CD19)
+        ^ _ch32(e, f, g) ^ _maj32(a, b, c)
+    ) & 127
+    return ((r & 127) + ((r >> 32) & 127) + mix) & 127
 
 
 def _expected_shifts_main() -> int:
@@ -2096,6 +2387,159 @@ def _programs() -> List[Dict[str, Any]]:
                     ],
                 ),
                 "main": ("i32", [([], _expected_mod_main())]),
+            },
+        },
+        {
+            "name": "base64_codec",
+            "source": PROGRAM_BASE64_CODEC,
+            "main_exit": _expected_base64_main(),
+            "functions": {
+                "b64_val": (
+                    "i64",
+                    [([c], _b64_val(c)) for c in (65, 90, 97, 122, 48, 57, 43, 47, 61, 32, 0, 255)],
+                ),
+                "b64_char": (
+                    "i64",
+                    [([v], _b64_char(v)) for v in (0, 25, 26, 51, 52, 61, 62, 63, 64, 127, -1)],
+                ),
+                "b64_encode3": (
+                    "u64",
+                    [
+                        ([b0, b1, b2, nbytes], _b64_encode3(b0, b1, b2, nbytes))
+                        for b0, b1, b2, nbytes in (
+                            (77, 97, 110, 3), (102, 0, 0, 1), (102, 111, 0, 2),
+                            (0, 255, 128, 3), (255, 254, 253, 3), (1, 2, 3, 2), (1, 2, 3, 1),
+                        )
+                    ],
+                ),
+                "b64_decode_quad": (
+                    "i64",
+                    [
+                        ([_pack_bytes(bs)], _b64_decode_quad(_pack_bytes(bs)))
+                        for bs in (
+                            [0x54, 0x57, 0x46, 0x75],  # TWFu
+                            [0x5A, 0x67, 0x3D, 0x3D],  # Zg==
+                            [0x5A, 0x6D, 0x38, 0x3D],  # Zm8=
+                            [0x5A, 0x6D, 0x39, 0x76],  # Zm9v
+                            [0x41, 0x41, 0x45, 0x43],  # AAEC
+                            [0x2F, 0x2F, 0x37, 0x39],  # //79
+                            [0x5A, 0x68, 0x3D, 0x3D],  # Zh== (bad pad bits)
+                            [0x5A, 0x67, 0x3D, 0x41],  # Zg=A
+                            [0x5A, 0x3D, 0x3D, 0x3D],  # Z===
+                            [0x3D, 0x3D, 0x3D, 0x3D],  # ====
+                            [0x5A, 0x6D, 0x39, 0x3D],  # Zm9=
+                            [0x54, 0x51, 0x3D, 0x3D],  # TQ==
+                            [0x54, 0x57, 0x45, 0x3D],  # TWE=
+                        )
+                    ],
+                ),
+                "b64_roundtrip": (
+                    "i64",
+                    [
+                        ([b0, b1, b2, nbytes], _b64_roundtrip(b0, b1, b2, nbytes))
+                        for b0, b1, b2, nbytes in (
+                            (77, 97, 110, 3), (102, 0, 0, 1), (102, 111, 0, 2),
+                            (0, 255, 128, 3), (255, 254, 253, 3),
+                        )
+                    ],
+                ),
+                "main": ("i32", [([], _expected_base64_main())]),
+            },
+        },
+        {
+            "name": "sha256_round",
+            "source": PROGRAM_SHA256_ROUND,
+            "main_exit": _expected_sha256_main(),
+            "functions": {
+                "rotr32": (
+                    "u32",
+                    [
+                        ([x, n], _rotr32(x, n))
+                        for x in (0, 1, 0x80000000, 0xFFFFFFFF, 0x12345678)
+                        for n in (0, 1, 7, 13, 31)
+                    ],
+                ),
+                "small_sigma0": (
+                    "u32",
+                    [
+                        ([x], _small_sigma0(x))
+                        for x in (0, 1, 0x80000000, 0xFFFFFFFF, 0x61626380, 0x5BE0CD19)
+                    ],
+                ),
+                "small_sigma1": (
+                    "u32",
+                    [
+                        ([x], _small_sigma1(x))
+                        for x in (0, 1, 0x80000000, 0xFFFFFFFF, 0x61626380, 0x5BE0CD19)
+                    ],
+                ),
+                "big_sigma0": (
+                    "u32",
+                    [([x], _big_sigma0(x)) for x in (0, 1, 0x80000000, 0xFFFFFFFF, 0x6A09E667)],
+                ),
+                "big_sigma1": (
+                    "u32",
+                    [([x], _big_sigma1(x)) for x in (0, 1, 0x80000000, 0xFFFFFFFF, 0x510E527F)],
+                ),
+                "ch32": (
+                    "u32",
+                    [
+                        ([e, f, g], _ch32(e, f, g))
+                        for e, f, g in (
+                            (0, 0, 0), (0xFFFFFFFF, 0, 0xFFFFFFFF),
+                            (0x12345678, 0x9ABCDEF0, 0x0FEDCBA9),
+                            (0xAAAAAAAA, 0x55555555, 0xFFFFFFFF),
+                        )
+                    ],
+                ),
+                "maj32": (
+                    "u32",
+                    [
+                        ([a, b, c], _maj32(a, b, c))
+                        for a, b, c in (
+                            (0, 0, 0), (0xFFFFFFFF, 0xFFFFFFFF, 0),
+                            (0x12345678, 0x9ABCDEF0, 0x0FEDCBA9),
+                            (0xAAAAAAAA, 0x55555555, 0xFFFFFFFF),
+                        )
+                    ],
+                ),
+                "sha256_t1": (
+                    "u32",
+                    [
+                        ([h, e, f, g, k, w], _sha256_t1(h, e, f, g, k, w))
+                        for h, e, f, g, k, w in (
+                            (0x5BE0CD19, 0x510E527F, 0x9B05688C, 0x1F83D9AB, 0x428A2F98, 0x61626380),
+                            (0, 0, 0, 0, 0, 0),
+                            (0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF),
+                            (1, 2, 3, 4, 5, 6),
+                        )
+                    ],
+                ),
+                "sha256_t2": (
+                    "u32",
+                    [
+                        ([a, b, c], _sha256_t2(a, b, c))
+                        for a, b, c in (
+                            (0x6A09E667, 0xBB67AE85, 0x3C6EF372),
+                            (0, 0, 0), (0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF), (1, 2, 3),
+                        )
+                    ],
+                ),
+                "sha256_round_ae": (
+                    "u64",
+                    [
+                        ([a, b, c, d, e, f, g, h, k, w], _sha256_round_ae(a, b, c, d, e, f, g, h, k, w))
+                        for a, b, c, d, e, f, g, h, k, w in (
+                            (0x6A09E667, 0xBB67AE85, 0x3C6EF372, 0xA54FF53A,
+                             0x510E527F, 0x9B05688C, 0x1F83D9AB, 0x5BE0CD19, 0x428A2F98, 0x61626380),
+                            (0, 0, 0, 0, 0, 0, 0, 0, 0, 0),
+                            (0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF,
+                             0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF),
+                            (1, 2, 3, 4, 5, 6, 7, 8, 9, 10),
+                        )
+                    ],
+                ),
+                "main": ("i32", [([], _expected_sha256_main())]),
             },
         },
     ]
