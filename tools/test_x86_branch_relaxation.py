@@ -40,6 +40,40 @@ class BranchRelaxation(unittest.TestCase):
                     self.assertEqual(result.stderr, b"")
 
     @unittest.skipUnless(shutil.which("objdump"), "objdump unavailable")
+    def test_encoded_targets_are_instruction_boundaries(self):
+        short_count = long_count = 0
+        with tempfile.TemporaryDirectory() as tmp:
+            for count in range(41):
+                exe = self.compile_case(Path(tmp), count)
+                disassembly = subprocess.check_output(
+                    ["objdump", "-d", "--insn-width=16", str(exe)], text=True)
+                instructions = {}
+                for line in disassembly.splitlines():
+                    parts = line.split("\t")
+                    if len(parts) < 3 or not re.fullmatch(r"\s*[0-9a-f]+:", parts[0]):
+                        continue
+                    address = int(parts[0].strip().rstrip(":"), 16)
+                    instructions[address] = (bytes.fromhex(parts[1]), parts[2].strip())
+                for address, (encoded, assembly) in instructions.items():
+                    branch = re.match(r"j[a-z]+\s+([0-9a-f]+)\b", assembly)
+                    if not branch:
+                        continue
+                    target = int(branch.group(1), 16)
+                    if encoded[0] == 0xEB or 0x70 <= encoded[0] <= 0x7F:
+                        displacement = int.from_bytes(encoded[1:2], "little", signed=True)
+                        short_count += 1
+                    elif encoded[0] == 0xE9 or (encoded[0] == 0x0F and 0x80 <= encoded[1] <= 0x8F):
+                        displacement = int.from_bytes(encoded[-4:], "little", signed=True)
+                        long_count += 1
+                    else:
+                        continue
+                    with self.subTest(count=count, address=hex(address)):
+                        self.assertEqual(address + len(encoded) + displacement, target)
+                        self.assertIn(target, instructions)
+        self.assertGreater(short_count, 0)
+        self.assertGreater(long_count, 0)
+
+    @unittest.skipUnless(shutil.which("objdump"), "objdump unavailable")
     def test_forward_branch_accounts_for_its_own_shrink(self):
         with tempfile.TemporaryDirectory() as tmp:
             exe = self.compile_case(Path(tmp), 18)
