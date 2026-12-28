@@ -29290,7 +29290,13 @@ pub {struct: FnLowerer}
         !do : (call self push_stmt push_cont (fcall Statement::Assign (new Place local idx_var projection (fcall Vec::new)) (fcall Rvalue::Use (fcall Operand::Copy (new Place local next_idx projection (fcall Vec::new))))))
         !do : (call self set_terminator push_cont (fcall Terminator::Goto hdr_blk))
         !set (field self current_block) : exit_blk
-        !do : (call self propagate_local_ref_to_temp (field bp local) out_vec (ref seq_elem_ty))
+        {flow: stmt}
+          !kind : if
+          !cond : (or (not (call self local_is_ref_or_ptr (field bp local))) (call self is_local_ref (field bp local)))
+          {then}
+            !do : (call self mark_local_ref out_vec)
+          {/then}
+        {/flow: stmt}
         !return : (new Place local out_vec projection (fcall Vec::new))
       {/then}
     {/flow: stmt}
@@ -29299,7 +29305,13 @@ pub {struct: FnLowerer}
     @proj (call (field bp projection) clone)
     !do : (call proj push (fcall PlaceElem::Subslice lo_local hi_local))
     !do : (call self push_stmt (field self current_block) (fcall Statement::Assign (new Place local tmp projection (fcall Vec::new)) (fcall Rvalue::Use (fcall Operand::Copy (new Place local (field bp local) projection proj)))))
-    !do : (call self propagate_local_ref_to_temp (field bp local) tmp (ref result_ty))
+    {flow: stmt}
+      !kind : if
+      !cond : (or (not (call self local_is_ref_or_ptr (field bp local))) (call self is_local_ref (field bp local)))
+      {then}
+        !do : (call self mark_local_ref tmp)
+      {/then}
+    {/flow: stmt}
     ~result (new Place local tmp projection (fcall Vec::new))
   {/fn: lower_index_range_slice}
   {fn: lower_tuple}

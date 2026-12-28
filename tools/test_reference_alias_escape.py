@@ -92,6 +92,18 @@ class ReferenceAliasEscape(unittest.TestCase):
             "vec-pop-local-ref": (
                 "fn bad() -> &i32 { let x = 42; let v = vec![&x]; v.pop().unwrap() }"
             ),
+            "array-slice-return": (
+                "fn bad() -> &[i32] { let a = [1, 2]; &a[..] }"
+            ),
+            "array-range-slice-return": (
+                "fn bad() -> &[i32] { let a = [1, 2]; &a[0..1] }"
+            ),
+            "vec-slice-return": (
+                "fn bad() -> &[i32] { let v = vec![1, 2]; &v[..] }"
+            ),
+            "string-index-slice-return": (
+                "fn bad() -> &str { let s = String::from(\"hi\"); &s[..] }"
+            ),
             "closure-return-local-ref": (
                 "fn bad() -> &i32 { let x = 42; let f = |y: &i32| y; f(&x) }"
             ),
@@ -138,11 +150,15 @@ fn str_ok(s: &String) -> &str { s.as_str() }
 fn trim_ok(s: &String) -> &str { s.trim() }
 fn get_ok(s: &str) -> Option<&str> { s.get(0..1) }
 fn slice_ok(a: &[i32; 2]) -> &i32 { &a[0] }
+fn array_slice_ok(a: &[i32; 2]) -> &[i32] { &a[..] }
+fn vec_slice_ok(v: &Vec<i32>) -> &[i32] { &v[..] }
+fn str_slice_ok(s: &String) -> &str { &s[..] }
 fn main() -> i32 {
     let s = String::from("hi");
     let a = [40, 2];
+    let v = vec![40, 2];
     let part = get_ok(str_ok(&s));
-    if *slice_ok(&a) == 40 && trim_ok(&s).len() == 2 {
+    if *slice_ok(&a) == 40 && trim_ok(&s).len() == 2 && array_slice_ok(&a)[0] == 40 && vec_slice_ok(&v)[0] == 40 && str_slice_ok(&s).len() == 2 {
         match part { Some(v) => if v.len() == 1 { 42 } else { 1 }, None => 1 }
     } else { 1 }
 }
