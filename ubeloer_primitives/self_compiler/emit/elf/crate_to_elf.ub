@@ -16719,6 +16719,7 @@ pub {fn: crate_to_elf_executable}
     {/body}
   {/flow: stmt}
   @unresolved_names :: Vec<String> : (fcall Vec::new)
+  @unresolved_seen :: HashMap<String, bool> : (fcall HashMap::new)
   @uk :: usize : 0
   {flow: stmt}
     !kind : while
@@ -16741,27 +16742,12 @@ pub {fn: crate_to_elf_executable}
             // unresolved list: it is DEFINED, just not in fn_offsets. Without
             // this every extern-static slot would be treated as an undefined
             // callee, get a 3-byte noop stub below, and set link_error.
-            @dup :: bool : (call data_offsets contains_key cname)
-            @di :: usize : 0
-            {flow: stmt}
-              !kind : while
-              !cond : (lt di (call unresolved_names len))
-              {body}
-                @de :: bool : (and (eq (call (index unresolved_names di) len) (call cname len)) (fcall slice_bytes_eq (ref (index unresolved_names di)) 0 cname 0 (call cname len)))
-                {flow: stmt}
-                  !kind : if
-                  !cond : de
-                  {then}
-                    !set dup : true
-                  {/then}
-                {/flow: stmt}
-                !set di : (add di 1)
-              {/body}
-            {/flow: stmt}
+            @dup :: bool : (or (call data_offsets contains_key cname) (call unresolved_seen contains_key cname))
             {flow: result}
               !kind : if
               !cond : (not dup)
               {then}
+                !do : (call unresolved_seen insert (call cname clone) true)
                 !do : (call unresolved_names push (call cname clone))
               {/then}
             {/flow: result}

@@ -2041,21 +2041,12 @@ pub {struct: FnLowerer}
       @idx :: usize :
     {/params}
     @ret :: Ty :
-    @i :: usize : 0
     {flow: stmt}
-      !kind : for
-      !pat : local
-      !iter : (ref (field (field self body) locals))
-      {body}
-        {flow: stmt}
-          !kind : if
-          !cond : (eq i idx)
-          {then}
-            !return : (call (field local ty) clone)
-          {/then}
-        {/flow: stmt}
-        !set i : (add i 1)
-      {/body}
+      !kind : if
+      !cond : (lt idx (call (field (field self body) locals) len))
+      {then}
+        !return : (call (field (index (field (field self body) locals) idx) ty) clone)
+      {/then}
     {/flow: stmt}
     ~result Ty::Unit
   {/fn: local_ty_at}
@@ -2276,24 +2267,22 @@ pub {struct: FnLowerer}
       @name :: &str :
     {/params}
     @ret :: i64 :
-    @n :: usize : (call (field self local_names) len)
-    @result :: i64 : (neg 1)
-    @si :: usize : 0
+    @si :: usize : (call (field self local_names) len)
     {flow: stmt}
       !kind : while
-      !cond : (lt si n)
+      !cond : (gt si 0)
       {body}
+        !set si : (sub si 1)
         {flow: stmt}
           !kind : if
           !cond : (fcall str_eq_ub (call (index (field self local_names) si) as_str) name)
           {then}
-            !set result : (cast (index (field self local_name_ids) si) i64)
+            !return : (cast (index (field self local_name_ids) si) i64)
           {/then}
         {/flow: stmt}
-        !set si : (add si 1)
       {/body}
     {/flow: stmt}
-    ~result result
+    ~result (neg 1)
   {/fn: lookup_local}
   // §A init (row init_use_uninit): a local is "still uninitialized" iff it was declared by a
   // no-init `let x: T;` (recorded in uninit_local_ids) AND has not since been assigned
