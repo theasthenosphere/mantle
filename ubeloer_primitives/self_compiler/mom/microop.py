@@ -210,7 +210,10 @@ class MicroopKind(IntEnum):
     STORE_LOCAL = 0x63   # What: store to stack-frame local slot
     LOAD_LOCAL = 0x64    # What: load from stack-frame local slot
 
-    # What: Atomic operations (0x70-0x7F) -- scaffolded for future
+    # What: Atomic operations (0x70-0x7F). Store/Fadd/Cas operands are
+    #       [mem, src_reg, width_bytes] and mirror xchg/xadd/cmpxchg (xchg and
+    #       xadd return old memory in src_reg; cmpxchg compares/updates RAX).
+    #       AtomicLoad remains deliberately refused by the encoders.
     ATOMIC_LOAD = 0x70
     ATOMIC_STORE = 0x71
     ATOMIC_CAS = 0x72

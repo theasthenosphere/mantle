@@ -963,13 +963,16 @@ def lift_function_bytes(
         has_66 = False
         has_2e = False
         has_f3 = False
-        while pos < n and code[pos] in (0x66, 0x2E, 0xF3):
+        has_lock = False
+        while pos < n and code[pos] in (0x66, 0x2E, 0xF3, 0xF0):
             if code[pos] == 0x66:
                 has_66 = True
             elif code[pos] == 0x2E:
                 has_2e = True
-            else:
+            elif code[pos] == 0xF3:
                 has_f3 = True
+            else:
+                has_lock = True
             pos += 1
 
         # Optional REX prefix (0x40..0x4F)
@@ -1224,6 +1227,17 @@ def lift_function_bytes(
                 raise ElfLiftError(f"{fn_name}+0x{insn_off:x}: unsupported 0x66 0xF7 /{reg_f}")
         if has_f3 and op != 0x0F:
             raise ElfLiftError(f"{fn_name}+0x{insn_off:x}: unsupported 0xf3 prefix before opcode 0x{op:02x}")
+        if has_lock:
+            if op == 0x0F:
+                if pos >= n or code[pos] not in (0xB1, 0xC1):
+                    nxt = code[pos] if pos < n else -1
+                    raise ElfLiftError(
+                        f"{fn_name}+0x{insn_off:x}: unsupported 0xf0 lock prefix before 0f {nxt:02x}"
+                    )
+            elif op != 0x87:
+                raise ElfLiftError(
+                    f"{fn_name}+0x{insn_off:x}: unsupported 0xf0 lock prefix before opcode 0x{op:02x}"
+                )
 
         # Single-byte NOP
         if op == 0x90:
@@ -1513,6 +1527,40 @@ def lift_function_bytes(
                 dst = _GPRS[(op2 - 0xC8) | (rex_b << 3)]
                 _emit_bswap(mops, dst, 64 if rex_w else 32)
                 continue
+            # XADD r/m, r (0F C1): memory += reg, reg = old memory.
+            if op2 == 0xC1:
+                if pos >= n:
+                    raise ElfLiftError(f"{fn_name}+0x{insn_off:x}: truncated XADD ModRM")
+                modrm = code[pos]
+                pos += 1
+                mod, reg_f, rm = (modrm >> 6) & 3, (modrm >> 3) & 7, modrm & 7
+                src = _GPRS[reg_f | (rex_r << 3)]
+                if mod == 3:
+                    raise ElfLiftError(f"{fn_name}+0x{insn_off:x}: register-form XADD unsupported")
+                base, index, scale, disp, pos = _decode_mem(pos, mod, rm, rex_b, rex_x, insn_off)
+                eff_base, eff_disp = _emit_mem_addr_begin(mops, base, index, scale, disp)
+                width = 8 if rex_w else 4
+                mops.append(Microop(MicroopKind.ATOMIC_FADD, [
+                    Operand.mem(eff_base, eff_disp), Operand.reg(src), Operand.imm(width),
+                ]))
+                continue
+            # CMPXCHG r/m, r (0F B1): compare RAX with memory, store or load.
+            if op2 == 0xB1:
+                if pos >= n:
+                    raise ElfLiftError(f"{fn_name}+0x{insn_off:x}: truncated CMPXCHG ModRM")
+                modrm = code[pos]
+                pos += 1
+                mod, reg_f, rm = (modrm >> 6) & 3, (modrm >> 3) & 7, modrm & 7
+                src = _GPRS[reg_f | (rex_r << 3)]
+                if mod == 3:
+                    raise ElfLiftError(f"{fn_name}+0x{insn_off:x}: register-form CMPXCHG unsupported")
+                base, index, scale, disp, pos = _decode_mem(pos, mod, rm, rex_b, rex_x, insn_off)
+                eff_base, eff_disp = _emit_mem_addr_begin(mops, base, index, scale, disp)
+                width = 8 if rex_w else 4
+                mops.append(Microop(MicroopKind.ATOMIC_CAS, [
+                    Operand.mem(eff_base, eff_disp), Operand.reg(src), Operand.imm(width),
+                ]))
+                continue
             # IMUL r, r/m (0F AF)
             if op2 == 0xAF:
                 if pos >= n:
@@ -1578,6 +1626,24 @@ def lift_function_bytes(
                     base, index, scale, disp, pos = _decode_mem(pos, mod, rm, rex_b, rex_x, insn_off)
                     eff_base, eff_disp = _emit_mem_addr_begin(mops, base, index, scale, disp)
                     _emit_byte_alu_mem_src(mops, kind, dst, eff_base, eff_disp)
+            continue
+
+        # XCHG r/m, r (0x87): memory form lifts to AtomicStore (xchg is implicitly locked).
+        if op == 0x87:
+            if pos >= n:
+                raise ElfLiftError(f"{fn_name}+0x{insn_off:x}: truncated XCHG ModRM")
+            modrm = code[pos]
+            pos += 1
+            mod, reg_f, rm = (modrm >> 6) & 3, (modrm >> 3) & 7, modrm & 7
+            src = _GPRS[reg_f | (rex_r << 3)]
+            if mod == 3:
+                raise ElfLiftError(f"{fn_name}+0x{insn_off:x}: register-form XCHG unsupported")
+            base, index, scale, disp, pos = _decode_mem(pos, mod, rm, rex_b, rex_x, insn_off)
+            eff_base, eff_disp = _emit_mem_addr_begin(mops, base, index, scale, disp)
+            width = 8 if rex_w else 4
+            mops.append(Microop(MicroopKind.ATOMIC_STORE, [
+                Operand.mem(eff_base, eff_disp), Operand.reg(src), Operand.imm(width),
+            ]))
             continue
 
         # Byte MOV r/m8, r8 (0x88) and r8, r/m8 (0x8A)

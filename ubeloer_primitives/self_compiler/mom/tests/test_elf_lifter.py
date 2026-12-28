@@ -2107,6 +2107,150 @@ def test_relocatable_o_static_mut_data_initializers() -> None:
     print("relocatable_o_static_mut_data_initializers: PASS (MAT-7 .data/.bss split + lift)")
 
 
+def test_atomic_xchg_xadd_cmpxchg_parity() -> None:
+    """Lift xchg/xadd/cmpxchg to Atomic* microops and match native at -O0/-O1/-O2."""
+    import ctypes
+    from ubeloer_primitives.self_compiler.mom.microop import MicroopKind
+
+    # Unsupported atomic forms must stay fail-closed rather than mis-lift.
+    for label, raw in (
+        ("lock_add", bytes.fromhex("f0 48 01 07 c3")),
+        ("lock_xadd8", bytes.fromhex("f0 0f c0 07 c3")),
+        ("reg_xadd", bytes.fromhex("48 0f c1 c0 c3")),
+        ("reg_cmpxchg", bytes.fromhex("48 0f b1 c0 c3")),
+        ("reg_xchg", bytes.fromhex("48 87 ca c3")),
+        ("word_cmpxchg", bytes.fromhex("66 0f b1 07 c3")),
+    ):
+        try:
+            lift_function_bytes(label, raw, 0, {}, {}, {})
+        except ElfLiftError:
+            continue
+        raise AssertionError(f"expected ElfLiftError for {label}")
+
+    c_src = r"""
+#include <stdint.h>
+uint64_t xchg64(uint64_t *p, uint64_t v) { return __atomic_exchange_n(p, v, __ATOMIC_SEQ_CST); }
+uint64_t xchg64_off(uint64_t *p, uint64_t v) { return __atomic_exchange_n(p + 1, v, __ATOMIC_SEQ_CST); }
+uint64_t fadd64(uint64_t *p, uint64_t v) { return __atomic_fetch_add(p, v, __ATOMIC_SEQ_CST); }
+uint64_t afadd64(uint64_t *p, uint64_t v) { return __atomic_add_fetch(p, v, __ATOMIC_SEQ_CST); }
+int cas64(uint64_t *p, uint64_t *exp, uint64_t des) {
+    return __atomic_compare_exchange_n(p, exp, des, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST);
+}
+uint32_t xchg32(uint32_t *p, uint32_t v) { return __atomic_exchange_n(p, v, __ATOMIC_SEQ_CST); }
+uint32_t fadd32(uint32_t *p, uint32_t v) { return __atomic_fetch_add(p, v, __ATOMIC_SEQ_CST); }
+uint32_t afadd32(uint32_t *p, uint32_t v) { return __atomic_add_fetch(p, v, __ATOMIC_SEQ_CST); }
+int cas32(uint32_t *p, uint32_t *exp, uint32_t des) {
+    return __atomic_compare_exchange_n(p, exp, des, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST);
+}
+"""
+    with tempfile.TemporaryDirectory(prefix="mom_atomic_") as td:
+        root = pathlib.Path(td)
+        c_path = root / "atom.c"
+        c_path.write_text(c_src)
+
+        class _BufInterp(MicroopInterpreter):
+            def __init__(self, buf: bytes) -> None:
+                super().__init__()
+                self._buf = buf
+
+            def _reset(self) -> None:
+                super()._reset()
+                self._stack[4096:4096 + len(self._buf)] = self._buf
+
+        for opt in ("-O0", "-O1", "-O2"):
+            o_path = root / ("atom%s.o" % opt)
+            so_path = root / ("atom%s.so" % opt)
+            subprocess.run([
+                "gcc", opt, "-fno-asynchronous-unwind-tables", "-fno-stack-protector",
+                "-fno-pic", "-c", str(c_path), "-o", str(o_path),
+            ], check=True)
+            subprocess.run([
+                "gcc", opt, "-shared", "-fPIC", str(c_path), "-o", str(so_path),
+            ], check=True)
+            crate = lift_elf64_to_mom(o_path.read_bytes(), module_name=f"atom_{opt}")
+            kinds = {m.kind for mod in crate.modules for fn in mod.functions for m in fn.microops}
+            for kind in (MicroopKind.ATOMIC_STORE, MicroopKind.ATOMIC_FADD, MicroopKind.ATOMIC_CAS):
+                assert kind in kinds, f"{opt}: missing lifted {kind.name}"
+            lib = ctypes.CDLL(str(so_path))
+
+            # 64-bit exchange/fetch-add (base and base+8 addressing, wrapping adds).
+            for name, init, arg in (
+                ("xchg64", 0x1111222233334444, 0xAABBCCDDEEFF0011),
+                ("xchg64_off", 0x0123456789ABCDEF, 0xFFFFFFFFFFFFFFFF),
+                ("fadd64", 0xFFFFFFFFFFFFFFFE, 5),
+                ("fadd64", 0x8000000000000000, 0x7FFFFFFFFFFFFFFF),
+                ("afadd64", 0xFFFFFFFFFFFFFFFE, 5),
+            ):
+                fn = getattr(lib, name)
+                fn.argtypes = [ctypes.c_void_p, ctypes.c_uint64]
+                fn.restype = ctypes.c_uint64
+                arr = (ctypes.c_uint64 * 3)(init, 0x2222333344445555, 0x7777888899990000)
+                exp = fn(ctypes.addressof(arr), arg)
+                buf = struct.pack("<3Q", init, 0x2222333344445555, 0x7777888899990000)
+                it = _BufInterp(buf)
+                got = it.run(crate, name, [4096, arg])
+                assert (got & 0xFFFFFFFFFFFFFFFF) == exp, (
+                    f"{opt} {name} ret {got:#x} != {exp:#x}"
+                )
+                assert bytes(it._stack[4096:4096 + 24]) == bytes(arr), (
+                    f"{opt} {name} memory mismatch"
+                )
+
+            # 32-bit exchange/fetch-add (32-bit writes zero-extend return values).
+            for name, init, arg in (
+                ("xchg32", 0x11223344, 0xAABBCCDD),
+                ("fadd32", 0xFFFFFFFE, 5),
+                ("fadd32", 0x80000000, 0x7FFFFFFF),
+                ("afadd32", 0xFFFFFFFE, 5),
+            ):
+                fn = getattr(lib, name)
+                fn.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
+                fn.restype = ctypes.c_uint32
+                arr = (ctypes.c_uint32 * 3)(init, 0x55667788, 0x99AABBCC)
+                exp = fn(ctypes.addressof(arr), arg)
+                buf = struct.pack("<3I", init, 0x55667788, 0x99AABBCC)
+                it = _BufInterp(buf)
+                got = it.run(crate, name, [4096, arg])
+                assert (got & 0xFFFFFFFF) == exp, f"{opt} {name} ret {got:#x} != {exp:#x}"
+                assert bytes(it._stack[4096:4096 + 12]) == bytes(arr), (
+                    f"{opt} {name} memory mismatch"
+                )
+
+            # Compare-exchange: success stores desired; failure loads memory into
+            # RAX and writes it back through the expected pointer.
+            for name, width, memval, expected in (
+                ("cas64", 64, 10, 10),
+                ("cas64", 64, 10, 11),
+                ("cas64", 64, 0xFFFFFFFFFFFFFFFF, 0),
+                ("cas64", 64, 0, 0x8000000000000000),
+                ("cas32", 32, 10, 10),
+                ("cas32", 32, 10, 11),
+                ("cas32", 32, 0xFFFFFFFF, 0),
+                ("cas32", 32, 0x80000000, 0),
+            ):
+                cty = ctypes.c_uint64 if width == 64 else ctypes.c_uint32
+                fn = getattr(lib, name)
+                fn.argtypes = [ctypes.c_void_p, ctypes.c_void_p, cty]
+                fn.restype = ctypes.c_int
+                arr = (cty * 1)(memval)
+                expv = (cty * 1)(expected)
+                des = 0x5A5A5A5A5A5A5A5A & ((1 << width) - 1)
+                exp = fn(ctypes.addressof(arr), ctypes.addressof(expv), des)
+                expmem = bytes(arr) + bytes(expv)
+                nbytes = width // 8
+                fmt = "<Q" if width == 64 else "<I"
+                buf = struct.pack(fmt, memval) + struct.pack(fmt, expected)
+                it = _BufInterp(buf)
+                got = it.run(crate, name, [4096, 4096 + nbytes, des])
+                gotmem = bytes(it._stack[4096:4096 + 2 * nbytes])
+                assert got == exp, f"{opt} {name} ret {got} != {exp}"
+                assert gotmem == expmem, (
+                    f"{opt} {name}({memval:#x},{expected:#x}) mem {gotmem.hex()} != {expmem.hex()}"
+                )
+
+    print("atomic_xchg_xadd_cmpxchg_parity: PASS (-O0/-O1/-O2 64/32-bit + fail-closed)")
+
+
 def test_dead_alu_flag_cmp_pruning() -> None:
     """Dead synthetic ALU flag CMPs are pruned; live ones stay and branch correctly."""
     from ubeloer_primitives.self_compiler.mom.elf_lifter import _SYNTH_FLAGS_COMMENT
@@ -2202,5 +2346,6 @@ if __name__ == "__main__":
     test_compact_load_imm_encodings()
     test_compact_alu_imm8_encodings()
     test_relocatable_o_static_mut_data_initializers()
+    test_atomic_xchg_xadd_cmpxchg_parity()
     test_dead_alu_flag_cmp_pruning()
     print("ALL MOM ELF LIFTER TESTS PASSED!")

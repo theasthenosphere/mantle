@@ -322,6 +322,76 @@ class MicroopInterpreter:
                 self._write_mem_byte(addr, self._read_gpr(src))
             return None
 
+        # What: Atomic exchange/store (`xchg [mem], src`): writes src, old memory -> src.
+        if k == MicroopKind.ATOMIC_STORE:
+            if len(ops) >= 2 and ops[0].tag == "mem":
+                base_reg, offset = ops[0].value
+                addr = self._read_gpr(base_reg) + offset
+                src = self._resolve_reg(ops[1])
+                width_bytes = ops[2].value if len(ops) >= 3 and ops[2].tag == "imm" else 8
+                src_val = self._read_gpr(src)
+                if width_bytes == 4:
+                    old = self._read_mem32(addr)
+                    self._write_mem32(addr, src_val)
+                else:
+                    old = self._read_mem(addr)
+                    self._write_mem(addr, src_val)
+                self._write_gpr(src, old)
+            return None
+
+        # What: Atomic fetch-add (`xadd [mem], src`): mem += src, old memory -> src.
+        if k == MicroopKind.ATOMIC_FADD:
+            if len(ops) >= 2 and ops[0].tag == "mem":
+                base_reg, offset = ops[0].value
+                addr = self._read_gpr(base_reg) + offset
+                src = self._resolve_reg(ops[1])
+                width_bytes = ops[2].value if len(ops) >= 3 and ops[2].tag == "imm" else 8
+                src_val = self._read_gpr(src)
+                if width_bytes == 4:
+                    old = self._read_mem32(addr)
+                    self._write_mem32(addr, old + src_val)
+                else:
+                    old = self._read_mem(addr) & _MASK64
+                    self._write_mem(addr, old + src_val)
+                self._write_gpr(src, old)
+            return None
+
+        # What: Atomic compare-exchange (`cmpxchg [mem], src`), expected value in RAX.
+        if k == MicroopKind.ATOMIC_CAS:
+            if len(ops) >= 2 and ops[0].tag == "mem":
+                base_reg, offset = ops[0].value
+                addr = self._read_gpr(base_reg) + offset
+                src = self._resolve_reg(ops[1])
+                width = ops[2].value if len(ops) >= 3 and ops[2].tag == "imm" else 8
+                bits = width * 8
+                mask = (1 << bits) - 1
+                sign_bit = 1 << (bits - 1)
+                expected = self._read_gpr(RAX) & mask
+                if width == 4:
+                    old = self._read_mem32(addr)
+                else:
+                    old = self._read_mem(addr) & mask
+                if expected == old:
+                    if width == 4:
+                        self._write_mem32(addr, self._read_gpr(src))
+                    else:
+                        self._write_mem(addr, self._read_gpr(src))
+                    self._flags_zero = True
+                    self._flags_sign = False
+                    self._flags_less = False
+                    self._flags_below = False
+                else:
+                    # Failure loads memory into RAX (zero-extended for 32-bit) and
+                    # sets flags from the expected - memory subtraction.
+                    self._write_gpr(RAX, old)
+                    ea = expected - (1 << bits) if expected >= sign_bit else expected
+                    eb = old - (1 << bits) if old >= sign_bit else old
+                    self._flags_zero = False
+                    self._flags_sign = (((expected - old) & mask) & sign_bit) != 0
+                    self._flags_less = (ea < eb)
+                    self._flags_below = (expected < old)
+            return None
+
         # What: LEA (load effective address).
         if k == MicroopKind.LEA:
             dst = self._resolve_reg(ops[0])
