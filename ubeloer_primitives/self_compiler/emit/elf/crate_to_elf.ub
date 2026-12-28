@@ -23564,6 +23564,18 @@ pub {fn: crate_to_elf_executable}
          (mac vec (cast 197 u8) (cast 253 u8) (cast 111 u8) (cast 7 u8) (cast 197 u8) (cast 253 u8) (cast 127 u8) (cast 6 u8)))
   !do : (fcall emit_os_intrinsic_one (refmut text_data) (refmut fn_offsets) "__ubeloer_vmovdqa_store_ymm"
          (mac vec (cast 197 u8) (cast 253 u8) (cast 111 u8) (cast 7 u8) (cast 197 u8) (cast 253 u8) (cast 127 u8) (cast 6 u8)))
+  // ---- AVX512-VNNI 256-bit dot-product-accumulate intrinsics ----
+  // ABI shared by ternary: (a_ptr=rdi, b_ptr=rsi, acc_ptr=rdx, out_ptr=rcx).
+  // Both load 32 bytes of a/b and 32 bytes (8 x i32) of accumulator, accumulate
+  // into the 8 i32 lanes, and store 32 bytes. Requires AVX512VNNI + AVX512VL.
+  // vpdpbusd: unsigned u8 x signed i8 groups of 4 per i32 lane.
+  //   C5 FE 6F 07  C5 FE 6F 0E  C5 FE 6F 12  62 F2 7D 28 50 D1  C5 FE 7F 11
+  !do : (fcall emit_os_intrinsic_one (refmut text_data) (refmut fn_offsets) "__ubeloer_vpdpbusd_8"
+         (mac vec (cast 197 u8) (cast 254 u8) (cast 111 u8) (cast 7 u8) (cast 197 u8) (cast 254 u8) (cast 111 u8) (cast 14 u8) (cast 197 u8) (cast 254 u8) (cast 111 u8) (cast 18 u8) (cast 98 u8) (cast 242 u8) (cast 125 u8) (cast 40 u8) (cast 80 u8) (cast 209 u8) (cast 197 u8) (cast 254 u8) (cast 127 u8) (cast 17 u8)))
+  // vpdpwssd: signed i16 x signed i16 pairs per i32 lane.
+  //   ... 62 F2 7D 28 52 D1 ...
+  !do : (fcall emit_os_intrinsic_one (refmut text_data) (refmut fn_offsets) "__ubeloer_vpdpwssd_8"
+         (mac vec (cast 197 u8) (cast 254 u8) (cast 111 u8) (cast 7 u8) (cast 197 u8) (cast 254 u8) (cast 111 u8) (cast 14 u8) (cast 197 u8) (cast 254 u8) (cast 111 u8) (cast 18 u8) (cast 98 u8) (cast 242 u8) (cast 125 u8) (cast 40 u8) (cast 82 u8) (cast 209 u8) (cast 197 u8) (cast 254 u8) (cast 127 u8) (cast 17 u8)))
 {/fn: emit_simd_intrinsic_bodies}
 
 // ============================================================================
