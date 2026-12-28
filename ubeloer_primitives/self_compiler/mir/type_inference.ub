@@ -72,16 +72,16 @@ pub {struct: TypeContext}
   @const_vals :: Vec<i64> :
   @const_aggr_names :: Vec<String> :
   @const_aggr_exprs :: Vec<crate::self_compiler::parser::ast::Expr> :
-  @method_ret_names :: Vec<String> :
+  @method_ret_map :: HashMap<String, usize> :
   @method_ret_tys :: Vec<Ty> :
   @mms_type :: Vec<String> :
   @mms_method :: Vec<String> :
-  @qual_fn_names :: Vec<String> :
+  @qual_fn_map :: HashMap<String, usize> :
   @qual_fn_rets :: Vec<Ty> :
   @trait_impl_names :: Vec<String> :
   @trait_impl_types :: Vec<String> :
   @self_type_name :: String :
-  @fn_name_shadow :: Vec<String> :
+  @fn_name_map :: HashMap<String, bool> :
   @free_fn_names :: Vec<String> :
   @fn_slice_fn :: Vec<String> :
   @fn_slice_idx :: Vec<usize> :
@@ -120,7 +120,7 @@ pub {struct: TypeContext}
     !set __UB_NEXT_INFER : 0
     @next_infer :: Vec<usize> : (fcall Vec::new)
     !do : (call next_infer push 0)
-    ~result (new TypeContext subst_map (fcall HashMap::new) subst_vals (fcall Vec::new) next_infer next_infer obligations (fcall Vec::new) scopes scopes return_ty None type_registry (fcall HashMap::new) fn_registry (fcall HashMap::new) struct_fields (fcall HashMap::new) sf_struct (fcall Vec::new) sf_field (fcall Vec::new) sf_index (fcall Vec::new) sf_field_ty (fcall Vec::new) sf_field_float (fcall Vec::new) ev_enum (fcall Vec::new) ev_variant (fcall Vec::new) ev_field_ty (fcall Vec::new) ev_field_float (fcall Vec::new) ev_field_string (fcall Vec::new) ev_field_name (fcall Vec::new) evt_enum (fcall Vec::new) evt_variant (fcall Vec::new) evt_tag (fcall Vec::new) evt_disc (fcall Vec::new) enum_variants (fcall HashMap::new) errors (fcall Vec::new) const_names (fcall Vec::new) const_vals (fcall Vec::new) fn_name_shadow (fcall Vec::new) free_fn_names (fcall Vec::new) const_aggr_names (fcall Vec::new) const_aggr_exprs (fcall Vec::new) method_ret_names (fcall Vec::new) method_ret_tys (fcall Vec::new) mms_type (fcall Vec::new) mms_method (fcall Vec::new) qual_fn_names (fcall Vec::new) qual_fn_rets (fcall Vec::new) trait_impl_names (fcall Vec::new) trait_impl_types (fcall Vec::new) self_type_name (fcall String::new) fn_slice_fn (fcall Vec::new) fn_slice_idx (fcall Vec::new) fn_slice_stride (fcall Vec::new) use_fn_from (fcall Vec::new) use_fn_to (fcall Vec::new) extern_static_names (fcall Vec::new) extern_static_tys (fcall Vec::new) seen_binds (fcall Vec::new) enforce_names false nonmut_binds nonmut_binds in_let false current_module (fcall String::new) mod_alias_from (fcall Vec::new) mod_alias_to (fcall Vec::new) mod_index (fcall modidx_empty) union_names (fcall Vec::new) struct_reprs (fcall Vec::new))
+    ~result (new TypeContext subst_map (fcall HashMap::new) subst_vals (fcall Vec::new) next_infer next_infer obligations (fcall Vec::new) scopes scopes return_ty None type_registry (fcall HashMap::new) fn_registry (fcall HashMap::new) struct_fields (fcall HashMap::new) sf_struct (fcall Vec::new) sf_field (fcall Vec::new) sf_index (fcall Vec::new) sf_field_ty (fcall Vec::new) sf_field_float (fcall Vec::new) ev_enum (fcall Vec::new) ev_variant (fcall Vec::new) ev_field_ty (fcall Vec::new) ev_field_float (fcall Vec::new) ev_field_string (fcall Vec::new) ev_field_name (fcall Vec::new) evt_enum (fcall Vec::new) evt_variant (fcall Vec::new) evt_tag (fcall Vec::new) evt_disc (fcall Vec::new) enum_variants (fcall HashMap::new) errors (fcall Vec::new) const_names (fcall Vec::new) const_vals (fcall Vec::new) fn_name_map (fcall HashMap::new) free_fn_names (fcall Vec::new) const_aggr_names (fcall Vec::new) const_aggr_exprs (fcall Vec::new) method_ret_map (fcall HashMap::new) method_ret_tys (fcall Vec::new) mms_type (fcall Vec::new) mms_method (fcall Vec::new) qual_fn_map (fcall HashMap::new) qual_fn_rets (fcall Vec::new) trait_impl_names (fcall Vec::new) trait_impl_types (fcall Vec::new) self_type_name (fcall String::new) fn_slice_fn (fcall Vec::new) fn_slice_idx (fcall Vec::new) fn_slice_stride (fcall Vec::new) use_fn_from (fcall Vec::new) use_fn_to (fcall Vec::new) extern_static_names (fcall Vec::new) extern_static_tys (fcall Vec::new) seen_binds (fcall Vec::new) enforce_names false nonmut_binds nonmut_binds in_let false current_module (fcall String::new) mod_alias_from (fcall Vec::new) mod_alias_to (fcall Vec::new) mod_index (fcall modidx_empty) union_names (fcall Vec::new) struct_reprs (fcall Vec::new))
   {/fn: new}
   pub {fn: record_trait_impl}
     {params}
@@ -262,31 +262,25 @@ pub {struct: TypeContext}
       @name :: String :
       @ret :: Ty :
     {/params}
-    @n (call (field self method_ret_names) len)
-    @i :: usize : 0
+    @m_found :: i64 : (match (call (field self method_ret_map) get (call name as_str)) (arm Some(idx) (cast (deref idx) i64)) (arm None (neg 1)))
     {flow: stmt}
-      !kind : while
-      !cond : (lt i n)
-      {body}
+      !kind : if
+      !cond : (ge m_found 0)
+      {then}
+        @mi :: usize : (cast m_found usize)
         {flow: stmt}
           !kind : if
-          !cond : (fcall ti_str_eq (call (index (field self method_ret_names) i) as_str) (call name as_str))
+          !cond : (not (fcall ty_struct_name_eq (ref (index (field self method_ret_tys) mi)) (ref ret)))
           {then}
-            {flow: stmt}
-              !kind : if
-              !cond : (not (fcall ty_struct_name_eq (ref (index (field self method_ret_tys) i)) (ref ret)))
-              {then}
-                !set (index (field self method_ret_tys) i) : Ty::Error
-              {/then}
-            {/flow: stmt}
-            !return
+            !set (index (field self method_ret_tys) mi) : Ty::Error
           {/then}
         {/flow: stmt}
-        !set i : (add i 1)
-      {/body}
+        !return
+      {/then}
     {/flow: stmt}
-    !do : (call (field self method_ret_names) push name)
+    @new_idx :: usize : (call (field self method_ret_tys) len)
     !do : (call (field self method_ret_tys) push ret)
+    !do : (call (field self method_ret_map) insert name new_idx)
   {/fn: record_method_ret}
   // Record that a user-defined method `tyname::name` takes `&mut self`. Keyed by
   // (self_type, method) — NOT method name alone — so a `&self` method sharing a name
@@ -308,24 +302,16 @@ pub {struct: TypeContext}
       @name :: String :
       @ret :: Ty :
     {/params}
-    @n (call (field self qual_fn_names) len)
-    @i :: usize : 0
     {flow: stmt}
-      !kind : while
-      !cond : (lt i n)
-      {body}
-        {flow: stmt}
-          !kind : if
-          !cond : (fcall ti_str_eq (call (index (field self qual_fn_names) i) as_str) (call name as_str))
-          {then}
-            !return
-          {/then}
-        {/flow: stmt}
-        !set i : (add i 1)
-      {/body}
+      !kind : if
+      !cond : (call (field self qual_fn_map) contains_key (call name as_str))
+      {then}
+        !return
+      {/then}
     {/flow: stmt}
-    !do : (call (field self qual_fn_names) push name)
+    @q_idx :: usize : (call (field self qual_fn_rets) len)
     !do : (call (field self qual_fn_rets) push ret)
+    !do : (call (field self qual_fn_map) insert name q_idx)
   {/fn: record_qual_fn}
   pub {fn: lookup_qual_fn}
     {params}
@@ -333,21 +319,13 @@ pub {struct: TypeContext}
       @name :: &str :
     {/params}
     @ret :: Option<Ty> :
-    @n (call (field self qual_fn_names) len)
-    @i :: usize : 0
     {flow: stmt}
-      !kind : while
-      !cond : (lt i n)
-      {body}
-        {flow: stmt}
-          !kind : if
-          !cond : (fcall ti_str_eq (call (index (field self qual_fn_names) i) as_str) name)
-          {then}
-            !return : (fcall Some (call (index (field self qual_fn_rets) i) clone))
-          {/then}
-        {/flow: stmt}
-        !set i : (add i 1)
-      {/body}
+      !kind : iflet
+      !pat : Some(qi)
+      !scrut : (call (field self qual_fn_map) get name)
+      {then}
+        !return : (fcall Some (call (index (field self qual_fn_rets) (deref qi)) clone))
+      {/then}
     {/flow: stmt}
     {flow: stmt}
       !kind : match
@@ -355,20 +333,13 @@ pub {struct: TypeContext}
       {arm}
         !pat : Some(to)
         {body}
-          @j :: usize : 0
           {flow: stmt}
-            !kind : while
-            !cond : (lt j n)
-            {body}
-              {flow: stmt}
-                !kind : if
-                !cond : (fcall ti_str_eq (call (index (field self qual_fn_names) j) as_str) (call to as_str))
-                {then}
-                  !return : (fcall Some (call (index (field self qual_fn_rets) j) clone))
-                {/then}
-              {/flow: stmt}
-              !set j : (add j 1)
-            {/body}
+            !kind : iflet
+            !pat : Some(qj)
+            !scrut : (call (field self qual_fn_map) get (call to as_str))
+            {then}
+              !return : (fcall Some (call (index (field self qual_fn_rets) (deref qj)) clone))
+            {/then}
           {/flow: stmt}
         {/body}
       {/arm}
@@ -435,28 +406,20 @@ pub {struct: TypeContext}
       @name :: &str :
     {/params}
     @ret :: Option<Ty> :
-    @n (call (field self method_ret_names) len)
-    @i :: usize : 0
     {flow: stmt}
-      !kind : while
-      !cond : (lt i n)
-      {body}
+      !kind : iflet
+      !pat : Some(mi)
+      !scrut : (call (field self method_ret_map) get name)
+      {then}
         {flow: stmt}
           !kind : if
-          !cond : (fcall ti_str_eq (call (index (field self method_ret_names) i) as_str) name)
+          !cond : (mac matches (ref (index (field self method_ret_tys) (deref mi))) Ty::Error)
           {then}
-            {flow: stmt}
-              !kind : if
-              !cond : (mac matches (ref (index (field self method_ret_tys) i)) Ty::Error)
-              {then}
-                !return : None
-              {/then}
-            {/flow: stmt}
-            !return : (fcall Some (call (index (field self method_ret_tys) i) clone))
+            !return : None
           {/then}
         {/flow: stmt}
-        !set i : (add i 1)
-      {/body}
+        !return : (fcall Some (call (index (field self method_ret_tys) (deref mi)) clone))
+      {/then}
     {/flow: stmt}
     ~result None
   {/fn: lookup_method_ret}
@@ -678,27 +641,11 @@ pub {struct: TypeContext}
       @params :: Vec<Ty> :
       @ret :: Ty :
     {/params}
-    @fi :: usize : 0
-    @seen :: bool : false
-    {flow: stmt}
-      !kind : while
-      !cond : (lt fi (call (field self fn_name_shadow) len))
-      {body}
-        {flow: stmt}
-          !kind : if
-          !cond : (fcall ti_str_eq (call (index (field self fn_name_shadow) fi) as_str) (call name as_str))
-          {then}
-            !set seen : true
-          {/then}
-        {/flow: stmt}
-        !set fi : (add fi 1)
-      {/body}
-    {/flow: stmt}
     {flow: stmt}
       !kind : if
-      !cond : (not seen)
+      !cond : (not (call (field self fn_name_map) contains_key (call name as_str)))
       {then}
-        !do : (call (field self fn_name_shadow) push (call name clone))
+        !do : (call (field self fn_name_map) insert (call name clone) true)
       {/then}
     {/flow: stmt}
     @spi :: usize : 0
@@ -752,23 +699,7 @@ pub {struct: TypeContext}
       @name :: &str :
     {/params}
     @ret :: bool :
-    @n (call (field self fn_name_shadow) len)
-    @i :: usize : 0
-    {flow: stmt}
-      !kind : while
-      !cond : (lt i n)
-      {body}
-        {flow: stmt}
-          !kind : if
-          !cond : (fcall ti_str_eq (call (index (field self fn_name_shadow) i) as_str) name)
-          {then}
-            !return : true
-          {/then}
-        {/flow: stmt}
-        !set i : (add i 1)
-      {/body}
-    {/flow: stmt}
-    ~result false
+    ~result (call (field self fn_name_map) contains_key name)
   {/fn: is_known_fn}
   pub {fn: register_struct}
     {params}
@@ -4846,20 +4777,12 @@ pub {fn: ti_lookup_field_ty}
                   {/then}
                   {else}
                     @_nm (call (field (index (field dpath segments) 0) ident) as_str)
-                    @_mi :: usize : 0
                     {flow: stmt}
-                      !kind : while
-                      !cond : (lt _mi (call (field ctx method_ret_names) len))
-                      {body}
-                        {flow: stmt}
-                          !kind : if
-                          !cond : (fcall ti_str_eq (call (index (field ctx method_ret_names) _mi) as_str) _nm)
-                          {then}
-                            !set _skip : true
-                          {/then}
-                        {/flow: stmt}
-                        !set _mi : (add _mi 1)
-                      {/body}
+                      !kind : if
+                      !cond : (call (field ctx method_ret_map) contains_key _nm)
+                      {then}
+                        !set _skip : true
+                      {/then}
                     {/flow: stmt}
                   {/else}
                 {/flow: result}
