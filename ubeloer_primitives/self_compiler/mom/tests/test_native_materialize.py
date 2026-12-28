@@ -27,6 +27,9 @@ from ubeloer_primitives.self_compiler.mom.microop import (
     MicroopFn,
     MicroopKind,
     MicroopModule,
+    Operand,
+    PhysReg,
+    RegClass,
     Target,
 )
 from ubeloer_primitives.self_compiler.mom.native_materialize import (
@@ -148,6 +151,49 @@ class NativeMaterializeTests(unittest.TestCase):
         crate = lift_pe32plus_to_mom(pe_bytes, module_name="dir64_native")
         native = _run_materialized_native(crate, "_entry", [])
         self.assertEqual(native, 0x0123456789ABCDEF)
+
+    def test_large_imm_alu_on_virtual_gprs_preserves_live_r10_and_r11(self) -> None:
+        """Regression for scratch save-slot collision: >signed-32-bit ADD/SUB/AND/OR/XOR
+        immediates on virtual GPR16..19 must not corrupt unrelated live R10/R11 values."""
+        rax = Operand.reg(PhysReg(RegClass.GPR, 0))
+        r10 = Operand.reg(PhysReg(RegClass.GPR, 10))
+        r11 = Operand.reg(PhysReg(RegClass.GPR, 11))
+        g16 = Operand.reg(PhysReg(RegClass.GPR, 16))
+        g17 = Operand.reg(PhysReg(RegClass.GPR, 17))
+        g18 = Operand.reg(PhysReg(RegClass.GPR, 18))
+        g19 = Operand.reg(PhysReg(RegClass.GPR, 19))
+
+        mops = [
+            # Seed live host R10 and R11 with distinct 64-bit sentinels
+            Microop(MicroopKind.LOAD_IMM, [r10, Operand.imm(0x1111222233334444)]),
+            Microop(MicroopKind.LOAD_IMM, [r11, Operand.imm(0x5555666677778888)]),
+            # Seed virtual scratch GPR16..19
+            Microop(MicroopKind.LOAD_IMM, [g16, Operand.imm(0x0000000100000010)]),
+            Microop(MicroopKind.LOAD_IMM, [g17, Operand.imm(0x0000000200000020)]),
+            Microop(MicroopKind.LOAD_IMM, [g18, Operand.imm(0x0000000300000030)]),
+            Microop(MicroopKind.LOAD_IMM, [g19, Operand.imm(0x0000000400000040)]),
+            # Exercise all 5 >signed-32-bit ALU immediate paths on virtual GPR16..19
+            Microop(MicroopKind.ADD_R, [g16, Operand.imm(0x0000000100000001)]),
+            Microop(MicroopKind.SUB_R, [g17, Operand.imm(0x00000000FFFFFFFF)]),
+            Microop(MicroopKind.AND_R, [g18, Operand.imm(0x00000000FFFFFFFF)]),
+            Microop(MicroopKind.OR_R,  [g19, Operand.imm(0x0000000100000005)]),
+            Microop(MicroopKind.XOR_R, [g16, Operand.imm(0x0000000200000007)]),
+            # Fold GPR16..19 + live R10 + live R11 into RAX; any corruption changes RAX
+            Microop(MicroopKind.MOV_R, [rax, g16]),
+            Microop(MicroopKind.ADD_R, [rax, g17]),
+            Microop(MicroopKind.XOR_R, [rax, g18]),
+            Microop(MicroopKind.ADD_R, [rax, g19]),
+            Microop(MicroopKind.XOR_R, [rax, r10]),
+            Microop(MicroopKind.ADD_R, [rax, r11]),
+            Microop(MicroopKind.RET, []),
+        ]
+        fn = MicroopFn(name="vreg_imm64", microops=mops)
+        mod = MicroopModule(name="m", functions=[fn], data_segment=DataSegment(data=b""))
+        crate = MicroopCrate(name="c", target=Target.X86_64Linux, modules=[mod])
+
+        oracle = run_dropin_crate(crate, "vreg_imm64", [])
+        native = _run_materialized_native(crate, "vreg_imm64", [])
+        self.assertEqual(native, oracle)
 
     def test_fail_closed_on_unsupported_microop_and_missing_entry(self) -> None:
         fn = MicroopFn(name="bad", microops=[Microop(kind=MicroopKind.FADD, operands=[])])

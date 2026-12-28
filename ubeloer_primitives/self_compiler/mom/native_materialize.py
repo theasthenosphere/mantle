@@ -56,10 +56,17 @@ from ubeloer_primitives.self_compiler.mom.microop import (
 )
 
 CODE_VADDR = 0x400000
-SCRATCH_BASE = 0x21000000  # 4KB RW page: [0..31]=GPR16..19, [32..39]=save R11, [40..47]=save R10, [48..55]=RAX result
-_SAVE_R11_ADDR = SCRATCH_BASE + 32
-_SAVE_R10_ADDR = SCRATCH_BASE + 40
-_RESULT_ADDR = SCRATCH_BASE + 48
+# 4KB RW scratch page layout (all slots strictly disjoint):
+#   [0..31]  GPR16..GPR19 virtual scratch registers
+#   [32..39] _SAVE_VREG0_ADDR (owned exclusively by _resolve_regs slot 0)
+#   [40..47] _SAVE_VREG1_ADDR (owned exclusively by _resolve_regs slot 1)
+#   [48..55] _SAVE_IMM_TMP_ADDR (owned exclusively by _encode_alu_ri >i32 imm temp)
+#   [56..63] _RESULT_ADDR (owned exclusively by _start return-value writeback)
+SCRATCH_BASE = 0x21000000
+_SAVE_VREG0_ADDR = SCRATCH_BASE + 32
+_SAVE_VREG1_ADDR = SCRATCH_BASE + 40
+_SAVE_IMM_TMP_ADDR = SCRATCH_BASE + 48
+_RESULT_ADDR = SCRATCH_BASE + 56
 
 _JCC_OP2: Dict[int, int] = {
     CC_EQ: 0x84,   # JE
@@ -207,9 +214,9 @@ def _resolve_regs(
     if len(chosen) < len(all_virtual):
         raise MaterializeError("Scratch register exhaustion: no free temporary hardware register")
 
-    save_addrs = [_SAVE_R11_ADDR, _SAVE_R10_ADDR]
+    save_addrs = [_SAVE_VREG0_ADDR, _SAVE_VREG1_ADDR]
     mapping: Dict[int, int] = {}
-    restore_plan: List[Tuple[int, int]] = []  # (vreg_or_neg, hw_reg)
+    restore_plan: List[Tuple[int, int, int]] = []  # (vreg_or_neg, hw_reg, save_addr)
     for idx_i, (vreg, hw) in enumerate(zip(all_virtual, chosen)):
         mapping[vreg] = hw
         _emit_mov_abs32_store(buf, save_addrs[idx_i], hw)
@@ -244,13 +251,14 @@ def _encode_alu_ri(buf: bytearray, ext: int, dst: int, imm: int) -> None:
         buf.append(_modrm(3, ext, dst & 7))
         buf.extend(struct.pack("<i", imm))
     else:
-        # Load 64-bit imm into temp register via scratch save slot
+        # Load 64-bit imm into a temp register saved to the disjoint _SAVE_IMM_TMP_ADDR slot
+        # (never collides with _resolve_regs's _SAVE_VREG0_ADDR / _SAVE_VREG1_ADDR).
         tmp = 11 if dst != 11 else 10
-        _emit_mov_abs32_store(buf, _SAVE_R11_ADDR, tmp)
+        _emit_mov_abs32_store(buf, _SAVE_IMM_TMP_ADDR, tmp)
         _emit_mov_r64_imm64(buf, tmp, imm)
         rr_op = {0: 0x01, 4: 0x21, 1: 0x09, 6: 0x31, 5: 0x29, 7: 0x39}[ext]
         _encode_alu_rr(buf, rr_op, dst, tmp)
-        _emit_mov_abs32_load(buf, tmp, _SAVE_R11_ADDR)
+        _emit_mov_abs32_load(buf, tmp, _SAVE_IMM_TMP_ADDR)
 
 
 def _encode_function(
