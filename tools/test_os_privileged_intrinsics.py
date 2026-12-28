@@ -34,7 +34,7 @@ fn probe() {
   __ubeloer_stac();
   __ubeloer_invd();
   __ubeloer_wbinvd();
-  __ubeloer_rdpmc();
+  __ubeloer_rdpmc(7);
   __ubeloer_ud2();
 }
 fn main() -> i32 { 42 }
@@ -61,6 +61,7 @@ fn main() -> i32 { 42 }
             block = _helper_block(disassembly, name)
             self.assertRegex(block, pattern, name)
         rdpmc = _helper_block(disassembly, "__ubeloer_rdpmc")
+        self.assertRegex(rdpmc, r"\bmov\s+ecx,edi\b")
         self.assertRegex(rdpmc, r"\bshl\s+rdx,0x20\b")
         self.assertRegex(rdpmc, r"\bor\s+rax,rdx\b")
 

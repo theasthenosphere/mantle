@@ -122,14 +122,14 @@
   // (arg2 rd-ish b/c we MOV rsi->rdx since args come rdi(arg),rsi(imm64) respectively)
   !do : (fcall emit_os_intrinsic_one (refmut text_data) (refmut fn_offsets) "__ubeloer_xsetbv" (mac vec (cast 72 u8) (cast 137 u8) (cast 249 u8) (cast 72 u8) (cast 137 u8) (cast 240 u8) (cast 72 u8) (cast 137 u8) (cast 242 u8) (cast 72 u8) (cast 193 u8) (cast 234 u8) (cast 32 u8) (cast 15 u8) (cast 1 u8) (cast 209 u8)))
   // ---- privileged control / cache / trap (ring0; callers must gate/own CPL) ----
-  // SMAP user-access toggles: clac 0F 01 CA ; stac 0F 01 CB
+  // SMAP user-access toggles; require CPUID.SMAP and CR4.SMAP: clac 0F 01 CA ; stac 0F 01 CB
   !do : (fcall emit_os_intrinsic_one (refmut text_data) (refmut fn_offsets) "__ubeloer_clac" (mac vec (cast 15 u8) (cast 1 u8) (cast 202 u8)))
   !do : (fcall emit_os_intrinsic_one (refmut text_data) (refmut fn_offsets) "__ubeloer_stac" (mac vec (cast 15 u8) (cast 1 u8) (cast 203 u8)))
   // cache invalidate/writeback: invd 0F 08 ; wbinvd 0F 09
   !do : (fcall emit_os_intrinsic_one (refmut text_data) (refmut fn_offsets) "__ubeloer_invd" (mac vec (cast 15 u8) (cast 8 u8)))
   !do : (fcall emit_os_intrinsic_one (refmut text_data) (refmut fn_offsets) "__ubeloer_wbinvd" (mac vec (cast 15 u8) (cast 9 u8)))
-  // rdpmc (counter index in ecx) -> combined edx:eax in rax; 0F 33 + shl/or
-  !do : (fcall emit_os_intrinsic_one (refmut text_data) (refmut fn_offsets) "__ubeloer_rdpmc" (mac vec (cast 15 u8) (cast 51 u8) (cast 72 u8) (cast 193 u8) (cast 226 u8) (cast 32 u8) (cast 72 u8) (cast 9 u8) (cast 208 u8)))
+  // rdpmc (counter index: edi -> ecx) -> combined edx:eax in rax; 89 F9 0F 33 + shl/or
+  !do : (fcall emit_os_intrinsic_one (refmut text_data) (refmut fn_offsets) "__ubeloer_rdpmc" (mac vec (cast 137 u8) (cast 249 u8) (cast 15 u8) (cast 51 u8) (cast 72 u8) (cast 193 u8) (cast 226 u8) (cast 32 u8) (cast 72 u8) (cast 9 u8) (cast 208 u8)))
   // ud2: intentional invalid-opcode trap; 0F 0B
   !do : (fcall emit_os_intrinsic_one (refmut text_data) (refmut fn_offsets) "__ubeloer_ud2" (mac vec (cast 15 u8) (cast 11 u8)))
   // ---- AVX-512 (EVEX) 512-bit fixed-rego intrinsics ----
