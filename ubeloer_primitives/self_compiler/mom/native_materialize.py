@@ -67,7 +67,10 @@ CODE_VADDR = 0x10000000
 #   [56..63]   _RESULT_ADDR (owned exclusively by _start return-value writeback)
 #   [64..71]   _SAVE_RSP_ADDR (owned exclusively by red-zone-safe flag save/restore)
 #   [72..79]   _SAVE_RCX_ADDR (owned exclusively by non-RCX rotate count save/restore)
+#   [80..87]   _SAVE_CF_TMP0_ADDR (owned exclusively by CF-only flag merge)
+#   [88..95]   _SAVE_CF_TMP1_ADDR (owned exclusively by CF-only flag merge)
 #   [120..127] _FLAGS_SLOT_ADDR (dedicated 8-byte flag save slot; _FLAGS_STACK_TOP = +128)
+#   [128..135] _FLAGS_CF_SLOT_ADDR (post-op RFLAGS slot for CF-only merge; _FLAGS_CF_STACK_TOP = +136)
 SCRATCH_BASE = 0x21000000
 _SAVE_VREG0_ADDR = SCRATCH_BASE + 32
 _SAVE_VREG1_ADDR = SCRATCH_BASE + 40
@@ -75,8 +78,12 @@ _SAVE_IMM_TMP_ADDR = SCRATCH_BASE + 48
 _RESULT_ADDR = SCRATCH_BASE + 56
 _SAVE_RSP_ADDR = SCRATCH_BASE + 64
 _SAVE_RCX_ADDR = SCRATCH_BASE + 72
+_SAVE_CF_TMP0_ADDR = SCRATCH_BASE + 80
+_SAVE_CF_TMP1_ADDR = SCRATCH_BASE + 88
 _FLAGS_SLOT_ADDR = SCRATCH_BASE + 120
 _FLAGS_STACK_TOP = SCRATCH_BASE + 128
+_FLAGS_CF_SLOT_ADDR = SCRATCH_BASE + 128
+_FLAGS_CF_STACK_TOP = SCRATCH_BASE + 136
 
 FS_TLS_BASE = int(getattr(_microop_mod, "FS_TLS_BASE", 0x30000000))
 GS_TLS_BASE = int(getattr(_microop_mod, "GS_TLS_BASE", 0x30100000))
@@ -352,6 +359,27 @@ def _emit_restore_flags_redzone_safe(buf: bytearray) -> None:
     _emit_mov_r64_imm64(buf, 4, _FLAGS_SLOT_ADDR)        # mov rsp, _FLAGS_SLOT_ADDR
     buf.append(0x9D)                                     # popfq <- [_FLAGS_SLOT_ADDR]
     _emit_mov_abs32_load(buf, 4, _SAVE_RSP_ADDR)         # mov rsp, [_SAVE_RSP_ADDR]
+
+
+def _emit_merge_cf_into_saved_flags_redzone_safe(buf: bytearray) -> None:
+    """Merge current hardware CF (bit 0) into saved RFLAGS at _FLAGS_SLOT_ADDR
+    and restore RFLAGS, preserving all non-CF flags, registers, and SysV red zone."""
+    _emit_mov_abs32_store(buf, _SAVE_RSP_ADDR, 4)
+    _emit_mov_r64_imm64(buf, 4, _FLAGS_CF_STACK_TOP)
+    buf.append(0x9C)                                     # pushfq -> [_FLAGS_CF_SLOT_ADDR]
+    _emit_mov_abs32_load(buf, 4, _SAVE_RSP_ADDR)
+
+    _emit_mov_abs32_store(buf, _SAVE_CF_TMP0_ADDR, 11)
+    _emit_mov_abs32_store(buf, _SAVE_CF_TMP1_ADDR, 10)
+    _emit_mov_abs32_load(buf, 11, _FLAGS_SLOT_ADDR)
+    _encode_alu_ri(buf, 4, 11, -2)                       # and r11, ~1 (clear old CF)
+    _emit_mov_abs32_load(buf, 10, _FLAGS_CF_SLOT_ADDR)
+    _encode_alu_ri(buf, 4, 10, 1)                        # and r10, 1  (isolate new CF)
+    _encode_alu_rr(buf, 0x09, 11, 10)                    # or  r11, r10
+    _emit_mov_abs32_store(buf, _FLAGS_SLOT_ADDR, 11)
+    _emit_mov_abs32_load(buf, 10, _SAVE_CF_TMP1_ADDR)
+    _emit_mov_abs32_load(buf, 11, _SAVE_CF_TMP0_ADDR)
+    _emit_restore_flags_redzone_safe(buf)
 
 
 def _emit_rotate_imm(buf: bytearray, ext: int, hd: int, width: int, cnt: int) -> None:
@@ -639,6 +667,82 @@ def _encode_function(
                 buf.append(_rex(w=0, r=(hd >> 3), b=(hs >> 3)))
             buf.extend((0x0F, 0xB8, _modrm(3, hd & 7, hs & 7)))
             _finish_regs(buf, rplan)
+            continue
+
+        if k in (
+            MicroopKind.BT_R,
+            MicroopKind.BTS_R,
+            MicroopKind.BTR_R,
+            MicroopKind.BTC_R,
+        ):
+            if len(ops) < 2 or len(ops) > 3:
+                raise MaterializeError(
+                    f"{fn.name}@{mop_idx}: {k.name} expects 2 or 3 operands, got {len(ops)}"
+                )
+            dst = _check_gpr(ops[0])
+            if len(ops) == 3:
+                if ops[2].tag != "imm":
+                    raise MaterializeError(
+                        f"{fn.name}@{mop_idx}: {k.name} width operand must be imm, got {ops[2]!r}"
+                    )
+                width = int(ops[2].value)
+            else:
+                width = 8
+            if width not in (4, 8):
+                raise MaterializeError(
+                    f"{fn.name}@{mop_idx}: unsupported {k.name} width {width}"
+                )
+            merge_cf = flags_live_after[mop_idx]
+            if merge_cf and k is not MicroopKind.BT_R and dst == 4:
+                raise MaterializeError(
+                    f"{fn.name}@{mop_idx}: cannot preserve live non-CF flags across {k.name} mutating RSP"
+                )
+            writes = [] if k is MicroopKind.BT_R else [dst]
+            if ops[1].tag == "imm":
+                bit_imm = int(ops[1].value) & 0xFF
+                ext = {
+                    MicroopKind.BT_R: 4,
+                    MicroopKind.BTS_R: 5,
+                    MicroopKind.BTR_R: 6,
+                    MicroopKind.BTC_R: 7,
+                }[k]
+                if merge_cf:
+                    _emit_save_flags_redzone_safe(buf)
+                vmap, rplan = _resolve_regs(buf, [dst], writes)
+                hd = vmap.get(dst, dst)
+                if width == 8:
+                    buf.append(_rex(w=1, b=(hd >> 3)))
+                elif hd >= 8:
+                    buf.append(_rex(w=0, b=1))
+                buf.extend((0x0F, 0xBA, _modrm(3, ext, hd & 7), bit_imm))
+                _finish_regs(buf, rplan)
+                if merge_cf:
+                    _emit_merge_cf_into_saved_flags_redzone_safe(buf)
+            elif ops[1].tag == "reg":
+                src = _check_gpr(ops[1])
+                op2 = {
+                    MicroopKind.BT_R: 0xA3,
+                    MicroopKind.BTS_R: 0xAB,
+                    MicroopKind.BTR_R: 0xB3,
+                    MicroopKind.BTC_R: 0xBB,
+                }[k]
+                if merge_cf:
+                    _emit_save_flags_redzone_safe(buf)
+                vmap, rplan = _resolve_regs(buf, [dst, src], writes)
+                hd = vmap.get(dst, dst)
+                hs = vmap.get(src, src)
+                if width == 8:
+                    buf.append(_rex(w=1, r=(hs >> 3), b=(hd >> 3)))
+                elif hd >= 8 or hs >= 8:
+                    buf.append(_rex(w=0, r=(hs >> 3), b=(hd >> 3)))
+                buf.extend((0x0F, op2, _modrm(3, hs & 7, hd & 7)))
+                _finish_regs(buf, rplan)
+                if merge_cf:
+                    _emit_merge_cf_into_saved_flags_redzone_safe(buf)
+            else:
+                raise MaterializeError(
+                    f"{fn.name}@{mop_idx}: unsupported {k.name} bit operand {ops[1]!r}"
+                )
             continue
 
         if k in (MicroopKind.NEG_R, MicroopKind.BIT_NOT_R):

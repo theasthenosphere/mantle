@@ -724,10 +724,6 @@ uint64_t rotate_mix(uint64_t x, uint64_t k) {
         for unsupported_kind in (
             MicroopKind.MUL_WIDE,
             MicroopKind.IMUL_WIDE,
-            MicroopKind.BT_R,
-            MicroopKind.BTS_R,
-            MicroopKind.BTR_R,
-            MicroopKind.BTC_R,
         ):
             with self.subTest(kind=unsupported_kind.name):
                 fn = MicroopFn(
@@ -924,6 +920,219 @@ uint64_t popcnt_kernel(uint64_t a, uint64_t b) {
             ("too_many", [Microop(MicroopKind.POPCNT_R, [rax, rax, Operand.imm(8), Operand.imm(0)]), Microop(MicroopKind.RET, [])], "expects 2 or 3 operands"),
             ("bad_width_tag", [Microop(MicroopKind.POPCNT_R, [rax, rax, rax]), Microop(MicroopKind.RET, [])], "width operand must be imm"),
             ("bad_src_tag", [Microop(MicroopKind.POPCNT_R, [rax, Operand.imm(1), Operand.imm(8)]), Microop(MicroopKind.RET, [])], "Expected GPR operand"),
+        ]
+        for name, mops, regex in bad_cases:
+            with self.subTest(case=name):
+                fn = MicroopFn(name=name, microops=mops)
+                crate = MicroopCrate(
+                    name="c", target=Target.X86_64Linux,
+                    modules=[MicroopModule(name="m", functions=[fn], data_segment=DataSegment(data=b""))],
+                )
+                with self.assertRaisesRegex(MaterializeError, regex):
+                    materialize_crate_to_elf64(crate, name)
+
+    def test_bitops_32_and_64_bit_imm_reg_vreg_parity(self) -> None:
+        """BT_R/BTS_R/BTR_R/BTC_R parity vs MicroopInterpreter for 32/64-bit,
+        immediate & register bit offsets (including negative/large offsets),
+        extended regs R12/R13, virtual GPR16/GPR17, and CF output."""
+        rax = Operand.reg(PhysReg(RegClass.GPR, 0))
+        rdi = Operand.reg(PhysReg(RegClass.GPR, 7))
+        rsi = Operand.reg(PhysReg(RegClass.GPR, 6))
+        r12 = Operand.reg(PhysReg(RegClass.GPR, 12))
+        r13 = Operand.reg(PhysReg(RegClass.GPR, 13))
+        g16 = Operand.reg(PhysReg(RegClass.GPR, 16))
+        g17 = Operand.reg(PhysReg(RegClass.GPR, 17))
+        seed = 0xDEADBEEF01234567
+
+        def _check(label: str, mops: list[Microop], args: list[int]) -> None:
+            fn = MicroopFn(name="bt_fn", microops=mops)
+            crate = MicroopCrate(
+                name="bt_test", target=Target.X86_64Linux,
+                modules=[MicroopModule(name="m", functions=[fn], data_segment=DataSegment(data=b""))],
+            )
+            oracle = MicroopInterpreter().run(crate, entry="bt_fn", args=args)
+            native = _run_materialized_native(crate, "bt_fn", args)
+            self.assertEqual(native, oracle, f"{label}: native={hex(native & 0xFFFFFFFFFFFFFFFF)} oracle={hex(oracle & 0xFFFFFFFFFFFFFFFF)}")
+
+        for kind in (MicroopKind.BT_R, MicroopKind.BTS_R, MicroopKind.BTR_R, MicroopKind.BTC_R):
+            for width in (4, 8):
+                # Immediate bit offsets (check both result value and CF via BR_IF CC_ULT)
+                for bit in (0, 1, 31, 32, 63, 255):
+                    with self.subTest(kind=kind.name, width=width, imm=bit):
+                        _check(
+                            f"{kind.name}_w{width}_imm{bit}",
+                            [
+                                Microop(MicroopKind.MOV_R, [rax, rdi]),
+                                Microop(kind, [rax, Operand.imm(bit), Operand.imm(width)]),
+                                Microop(MicroopKind.BR_IF, [Operand.label(4), Operand.cond(CC_ULT)]),
+                                Microop(MicroopKind.RET, []),
+                                Microop(MicroopKind.XOR_R, [rax, Operand.imm(0x5555)]),
+                                Microop(MicroopKind.RET, []),
+                            ],
+                            [seed],
+                        )
+
+                # Register bit offsets (R12/R13 and virtual GPR16/GPR17, including negative -1)
+                for bit in (0, 5, 31, 32, 63, -1):
+                    _check(
+                        f"{kind.name}_w{width}_r12_r13_{bit}",
+                        [
+                            Microop(MicroopKind.MOV_R, [r12, rdi]),
+                            Microop(MicroopKind.MOV_R, [r13, rsi]),
+                            Microop(kind, [r12, r13, Operand.imm(width)]),
+                            Microop(MicroopKind.MOV_R, [rax, r12]),
+                            Microop(MicroopKind.BR_IF, [Operand.label(6), Operand.cond(CC_ULT)]),
+                            Microop(MicroopKind.RET, []),
+                            Microop(MicroopKind.XOR_R, [rax, Operand.imm(0x3333)]),
+                            Microop(MicroopKind.RET, []),
+                        ],
+                        [seed, bit],
+                    )
+                    _check(
+                        f"{kind.name}_w{width}_vreg_{bit}",
+                        [
+                            Microop(MicroopKind.MOV_R, [g16, rdi]),
+                            Microop(MicroopKind.MOV_R, [g17, rsi]),
+                            Microop(kind, [g16, g17, Operand.imm(width)]),
+                            Microop(MicroopKind.MOV_R, [rax, g16]),
+                            Microop(MicroopKind.BR_IF, [Operand.label(6), Operand.cond(CC_ULT)]),
+                            Microop(MicroopKind.RET, []),
+                            Microop(MicroopKind.XOR_R, [rax, Operand.imm(0x7777)]),
+                            Microop(MicroopKind.RET, []),
+                        ],
+                        [seed, bit],
+                    )
+
+        # Default 2-operand form (width=8)
+        _check(
+            "btc_default_w8",
+            [
+                Microop(MicroopKind.MOV_R, [rax, rdi]),
+                Microop(MicroopKind.BTC_R, [rax, Operand.imm(40)]),
+                Microop(MicroopKind.RET, []),
+            ],
+            [seed],
+        )
+
+    def test_bitops_cf_only_flag_merge_preserves_non_cf_flags_and_red_zone(self) -> None:
+        """BT/BTS/BTR/BTC update ONLY CF in MicroopInterpreter; verify prior ZF/SF/OF/PF
+        from CMP_R AND SysV red zone [RSP-8] survive while CF reflects the tested bit."""
+        rax = Operand.reg(PhysReg(RegClass.GPR, 0))
+        rdi = Operand.reg(PhysReg(RegClass.GPR, 7))
+        rsi = Operand.reg(PhysReg(RegClass.GPR, 6))
+        rdx = Operand.reg(PhysReg(RegClass.GPR, 2))
+        r8 = Operand.reg(PhysReg(RegClass.GPR, 8))
+        rsp_reg = PhysReg(RegClass.GPR, 4)
+
+        for cc_name, cc in (
+            ("ULT", CC_ULT),
+            ("EQ", CC_EQ),
+            ("NE", CC_NE),
+            ("LT", CC_LT),
+        ):
+            mops = [
+                # Red-zone sentinel at [RSP-8]
+                Microop(MicroopKind.LOAD_IMM, [r8, Operand.imm(0x13579BDF2468ACE0)]),
+                Microop(MicroopKind.STORE_R, [Operand.mem(rsp_reg, -8), r8, Operand.imm(8)]),
+                # Prior CMP_R sets ZF, SF, OF, PF, CF
+                Microop(MicroopKind.CMP_R, [rdi, rsi, Operand.imm(64)]),
+                # BTC_R updates CF from bit 0 of rdx while preserving non-CF flags
+                Microop(MicroopKind.MOV_R, [rax, rdx]),
+                Microop(MicroopKind.BTC_R, [rax, Operand.imm(0), Operand.imm(8)]),
+                Microop(MicroopKind.BR_IF, [Operand.label(8), Operand.cond(cc)]),
+                Microop(MicroopKind.LOAD_IMM, [rax, Operand.imm(100)]),
+                Microop(MicroopKind.BR, [Operand.label(9)]),
+                Microop(MicroopKind.LOAD_IMM, [rax, Operand.imm(200)]),
+                Microop(MicroopKind.LOAD_R, [r8, Operand.mem(rsp_reg, -8), Operand.imm(8)]),
+                Microop(MicroopKind.ADD_R, [rax, r8]),
+                Microop(MicroopKind.RET, []),
+            ]
+            fn = MicroopFn(name="bt_merge", microops=mops)
+            crate = MicroopCrate(
+                name="bt_merge_crate", target=Target.X86_64Linux,
+                modules=[MicroopModule(name="m", functions=[fn], data_segment=DataSegment(data=b""))],
+            )
+            interp = MicroopInterpreter()
+            for a, b, mask in ((5, 5, 0), (5, 5, 1), (3, 10, 0), (10, 3, 1)):
+                with self.subTest(cc=cc_name, a=a, b=b, mask=mask):
+                    oracle = interp.run(crate, entry="bt_merge", args=[a, b, mask])
+                    native = _run_materialized_native(crate, "bt_merge", [a, b, mask])
+                    self.assertEqual(native, oracle)
+
+    @unittest.skipUnless(shutil.which("gcc"), "gcc required for native vs MOM parity tests")
+    def test_gcc_elf64_and_pe32plus_bitops_native_parity(self) -> None:
+        """End-to-end: GCC inline-asm BT/BTS/BTR/BTC (32+64-bit, imm+reg) compiled to
+        BOTH Linux ELF64 and Windows PE32+ -> MOM lift -> native ELF64 -> host CPU parity."""
+        c_src = r"""
+#include <stdint.h>
+
+uint64_t bitops_kernel(uint64_t x, uint64_t bit) {
+    uint64_t v = x;
+    uint8_t cf1 = 0, cf2 = 0;
+    __asm__ volatile (
+        "btq %2, %0\n\t"
+        "setc %1\n\t"
+        "btsq $7, %0\n\t"
+        "btrq %2, %0\n\t"
+        "btcq $15, %0\n\t"
+        : "+r"(v), "=q"(cf1)
+        : "r"(bit)
+        : "cc"
+    );
+    uint32_t v32 = (uint32_t)v;
+    __asm__ volatile (
+        "btcl %2, %0\n\t"
+        "setc %1\n\t"
+        : "+r"(v32), "=q"(cf2)
+        : "r"((uint32_t)bit)
+        : "cc"
+    );
+    return (v & 0xFFFFFFFF00000000ULL) ^ (uint64_t)v32 ^ ((uint64_t)cf1 << 1) ^ (uint64_t)cf2;
+}
+"""
+        elf_bytes = _compile_linux_elf_obj(c_src, "O2")
+        _, elf_crate = lift_dropin_binary(elf_bytes, module_name="bitops_elf")
+        all_kinds = {
+            m.kind
+            for mod in elf_crate.modules
+            for fn in mod.functions
+            for m in fn.microops
+        }
+        for req_k in (MicroopKind.BT_R, MicroopKind.BTS_R, MicroopKind.BTR_R, MicroopKind.BTC_R):
+            self.assertIn(req_k, all_kinds)
+
+        pe_bytes = _compile_win64_c_to_pe(c_src, "O2", pic=True)
+        _, pe_crate = lift_dropin_binary(pe_bytes, module_name="bitops_pe")
+
+        for x, bit in ((0, 0), (0x123456789ABCDEF0, 5), (0xFFFFFFFFFFFFFFFF, 63)):
+            oracle = run_dropin_crate(elf_crate, "bitops_kernel", [x, bit])
+            elf_native = _run_materialized_native(elf_crate, "bitops_kernel", [x, bit])
+            pe_native = _run_materialized_native(pe_crate, "bitops_kernel", [x, bit])
+            self.assertEqual(elf_native, oracle)
+            self.assertEqual(pe_native, oracle)
+
+    def test_bitops_fail_closed(self) -> None:
+        rax = Operand.reg(PhysReg(RegClass.GPR, 0))
+        rsp = Operand.reg(PhysReg(RegClass.GPR, 4))
+        bad_cases = [
+            ("width_0", [Microop(MicroopKind.BT_R, [rax, Operand.imm(1), Operand.imm(0)]), Microop(MicroopKind.RET, [])], "unsupported BT_R width"),
+            ("width_1", [Microop(MicroopKind.BTS_R, [rax, Operand.imm(1), Operand.imm(1)]), Microop(MicroopKind.RET, [])], "unsupported BTS_R width"),
+            ("width_2", [Microop(MicroopKind.BTR_R, [rax, Operand.imm(1), Operand.imm(2)]), Microop(MicroopKind.RET, [])], "unsupported BTR_R width"),
+            ("width_16", [Microop(MicroopKind.BTC_R, [rax, Operand.imm(1), Operand.imm(16)]), Microop(MicroopKind.RET, [])], "unsupported BTC_R width"),
+            ("too_few", [Microop(MicroopKind.BT_R, [rax]), Microop(MicroopKind.RET, [])], "expects 2 or 3 operands"),
+            ("too_many", [Microop(MicroopKind.BTS_R, [rax, Operand.imm(1), Operand.imm(8), Operand.imm(0)]), Microop(MicroopKind.RET, [])], "expects 2 or 3 operands"),
+            ("bad_width_tag", [Microop(MicroopKind.BTR_R, [rax, Operand.imm(1), rax]), Microop(MicroopKind.RET, [])], "width operand must be imm"),
+            ("bad_bit_tag", [Microop(MicroopKind.BTC_R, [rax, Operand.label(0), Operand.imm(8)]), Microop(MicroopKind.RET, [])], "unsupported BTC_R bit operand"),
+            (
+                "rsp_live_flags",
+                [
+                    Microop(MicroopKind.CMP_R, [rax, Operand.imm(0), Operand.imm(64)]),
+                    Microop(MicroopKind.BTS_R, [rsp, Operand.imm(0), Operand.imm(8)]),
+                    Microop(MicroopKind.BR_IF, [Operand.label(3), Operand.cond(CC_EQ)]),
+                    Microop(MicroopKind.RET, []),
+                ],
+                "cannot preserve live non-CF flags across BTS_R mutating RSP",
+            ),
         ]
         for name, mops, regex in bad_cases:
             with self.subTest(case=name):
