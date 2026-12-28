@@ -4093,9 +4093,10 @@ pub {fn: ti_scalar_class}
   {/flow: result}
 {/fn: ti_is_concrete_nonref}
 // Shared concrete boundary check for assignments and call arguments:
-// reject concrete scalar-class mismatches and concrete scalar/reference
-// mismatches. Unresolved/error/diverging types and aggregate/string coercions
-// (String<->&str, Vec/array<->slice, struct<->&struct) stay on existing paths.
+// reject concrete scalar-class mismatches, concrete scalar/reference
+// mismatches, and shared-to-mutable reference coercions. Unresolved/error/
+// diverging types and aggregate/string coercions (String<->&str, Vec/array<->
+// slice, struct<->&struct) stay on existing paths.
 {fn: ti_boundary_mismatch}
   {params}
     @ctx :: &TypeContext :
@@ -4112,7 +4113,8 @@ pub {fn: ti_scalar_class}
   @sref :: bool : (match (ref sr) (arm Ty::Ref(_, _, _) true) (arm Ty::Str true) (arm _ false))
   @bad_ref :: bool : (and dprim sref)
   @bad_ref_rev :: bool : (and (fcall ti_is_ref_to_primitive ctx (ref dr)) (fcall ti_is_concrete_nonref ctx (ref sr)))
-  ~result (or (or bad_cls bad_ref) bad_ref_rev)
+  @bad_mut :: bool : (and (match (ref dr) (arm Ty::Ref(_, _, Mutability::Mut) true) (arm _ false)) (match (ref sr) (arm Ty::Ref(_, _, Mutability::Immut) true) (arm _ false)))
+  ~result (or (or (or bad_cls bad_ref) bad_ref_rev) bad_mut)
 {/fn: ti_boundary_mismatch}
 {fn: ti_check_assign_ty}
   {params}
