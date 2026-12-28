@@ -59,7 +59,10 @@
   !do : (fcall emit_os_intrinsic_one (refmut text_data) (refmut fn_offsets) "__ubeloer_sfence" (mac vec (cast 15 u8) (cast 174 u8) (cast 248 u8)))
   // ---- timestamper ----
   !do : (fcall emit_os_intrinsic_one (refmut text_data) (refmut fn_offsets) "__ubeloer_rdtsc" (mac vec (cast 15 u8) (cast 49 u8) (cast 72 u8) (cast 193 u8) (cast 226 u8) (cast 32 u8) (cast 72 u8) (cast 9 u8) (cast 208 u8)))
-  // rdtscp: serialize + return TSC in rax (aux in ecx discarded); CPUID-gate RDTSCP.
+  // rdtscp: return TSC in rax (aux in ecx discarded); CPUID-gate RDTSCP.
+  // It waits for prior instructions and loads, but is not fully serializing:
+  // prior stores may not be globally visible and later instructions may start
+  // before the read. Pair with mfence/lfence as needed for stronger ordering.
   //   0F 01 F9  48 C1 E2 20  48 09 D0
   !do : (fcall emit_os_intrinsic_one (refmut text_data) (refmut fn_offsets) "__ubeloer_rdtscp" (mac vec (cast 15 u8) (cast 1 u8) (cast 249 u8) (cast 72 u8) (cast 193 u8) (cast 226 u8) (cast 32 u8) (cast 72 u8) (cast 9 u8) (cast 208 u8)))
   // ---- cache line management (ptr in rdi) ----
