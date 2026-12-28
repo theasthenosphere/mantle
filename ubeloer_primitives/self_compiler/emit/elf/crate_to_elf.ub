@@ -23520,6 +23520,19 @@ pub {fn: crate_to_elf_executable}
   !do : (fcall emit_simd_cvt_op (refmut text_data) (refmut fn_offsets) "__ubeloer_vcvtps2dq" (mac vec (cast 102 u8) (cast 15 u8) (cast 91 u8) (cast 192 u8)))
   !do : (fcall emit_simd_cvt_op (refmut text_data) (refmut fn_offsets) "__ubeloer_vcvtps2pd" (mac vec (cast 15 u8) (cast 90 u8) (cast 192 u8)))
   !do : (fcall emit_simd_cvt_op (refmut text_data) (refmut fn_offsets) "__ubeloer_vcvtpd2ps" (mac vec (cast 102 u8) (cast 15 u8) (cast 90 u8) (cast 192 u8)))
+  // ---- f16 (F16C) and bf16 conversions, 8 lanes per pointer pair ----
+  // __ubeloer_vcvtph2ps_8(rdi=f16*8, rsi=f32*8) -> 32-byte f32 output
+  !do : (fcall emit_os_intrinsic_one (refmut text_data) (refmut fn_offsets) "__ubeloer_vcvtph2ps_8"
+         (mac vec (cast 196 u8) (cast 226 u8) (cast 125 u8) (cast 19 u8) (cast 7 u8) (cast 197 u8) (cast 252 u8) (cast 17 u8) (cast 6 u8)))
+  // __ubeloer_vcvtps2ph_8(rdi=f32*8, rsi=f16*8) -> round-to-nearest imm8=0, 16-byte output
+  !do : (fcall emit_os_intrinsic_one (refmut text_data) (refmut fn_offsets) "__ubeloer_vcvtps2ph_8"
+         (mac vec (cast 197 u8) (cast 252 u8) (cast 16 u8) (cast 7 u8) (cast 196 u8) (cast 227 u8) (cast 125 u8) (cast 29 u8) (cast 6 u8) (cast 0 u8)))
+  // __ubeloer_vcvtbf16_to_f32_8(rdi=bf16*8, rsi=f32*8): vpmovzxwd + shift-left-16
+  !do : (fcall emit_os_intrinsic_one (refmut text_data) (refmut fn_offsets) "__ubeloer_vcvtbf16_to_f32_8"
+         (mac vec (cast 196 u8) (cast 226 u8) (cast 125 u8) (cast 51 u8) (cast 7 u8) (cast 197 u8) (cast 253 u8) (cast 114 u8) (cast 240 u8) (cast 16 u8) (cast 197 u8) (cast 252 u8) (cast 17 u8) (cast 6 u8)))
+  // __ubeloer_vcvtf32_to_bf16_8(rdi=f32*8, rsi=bf16*8): AVX512_BF16 vcvtneps2bf16 (RNE)
+  !do : (fcall emit_os_intrinsic_one (refmut text_data) (refmut fn_offsets) "__ubeloer_vcvtf32_to_bf16_8"
+         (mac vec (cast 98 u8) (cast 242 u8) (cast 126 u8) (cast 40 u8) (cast 114 u8) (cast 7 u8) (cast 197 u8) (cast 250 u8) (cast 127 u8) (cast 6 u8)))
   // ---- AVX2/FMA 256-bit inference + q4/q8 dot-product kernels ----
   // Pointer-buffer ABI matches the other SIMD intrinsics:
   //   binary: (a_ptr=rdi, b_ptr=rsi, out_ptr=rdx) -> 32-byte output buffer

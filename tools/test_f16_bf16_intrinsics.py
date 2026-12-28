@@ -1,0 +1,89 @@
+#!/usr/bin/env python3
+"""Check F16C and AVX512-BF16 8-lane conversion intrinsics."""
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+
+from ubeloer_compile import default_compiler
+
+COMPILER = Path(os.environ.get("UBELOER_TEST_COMPILER", default_compiler()))
+
+
+def _has_flags(*flags):
+    try:
+        text = Path("/proc/cpuinfo").read_text()
+    except OSError:
+        return False
+    return all(flag in text for flag in flags)
+
+
+class Float16Conversions(unittest.TestCase):
+    @unittest.skipUnless(_has_flags("f16c", "avx512_bf16"), "CPU lacks f16c/avx512_bf16")
+    def test_f16_and_bf16_roundtrip_bits(self):
+        source = """
+fn main() -> i32 {
+  let page = __ubeloer_syscall6(9, 0, 4096, 3, 34, -1, 0) as usize;
+  // Eight f16 values at page+0: 1, 2, -1, 0.5, 3, -2, 0, 4
+  __ubeloer_volatile_write16(page + 0, 0x3c00);
+  __ubeloer_volatile_write16(page + 2, 0x4000);
+  __ubeloer_volatile_write16(page + 4, 0xbc00);
+  __ubeloer_volatile_write16(page + 6, 0x3800);
+  __ubeloer_volatile_write16(page + 8, 0x4200);
+  __ubeloer_volatile_write16(page + 10, 0xc000);
+  __ubeloer_volatile_write16(page + 12, 0x0000);
+  __ubeloer_volatile_write16(page + 14, 0x4400);
+  __ubeloer_vcvtph2ps_8(page, page + 64);
+  if __ubeloer_volatile_read32(page + 64) != 0x3f800000 { return 1; }
+  if __ubeloer_volatile_read32(page + 68) != 0x40000000 { return 2; }
+  if __ubeloer_volatile_read32(page + 72) != 0xbf800000 { return 3; }
+  if __ubeloer_volatile_read32(page + 76) != 0x3f000000 { return 4; }
+  if __ubeloer_volatile_read32(page + 80) != 0x40400000 { return 5; }
+  if __ubeloer_volatile_read32(page + 84) != 0xc0000000 { return 6; }
+  if __ubeloer_volatile_read32(page + 88) != 0x00000000 { return 7; }
+  if __ubeloer_volatile_read32(page + 92) != 0x40800000 { return 8; }
+  __ubeloer_vcvtps2ph_8(page + 64, page + 128);
+  if __ubeloer_volatile_read16(page + 128) != 0x3c00 { return 9; }
+  if __ubeloer_volatile_read16(page + 130) != 0x4000 { return 10; }
+  if __ubeloer_volatile_read16(page + 134) != 0x3800 { return 11; }
+  if __ubeloer_volatile_read16(page + 142) != 0x4400 { return 12; }
+  // Eight bf16 values at page+256: 1, 2, -1, 0.5, 3, -2, 0, 4
+  __ubeloer_volatile_write16(page + 256, 0x3f80);
+  __ubeloer_volatile_write16(page + 258, 0x4000);
+  __ubeloer_volatile_write16(page + 260, 0xbf80);
+  __ubeloer_volatile_write16(page + 262, 0x3f00);
+  __ubeloer_volatile_write16(page + 264, 0x4040);
+  __ubeloer_volatile_write16(page + 266, 0xc000);
+  __ubeloer_volatile_write16(page + 268, 0x0000);
+  __ubeloer_volatile_write16(page + 270, 0x4080);
+  __ubeloer_vcvtbf16_to_f32_8(page + 256, page + 320);
+  if __ubeloer_volatile_read32(page + 320) != 0x3f800000 { return 13; }
+  if __ubeloer_volatile_read32(page + 324) != 0x40000000 { return 14; }
+  if __ubeloer_volatile_read32(page + 328) != 0xbf800000 { return 15; }
+  if __ubeloer_volatile_read32(page + 332) != 0x3f000000 { return 16; }
+  if __ubeloer_volatile_read32(page + 336) != 0x40400000 { return 17; }
+  if __ubeloer_volatile_read32(page + 340) != 0xc0000000 { return 18; }
+  if __ubeloer_volatile_read32(page + 344) != 0x00000000 { return 19; }
+  if __ubeloer_volatile_read32(page + 348) != 0x40800000 { return 20; }
+  __ubeloer_vcvtf32_to_bf16_8(page + 320, page + 384);
+  if __ubeloer_volatile_read16(page + 384) != 0x3f80 { return 21; }
+  if __ubeloer_volatile_read16(page + 386) != 0x4000 { return 22; }
+  if __ubeloer_volatile_read16(page + 390) != 0x3f00 { return 23; }
+  if __ubeloer_volatile_read16(page + 398) != 0x4080 { return 24; }
+  42
+}
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            src = root / "case.ub"
+            exe = root / "case"
+            src.write_text(source)
+            result = subprocess.run([str(COMPILER), str(src), str(exe)],
+                                    capture_output=True, text=True, timeout=60)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(subprocess.run([str(exe)], timeout=10).returncode, 42)
+
+
+if __name__ == "__main__":
+    unittest.main()
