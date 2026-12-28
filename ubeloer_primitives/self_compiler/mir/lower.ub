@@ -5011,6 +5011,45 @@ pub {struct: FnLowerer}
     {/flow: stmt}
     ~result false
   {/fn: eqne_place_needs_structural_compare}
+  // Peel references so &[T; N], &(T, U), &Vec<T>, and &Struct fail closed with
+  // their by-value forms while scalar/String/enum referents stay comparable.
+  {fn: ty_is_unsupported_aggregate}
+    {params}
+      @self :: refself :
+      @ty :: &Ty :
+    {/params}
+    @ret :: bool :
+    {flow: result}
+      !kind : iflet
+      !pat : Ty::Ref(_, inner, _)
+      !scrut : ty
+      {then}
+        ~result (call self ty_is_unsupported_aggregate inner)
+      {/then}
+      {else}
+        {flow: result}
+          !kind : match
+          !scrut : ty
+          {arm}
+            !pat : Ty::Array(_, _)
+            ~body : true
+          {/arm}
+          {arm}
+            !pat : Ty::Tuple(_)
+            ~body : true
+          {/arm}
+          {arm}
+            !pat : Ty::Path(name, _args)
+            ~body : (or (fcall str_eq_ub (call name as_str) "Vec") (call (field self type_ctx) struct_fields_contains (ref name)))
+          {/arm}
+          {arm}
+            !pat : _
+            ~body : false
+          {/arm}
+        {/flow: result}
+      {/else}
+    {/flow: result}
+  {/fn: ty_is_unsupported_aggregate}
   // Whole aggregate equality cannot use the scalar comparison instruction.
   // Projected places may have scalar types, so leave them to their existing lowering.
   {fn: eqne_place_is_unsupported_aggregate}
@@ -5032,26 +5071,7 @@ pub {struct: FnLowerer}
           {/then}
         {/flow: stmt}
         @lt (call self local_ty_at (field pl local))
-        {flow: result}
-          !kind : match
-          !scrut : (ref lt)
-          {arm}
-            !pat : Ty::Array(_, _)
-            ~body : true
-          {/arm}
-          {arm}
-            !pat : Ty::Tuple(_)
-            ~body : true
-          {/arm}
-          {arm}
-            !pat : Ty::Path(name, _args)
-            ~body : (or (fcall str_eq_ub (call name as_str) "Vec") (call (field self type_ctx) struct_fields_contains (ref name)))
-          {/arm}
-          {arm}
-            !pat : _
-            ~body : false
-          {/arm}
-        {/flow: result}
+        ~result (call self ty_is_unsupported_aggregate (ref lt))
       {/then}
       {else}
         ~result false
@@ -5084,11 +5104,7 @@ pub {struct: FnLowerer}
                 @vty :: Ty : (call self vec_source_elem_type base)
                 {flow: struct_element}
                   !kind : if
-                  !cond : (match (ref vty)
-                    (arm Ty::Array(_, _) true)
-                    (arm Ty::Tuple(_) true)
-                    (arm Ty::Path(name, _) (or (fcall str_eq_ub (call name as_str) "Vec") (call (field self type_ctx) struct_fields_contains (ref name))))
-                    (arm _ false))
+                  !cond : (call self ty_is_unsupported_aggregate (ref vty))
                   {then}
                     !return : true
                   {/then}
@@ -5107,12 +5123,7 @@ pub {struct: FnLowerer}
               (arm ast::Expr::Range(_, _, _) (call ty clone))
               (arm _ (match (ref ty) (arm Ty::Slice(inner) (call (field self type_ctx) resolve inner)) (arm _ (call ty clone))))))
           (arm _ (call ty clone)))
-        ~result (match (ref elem_ty)
-          (arm Ty::Array(_, _) true)
-          (arm Ty::Tuple(_) true)
-          (arm Ty::Path(name, _) (or (call (field self type_ctx) struct_fields_contains (ref name))
-            (fcall str_eq_ub (call name as_str) "Vec")))
-          (arm _ false))
+        ~result (call self ty_is_unsupported_aggregate (ref elem_ty))
       {/then}
       {else}
         ~result false
@@ -5170,26 +5181,7 @@ pub {struct: FnLowerer}
     {/flow: stmt}
     @(raw_ty _) (fcall infer_expr e (refmut (field self type_ctx)) None)
     @ty :: Ty : (call (field self type_ctx) resolve (ref raw_ty))
-    {flow: result}
-      !kind : match
-      !scrut : (ref ty)
-      {arm}
-        !pat : Ty::Array(_, _)
-        ~body : true
-      {/arm}
-      {arm}
-        !pat : Ty::Tuple(_)
-        ~body : true
-      {/arm}
-      {arm}
-        !pat : Ty::Path(name, _)
-        ~body : (or (fcall str_eq_ub (call name as_str) "Vec") (call (field self type_ctx) struct_fields_contains (ref name)))
-      {/arm}
-      {arm}
-        !pat : _
-        ~body : false
-      {/arm}
-    {/flow: result}
+    ~result (call self ty_is_unsupported_aggregate (ref ty))
   {/fn: eqne_operand_is_unsupported_aggregate_rvalue}
   // Lowered temporaries can retain the type of an enclosing aggregate.
   // Restrict this check to direct local names until projected types are reliable.
