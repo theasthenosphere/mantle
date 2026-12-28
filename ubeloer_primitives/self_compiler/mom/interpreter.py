@@ -638,7 +638,8 @@ class MicroopInterpreter:
             self._write_gpr(dst, result)
             zero = result == 0
             sign = ((result >> (bits - 1)) & 1) != 0
-            # OF is defined only for count == 1; hardware clears it for count > 1.
+            # x86 defines OF only for count == 1. For count > 1 this interpreter
+            # deterministically models it as clear; callers must not rely on OF.
             overflow = (((d >> (bits - 1)) ^ (result >> (bits - 1))) & 1) != 0 if count == 1 else False
             self._flags_zero = zero
             self._flags_sign = sign

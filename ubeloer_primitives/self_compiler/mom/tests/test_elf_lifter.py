@@ -2535,7 +2535,12 @@ shrd_cl_flags:
                     it.run(flags_crate, name, [d, s, 8192, n])
                     got = struct.unpack("<5Q", bytes(it._stack[8192:8192 + 40]))
                     exp = tuple(out[i] for i in range(5))
-                    assert got == exp, f"{name} d={d:#x} s={s:#x} n={n}: {got} != {exp}"
+                    # SLT (SF^OF) is architecturally defined only for masked count 0/1;
+                    # OF is undefined for count > 1, so compare defined flags only there.
+                    if (n & 0x3F) > 1:
+                        assert got[:4] == exp[:4], f"{name} d={d:#x} s={s:#x} n={n}: {got} != {exp}"
+                    else:
+                        assert got == exp, f"{name} d={d:#x} s={s:#x} n={n}: {got} != {exp}"
 
     print("shld_shrd_parity: PASS (-O0/-O1/-O2 64/32-bit + flags + fail-closed)")
 
