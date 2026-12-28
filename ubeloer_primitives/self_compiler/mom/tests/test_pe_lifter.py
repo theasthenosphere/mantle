@@ -11,6 +11,7 @@ from pathlib import Path
 import unittest
 
 from ubeloer_primitives.self_compiler.mom.elf_lifter import parse_elf64
+from ubeloer_primitives.self_compiler.mom.microop import Target
 from ubeloer_primitives.self_compiler.mom.pe_lifter import (
     IMAGE_FILE_MACHINE_AMD64,
     PeLiftError,
@@ -132,6 +133,7 @@ class PeLifterTests(unittest.TestCase):
         code = bytes([0x48, 0x89, 0xC8, 0x48, 0x01, 0xD0, 0xC3, 0xCC, 0xCC])
         pe_bytes = build_minimal_pe32plus(code, exports={}, entry_offset=0)
         crate = lift_pe32plus_to_mom(pe_bytes, module_name="tiny_exe")
+        self.assertEqual(crate.target, Target.X86_64Windows)
         self.assertEqual(run_lifted_pe_function(crate, "_entry", [19, 23]), 42)
         self.assertEqual(run_lifted_pe_function(crate, "_entry", [-10, 52]), 42)
 
@@ -196,6 +198,11 @@ class PeLifterTests(unittest.TestCase):
             struct.pack_into("<II", mut, e_lfanew + 24 + 112 + dir_idx * 8, 0x2000, 0x28)
             with self.assertRaisesRegex(PeLiftError, pattern):
                 lift_pe32plus_to_mom(bytes(mut))
+
+        # 9. Non-executable PE data section (.rdata) fails closed until PE RVA data remapping is wired
+        pe_with_rdata = build_minimal_pe32plus(valid_code, exports={"id": 0}, rdata_bytes=b"hello\x00")
+        with self.assertRaisesRegex(PeLiftError, "non-executable data section"):
+            lift_pe32plus_to_mom(pe_with_rdata)
 
 
 if __name__ == "__main__":

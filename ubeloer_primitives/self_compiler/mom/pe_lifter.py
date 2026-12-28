@@ -11,9 +11,10 @@ Supported:
 - DOS header (`MZ`) + `e_lfanew` + `PE\\0\\0` signature
 - COFF header (`Machine == 0x8664` AMD64)
 - PE32+ Optional Header (`Magic == 0x20B`, `AddressOfEntryPoint`, `ImageBase`)
-- Section table (`.text` / executable code sections, `.rdata`/`.data`/`.bss`)
+- Section table (`.text` / executable code sections)
 - Export Directory table (named exports, rejecting forwarded exports fail-closed)
 - Internal relative `CALL` targets between lifted functions in `.text`
+- Emits `MicroopCrate` with `target=Target.X86_64Windows`
 - Windows x64 ABI execution (`RCX, RDX, R8, R9`, 32-byte shadow space, 16-byte
   aligned stack with post-`CALL` `RSP % 16 == 8`)
 
@@ -24,6 +25,10 @@ Fail-closed rejections:
 - 32-bit PE32 optional header (`0x10B`) or truncated optional header
 - Out-of-bounds section raw data, zero sections, or overlapping/truncated exports
 - Forwarded exports (RVA inside Export Directory)
+- External DLL imports, delay-load imports, base relocations, and TLS directories
+- Non-executable PE data sections (`.rdata`/`.data`/`.bss`) — PE RVA data-symbol
+  remapping into `GLOBAL_DATA_BASE` is not yet wired, so lifting fails closed
+  rather than silently leaving RIP-relative data references unmapped
 - Unsupported x86-64 instructions (delegated fail-closed to `elf_lifter`)
 """
 
@@ -385,23 +390,19 @@ def lift_pe32plus_to_mom(
         fn_ids_by_name[name] = idx
         fn_ids_by_section_off[off] = idx
 
-    # Materialize non-executable readable data sections into synthetic data blob
-    data_blob = bytearray()
+    # Fail closed on non-executable readable data sections (.rdata/.data/.bss):
+    # PE RVA-to-GLOBAL_DATA_BASE data relocation mapping is not yet wired, so
+    # do not silently copy unmapped data sections into the crate.
     for sec in image.sections:
         if sec.index == text_sec.index or sec.is_executable or not sec.is_readable:
             continue
         if sec.name.startswith((".pdata", ".xdata", ".rsrc", ".reloc", ".debug", ".edata", ".idata")):
             continue
-        sec_sz = sec.mapped_size
-        if sec_sz == 0:
-            continue
-        aligned = (len(data_blob) + 15) & ~15
-        if aligned > len(data_blob):
-            data_blob.extend(b"\x00" * (aligned - len(data_blob)))
-        if sec.characteristics & IMAGE_SCN_CNT_UNINITIALIZED_DATA and sec.raw_size == 0:
-            data_blob.extend(b"\x00" * sec_sz)
-        else:
-            data_blob.extend(sec.data[:sec_sz].ljust(sec_sz, b"\x00"))
+        if sec.mapped_size > 0:
+            raise PeLiftError(
+                f"PE32+ non-executable data section '{sec.name}' is not yet supported "
+                "(PE RVA data remapping is not implemented)"
+            )
 
     functions: List[MicroopFn] = []
     for off, name in selected:
@@ -432,9 +433,9 @@ def lift_pe32plus_to_mom(
     mod = MicroopModule(
         name=module_name,
         functions=functions,
-        data_segment=DataSegment(data=bytes(data_blob)),
+        data_segment=DataSegment(data=b""),
     )
-    return MicroopCrate(name=module_name, target=Target.X86_64Linux, modules=[mod])
+    return MicroopCrate(name=module_name, target=Target.X86_64Windows, modules=[mod])
 
 
 def run_lifted_pe_function(

@@ -50,6 +50,7 @@ class Target(Enum):
           per target. Stage 0 emits X86_64Linux; others scaffold for Phase 2.
     """
     X86_64Linux = "x86_64-linux"
+    X86_64Windows = "x86_64-windows"
     ARM64Linux = "aarch64-linux"
     RiscV64Linux = "riscv64-linux"
 
