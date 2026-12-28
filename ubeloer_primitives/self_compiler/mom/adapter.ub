@@ -2263,18 +2263,18 @@ pub {struct: LoweringResult}
   {flow: stmt}
     !kind : for
     !pat : m
-    !iter : (ref arg_recv_mops)
+    !iter : arg_recv_mops
     {body}
-      !do : (call body_microops push (call m clone))
+      !do : (call body_microops push m)
       !set current_mop_idx : (add current_mop_idx 1)
     {/body}
   {/flow: stmt}
   {flow: stmt}
     !kind : for
     !pat : m
-    !iter : (ref stack_arg_mops)
+    !iter : stack_arg_mops
     {body}
-      !do : (call body_microops push (call m clone))
+      !do : (call body_microops push m)
       !set current_mop_idx : (add current_mop_idx 1)
     {/body}
   {/flow: stmt}
@@ -2298,10 +2298,10 @@ pub {struct: LoweringResult}
       {flow: stmt}
         !kind : for
         !pat : mop
-        !iter : (ref mops)
+        !iter : mops
         {body}
           !do : (call source_map record current_mop_idx instr_idx)
-          !do : (call body_microops push (call mop clone))
+          !do : (call body_microops push mop)
           !set current_mop_idx : (add current_mop_idx 1)
         {/body}
       {/flow: stmt}
@@ -2379,7 +2379,6 @@ pub {struct: LoweringResult}
       !set fk : (add fk 1)
     {/body}
   {/flow: stmt}
-  @substituted_body :: Vec<Microop> : (fcall Vec::new)
   {flow: stmt}
     !kind : for
     !pat : i
@@ -2446,26 +2445,22 @@ pub {struct: LoweringResult}
         !kind : if
         !cond : do_subst
         {then}
-          !do : (call substituted_body push (new Microop kind MicroopKind::LoadImm operands (mac vec (call (index (field mop operands) 0) clone) (fcall MopOperand::Imm new_imm)) comment (call (field mop comment) clone)))
+          !set (index body_microops i) : (new Microop kind MicroopKind::LoadImm operands (mac vec (call (index (field mop operands) 0) clone) (fcall MopOperand::Imm new_imm)) comment (call (field mop comment) clone))
         {/then}
         {else}
           {flow: result}
             !kind : if
             !cond : do_fnaddr
             {then}
-              !do : (call substituted_body push (new Microop kind MicroopKind::LeaSym operands (mac vec (call (index (field mop operands) 0) clone) (fcall MopOperand::SymRef fnaddr_name)) comment (call (field mop comment) clone)))
+              !set (index body_microops i) : (new Microop kind MicroopKind::LeaSym operands (mac vec (call (index (field mop operands) 0) clone) (fcall MopOperand::SymRef fnaddr_name)) comment (call (field mop comment) clone))
             {/then}
-            {else}
-              !do : (call substituted_body push (call mop clone))
-            {/else}
           {/flow: result}
         {/else}
       {/flow: result}
     {/body}
   {/flow: stmt}
-  @body_microops substituted_body
   !do : (fcall dbg_dump_microops (ref (field bc_fn name)) (ref body_microops))
-  @body_microops (fcall spill_patch_microops (ref body_microops) (cast (field bc_fn locals_count) usize))
+  @body_microops (fcall spill_patch_microops body_microops (cast (field bc_fn locals_count) usize))
   @body_microops (fcall peephole_microops (ref body_microops))
   @body_microops (fcall peephole_microops (ref body_microops))
   !do : (fcall dbg_dump_microops (ref (field bc_fn name)) (ref body_microops))
@@ -3175,13 +3170,48 @@ pub {struct: LoweringResult}
 {/fn: sp_mem_off}
 {fn: spill_patch_microops}
   {params}
-    @microops :: &Vec<Microop> :
+    @microops :: Vec<Microop> :
     @locals_count :: usize :
   {/params}
   @ret :: Vec<Microop> :
   @nm :: Vec<Microop> : (fcall Vec::new)
   @old_to_new :: Vec<usize> : (fcall Vec::new)
   @total :: usize : (call microops len)
+  // Clone-reduction fast path: most functions have no STACK-class spill operands.
+  @has_stack :: bool : false
+  @pi :: usize : 0
+  {flow: stmt}
+    !kind : while
+    !cond : (and (not has_stack) (lt pi total))
+    {body}
+      @pm (ref (index microops pi))
+      @pops (ref (field pm operands))
+      @poi :: usize : 0
+      {flow: stmt}
+        !kind : while
+        !cond : (and (not has_stack) (lt poi (call pops len)))
+        {body}
+          @pop (ref (index pops poi))
+          {flow: stmt}
+            !kind : if
+            !cond : (or (fcall sp_is_stack_reg pop) (fcall sp_mem_base_is_stack pop))
+            {then}
+              !set has_stack : true
+            {/then}
+          {/flow: stmt}
+          !set poi : (add poi 1)
+        {/body}
+      {/flow: stmt}
+      !set pi : (add pi 1)
+    {/body}
+  {/flow: stmt}
+  {flow: stmt}
+    !kind : if
+    !cond : (not has_stack)
+    {then}
+      ~result microops
+    {/then}
+  {/flow: stmt}
   {flow: stmt}
     !kind : for
     !pat : mi
@@ -3990,13 +4020,21 @@ pub {struct: LoweringResult}
       {/flow: result}
     {/body}
   {/flow: stmt}
+  // No instruction expanded -> identity label mapping, avoid second clone/relabel pass.
+  {flow: stmt}
+    !kind : if
+    !cond : (eq (call nm len) total)
+    {then}
+      ~result nm
+    {/then}
+  {/flow: stmt}
+  @nm_len :: usize : (call nm len)
   @result :: Vec<Microop> : (fcall Vec::new)
   {flow: stmt}
     !kind : for
-    !pat : ni
-    !iter : (range 0 (call nm len))
+    !pat : mop
+    !iter : nm
     {body}
-      @mop (ref (index nm ni))
       {flow: is_branch}
         !kind : match
         !scrut : (field mop kind)
@@ -4036,7 +4074,7 @@ pub {struct: LoweringResult}
               ~result (index old_to_new old_t)
             {/then}
             {else}
-              ~result (call nm len)
+              ~result nm_len
             {/else}
           {/flow: new_t}
           @new_ops :: Vec<MopOperand> : (fcall Vec::new)
@@ -4053,7 +4091,7 @@ pub {struct: LoweringResult}
           !do : (call result push (fcall Microop::with_comment (field mop kind) new_ops (call (field mop comment) clone)))
         {/then}
         {else}
-          !do : (call result push (call mop clone))
+          !do : (call result push mop)
         {/else}
       {/flow: result}
     {/body}
@@ -5830,89 +5868,96 @@ pub {struct: LoweringResult}
     {/body}
   {/flow: stmt}
   @old_to_new :: Vec<usize> : (fcall Vec::new)
-  @nm :: Vec<Microop> : (fcall Vec::new)
+  @kept_n :: usize : 0
   @j :: usize : 0
   {flow: stmt}
     !kind : while
     !cond : (lt j total)
     {body}
-      !do : (call old_to_new push (call nm len))
+      !do : (call old_to_new push kept_n)
       {flow: stmt}
         !kind : if
         !cond : (eq (index drop_mop j) 0)
         {then}
-          !do : (call nm push (call (index opt_mops j) clone))
+          !set kept_n : (add kept_n 1)
         {/then}
       {/flow: stmt}
       !set j : (add j 1)
     {/body}
   {/flow: stmt}
   @result :: Vec<Microop> : (fcall Vec::new)
+  @jn :: usize : 0
   {flow: stmt}
     !kind : for
-    !pat : ni
-    !iter : (range 0 (call nm len))
+    !pat : mop
+    !iter : opt_mops
     {body}
-      @mop (ref (index nm ni))
-      {flow: is_branch}
-        !kind : match
-        !scrut : (field mop kind)
-        {arm}
-          !pat : MicroopKind::Br
-          ~body : true
-        {/arm}
-        {arm}
-          !pat : MicroopKind::BrIf
-          ~body : true
-        {/arm}
-        {arm}
-          !pat : _
-          ~body : false
-        {/arm}
-      {/flow: is_branch}
-      {flow: result}
+      {flow: stmt}
         !kind : if
-        !cond : (and is_branch (ge (call (field mop operands) len) 1))
+        !cond : (eq (index drop_mop jn) 0)
         {then}
-          {flow: old_t}
+          {flow: is_branch}
             !kind : match
-            !scrut : (ref (index (field mop operands) 0))
+            !scrut : (field mop kind)
             {arm}
-              !pat : MopOperand::Label(t)
-              ~body : (deref t)
+              !pat : MicroopKind::Br
+              ~body : true
+            {/arm}
+            {arm}
+              !pat : MicroopKind::BrIf
+              ~body : true
             {/arm}
             {arm}
               !pat : _
-              ~body : 0
+              ~body : false
             {/arm}
-          {/flow: old_t}
-          {flow: new_t}
+          {/flow: is_branch}
+          {flow: result}
             !kind : if
-            !cond : (lt old_t total)
+            !cond : (and is_branch (ge (call (field mop operands) len) 1))
             {then}
-              ~result (index old_to_new old_t)
+              {flow: old_t}
+                !kind : match
+                !scrut : (ref (index (field mop operands) 0))
+                {arm}
+                  !pat : MopOperand::Label(t)
+                  ~body : (deref t)
+                {/arm}
+                {arm}
+                  !pat : _
+                  ~body : 0
+                {/arm}
+              {/flow: old_t}
+              {flow: new_t}
+                !kind : if
+                !cond : (lt old_t total)
+                {then}
+                  ~result (index old_to_new old_t)
+                {/then}
+                {else}
+                  ~result kept_n
+                {/else}
+              {/flow: new_t}
+              @new_ops :: Vec<MopOperand> : (fcall Vec::new)
+              !do : (call new_ops push (fcall MopOperand::Label new_t))
+              @k :: usize : 1
+              {flow: stmt}
+                !kind : while
+                !cond : (lt k (call (field mop operands) len))
+                {body}
+                  !do : (call new_ops push (call (index (field mop operands) k) clone))
+                  !set k : (add k 1)
+                {/body}
+              {/flow: stmt}
+              !do : (call result push (fcall Microop::with_comment (field mop kind) new_ops (call (field mop comment) clone)))
             {/then}
             {else}
-              ~result (call nm len)
+              !do : (call result push mop)
             {/else}
-          {/flow: new_t}
-          @new_ops :: Vec<MopOperand> : (fcall Vec::new)
-          !do : (call new_ops push (fcall MopOperand::Label new_t))
-          @k :: usize : 1
-          {flow: stmt}
-            !kind : while
-            !cond : (lt k (call (field mop operands) len))
-            {body}
-              !do : (call new_ops push (call (index (field mop operands) k) clone))
-              !set k : (add k 1)
-            {/body}
-          {/flow: stmt}
-          !do : (call result push (fcall Microop::with_comment (field mop kind) new_ops (call (field mop comment) clone)))
+          {/flow: result}
         {/then}
-        {else}
-          !do : (call result push (call mop clone))
-        {/else}
-      {/flow: result}
+      {/flow: stmt}
+      !set jn : (add jn 1)
     {/body}
   {/flow: stmt}
   ~result result
