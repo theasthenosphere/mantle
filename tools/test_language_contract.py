@@ -57,6 +57,19 @@ class LanguageContract(unittest.TestCase):
         self.assertEqual(report["diagnostics"][0]["code"], "U2101")
         self.assertEqual(report["diagnostics"][0]["phase"], "compile")
 
+    def test_projected_struct_equality_is_rejected(self):
+        for operator in ("==", "!="):
+            with self.subTest(operator=operator):
+                source = ("struct Pair { x: i32 }\n"
+                          "struct Outer { p: Pair }\n"
+                          "fn main() -> i32 { let a = Outer { p: Pair { x: 1 } }; "
+                          "let b = Outer { p: Pair { x: 2 } }; "
+                          f"if a.p {operator} b.p {{ 1 }} else {{ 0 }} }}")
+                result, out = self.compile(source)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("aggregate equality is unsupported", result.stderr)
+                self.assertFalse(out.exists())
+
     def test_scalar_projections_and_library_values(self):
         source = r'''
 fn main() -> i32 {

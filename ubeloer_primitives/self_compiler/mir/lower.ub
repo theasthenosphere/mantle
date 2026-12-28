@@ -5058,6 +5058,28 @@ pub {struct: FnLowerer}
       {/else}
     {/flow: result}
   {/fn: eqne_place_is_unsupported_aggregate}
+  // Projected places can retain their enclosing type. Inspect the field
+  // expression's inferred type before rejecting whole-struct equality.
+  {fn: eqne_operand_is_struct_field}
+    {params}
+      @self :: refmutself :
+      @e :: &ast::Expr :
+    {/params}
+    @ret :: bool :
+    {flow: result}
+      !kind : iflet
+      !pat : ast::Expr::Field(_, _)
+      !scrut : e
+      {then}
+        @(raw_ty _) (fcall infer_expr e (refmut (field self type_ctx)) None)
+        @ty :: Ty : (call (field self type_ctx) resolve (ref raw_ty))
+        ~result (match (ref ty) (arm Ty::Path(name, _) (call (field self type_ctx) struct_fields_contains (ref name))) (arm _ false))
+      {/then}
+      {else}
+        ~result false
+      {/else}
+    {/flow: result}
+  {/fn: eqne_operand_is_struct_field}
   // Lowered temporaries can retain the type of an enclosing aggregate.
   // Restrict this check to direct local names until projected types are reliable.
   {fn: eqne_operand_is_local_name}
@@ -6980,7 +7002,7 @@ pub {struct: FnLowerer}
         {/flow: stmt}
         {flow: stmt}
           !kind : if
-          !cond : (and (and (fcall Self::eqne_operand_is_local_name lhs) (fcall Self::eqne_operand_is_local_name rhs)) (or (call self eqne_place_is_unsupported_aggregate (ref lhs_place)) (call self eqne_place_is_unsupported_aggregate (ref rhs_place))))
+          !cond : (or (or (call self eqne_operand_is_struct_field lhs) (call self eqne_operand_is_struct_field rhs)) (and (and (fcall Self::eqne_operand_is_local_name lhs) (fcall Self::eqne_operand_is_local_name rhs)) (or (call self eqne_place_is_unsupported_aggregate (ref lhs_place)) (call self eqne_place_is_unsupported_aggregate (ref rhs_place)))))
           {then}
             !do : (mac eprintln "ubeloer: error: aggregate equality is unsupported; compare elements explicitly")
             !do : (mac eprintln "  while lowering {}" (field self current_fn_name))
