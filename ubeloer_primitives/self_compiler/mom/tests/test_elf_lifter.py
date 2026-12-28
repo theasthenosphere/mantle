@@ -3236,6 +3236,124 @@ int main(void) { puts("hi"); return 0; }
     print("import_plt_got_call_diagnostics: PASS (register/memory indirect + PLT/GOT symbol diagnostics)")
 
 
+def test_subword_shift_parity() -> None:
+    """Lift byte (C0/D0/D2) and 0x66 word (C1/D1/D3) shifts with upper-bit preservation."""
+    import ctypes
+
+    for label, raw in (
+        ("byte_shift_mem", bytes.fromhex("c0 27 03 c3")),
+        ("word_shift_mem", bytes.fromhex("66 c1 27 03 c3")),
+        ("byte_shift_bad_subop", bytes.fromhex("c0 f0 03 c3")),
+    ):
+        try:
+            lift_function_bytes(label, raw, 0, {}, {}, {})
+        except ElfLiftError:
+            continue
+        raise AssertionError(f"expected ElfLiftError for {label}")
+
+    def _asm():
+        lines = [".text"]
+
+        def emit(name, body):
+            lines.extend([f".globl {name}", f".type {name},@function", f"{name}:"])
+            lines.extend("  " + line for line in body)
+            lines.extend(["  ret", f".size {name},.-{name}"])
+
+        for bits, sfx, reg in ((8, "b", "%al"), (16, "w", "%ax")):
+            for op in ("shl", "shr", "sar"):
+                for cnt in (0, 1, 3, 7, 15, 31):
+                    emit(f"{op}{sfx}_imm_{cnt}", [
+                        "mov %rdi, %rax", f"{op}{sfx} ${cnt}, {reg}",
+                    ])
+                emit(f"{op}{sfx}_cl", [
+                    "mov %rdi, %rax", "mov %rsi, %rcx", f"{op}{sfx} %cl, {reg}",
+                ])
+        lines.extend([".section .note.GNU-stack,\"\",@progbits", ""])
+        return "\n".join(lines)
+
+    bitfield_c = r"""
+struct BF { unsigned a:1; unsigned b:3; unsigned c:12; unsigned d:16; };
+unsigned bf_get(struct BF *p, int i) {
+    switch(i){case 0:return p->a;case 1:return p->b;case 2:return p->c;default:return p->d;}
+}
+void bf_set(struct BF *p, int i, unsigned v) {
+    if(i==0)p->a=v; else if(i==1)p->b=v; else if(i==2)p->c=v; else p->d=v;
+}
+"""
+    with tempfile.TemporaryDirectory(prefix="mom_subword_") as td:
+        root = pathlib.Path(td)
+        asm_path = root / "shifts.s"
+        asm_path.write_text(_asm())
+        asm_o = root / "shifts.o"
+        asm_so = root / "shifts.so"
+        subprocess.run(["gcc", "-c", str(asm_path), "-o", str(asm_o)], check=True)
+        subprocess.run(["gcc", "-shared", str(asm_o), "-o", str(asm_so)], check=True)
+        crate = lift_elf64_to_mom(asm_o.read_bytes(), module_name="subword")
+        lib = ctypes.CDLL(str(asm_so))
+        vals = (0x1122334455667788, 0xDEADBEEFCAFEBABE, 1, 0x80, 0xFF,
+                0xFFFF, 0x8000, 0x123456789ABC80FF)
+        for bits, sfx in ((8, "b"), (16, "w")):
+            for op in ("shl", "shr", "sar"):
+                for cnt in (0, 1, 3, 7, 15, 31):
+                    name = f"{op}{sfx}_imm_{cnt}"
+                    fn = getattr(lib, name)
+                    fn.argtypes = [ctypes.c_uint64]
+                    fn.restype = ctypes.c_uint64
+                    for val in vals:
+                        exp = fn(val) & 0xFFFFFFFFFFFFFFFF
+                        got = MicroopInterpreter().run(crate, name, [val]) & 0xFFFFFFFFFFFFFFFF
+                        assert got == exp, f"{name}({val:#x}) {got:#x} != {exp:#x}"
+                name = f"{op}{sfx}_cl"
+                fn = getattr(lib, name)
+                fn.argtypes = [ctypes.c_uint64, ctypes.c_uint64]
+                fn.restype = ctypes.c_uint64
+                for cnt in (0, 1, 3, 7, 15, 16, 31, 32, 33):
+                    for val in vals:
+                        exp = fn(val, cnt) & 0xFFFFFFFFFFFFFFFF
+                        got = MicroopInterpreter().run(crate, name, [val, cnt]) & 0xFFFFFFFFFFFFFFFF
+                        assert got == exp, f"{name}({val:#x},{cnt}) {got:#x} != {exp:#x}"
+
+        bf_path = root / "bf.c"
+        bf_path.write_text(bitfield_c)
+        bf_o = root / "bf.o"
+        bf_so = root / "bf.so"
+        subprocess.run([
+            "gcc", "-O2", "-fno-asynchronous-unwind-tables", "-fno-stack-protector",
+            "-fno-pic", "-c", str(bf_path), "-o", str(bf_o),
+        ], check=True)
+        subprocess.run(["gcc", "-O2", "-shared", "-fPIC", str(bf_path), "-o", str(bf_so)], check=True)
+        crate_bf = lift_elf64_to_mom(bf_o.read_bytes(), module_name="bf")
+        libbf = ctypes.CDLL(str(bf_so))
+        libbf.bf_get.argtypes = [ctypes.c_void_p, ctypes.c_int]
+        libbf.bf_get.restype = ctypes.c_uint
+        libbf.bf_set.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_uint]
+
+        class _Buf(MicroopInterpreter):
+            def __init__(self, b):
+                super().__init__()
+                self.b = b
+
+            def _reset(self):
+                super()._reset()
+                self._stack[4096:4096 + len(self.b)] = self.b
+
+        for i in range(4):
+            for raw_byte in (0x00, 0x5A, 0xFF):
+                buf = bytes([raw_byte]) * 8
+                nbuf = (ctypes.c_ubyte * 8).from_buffer_copy(buf)
+                exp = libbf.bf_get(ctypes.addressof(nbuf), i)
+                got = _Buf(buf).run(crate_bf, "bf_get", [4096, i])
+                assert got == exp, f"bf_get i={i} byte={raw_byte:#x} {got} != {exp}"
+        for i, v in ((0, 1), (1, 5), (2, 0xAB5), (3, 0xBEEF)):
+            nbuf = (ctypes.c_ubyte * 8)()
+            libbf.bf_set(ctypes.addressof(nbuf), i, v)
+            it = _Buf(bytes(8))
+            it.run(crate_bf, "bf_set", [4096, i, v])
+            assert bytes(it._stack[4096:4104]) == bytes(nbuf), f"bf_set i={i} v={v:#x}"
+
+    print("subword_shift_parity: PASS (byte/word SHL/SHR/SAR imm/CL + bitfield parity + fail-closed)")
+
+
 def test_dead_alu_flag_cmp_pruning() -> None:
     """Dead synthetic ALU flag CMPs are pruned; live ones stay and branch correctly."""
     from ubeloer_primitives.self_compiler.mom.elf_lifter import _SYNTH_FLAGS_COMMENT
