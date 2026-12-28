@@ -116,6 +116,9 @@ class PeImage:
     exports: List[PeExport]
     exports_by_name: Dict[str, PeExport]
     imports_present: bool
+    relocs_present: bool = False
+    tls_present: bool = False
+    delay_imports_present: bool = False
 
     def rva_to_section(self, rva: int) -> Optional[PeSection]:
         for sec in self.sections:
@@ -186,10 +189,19 @@ def parse_pe32plus(data: bytes) -> PeImage:
 
     export_rva = export_size = 0
     import_rva = import_size = 0
+    reloc_rva = reloc_size = 0
+    tls_rva = tls_size = 0
+    delay_import_rva = delay_import_size = 0
     if num_data_dirs >= 1:
         export_rva, export_size = struct.unpack_from("<II", data, opt_off + 112)
     if num_data_dirs >= 2:
         import_rva, import_size = struct.unpack_from("<II", data, opt_off + 120)
+    if num_data_dirs >= 6:
+        reloc_rva, reloc_size = struct.unpack_from("<II", data, opt_off + 112 + 5 * 8)
+    if num_data_dirs >= 10:
+        tls_rva, tls_size = struct.unpack_from("<II", data, opt_off + 112 + 9 * 8)
+    if num_data_dirs >= 14:
+        delay_import_rva, delay_import_size = struct.unpack_from("<II", data, opt_off + 112 + 13 * 8)
 
     sec_table_off = opt_off + opt_size
     if sec_table_off + num_sections * 40 > len(data):
@@ -235,6 +247,9 @@ def parse_pe32plus(data: bytes) -> PeImage:
         exports=[],
         exports_by_name={},
         imports_present=(import_rva != 0 and import_size > 0),
+        relocs_present=(reloc_rva != 0 and reloc_size > 0),
+        tls_present=(tls_rva != 0 and tls_size > 0),
+        delay_imports_present=(delay_import_rva != 0 and delay_import_size > 0),
     )
 
     if export_rva != 0 and export_size > 0:
@@ -311,6 +326,12 @@ def lift_pe32plus_to_mom(
 ) -> MicroopCrate:
     """Parse a Windows PE32+ x86-64 image and lift its functions into a MOM MicroopCrate."""
     image = parse_pe32plus(data)
+    if image.imports_present or image.delay_imports_present:
+        raise PeLiftError("PE32+ images with external DLL imports are not yet supported")
+    if image.relocs_present:
+        raise PeLiftError("PE32+ images requiring base relocations are not yet supported")
+    if image.tls_present:
+        raise PeLiftError("PE32+ images with TLS callbacks are not yet supported")
     text_sec = image.sections_by_name.get(".text")
     if text_sec is None:
         exec_secs = [s for s in image.sections if s.is_executable and s.raw_size > 0]

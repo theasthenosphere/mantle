@@ -185,6 +185,18 @@ class PeLifterTests(unittest.TestCase):
         with self.assertRaisesRegex(PeLiftError, "Failed lifting"):
             lift_pe32plus_to_mom(bad_op_pe)
 
+        # 8. Non-empty Import Directory, Base Relocation Directory, and TLS Directory fail closed
+        for dir_idx, pattern in (
+            (1, "external DLL imports"),
+            (5, "base relocations"),
+            (9, "TLS callbacks"),
+            (13, "external DLL imports"),
+        ):
+            mut = bytearray(base)
+            struct.pack_into("<II", mut, e_lfanew + 24 + 112 + dir_idx * 8, 0x2000, 0x28)
+            with self.assertRaisesRegex(PeLiftError, pattern):
+                lift_pe32plus_to_mom(bytes(mut))
+
 
 if __name__ == "__main__":
     unittest.main()
