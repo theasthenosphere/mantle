@@ -59,6 +59,16 @@
   !do : (fcall emit_os_intrinsic_one (refmut text_data) (refmut fn_offsets) "__ubeloer_sfence" (mac vec (cast 15 u8) (cast 174 u8) (cast 248 u8)))
   // ---- timestamper ----
   !do : (fcall emit_os_intrinsic_one (refmut text_data) (refmut fn_offsets) "__ubeloer_rdtsc" (mac vec (cast 15 u8) (cast 49 u8) (cast 72 u8) (cast 193 u8) (cast 226 u8) (cast 32 u8) (cast 72 u8) (cast 9 u8) (cast 208 u8)))
+  // rdtscp: serialize + return TSC in rax (aux in ecx discarded); CPUID-gate RDTSCP.
+  //   0F 01 F9  48 C1 E2 20  48 09 D0
+  !do : (fcall emit_os_intrinsic_one (refmut text_data) (refmut fn_offsets) "__ubeloer_rdtscp" (mac vec (cast 15 u8) (cast 1 u8) (cast 249 u8) (cast 72 u8) (cast 193 u8) (cast 226 u8) (cast 32 u8) (cast 72 u8) (cast 9 u8) (cast 208 u8)))
+  // ---- cache line management (ptr in rdi) ----
+  // clflush [rdi]: 0F AE 3F
+  !do : (fcall emit_os_intrinsic_one (refmut text_data) (refmut fn_offsets) "__ubeloer_clflush" (mac vec (cast 15 u8) (cast 174 u8) (cast 63 u8)))
+  // clflushopt [rdi]: 66 0F AE 3F (CPUID-gate CLFLUSHOPT)
+  !do : (fcall emit_os_intrinsic_one (refmut text_data) (refmut fn_offsets) "__ubeloer_clflushopt" (mac vec (cast 102 u8) (cast 15 u8) (cast 174 u8) (cast 63 u8)))
+  // clwb [rdi]: 66 0F AE 37 (CPUID-gate CLWB)
+  !do : (fcall emit_os_intrinsic_one (refmut text_data) (refmut fn_offsets) "__ubeloer_clwb" (mac vec (cast 66 u8) (cast 15 u8) (cast 174 u8) (cast 55 u8)))
   // ---- hardware entropy: rdrand/rdseed retry until CF=1 ----
   // Raw entropy only (not a CSPRNG). Callers must feature-gate: RDRAND =
   // CPUID leaf 1 ECX bit 30; RDSEED = CPUID leaf 7 subleaf 0 EBX bit 18.
