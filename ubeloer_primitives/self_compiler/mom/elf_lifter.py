@@ -18,7 +18,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 import struct
-from typing import Dict, List, Optional, Tuple
+from typing import Callable, Dict, List, Optional, Tuple
 
 from .microop import (
     CC_EQ, CC_NE, CC_LT, CC_GT, CC_LE, CC_GE,
@@ -285,6 +285,8 @@ def _decode_modrm_mem(
     code: bytes, pos: int, mod: int, rm: int, rex_b: int, rex_x: int, fn_name: str, insn_off: int,
     reloc_targets: Optional[Dict[int, Tuple[int, int, int]]] = None,
     trailing_len: int = 0,
+    code_vaddr_base: Optional[int] = None,
+    vaddr_resolver: Optional[Callable[[int], Optional[int]]] = None,
 ) -> Tuple[Optional[PhysReg], Optional[PhysReg], int, int, int]:
     """Decode ModRM memory operand. Returns (base, index, scale, disp, new_pos).
 
@@ -292,7 +294,8 @@ def _decode_modrm_mem(
     resolves:
       - RIP-relative operands (PC32/PLT32) into an absolute synthetic address
         in GLOBAL_DATA_BASE space; unrelocated RIP-relative operands remain
-        fail-closed;
+        fail-closed unless `vaddr_resolver` (linked ET_EXEC/ET_DYN) maps the
+        resolved link-time address into the synthetic data blob;
       - absolute disp32 memory operands (R_X86_64_32/32S/64, e.g. indexed
         global base addresses emitted by GCC at -O0) into the symbol's
         synthetic address.
@@ -331,6 +334,12 @@ def _decode_modrm_mem(
             raw = struct.unpack_from("<i", code, pos)[0]
             pos += 4
             resolved = _abs_disp(disp_pos)
+            if resolved is None and vaddr_resolver is not None:
+                resolved = vaddr_resolver(raw & 0xFFFFFFFFFFFFFFFF)
+                if resolved is None:
+                    raise ElfLiftError(
+                        f"{fn_name}+0x{insn_off:x}: absolute memory address 0x{raw & 0xFFFFFFFF:x} not mapped"
+                    )
             disp = resolved if resolved is not None else raw
             base = None
         else:
@@ -339,10 +348,26 @@ def _decode_modrm_mem(
         if pos + 4 > len(code):
             raise ElfLiftError(f"{fn_name}+0x{insn_off:x}: truncated RIP-relative disp32")
         disp_pos = pos
+        raw_disp = struct.unpack_from("<i", code, pos)[0]
         pos += 4
         entry = reloc_targets.get(disp_pos) if reloc_targets is not None else None
         if entry is None:
-            raise ElfLiftError(f"{fn_name}+0x{insn_off:x}: RIP-relative memory operand has no data relocation")
+            if code_vaddr_base is None or vaddr_resolver is None:
+                raise ElfLiftError(
+                    f"{fn_name}+0x{insn_off:x}: RIP-relative memory operand has no data relocation"
+                )
+            # Linked ET_EXEC/ET_DYN code has its RIP-relative displacement already
+            # resolved to a link-time virtual address.
+            target_vaddr = (code_vaddr_base + pos + trailing_len + raw_disp) & 0xFFFFFFFFFFFFFFFF
+            resolved = vaddr_resolver(target_vaddr)
+            if resolved is None:
+                raise ElfLiftError(
+                    f"{fn_name}+0x{insn_off:x}: RIP-relative target 0x{target_vaddr:x} not mapped"
+                )
+            base = None
+            index = None
+            scale = 1
+            return base, index, scale, resolved, pos
         rtype, sym_addr, r_addend = entry
         if rtype not in (R_X86_64_PC32, R_X86_64_PLT32):
             raise ElfLiftError(
@@ -893,6 +918,8 @@ def lift_function_bytes(
     fn_ids_by_section_off: Dict[int, int],
     relocs_by_sec_off: Dict[int, ElfReloc],
     data_sym_addrs: Optional[Dict[int, int]] = None,
+    code_vaddr_base: Optional[int] = None,
+    vaddr_resolver: Optional[Callable[[int], Optional[int]]] = None,
 ) -> MicroopFn:
     """Decode x86-64 machine code for one function into a MOM MicroopFn. Fail-closed."""
     mops: List[Microop] = []
@@ -922,14 +949,19 @@ def lift_function_bytes(
         return _decode_modrm_mem(
             code, code_pos, mod, rm, rex_b_val, rex_x_val, fn_name, insn_off_val,
             reloc_targets=reloc_targets, trailing_len=trailing_len,
+            code_vaddr_base=code_vaddr_base, vaddr_resolver=vaddr_resolver,
         )
 
     def _abs_imm(field_pos: int, raw: int, insn_off_val: int) -> int:
         """Apply an absolute data relocation to an immediate field, if present."""
-        if not data_sym_addrs:
-            return raw
         rl = relocs_by_sec_off.get(fn_section_offset + field_pos)
         if rl is None:
+            if vaddr_resolver is not None:
+                resolved = vaddr_resolver(raw & 0xFFFFFFFFFFFFFFFF)
+                if resolved is not None:
+                    return resolved
+            return raw
+        if not data_sym_addrs:
             return raw
         if rl.r_type not in (R_X86_64_32, R_X86_64_32S, R_X86_64_64):
             raise ElfLiftError(
@@ -1425,6 +1457,10 @@ def lift_function_bytes(
                 raise ElfLiftError(f"{fn_name}+0x{insn_off:x}: truncated 0x0F opcode")
             op2 = code[pos]
             pos += 1
+            # SYSCALL (0F 05): Linux x86-64 syscall; interpreter simulates common calls.
+            if op2 == 0x05:
+                mops.append(Microop(MicroopKind.SYSCALL, []))
+                continue
             if has_f3 and op2 not in (0xBC, 0xBD):
                 raise ElfLiftError(f"{fn_name}+0x{insn_off:x}: unsupported 0xf3 prefix before 0F {op2:02x}")
             # BSF/BSR/TZCNT/LZCNT (0F BC/BD, with optional F3 prefix)
@@ -2361,11 +2397,13 @@ def lift_elf64_to_mom(
     module_name: str = "lifted_elf",
     fn_filter: Optional[List[str]] = None,
 ) -> MicroopCrate:
-    """Parse an x86-64 ELF64 object and lift its functions into a MOM MicroopCrate."""
+    """Parse an x86-64 ELF64 object/executable and lift its functions into a MOM MicroopCrate."""
     obj = parse_elf64(data)
     text_sec = obj.sections_by_name.get(".text")
     if text_sec is None:
         raise ElfLiftError("ELF contains no .text section")
+    linked = obj.e_type in (ET_EXEC, ET_DYN)
+    text_vaddr_base = text_sec.sh_addr
 
     # Collect defined STT_FUNC symbols in .text
     func_syms = [
@@ -2387,22 +2425,29 @@ def lift_elf64_to_mom(
     fn_ids_by_name: Dict[str, int] = {}
     fn_ids_by_section_off: Dict[int, int] = {}
     for idx, sym in enumerate(func_syms):
-        if sym.st_value + sym.st_size > len(text_sec.data):
+        text_off = (sym.st_value - text_vaddr_base) if linked else sym.st_value
+        if text_off < 0 or text_off + sym.st_size > len(text_sec.data):
             raise ElfLiftError(
                 f"Function '{sym.name}' range 0x{sym.st_value:x}..0x{sym.st_value + sym.st_size:x} "
                 f"exceeds .text size 0x{len(text_sec.data):x}"
             )
         fn_ids_by_name[sym.name] = idx
-        fn_ids_by_section_off[sym.st_value] = idx
+        fn_ids_by_section_off[text_off] = idx
 
     relocs_by_sec_off: Dict[int, ElfReloc] = {}
     for rl in obj.relocs_by_section.get(text_sec.index, []):
         relocs_by_sec_off[rl.r_offset] = rl
 
     # Materialize allocated non-executable data sections into a synthetic data
-    # blob mapped at GLOBAL_DATA_BASE by MicroopInterpreter.
+    # blob mapped at GLOBAL_DATA_BASE by MicroopInterpreter. For linked
+    # ET_EXEC/ET_DYN, vaddr_ranges maps link-time section virtual addresses to
+    # that blob so RIP-relative/absolute data references resolve. Dynamic
+    # relocations, GOT/PLT imports and link-time pointer initializers are not
+    # rewritten here; external/imported calls remain fail-closed and pointer
+    # initializers remain a known limitation of this ingest stage.
     data_blob = bytearray()
     section_bases: Dict[int, int] = {}
+    vaddr_ranges: List[Tuple[int, int, int]] = []
     for sec in obj.sections:
         if sec.index == 0 or sec.sh_size == 0:
             continue
@@ -2416,15 +2461,25 @@ def lift_elf64_to_mom(
         if aligned > len(data_blob):
             data_blob.extend(b"\x00" * (aligned - len(data_blob)))
         section_bases[sec.index] = aligned
+        if linked:
+            vaddr_ranges.append((sec.sh_addr, sec.sh_addr + sec.sh_size, GLOBAL_DATA_BASE + aligned))
         if sec.sh_type == 8:
             data_blob.extend(b"\x00" * sec.sh_size)
         else:
             data_blob.extend(sec.data[:sec.sh_size].ljust(sec.sh_size, b"\x00"))
 
+    def _resolve_vaddr(vaddr: int) -> Optional[int]:
+        for start, end, synth_base in vaddr_ranges:
+            if start <= vaddr < end:
+                return synth_base + (vaddr - start)
+        return None
+
     data_sym_addrs: Dict[int, int] = {}
     for sym in obj.symbols:
         if sym.st_shndx in section_bases:
-            data_sym_addrs[sym.index] = GLOBAL_DATA_BASE + section_bases[sym.st_shndx] + sym.st_value
+            sec = obj.sections[sym.st_shndx] if sym.st_shndx < len(obj.sections) else None
+            sym_off = (sym.st_value - sec.sh_addr) if (linked and sec is not None) else sym.st_value
+            data_sym_addrs[sym.index] = GLOBAL_DATA_BASE + section_bases[sym.st_shndx] + sym_off
 
     # Apply relocations that live in data sections (e.g. global pointer
     # initializers such as `.quad .LC0`). Unresolved symbols (e.g. text labels
@@ -2455,15 +2510,18 @@ def lift_elf64_to_mom(
 
     functions: List[MicroopFn] = []
     for sym in func_syms:
-        code = text_sec.data[sym.st_value:sym.st_value + sym.st_size]
+        text_off = (sym.st_value - text_vaddr_base) if linked else sym.st_value
+        code = text_sec.data[text_off:text_off + sym.st_size]
         fn = lift_function_bytes(
             fn_name=sym.name,
             code=code,
-            fn_section_offset=sym.st_value,
+            fn_section_offset=text_off,
             fn_ids_by_name=fn_ids_by_name,
             fn_ids_by_section_off=fn_ids_by_section_off,
             relocs_by_sec_off=relocs_by_sec_off,
             data_sym_addrs=data_sym_addrs,
+            code_vaddr_base=(text_vaddr_base + text_off) if linked else None,
+            vaddr_resolver=_resolve_vaddr if linked else None,
         )
         functions.append(fn)
 

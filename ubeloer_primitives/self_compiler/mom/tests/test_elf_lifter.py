@@ -223,8 +223,8 @@ def test_adversarial_fail_closed() -> None:
     _must_fail("oob_shoff", lambda: parse_elf64(bytes(bad_sh)))
     # 6. Unsupported opcode: HLT (0xF4)
     _must_fail("unsupported_hlt", lambda: lift_function_bytes("bad_hlt", b"\xf4\xc3", 0, {}, {}, {}))
-    # 7. Unsupported two-byte opcode: SYSCALL (0x0F 0x05)
-    _must_fail("unsupported_syscall", lambda: lift_function_bytes("bad_sys", b"\x0f\x05\xc3", 0, {}, {}, {}))
+    # 7. Unsupported two-byte opcode: UD2 (0x0F 0x0B); SYSCALL (0F 05) is now lifted.
+    _must_fail("unsupported_ud2", lambda: lift_function_bytes("bad_ud2", b"\x0f\x0b\xc3", 0, {}, {}, {}))
     # 8. Branch landing mid-instruction (jmp +1 into middle of 5-byte mov eax, 1)
     _must_fail("mid_insn_branch", lambda: lift_function_bytes("bad_br", b"\xeb\x01\xb8\x01\x00\x00\x00\xc3", 0, {}, {}, {}))
     # 9. Branch out of function bounds
@@ -2842,6 +2842,70 @@ void fill_bytes(void *d, int v, unsigned long n) { __builtin_memset(d, v, n); }
                 assert bytes(fill_native) == bytes(it._stack[DST:DST + 64]), f"{opt} fill n={n}"
 
     print("string_ops_rep_parity: PASS (MOVS/STOS/CMPS/SCAS/LODS x 1/2/4/8 + REP/REPNE/non-REP)")
+
+
+def test_elf_exec_and_static_pie_ingest() -> None:
+    """Lift linked Linux ET_EXEC/ET_DYN binaries (RIP-relative data + syscall exit)."""
+    from ubeloer_primitives.self_compiler.mom.microop import MicroopKind
+
+    # SYSCALL itself is lifted to the interpreter's SYSCALL microop.
+    sys_fn = lift_function_bytes("sys_exit", b"\x0f\x05\xc3", 0, {}, {}, {})
+    assert any(m.kind == MicroopKind.SYSCALL for m in sys_fn.microops)
+
+    c_src = r"""
+#include <stdint.h>
+volatile long g_val = 35;
+const long g_const = 5;
+volatile long g_bss;
+long helper(long x) { return x + g_val + g_const; }
+long bss_roundtrip(long x) { g_bss = x + g_const; return g_bss; }
+void _start(void) {
+    long v = helper(7);
+    register long rax __asm__("rax") = 60;
+    register long rdi __asm__("rdi") = v;
+    __asm__ volatile("syscall" : "+r"(rax) : "r"(rdi) : "rcx", "r11", "memory");
+}
+"""
+    with tempfile.TemporaryDirectory(prefix="mom_exec_") as td:
+        root = pathlib.Path(td)
+        c_path = root / "tiny.c"
+        c_path.write_text(c_src)
+        for opt in ("-O0", "-O1", "-O2"):
+            for mode, expected_type in (("-no-pie", 2), ("-static-pie", 3)):
+                exe = root / f"tiny{opt}{mode}"
+                subprocess.run([
+                    "gcc", opt, "-nostdlib", "-ffreestanding", "-fno-stack-protector",
+                    "-fno-asynchronous-unwind-tables", mode, "-Wl,-e,_start",
+                    str(c_path), "-o", str(exe),
+                ], check=True)
+                raw = exe.read_bytes()
+                obj = parse_elf64(raw)
+                assert obj.e_type == expected_type, f"{opt} {mode}: e_type {obj.e_type}"
+                crate = lift_elf64_to_mom(raw, module_name=f"tiny_{opt}_{mode}")
+                fns = {fn.name for mod in crate.modules for fn in mod.functions}
+                assert {"_start", "helper", "bss_roundtrip"} <= fns
+                native = subprocess.run([str(exe)], capture_output=True)
+                assert native.returncode == 47, f"{opt} {mode}: native exit {native.returncode}"
+                assert MicroopInterpreter().run(crate, "_start", []) == 47
+                for arg, expected in ((0, 40), (7, 47), (-5, 35)):
+                    got = MicroopInterpreter().run(crate, "helper", [arg])
+                    assert got == expected, f"{opt} {mode} helper({arg})={got} != {expected}"
+                for arg in (0, 7, -3, 0x12345678):
+                    got = MicroopInterpreter().run(crate, "bss_roundtrip", [arg])
+                    assert got == arg + 5, f"{opt} {mode} bss_roundtrip({arg})={got}"
+
+        # Stripped executables currently fail closed until entrypoint-based discovery lands.
+        stripped = root / "stripped"
+        stripped.write_bytes((root / "tiny-O2-static-pie").read_bytes())
+        subprocess.run(["strip", "-s", str(stripped)], check=True)
+        try:
+            lift_elf64_to_mom(stripped.read_bytes(), module_name="stripped")
+        except ElfLiftError as exc:
+            assert "No liftable STT_FUNC symbols" in str(exc)
+        else:
+            raise AssertionError("expected stripped executable to fail closed")
+
+    print("elf_exec_and_static_pie_ingest: PASS (ET_EXEC/ET_DYN x -O0/-O1/-O2 + stripped fail-closed)")
 
 
 def test_dead_alu_flag_cmp_pruning() -> None:
