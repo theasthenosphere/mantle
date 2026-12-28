@@ -2486,12 +2486,14 @@ pub {struct: FnLowerer}
           !kind : if
           !cond : (eq (index (field self borrow_locals) i) lid)
           {then}
-            !set done : true
             @root :: usize : (index (field self borrow_roots) i)
             {flow: stmt}
               !kind : if
-              !cond : (ne root 999999999)
+              !cond : (eq root 999999999)
               {then}
+                !set done : true
+              {/then}
+              {else}
                 @is_mut :: bool : (index (field self borrow_is_mut) i)
                 @snap_m :: usize : (index (field self borrow_mut_ep) i)
                 @snap_s :: usize : (index (field self borrow_sh_ep) i)
@@ -2548,7 +2550,7 @@ pub {struct: FnLowerer}
                     !do : (fcall exit_group 85)
                   {/then}
                 {/flow: stmt}
-              {/then}
+              {/else}
             {/flow: stmt}
           {/then}
         {/flow: stmt}
@@ -3377,6 +3379,41 @@ pub {struct: FnLowerer}
         !do : (call (field self cap_var_locals) push dst_local)
         !do : (call (field self cap_var_names) push nm)
         !do : (call (field self cap_var_ncaps) push ncp)
+        // Propagate any active closure-capture borrows from src_local to dst_local.
+        @bn :: usize : (call (field self borrow_locals) len)
+        @bi :: usize : bn
+        @bdone :: bool : false
+        {flow: stmt}
+          !kind : while
+          !cond : (and (not bdone) (gt bi 0))
+          {body}
+            !set bi : (sub bi 1)
+            {flow: stmt}
+              !kind : if
+              !cond : (eq (index (field self borrow_locals) bi) src_local)
+              {then}
+                @br :: usize : (index (field self borrow_roots) bi)
+                {flow: stmt}
+                  !kind : if
+                  !cond : (eq br 999999999)
+                  {then}
+                    !set bdone : true
+                  {/then}
+                  {else}
+                    @bm :: bool : (index (field self borrow_is_mut) bi)
+                    @bme :: usize : (index (field self borrow_mut_ep) bi)
+                    @bse :: usize : (index (field self borrow_sh_ep) bi)
+                    !do : (call (field self borrow_roots) push br)
+                    !do : (call (field self borrow_locals) push dst_local)
+                    !do : (call (field self borrow_is_mut) push bm)
+                    !do : (call (field self borrow_mut_ep) push bme)
+                    !do : (call (field self borrow_sh_ep) push bse)
+                  {/else}
+                {/flow: stmt}
+              {/then}
+            {/flow: stmt}
+          {/body}
+        {/flow: stmt}
       {/then}
     {/flow: stmt}
   {/fn: cap_propagate_binding}
@@ -3416,6 +3453,7 @@ pub {struct: FnLowerer}
       @params :: &Vec<ast::Param> :
       @ret_ty :: Option<&ast::Type> :
       @body :: &ast::Expr :
+      @is_move :: bool :
     {/params}
     @ret :: Place :
     @caps :: Vec<String> : (fcall Vec::new)
@@ -3609,6 +3647,48 @@ pub {struct: FnLowerer}
     !do : (call (field self cap_var_locals) push env_tmp)
     !do : (call (field self cap_var_names) push (call cname2 clone))
     !do : (call (field self cap_var_ncaps) push nc)
+    // Wave MAT-2: ownership & borrow tracking for captured locals.
+    @eo :: usize : 0
+    {flow: stmt}
+      !kind : while
+      !cond : (lt eo nc)
+      {body}
+        @clid_o :: i64 : (call self lookup_local (call (index caps eo) as_str))
+        {flow: stmt}
+          !kind : if
+          !cond : (ge clid_o 0)
+          {then}
+            @ulid :: usize : (cast clid_o usize)
+            {flow: stmt}
+              !kind : if
+              !cond : (call self uam_is_moved ulid)
+              {then}
+                !do : (mac eprintln "ubeloer: error[E0382]: use of moved value in closure capture")
+                !do : (fcall exit_group 84)
+              {/then}
+            {/flow: stmt}
+            {flow: stmt}
+              !kind : if
+              !cond : is_move
+              {then}
+                {flow: stmt}
+                  !kind : if
+                  !cond : (and (not (call self local_is_ref_or_ptr ulid)) (call self ty_is_move_only (ref (call self local_ty_at ulid))))
+                  {then}
+                    !do : (call self uam_mark_moved ulid)
+                  {/then}
+                {/flow: stmt}
+              {/then}
+              {else}
+                !do : (call self borrow_bump_sh ulid)
+                !do : (call self borrow_record ulid env_tmp false)
+              {/else}
+            {/flow: stmt}
+          {/then}
+        {/flow: stmt}
+        !set eo : (add eo 1)
+      {/body}
+    {/flow: stmt}
     ~result (new Place local env_tmp projection (fcall Vec::new))
   {/fn: cap_lower_capturing_closure}
   {fn: cap_lower_capturing_call}
@@ -3620,6 +3700,7 @@ pub {struct: FnLowerer}
       @args :: &Vec<ast::Expr> :
     {/params}
     @ret :: Place :
+    !do : (call self borrow_check_use f_local)
     @cname :: String : (call (index (field self cap_var_names) cci) clone)
     @ncap :: usize : (index (field self cap_var_ncaps) cci)
     @call_ops :: Vec<Operand> : (fcall Vec::new)
@@ -3856,8 +3937,8 @@ pub {struct: FnLowerer}
         ~body : (fcall Some (call self lower_as inner ty))
       {/arm}
       {arm}
-        !pat : ast::Expr::Closure(params, ret, body, _, _)
-        ~body : (fcall Some (call self lower_closure params (call ret as_deref) body))
+        !pat : ast::Expr::Closure(params, ret, body, is_move, _)
+        ~body : (fcall Some (call self lower_closure params (call ret as_deref) body (deref is_move)))
       {/arm}
       {arm}
         !pat : ast::Expr::Try(inner)
@@ -39965,9 +40046,10 @@ pub {struct: FnLowerer}
       @params :: &Vec<ast::Param> :
       @ret_ty :: Option<&ast::Type> :
       @body :: &ast::Expr :
+      @is_move :: bool :
     {/params}
     @ret :: Place :
-    ~result (fcall cl_lower_closure self params ret_ty body)
+    ~result (fcall cl_lower_closure self params ret_ty body is_move)
   {/fn: lower_closure}
   // A METHOD, not a free fn, even though it needs nothing from self: a no-self `{fn:}`
   // written inside this impl block builds under the Python stage-0 but canon cannot

@@ -1,0 +1,25 @@
+fn main() -> i32 {
+    // 1. move || capturing Copy i32 leaves original usable
+    let x: i32 = 10;
+    let f_copy = move || x + 5;
+    let a = f_copy() + x; // 15 + 10 = 25
+
+    // 2. Non-move closure allows mutation AFTER last call (NLL)
+    let mut y: i32 = 3;
+    let f_nll = || y + 2;
+    let b = f_nll(); // 5
+    y = 7;
+
+    // 3. Non-move closure capturing String allows shared reads while live
+    let s = String::from("hello");
+    let f_str = || s.len() as i32;
+    let c = s.len() as i32; // 5
+    let d = f_str(); // 5
+
+    // 25 + 5 + 7 + 5 + 5 = 47; return 42
+    if a == 25 && b == 5 && y == 7 && c == 5 && d == 5 {
+        42
+    } else {
+        1
+    }
+}

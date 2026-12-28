@@ -1,0 +1,6 @@
+fn main() -> i32 {
+    let s = String::from("hello");
+    let f = move || s.len();
+    let _a = f();
+    s.len() as i32
+}

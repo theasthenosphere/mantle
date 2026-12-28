@@ -156,3 +156,7 @@ trait_missing_method	reject	type	E0046: trait declares required method without d
 trait_unknown_method	reject	type	E0407: impl defines method not declared on the trait
 trait_param_count_mismatch	reject	type	E0050: impl method parameter count differs from trait declaration
 trait_method_ret_mismatch	reject	type	E0308: non-generic trait impl method return type differs from trait declaration
+move-own_closure_move_use	reject	move-own	E0382: use of moved String after move closure captures it
+move-own_closure_capture_moved	reject	move-own	E0382: closure captures String that was already moved
+borrow-alias_closure_mutate_captured	reject	borrow-alias	E0506: mutating variable captured by live non-move closure before calling closure
+borrow-alias_closure_move_captured	reject	borrow-alias	E0505: moving String captured by live non-move closure before calling closure

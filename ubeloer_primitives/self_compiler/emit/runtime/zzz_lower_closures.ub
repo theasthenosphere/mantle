@@ -806,6 +806,7 @@
     @params :: &Vec<ast::Param> :
     @ret_ty :: Option<&ast::Type> :
     @body :: &ast::Expr :
+    @is_move :: bool :
   {/params}
   @ret :: Place :
   {flow: stmt}
@@ -824,7 +825,7 @@
       !return : (new Place local result projection (fcall Vec::new))
     {/then}
   {/flow: stmt}
-  ~result (call lowerer cap_lower_capturing_closure params ret_ty body)
+  ~result (call lowerer cap_lower_capturing_closure params ret_ty body is_move)
 {/fn: cl_lower_closure}
 
 // [UBELoER] — File Metadata

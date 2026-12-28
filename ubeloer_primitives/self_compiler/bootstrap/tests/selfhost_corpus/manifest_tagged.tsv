@@ -3217,3 +3217,6 @@ move_reinit_branch	42	memory	regression-twin		Move semantics allow reinit after 
 nll_branch_method	42	memory	regression-twin		Disjoint if/else borrow epochs, NLL mutating method after last borrow use, two-phase v.push(r.len()), and struct-move reinit
 move_loop_for_ref	42	memory	regression-twin		Loop move with reinit, loop move with break, non-consuming for-in-&Vec reuse, and Copy deref *r
 nll_match_and_peephole	42	memory	regression-twin		Disjoint match borrow epochs, NLL read after last &mut use, wildcard match non-move, and MOM peephole strength reduction/identity folding
+
+closure_capture_nll	42	closures	regression-twin		Closure capture ownership: move closure on Copy leaves original usable, NLL mutation after last closure call, shared String reads while closure live
+

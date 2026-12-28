@@ -3220,3 +3220,6 @@ move_reinit_branch	42
 nll_branch_method	42
 move_loop_for_ref	42
 nll_match_and_peephole	42
+
+closure_capture_nll	42
+

@@ -8000,17 +8000,17 @@ pub {struct: Parser}
       {/arm}
       {arm}
         !pat : TokenKind::Pipe
-        ~body : (call self parse_closure_expr)
+        ~body : (call self parse_closure_expr false)
       {/arm}
       {arm}
         !pat : TokenKind::PipePipe
-        ~body : (call self parse_closure_expr)
+        ~body : (call self parse_closure_expr false)
       {/arm}
       {arm}
         !pat : TokenKind::Move
         {body}
           !do : (call self advance)
-          ~result (call self parse_closure_expr)
+          ~result (call self parse_closure_expr true)
         {/body}
       {/arm}
       {arm}
@@ -8075,7 +8075,7 @@ pub {struct: Parser}
             !cond : (and (call self check (ref TokenKind::Move)) (or (fcall discriminant_eq (ref (field (call self peek_at 1) kind)) (ref TokenKind::Pipe)) (fcall discriminant_eq (ref (field (call self peek_at 1) kind)) (ref TokenKind::PipePipe))))
             {then}
               !do : (call self advance)
-              !return : (call self parse_closure_expr)
+              !return : (call self parse_closure_expr true)
             {/then}
           {/flow: stmt}
           ~result (fcall Err (fcall ParseError::new (fcall ParseErrorKind::ExpectedExpression (mac format "{:?}" (field (call self current) kind))) (call self current_span) (fcall String::from "expression")))
@@ -8345,7 +8345,7 @@ pub {struct: Parser}
             !cond : (and (call self check (ref TokenKind::Move)) (or (fcall discriminant_eq (ref (field (call self peek_at 1) kind)) (ref TokenKind::Pipe)) (fcall discriminant_eq (ref (field (call self peek_at 1) kind)) (ref TokenKind::PipePipe))))
             {then}
               !do : (call self advance)
-              !return : (call self parse_closure_expr)
+              !return : (call self parse_closure_expr true)
             {/then}
           {/flow: stmt}
           ~result (fcall Err (fcall ParseError::new (fcall ParseErrorKind::ExpectedExpression (mac format "{:?}" (field (call self current) kind))) (call self current_span) (fcall String::from "expression")))
@@ -8616,6 +8616,7 @@ pub {struct: Parser}
   {fn: parse_closure_expr}
     {params}
       @self :: refmutself :
+      @is_move :: bool :
     {/params}
     @ret :: Result<Expr, ParseError> :
     @params :: Vec<Param> : (fcall Vec::new)
@@ -8677,7 +8678,7 @@ pub {struct: Parser}
       {/else}
     {/flow: ret_ty}
     @body (try (call self parse_expr))
-    ~result (fcall Ok (fcall Expr::Closure params ret_ty (fcall Box::new body) false false))
+    ~result (fcall Ok (fcall Expr::Closure params ret_ty (fcall Box::new body) is_move false))
   {/fn: parse_closure_expr}
   {fn: parse_paren_or_tuple}
     {params}
