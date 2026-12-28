@@ -9,6 +9,8 @@
 //     __ubeloer_sha256rnds2 (two SHA-256 rounds; wk_ptr supplies implicit xmm0 WK)
 //   unary (in_rk_ptr=rdi, out_ptr=rsi):
 //     __ubeloer_aesimc (InvMixColumns for equivalent-inverse-cipher keys)
+//   scalar CRC32C (crc=rdi, val=rsi -> updated crc zero-extended in rax; SSE4.2):
+//     __ubeloer_crc32c_u8, _u16, _u32, _u64
 {fn: emit_crypto_intrinsic_bodies}
   {params}
     @text_data :: &mut Vec<u8> :
@@ -62,4 +64,19 @@
   // sha256msg2: same ABI/loads with 0F 38 CD CA.
   !do : (fcall emit_os_intrinsic_one (refmut text_data) (refmut fn_offsets) "__ubeloer_sha256msg2"
          (mac vec (cast 243 u8) (cast 15 u8) (cast 111 u8) (cast 15 u8) (cast 243 u8) (cast 15 u8) (cast 111 u8) (cast 22 u8) (cast 15 u8) (cast 56 u8) (cast 205 u8) (cast 202 u8) (cast 243 u8) (cast 15 u8) (cast 127 u8) (cast 10 u8)))
+  // CRC32C (Castagnoli, reflected polynomial 0x82F63B78) accumulator step helpers.
+  // ABI: rdi=prior crc, rsi=value, returns updated 32-bit crc zero-extended in rax.
+  // No automatic init/final complement: caller supplies ~0 init and ~crc final.
+  //   crc32c_u8:  mov rax,rdi ; crc32 eax,sil    48 89 F8  F2 40 0F 38 F0 C6
+  !do : (fcall emit_os_intrinsic_one (refmut text_data) (refmut fn_offsets) "__ubeloer_crc32c_u8"
+         (mac vec (cast 72 u8) (cast 137 u8) (cast 248 u8) (cast 242 u8) (cast 64 u8) (cast 15 u8) (cast 56 u8) (cast 240 u8) (cast 198 u8)))
+  //   crc32c_u16: mov rax,rdi ; crc32 eax,si     48 89 F8  66 F2 0F 38 F1 C6
+  !do : (fcall emit_os_intrinsic_one (refmut text_data) (refmut fn_offsets) "__ubeloer_crc32c_u16"
+         (mac vec (cast 72 u8) (cast 137 u8) (cast 248 u8) (cast 102 u8) (cast 242 u8) (cast 15 u8) (cast 56 u8) (cast 241 u8) (cast 198 u8)))
+  //   crc32c_u32: mov rax,rdi ; crc32 eax,esi    48 89 F8  F2 0F 38 F1 C6
+  !do : (fcall emit_os_intrinsic_one (refmut text_data) (refmut fn_offsets) "__ubeloer_crc32c_u32"
+         (mac vec (cast 72 u8) (cast 137 u8) (cast 248 u8) (cast 242 u8) (cast 15 u8) (cast 56 u8) (cast 241 u8) (cast 198 u8)))
+  //   crc32c_u64: mov rax,rdi ; crc32 rax,rsi    48 89 F8  F2 48 0F 38 F1 C6
+  !do : (fcall emit_os_intrinsic_one (refmut text_data) (refmut fn_offsets) "__ubeloer_crc32c_u64"
+         (mac vec (cast 72 u8) (cast 137 u8) (cast 248 u8) (cast 242 u8) (cast 72 u8) (cast 15 u8) (cast 56 u8) (cast 241 u8) (cast 198 u8)))
 {/fn: emit_crypto_intrinsic_bodies}
