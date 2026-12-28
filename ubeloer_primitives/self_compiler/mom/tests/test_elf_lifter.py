@@ -2927,6 +2927,86 @@ void _start(void) {
     print("elf_exec_and_static_pie_ingest: PASS (ET_EXEC/ET_DYN x -O0/-O1/-O2 + stripped fail-closed)")
 
 
+def test_linked_data_pointers_and_dynamic_relocs() -> None:
+    """ET_EXEC original-vaddr data mapping + ET_DYN R_X86_64_RELATIVE pointers."""
+    asm_src = r"""
+.text
+.globl _start
+.type _start,@function
+_start:
+  lea g_ptr(%rip), %rax
+  mov (%rax), %rax
+  movzbl (%rax), %edi
+  mov $60, %eax
+  syscall
+.size _start,.-_start
+.globl ptr_first
+.type ptr_first,@function
+ptr_first:
+  lea g_ptr(%rip), %rax
+  mov (%rax), %rax
+  movzbl (%rax), %eax
+  ret
+.size ptr_first,.-ptr_first
+.section .rodata
+g_msg: .asciz "mantle"
+.section .data.rel.ro,"aw"
+.align 8
+g_ptr: .quad g_msg
+"""
+    with tempfile.TemporaryDirectory(prefix="mom_ptr_") as td:
+        root = pathlib.Path(td)
+        asm_path = root / "ptr.s"
+        asm_path.write_text(asm_src)
+
+        # ET_EXEC (-no-pie): data is mapped at link-time vaddrs, so the pointer
+        # initializer already in .data.rel.ro works without rewriting.
+        exe = root / "ptr_nopie"
+        subprocess.run([
+            "gcc", "-nostdlib", "-no-pie", "-Wl,-e,_start",
+            str(asm_path), "-o", str(exe),
+        ], check=True)
+        native = subprocess.run([str(exe)], capture_output=True)
+        assert native.returncode == 109
+        crate_exe = lift_elf64_to_mom(exe.read_bytes(), module_name="ptr_exe")
+        assert crate_exe.modules[0].data_segment.data_base is not None
+        assert MicroopInterpreter().run(crate_exe, "ptr_first", []) == 109
+        assert MicroopInterpreter().run(crate_exe, "_start", []) == 109
+
+        # ET_DYN (static-pie): R_X86_64_RELATIVE rewrites the pointer into the
+        # synthetic data blob mapped at the interpreter's default DATA_BASE.
+        pie = root / "ptr_pie"
+        subprocess.run([
+            "gcc", "-nostdlib", "-static-pie", "-Wl,-e,_start",
+            str(asm_path), "-o", str(pie),
+        ], check=True)
+        obj = parse_elf64(pie.read_bytes())
+        assert obj.e_type == 3
+        rela_dyn = obj.sections_by_name.get(".rela.dyn")
+        assert rela_dyn is not None and len(rela_dyn.data) >= 24
+        crate_pie = lift_elf64_to_mom(pie.read_bytes(), module_name="ptr_pie")
+        assert crate_pie.modules[0].data_segment.data_base is None
+        assert MicroopInterpreter().run(crate_pie, "ptr_first", []) == 109
+        assert MicroopInterpreter().run(crate_pie, "_start", []) == 109
+
+        # Imported/dynamic relocations (JUMP_SLOT/GLOB_DAT/PLT) fail closed.
+        c_path = root / "dynlib.c"
+        c_path.write_text("extern int ext_fn(void); int call_ext(void) { return ext_fn(); }\n")
+        so_path = root / "libdyn.so"
+        subprocess.run([
+            "gcc", "-O2", "-shared", "-fPIC", "-nostdlib",
+            str(c_path), "-o", str(so_path),
+        ], check=True)
+        try:
+            lift_elf64_to_mom(so_path.read_bytes(), module_name="dynlib")
+        except ElfLiftError as exc:
+            assert "dynamic relocation" in str(exc).lower(), str(exc)
+        else:
+            raise AssertionError("expected imported dynamic relocation to fail closed")
+
+    print("linked_data_pointers_and_dynamic_relocs: PASS (ET_EXEC vaddr map + ET_DYN RELATIVE + import fail-closed)")
+
+
 def test_dead_alu_flag_cmp_pruning() -> None:
     """Dead synthetic ALU flag CMPs are pruned; live ones stay and branch correctly."""
     from ubeloer_primitives.self_compiler.mom.elf_lifter import _SYNTH_FLAGS_COMMENT

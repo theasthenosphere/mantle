@@ -2446,32 +2446,55 @@ def lift_elf64_to_mom(
     # blob mapped at GLOBAL_DATA_BASE by MicroopInterpreter. For linked
     # ET_EXEC/ET_DYN, vaddr_ranges maps link-time section virtual addresses to
     # that blob so RIP-relative/absolute memory references resolve. Dynamic
-    # relocations, GOT/PLT imports and link-time pointer initializers are not
-    # rewritten here; external/imported calls remain fail-closed, unrelocated
-    # pointer immediates are left raw, and pointer initializers remain a known
-    # limitation of this ingest stage.
+    # R_X86_64_RELATIVE relocations (e.g. static-PIE data pointers) are applied
+    # to the synthetic blob; all other dynamic relocation types (GOT/PLT
+    # imports, GLOB_DAT/JUMP_SLOT, TLS, link-time pointer initializers in
+    # ET_EXEC) remain unsupported/fail-closed. Unrelocated pointer immediates
+    # are left raw.
     data_blob = bytearray()
     section_bases: Dict[int, int] = {}
     vaddr_ranges: List[Tuple[int, int, int]] = []
-    for sec in obj.sections:
-        if sec.index == 0 or sec.sh_size == 0:
-            continue
-        if not (sec.sh_flags & 0x2) or (sec.sh_flags & 0x4):
-            continue
-        if sec.sh_type not in (1, 8):  # PROGBITS or NOBITS
-            continue
-        if sec.name.startswith((".note", ".eh_frame", ".gcc_except_table", ".tdata", ".tbss")):
-            continue
-        aligned = (len(data_blob) + 15) & ~15
-        if aligned > len(data_blob):
-            data_blob.extend(b"\x00" * (aligned - len(data_blob)))
-        section_bases[sec.index] = aligned
-        if linked:
-            vaddr_ranges.append((sec.sh_addr, sec.sh_addr + sec.sh_size, GLOBAL_DATA_BASE + aligned))
-        if sec.sh_type == 8:
-            data_blob.extend(b"\x00" * sec.sh_size)
-        else:
-            data_blob.extend(sec.data[:sec.sh_size].ljust(sec.sh_size, b"\x00"))
+    mapped_sections: List[Tuple[int, int, int]] = []
+    data_base: Optional[int] = None
+    data_sections = [
+        sec for sec in obj.sections
+        if sec.index != 0 and sec.sh_size > 0
+        and (sec.sh_flags & 0x2) and not (sec.sh_flags & 0x4)
+        and sec.sh_type in (1, 8)  # PROGBITS or NOBITS
+        and not sec.name.startswith((".note", ".eh_frame", ".gcc_except_table", ".tdata", ".tbss"))
+    ]
+    if obj.e_type == ET_EXEC and data_sections:
+        # Map linked ET_EXEC data at its original virtual addresses so pointer
+        # initializers already in the image stay valid without heuristic rewriting.
+        min_vaddr = min(sec.sh_addr for sec in data_sections)
+        max_end = max(sec.sh_addr + sec.sh_size for sec in data_sections)
+        if min_vaddr < 0x10000 or max_end - min_vaddr > 64 * 1024 * 1024:
+            raise ElfLiftError(
+                f"Linked ET_EXEC data range 0x{min_vaddr:x}..0x{max_end:x} cannot be mapped safely"
+            )
+        data_base = min_vaddr
+        data_blob = bytearray(max_end - min_vaddr)
+        for sec in data_sections:
+            off = sec.sh_addr - min_vaddr
+            section_bases[sec.index] = off
+            mapped_sections.append((sec.sh_addr, sec.sh_addr + sec.sh_size, off))
+            vaddr_ranges.append((sec.sh_addr, sec.sh_addr + sec.sh_size, sec.sh_addr))
+            if sec.sh_type == 8:
+                continue
+            data_blob[off:off + sec.sh_size] = sec.data[:sec.sh_size].ljust(sec.sh_size, b"\x00")
+    else:
+        for sec in data_sections:
+            aligned = (len(data_blob) + 15) & ~15
+            if aligned > len(data_blob):
+                data_blob.extend(b"\x00" * (aligned - len(data_blob)))
+            section_bases[sec.index] = aligned
+            mapped_sections.append((sec.sh_addr, sec.sh_addr + sec.sh_size, aligned))
+            if linked:
+                vaddr_ranges.append((sec.sh_addr, sec.sh_addr + sec.sh_size, GLOBAL_DATA_BASE + aligned))
+            if sec.sh_type == 8:
+                data_blob.extend(b"\x00" * sec.sh_size)
+            else:
+                data_blob.extend(sec.data[:sec.sh_size].ljust(sec.sh_size, b"\x00"))
 
     def _resolve_vaddr(vaddr: int) -> Optional[int]:
         for start, end, synth_base in vaddr_ranges:
@@ -2479,12 +2502,53 @@ def lift_elf64_to_mom(
                 return synth_base + (vaddr - start)
         return None
 
+    def _blob_offset_for_vaddr(vaddr: int) -> Optional[int]:
+        for start, end, blob_off in mapped_sections:
+            if start <= vaddr < end:
+                return blob_off + (vaddr - start)
+        return None
+
+    # Apply dynamic relocations to the synthetic data blob. Static-PIE binaries
+    # use R_X86_64_RELATIVE for pointer initializers; any imported/GOT/PLT/TLS
+    # relocation is rejected explicitly rather than silently mis-lifted.
+    for sec in obj.sections:
+        if sec.sh_type != SHT_RELA:
+            continue
+        if sec.name not in (".rela.dyn", ".rela.plt"):
+            continue
+        if sec.sh_entsize < 24:
+            raise ElfLiftError(f"Invalid RELA entsize {sec.sh_entsize} in {sec.name}")
+        for i in range(len(sec.data) // sec.sh_entsize):
+            r_offset, r_info, r_addend = struct.unpack_from("<QQq", sec.data, i * sec.sh_entsize)
+            r_type = r_info & 0xFFFFFFFF
+            r_sym = r_info >> 32
+            if r_type != 8:  # R_X86_64_RELATIVE
+                raise ElfLiftError(
+                    f"Unsupported dynamic relocation type {r_type} (sym {r_sym}) "
+                    f"in {sec.name} at 0x{r_offset:x}"
+                )
+            field_off = _blob_offset_for_vaddr(r_offset)
+            if field_off is None or field_off + 8 > len(data_blob):
+                raise ElfLiftError(
+                    f"Dynamic R_X86_64_RELATIVE at 0x{r_offset:x} is outside mapped data"
+                )
+            target_vaddr = r_addend & 0xFFFFFFFFFFFFFFFF
+            synth_target = _resolve_vaddr(target_vaddr)
+            if synth_target is None:
+                raise ElfLiftError(
+                    f"Dynamic R_X86_64_RELATIVE target 0x{target_vaddr:x} is outside mapped data"
+                )
+            struct.pack_into("<Q", data_blob, field_off, synth_target)
+
     data_sym_addrs: Dict[int, int] = {}
     for sym in obj.symbols:
         if sym.st_shndx in section_bases:
-            sec = obj.sections[sym.st_shndx] if sym.st_shndx < len(obj.sections) else None
-            sym_off = (sym.st_value - sec.sh_addr) if (linked and sec is not None) else sym.st_value
-            data_sym_addrs[sym.index] = GLOBAL_DATA_BASE + section_bases[sym.st_shndx] + sym_off
+            if linked:
+                resolved = _resolve_vaddr(sym.st_value)
+                if resolved is not None:
+                    data_sym_addrs[sym.index] = resolved
+            else:
+                data_sym_addrs[sym.index] = GLOBAL_DATA_BASE + section_bases[sym.st_shndx] + sym.st_value
 
     # Apply relocations that live in data sections (e.g. global pointer
     # initializers such as `.quad .LC0`). Unresolved symbols (e.g. text labels
@@ -2533,6 +2597,6 @@ def lift_elf64_to_mom(
     mod = MicroopModule(
         name=module_name,
         functions=functions,
-        data_segment=DataSegment(data=bytes(data_blob)),
+        data_segment=DataSegment(data=bytes(data_blob), data_base=data_base),
     )
     return MicroopCrate(name=module_name, target=Target.X86_64Linux, modules=[mod])

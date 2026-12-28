@@ -459,6 +459,11 @@ class DataSegment:
     # What: List of (offset, size) pairs for each entry
     string_offsets: set = field(default_factory=set)
     # What: Offsets of STRING const entries — must not be treated as integer immediates
+    # What: Optional synthetic load address for lifted data. None uses the
+    #       interpreter's default DATA_BASE + module stride. Linked ET_EXEC
+    #       lifting maps data at its original link-time virtual addresses so
+    #       absolute data pointers in the image remain valid without rewriting.
+    data_base: Optional[int] = None
 
     def total_size(self) -> int:
         """What: Total size of the data segment in bytes."""

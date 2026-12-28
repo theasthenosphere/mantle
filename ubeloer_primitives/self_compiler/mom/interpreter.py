@@ -185,7 +185,9 @@ class MicroopInterpreter:
             self._data_segments[mod.name] = mod.data_segment.data
             data = mod.data_segment.data
             if data:
-                base = self.DATA_BASE + mod_idx * self.DATA_STRIDE
+                base = getattr(mod.data_segment, "data_base", None)
+                if base is None:
+                    base = self.DATA_BASE + mod_idx * self.DATA_STRIDE
                 self._heap[base] = bytearray(data)
             for fn_idx, fn in enumerate(mod.functions):
                 self._fn_table[fn.name] = (fn, mod.name)
