@@ -89,6 +89,9 @@ class ReferenceAliasEscape(unittest.TestCase):
             "assign-array-elem-ref": (
                 "fn bad() -> &i32 { let x = 42; let mut a = [&0, &0]; a[0] = &x; a[0] }"
             ),
+            "vec-pop-local-ref": (
+                "fn bad() -> &i32 { let x = 42; let v = vec![&x]; v.pop().unwrap() }"
+            ),
         }
         with tempfile.TemporaryDirectory() as tmp:
             for name, source in cases.items():

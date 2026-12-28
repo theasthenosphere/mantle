@@ -3112,9 +3112,24 @@ pub {struct: FnLowerer}
           {then}
             @rty :: Ty : (call (field self type_ctx) resolve (ref (call self local_ty_at (field result local))))
             @borrow_method :: bool : (or (or (or (or (fcall str_eq_ub method "as_str") (fcall str_eq_ub method "as_bytes")) (or (fcall str_eq_ub method "as_slice") (fcall str_eq_ub method "as_mut_slice"))) (or (or (or (fcall str_eq_ub method "trim") (fcall str_eq_ub method "trim_start")) (or (fcall str_eq_ub method "trim_end") (fcall str_eq_ub method "strip_prefix"))) (or (or (fcall str_eq_ub method "strip_suffix") (fcall str_eq_ub method "split_at")) (or (fcall str_eq_ub method "split") (fcall str_eq_ub method "rsplit"))))) (or (or (or (or (fcall str_eq_ub method "splitn") (fcall str_eq_ub method "rsplitn")) (or (fcall str_eq_ub method "split_once") (fcall str_eq_ub method "rsplit_once"))) (or (or (fcall str_eq_ub method "lines") (fcall str_eq_ub method "chars")) (or (fcall str_eq_ub method "get") (fcall str_eq_ub method "get_mut")))) (or (or (or (fcall str_eq_ub method "first") (fcall str_eq_ub method "last")) (or (fcall str_eq_ub method "iter") (fcall str_eq_ub method "iter_mut"))) (or (or (fcall str_eq_ub method "keys") (fcall str_eq_ub method "values")) (fcall str_eq_ub method "values_mut")))))
+            @elem_borrow :: bool : false
             {flow: stmt}
               !kind : if
-              !cond : (or borrow_method (and (match (ref rty) (arm Ty::Infer(_) false) (arm _ true)) (call self ty_may_contain_ref (ref rty) 0)))
+              !cond : (and (or (or (fcall str_eq_ub method "pop") (fcall str_eq_ub method "remove")) (fcall str_eq_ub method "swap_remove")) (call self receiver_is_vec receiver))
+              {then}
+                @eb_ty :: Ty : (call self resolve_vec_elem_type receiver)
+                {flow: stmt}
+                  !kind : if
+                  !cond : (call self ty_may_contain_ref (ref eb_ty) 0)
+                  {then}
+                    !set elem_borrow : true
+                  {/then}
+                {/flow: stmt}
+              {/then}
+            {/flow: stmt}
+            {flow: stmt}
+              !kind : if
+              !cond : (or (or borrow_method elem_borrow) (and (match (ref rty) (arm Ty::Infer(_) false) (arm _ true)) (call self ty_may_contain_ref (ref rty) 0)))
               {then}
                 !do : (call self mark_local_ref (field result local))
               {/then}
@@ -25626,9 +25641,14 @@ pub {struct: FnLowerer}
       !pat : Some(refbind __mlr_rp)
       !scrut : (ref recv_place)
       {then}
+        @__mlr_recv_ref :: bool : (call self is_local_ref (field __mlr_rp local))
+        @__mlr_unwrap :: bool : (or (fcall str_eq_ub method "unwrap") (fcall str_eq_ub method "expect"))
         {flow: stmt}
           !kind : if
-          !cond : (and (call self method_receiver_borrows_local_expr receiver (field __mlr_rp local)) (match (ref result_ty) (arm Ty::Infer(_) false) (arm _ (call self ty_may_contain_ref (ref result_ty) 0))))
+          !cond : (and
+                     (or (call self method_receiver_borrows_local_expr receiver (field __mlr_rp local)) __mlr_recv_ref)
+                     (or (and __mlr_recv_ref __mlr_unwrap)
+                         (and (match (ref result_ty) (arm Ty::Infer(_) false) (arm _ true)) (call self ty_may_contain_ref (ref result_ty) 0))))
           {then}
             !do : (call self mark_local_ref result)
           {/then}
