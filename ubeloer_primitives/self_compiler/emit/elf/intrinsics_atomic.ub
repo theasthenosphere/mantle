@@ -1,0 +1,75 @@
+// ============================================================================
+// Atomic-capability intrinsics (2026-09-20). x86-TSO 64-bit atomics over the
+// rdi/rsi/rdx-in, rax-out SysV ABI shared by the f64 intrinsics:
+//   __ubeloer_atomic_fadd(ptr in rdi, val in rsi) -> u64 old   lock xadd
+//   __ubeloer_atomic_cas(ptr in rdi, expected in rsi, new in rdx) -> u64 old
+//                                                              lock cmpxchg
+//   __ubeloer_atomic_store(ptr in rdi, val in rsi)             xchg (implicit lock)
+//   __ubeloer_atomic_load(ptr in rdi) -> u64                   plain aligned mov
+// Byte-exact vs GNU as (atom.s), and unlike a MOM microop these need NO codegen
+// regalloc wiring — they are self-contained bodies in the emit layer, exactly
+// the fsqrt/transcendental delivery path.
+// ============================================================================
+{fn: emit_atomic_intrinsic_bodies}
+  {params}
+    @text_data :: &mut Vec<u8> :
+    @fn_offsets :: &mut HashMap<String, (usize, usize)> :
+  {/params}
+  // atomic_fadd: mov rax,rsi ; lock xadd [rdi],rax ; ret
+  //   48 89 F0  F0 48 0F C1 07  C3
+  !do : (fcall emit_os_intrinsic_one (refmut text_data) (refmut fn_offsets) "__ubeloer_atomic_fadd"
+         (mac vec (cast 72 u8) (cast 137 u8) (cast 240 u8) (cast 240 u8) (cast 72 u8) (cast 15 u8) (cast 193 u8) (cast 7 u8)))
+  // atomic_cas: mov rax,rsi ; lock cmpxchg [rdi],rdx ; ret
+  //   48 89 F0  F0 48 0F B1 17  C3
+  !do : (fcall emit_os_intrinsic_one (refmut text_data) (refmut fn_offsets) "__ubeloer_atomic_cas"
+         (mac vec (cast 72 u8) (cast 137 u8) (cast 240 u8) (cast 240 u8) (cast 72 u8) (cast 15 u8) (cast 177 u8) (cast 23 u8)))
+  // atomic_store: xchg [rdi],rsi ; ret   (xchg-mem is IMPLICITLY locked)
+  //   48 87 37  C3
+  !do : (fcall emit_os_intrinsic_one (refmut text_data) (refmut fn_offsets) "__ubeloer_atomic_store"
+         (mac vec (cast 72 u8) (cast 135 u8) (cast 55 u8)))
+    // atomic_load: mov rax,[rdi] ; ret  (aligned 64-bit load is acquire on x86-TSO)
+    //   48 8B 07  C3
+    !do : (fcall emit_os_intrinsic_one (refmut text_data) (refmut fn_offsets) "__ubeloer_atomic_load"
+           (mac vec (cast 72 u8) (cast 139 u8) (cast 7 u8)))
+    // 32-bit atomics for kernel locks / refcounts (eax zero-extends on return).
+    // atomic_load32: mov eax,[rdi] ; ret             8B 07 C3
+    !do : (fcall emit_os_intrinsic_one (refmut text_data) (refmut fn_offsets) "__ubeloer_atomic_load32"
+           (mac vec (cast 139 u8) (cast 7 u8)))
+    // atomic_store32: xchg [rdi],esi ; ret          87 37 C3  (implicitly locked)
+    !do : (fcall emit_os_intrinsic_one (refmut text_data) (refmut fn_offsets) "__ubeloer_atomic_store32"
+           (mac vec (cast 135 u8) (cast 55 u8)))
+    // atomic_cas32: mov eax,esi ; lock cmpxchg [rdi],edx ; ret
+    //   89 F0 F0 0F B1 17 C3
+    !do : (fcall emit_os_intrinsic_one (refmut text_data) (refmut fn_offsets) "__ubeloer_atomic_cas32"
+           (mac vec (cast 137 u8) (cast 240 u8) (cast 240 u8) (cast 15 u8) (cast 177 u8) (cast 23 u8)))
+    // atomic_fadd32: mov eax,esi ; lock xadd [rdi],eax ; ret
+    //   89 F0 F0 0F C1 07 C3
+    !do : (fcall emit_os_intrinsic_one (refmut text_data) (refmut fn_offsets) "__ubeloer_atomic_fadd32"
+           (mac vec (cast 137 u8) (cast 240 u8) (cast 240 u8) (cast 15 u8) (cast 193 u8) (cast 7 u8)))
+    // atomic_xchg: mov rax,rsi ; xchg [rdi],rax ; ret   (xchg-mem implicitly locked)
+    //   48 89 F0  48 87 07  -> old value in rax, caller value stored
+    !do : (fcall emit_os_intrinsic_one (refmut text_data) (refmut fn_offsets) "__ubeloer_atomic_xchg"
+           (mac vec (cast 72 u8) (cast 137 u8) (cast 240 u8) (cast 72 u8) (cast 135 u8) (cast 7 u8)))
+    // atomic_xchg32: mov eax,esi ; xchg [rdi],eax ; ret (eax zero-extends old value)
+    //   89 F0  87 07
+    !do : (fcall emit_os_intrinsic_one (refmut text_data) (refmut fn_offsets) "__ubeloer_atomic_xchg32"
+           (mac vec (cast 137 u8) (cast 240 u8) (cast 135 u8) (cast 7 u8)))
+    // atomic_and: CAS loop mov rax,[rdi] ; L: mov rdx,rax ; and rdx,rsi ;
+    //             lock cmpxchg [rdi],rdx ; jne L  -> old value in rax.
+    //   48 8B 07 48 89 C2 48 21 F2 F0 48 0F B1 17 75 F3
+    !do : (fcall emit_os_intrinsic_one (refmut text_data) (refmut fn_offsets) "__ubeloer_atomic_and"
+           (mac vec (cast 72 u8) (cast 139 u8) (cast 7 u8) (cast 72 u8) (cast 137 u8) (cast 194 u8) (cast 72 u8) (cast 33 u8) (cast 242 u8) (cast 240 u8) (cast 72 u8) (cast 15 u8) (cast 177 u8) (cast 23 u8) (cast 117 u8) (cast 243 u8)))
+    // atomic_and32: same 32-bit CAS loop; 8B 07 89 C2 21 F2 F0 0F B1 17 75 F6
+    !do : (fcall emit_os_intrinsic_one (refmut text_data) (refmut fn_offsets) "__ubeloer_atomic_and32"
+           (mac vec (cast 139 u8) (cast 7 u8) (cast 137 u8) (cast 194 u8) (cast 33 u8) (cast 242 u8) (cast 240 u8) (cast 15 u8) (cast 177 u8) (cast 23 u8) (cast 117 u8) (cast 246 u8)))
+    // atomic_or: CAS loop with `or rdx,rsi`; 48 8B 07 48 89 C2 48 09 F2 F0 48 0F B1 17 75 F3
+    !do : (fcall emit_os_intrinsic_one (refmut text_data) (refmut fn_offsets) "__ubeloer_atomic_or"
+           (mac vec (cast 72 u8) (cast 139 u8) (cast 7 u8) (cast 72 u8) (cast 137 u8) (cast 194 u8) (cast 72 u8) (cast 9 u8) (cast 242 u8) (cast 240 u8) (cast 72 u8) (cast 15 u8) (cast 177 u8) (cast 23 u8) (cast 117 u8) (cast 243 u8)))
+    // atomic_or32: 8B 07 89 C2 09 F2 F0 0F B1 17 75 F6
+    !do : (fcall emit_os_intrinsic_one (refmut text_data) (refmut fn_offsets) "__ubeloer_atomic_or32"
+           (mac vec (cast 139 u8) (cast 7 u8) (cast 137 u8) (cast 194 u8) (cast 9 u8) (cast 242 u8) (cast 240 u8) (cast 15 u8) (cast 177 u8) (cast 23 u8) (cast 117 u8) (cast 246 u8)))
+    // __ubeloer_fmaddsd(a_ptr, b_ptr, c_ptr, out_ptr): out = a*b + c — scalar f64 FMA.
+    // First 3-byte VEX (0xC4) form in the runtime (2026-09-20).
+    !do : (fcall emit_os_intrinsic_one (refmut text_data) (refmut fn_offsets) "__ubeloer_fmaddsd"
+           (mac vec (cast 242 u8) (cast 15 u8) (cast 16 u8) (cast 7 u8) (cast 242 u8) (cast 15 u8) (cast 16 u8) (cast 14 u8) (cast 242 u8) (cast 15 u8) (cast 16 u8) (cast 18 u8) (cast 196 u8) (cast 226 u8) (cast 233 u8) (cast 153 u8) (cast 193 u8) (cast 242 u8) (cast 15 u8) (cast 17 u8) (cast 1 u8) (cast 195 u8)))
+{/fn: emit_atomic_intrinsic_bodies}

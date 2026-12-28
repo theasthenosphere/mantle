@@ -1,0 +1,65 @@
+// Hardware crypto intrinsic bodies. AES-NI / PCLMULQDQ / GFNI / SHA-NI helpers
+// over 16-byte buffers; callers must feature-gate on CPUID bits before raw calls.
+//   binary (a_ptr=rdi, b_ptr=rsi, out_ptr=rdx):
+//     __ubeloer_aesenc, __ubeloer_aesenclast, __ubeloer_aesdec, __ubeloer_aesdeclast
+//     __ubeloer_pclmulqdq00 / 01 / 10 / 11 (carryless 64x64->128, see imm notes)
+//     __ubeloer_gf2p8mulb (16 parallel GF(2^8) multiplies, AES polynomial 0x11B)
+//     __ubeloer_sha256msg1, __ubeloer_sha256msg2 (message schedule)
+//   ternary (a_ptr=rdi, b_ptr=rsi, wk_ptr=rdx, out_ptr=rcx):
+//     __ubeloer_sha256rnds2 (two SHA-256 rounds; wk_ptr supplies implicit xmm0 WK)
+//   unary (in_rk_ptr=rdi, out_ptr=rsi):
+//     __ubeloer_aesimc (InvMixColumns for equivalent-inverse-cipher keys)
+{fn: emit_crypto_intrinsic_bodies}
+  {params}
+    @text_data :: &mut Vec<u8> :
+    @fn_offsets :: &mut HashMap<String, (usize, usize)> :
+  {/params}
+  // aesenc: movdqu xmm0,[rdi] ; movdqu xmm1,[rsi] ; aesenc xmm0,xmm1 ; movdqu [rdx],xmm0
+  //   F3 0F 6F 07  F3 0F 6F 0E  66 0F 38 DC C1  F3 0F 7F 02
+  !do : (fcall emit_os_intrinsic_one (refmut text_data) (refmut fn_offsets) "__ubeloer_aesenc"
+         (mac vec (cast 243 u8) (cast 15 u8) (cast 111 u8) (cast 7 u8) (cast 243 u8) (cast 15 u8) (cast 111 u8) (cast 14 u8) (cast 102 u8) (cast 15 u8) (cast 56 u8) (cast 220 u8) (cast 193 u8) (cast 243 u8) (cast 15 u8) (cast 127 u8) (cast 2 u8)))
+  // aesenclast: 66 0F 38 DD C1
+  !do : (fcall emit_os_intrinsic_one (refmut text_data) (refmut fn_offsets) "__ubeloer_aesenclast"
+         (mac vec (cast 243 u8) (cast 15 u8) (cast 111 u8) (cast 7 u8) (cast 243 u8) (cast 15 u8) (cast 111 u8) (cast 14 u8) (cast 102 u8) (cast 15 u8) (cast 56 u8) (cast 221 u8) (cast 193 u8) (cast 243 u8) (cast 15 u8) (cast 127 u8) (cast 2 u8)))
+  // aesdec: 66 0F 38 DE C1
+  !do : (fcall emit_os_intrinsic_one (refmut text_data) (refmut fn_offsets) "__ubeloer_aesdec"
+         (mac vec (cast 243 u8) (cast 15 u8) (cast 111 u8) (cast 7 u8) (cast 243 u8) (cast 15 u8) (cast 111 u8) (cast 14 u8) (cast 102 u8) (cast 15 u8) (cast 56 u8) (cast 222 u8) (cast 193 u8) (cast 243 u8) (cast 15 u8) (cast 127 u8) (cast 2 u8)))
+  // aesdeclast: 66 0F 38 DF C1
+  !do : (fcall emit_os_intrinsic_one (refmut text_data) (refmut fn_offsets) "__ubeloer_aesdeclast"
+         (mac vec (cast 243 u8) (cast 15 u8) (cast 111 u8) (cast 7 u8) (cast 243 u8) (cast 15 u8) (cast 111 u8) (cast 14 u8) (cast 102 u8) (cast 15 u8) (cast 56 u8) (cast 223 u8) (cast 193 u8) (cast 243 u8) (cast 15 u8) (cast 127 u8) (cast 2 u8)))
+  // aesimc: movdqu xmm0,[rdi] ; aesimc xmm0,xmm0 ; movdqu [rsi],xmm0
+  //   F3 0F 6F 07  66 0F 38 DB C0  F3 0F 7F 06
+  !do : (fcall emit_os_intrinsic_one (refmut text_data) (refmut fn_offsets) "__ubeloer_aesimc"
+         (mac vec (cast 243 u8) (cast 15 u8) (cast 111 u8) (cast 7 u8) (cast 102 u8) (cast 15 u8) (cast 56 u8) (cast 219 u8) (cast 192 u8) (cast 243 u8) (cast 15 u8) (cast 127 u8) (cast 6 u8)))
+  // PCLMULQDQ carryless 64x64->128 multiply variants (binary pointer ABI):
+  // imm8 bit0 picks high/low half of a, bit4 picks high/low half of b.
+  //   pclmulqdq00 = a.lo*b.lo, 01 = a.hi*b.lo, 10 = a.lo*b.hi, 11 = a.hi*b.hi.
+  //   F3 0F 6F 07  F3 0F 6F 0E  66 0F 3A 44 C1 imm  F3 0F 7F 02
+  !do : (fcall emit_os_intrinsic_one (refmut text_data) (refmut fn_offsets) "__ubeloer_pclmulqdq00"
+         (mac vec (cast 243 u8) (cast 15 u8) (cast 111 u8) (cast 7 u8) (cast 243 u8) (cast 15 u8) (cast 111 u8) (cast 14 u8) (cast 102 u8) (cast 15 u8) (cast 58 u8) (cast 68 u8) (cast 193 u8) (cast 0 u8) (cast 243 u8) (cast 15 u8) (cast 127 u8) (cast 2 u8)))
+  !do : (fcall emit_os_intrinsic_one (refmut text_data) (refmut fn_offsets) "__ubeloer_pclmulqdq01"
+         (mac vec (cast 243 u8) (cast 15 u8) (cast 111 u8) (cast 7 u8) (cast 243 u8) (cast 15 u8) (cast 111 u8) (cast 14 u8) (cast 102 u8) (cast 15 u8) (cast 58 u8) (cast 68 u8) (cast 193 u8) (cast 1 u8) (cast 243 u8) (cast 15 u8) (cast 127 u8) (cast 2 u8)))
+  !do : (fcall emit_os_intrinsic_one (refmut text_data) (refmut fn_offsets) "__ubeloer_pclmulqdq10"
+         (mac vec (cast 243 u8) (cast 15 u8) (cast 111 u8) (cast 7 u8) (cast 243 u8) (cast 15 u8) (cast 111 u8) (cast 14 u8) (cast 102 u8) (cast 15 u8) (cast 58 u8) (cast 68 u8) (cast 193 u8) (cast 16 u8) (cast 243 u8) (cast 15 u8) (cast 127 u8) (cast 2 u8)))
+  !do : (fcall emit_os_intrinsic_one (refmut text_data) (refmut fn_offsets) "__ubeloer_pclmulqdq11"
+         (mac vec (cast 243 u8) (cast 15 u8) (cast 111 u8) (cast 7 u8) (cast 243 u8) (cast 15 u8) (cast 111 u8) (cast 14 u8) (cast 102 u8) (cast 15 u8) (cast 58 u8) (cast 68 u8) (cast 193 u8) (cast 17 u8) (cast 243 u8) (cast 15 u8) (cast 127 u8) (cast 2 u8)))
+  // GFNI byte-wise GF(2^8) multiply (AES irreducible polynomial 0x11B):
+  //   movdqu xmm0,[rdi] ; movdqu xmm1,[rsi] ; gf2p8mulb xmm0,xmm1 ; movdqu [rdx],xmm0
+  //   F3 0F 6F 07  F3 0F 6F 0E  66 0F 38 CF C1  F3 0F 7F 02
+  !do : (fcall emit_os_intrinsic_one (refmut text_data) (refmut fn_offsets) "__ubeloer_gf2p8mulb"
+         (mac vec (cast 243 u8) (cast 15 u8) (cast 111 u8) (cast 7 u8) (cast 243 u8) (cast 15 u8) (cast 111 u8) (cast 14 u8) (cast 102 u8) (cast 15 u8) (cast 56 u8) (cast 207 u8) (cast 193 u8) (cast 243 u8) (cast 15 u8) (cast 127 u8) (cast 2 u8)))
+  // SHA-NI helpers (ternary a=rdi, b=rsi, wk=rdx, out=rcx for rnds2):
+  //   movdqu xmm1,[rdi] ; movdqu xmm2,[rsi] ; movdqu xmm0,[rdx] ;
+  //   sha256rnds2 xmm1,xmm2,xmm0 ; movdqu [rcx],xmm1
+  //   F3 0F 6F 0F  F3 0F 6F 16  F3 0F 6F 02  0F 38 CB CA  F3 0F 7F 09
+  !do : (fcall emit_os_intrinsic_one (refmut text_data) (refmut fn_offsets) "__ubeloer_sha256rnds2"
+         (mac vec (cast 243 u8) (cast 15 u8) (cast 111 u8) (cast 15 u8) (cast 243 u8) (cast 15 u8) (cast 111 u8) (cast 22 u8) (cast 243 u8) (cast 15 u8) (cast 111 u8) (cast 2 u8) (cast 15 u8) (cast 56 u8) (cast 203 u8) (cast 202 u8) (cast 243 u8) (cast 15 u8) (cast 127 u8) (cast 9 u8)))
+  // sha256msg1: movdqu xmm1,[rdi] ; movdqu xmm2,[rsi] ;
+  //             sha256msg1 xmm1,xmm2 ; movdqu [rdx],xmm1
+  //   F3 0F 6F 0F  F3 0F 6F 16  0F 38 CC CA  F3 0F 7F 0A
+  !do : (fcall emit_os_intrinsic_one (refmut text_data) (refmut fn_offsets) "__ubeloer_sha256msg1"
+         (mac vec (cast 243 u8) (cast 15 u8) (cast 111 u8) (cast 15 u8) (cast 243 u8) (cast 15 u8) (cast 111 u8) (cast 22 u8) (cast 15 u8) (cast 56 u8) (cast 204 u8) (cast 202 u8) (cast 243 u8) (cast 15 u8) (cast 127 u8) (cast 10 u8)))
+  // sha256msg2: same ABI/loads with 0F 38 CD CA.
+  !do : (fcall emit_os_intrinsic_one (refmut text_data) (refmut fn_offsets) "__ubeloer_sha256msg2"
+         (mac vec (cast 243 u8) (cast 15 u8) (cast 111 u8) (cast 15 u8) (cast 243 u8) (cast 15 u8) (cast 111 u8) (cast 22 u8) (cast 15 u8) (cast 56 u8) (cast 205 u8) (cast 202 u8) (cast 243 u8) (cast 15 u8) (cast 127 u8) (cast 10 u8)))
+{/fn: emit_crypto_intrinsic_bodies}
