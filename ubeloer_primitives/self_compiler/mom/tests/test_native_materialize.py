@@ -291,6 +291,94 @@ class NativeMaterializeTests(unittest.TestCase):
             self.assertEqual(oracle, expected)
             self.assertEqual(native, oracle, f"red-zone/flag mismatch for arg={arg}")
 
+    def test_call_direct_preserves_and_propagates_flags_across_callees(self) -> None:
+        """Regression for OpenCode re-review b075 / Codex blocker ddf6:
+        1) Exact reproducer: caller flags survive SHL_R + CALL_DIRECT to a RET-only callee.
+        2) Caller flags survive CALL_DIRECT to a callee that runs flag-inert ALU ops.
+        3) Callee CMP_R flags survive trailing ALU ops and are observed by caller BR_IF."""
+        rax = Operand.reg(PhysReg(RegClass.GPR, 0))
+        rdi = Operand.reg(PhysReg(RegClass.GPR, 7))
+        r8 = Operand.reg(PhysReg(RegClass.GPR, 8))
+
+        callee_ret = MicroopFn(name="callee_ret", microops=[Microop(MicroopKind.RET, [])])
+        callee_alu = MicroopFn(
+            name="callee_alu",
+            microops=[
+                Microop(MicroopKind.LOAD_IMM, [r8, Operand.imm(1)]),
+                Microop(MicroopKind.SHL_R, [r8, Operand.imm(2)]),
+                Microop(MicroopKind.ADD_R, [r8, Operand.imm(5)]),
+                Microop(MicroopKind.RET, []),
+            ],
+        )
+        callee_sets_flags = MicroopFn(
+            name="callee_sets_flags",
+            microops=[
+                Microop(MicroopKind.CMP_R, [rdi, Operand.imm(7), Operand.imm(64)]),
+                Microop(MicroopKind.ADD_R, [rdi, Operand.imm(1)]),
+                Microop(MicroopKind.RET, []),
+            ],
+        )
+        # Exact OpenCode reproducer (fn_id 0 = callee_ret)
+        caller_repro = MicroopFn(
+            name="caller_repro",
+            microops=[
+                Microop(MicroopKind.CMP_R, [rdi, Operand.imm(7), Operand.imm(64)]),
+                Microop(MicroopKind.SHL_R, [rax, Operand.imm(1)]),
+                Microop(MicroopKind.CALL_DIRECT, [Operand.fn_ref(0)]),
+                Microop(MicroopKind.BR_IF, [Operand.label(6), Operand.cond(CC_EQ)]),
+                Microop(MicroopKind.LOAD_IMM, [rax, Operand.imm(2)]),
+                Microop(MicroopKind.RET, []),
+                Microop(MicroopKind.LOAD_IMM, [rax, Operand.imm(1)]),
+                Microop(MicroopKind.RET, []),
+            ],
+        )
+        # Caller calling ALU-doing callee_alu (fn_id 1) while flags are live
+        caller_alu = MicroopFn(
+            name="caller_alu",
+            microops=[
+                Microop(MicroopKind.CMP_R, [rdi, Operand.imm(7), Operand.imm(64)]),
+                Microop(MicroopKind.CALL_DIRECT, [Operand.fn_ref(1)]),
+                Microop(MicroopKind.BR_IF, [Operand.label(5), Operand.cond(CC_EQ)]),
+                Microop(MicroopKind.LOAD_IMM, [rax, Operand.imm(20)]),
+                Microop(MicroopKind.RET, []),
+                Microop(MicroopKind.LOAD_IMM, [rax, Operand.imm(10)]),
+                Microop(MicroopKind.RET, []),
+            ],
+        )
+        # Caller observing flags updated by callee_sets_flags (fn_id 2)
+        caller_observes_callee = MicroopFn(
+            name="caller_observes_callee",
+            microops=[
+                Microop(MicroopKind.CMP_R, [rdi, Operand.imm(999), Operand.imm(64)]),
+                Microop(MicroopKind.CALL_DIRECT, [Operand.fn_ref(2)]),
+                Microop(MicroopKind.BR_IF, [Operand.label(5), Operand.cond(CC_EQ)]),
+                Microop(MicroopKind.LOAD_IMM, [rax, Operand.imm(200)]),
+                Microop(MicroopKind.RET, []),
+                Microop(MicroopKind.LOAD_IMM, [rax, Operand.imm(100)]),
+                Microop(MicroopKind.RET, []),
+            ],
+        )
+
+        mod = MicroopModule(
+            name="m",
+            functions=[callee_ret, callee_alu, callee_sets_flags, caller_repro, caller_alu, caller_observes_callee],
+            data_segment=DataSegment(data=b""),
+        )
+        crate = MicroopCrate(name="call_flags", target=Target.X86_64Linux, modules=[mod])
+
+        for fn_name, arg, expected in (
+            ("caller_repro", 8, 2),
+            ("caller_repro", 7, 1),
+            ("caller_alu", 8, 20),
+            ("caller_alu", 7, 10),
+            ("caller_observes_callee", 7, 100),
+            ("caller_observes_callee", 8, 200),
+        ):
+            oracle = run_dropin_crate(crate, fn_name, [arg])
+            native = _run_materialized_native(crate, fn_name, [arg])
+            self.assertEqual(oracle, expected, f"{fn_name}({arg}) oracle")
+            self.assertEqual(native, oracle, f"{fn_name}({arg}) native vs oracle")
+
     def test_explicit_data_segment_data_base_honored_and_overlap_rejected(self) -> None:
         """Regression for OpenCode review blocker #2: honor DataSegment.data_base
         (both page-aligned and non-page-aligned ET_EXEC vaddrs) and reject overlaps."""

@@ -289,11 +289,13 @@ def _encode_alu_ri(buf: bytearray, ext: int, dst: int, imm: int) -> None:
 
 
 def _compute_flags_live_after(mops: List[Microop]) -> List[bool]:
-    """Backward dataflow liveness for MOM condition flags.
+    """Backward dataflow liveness for MOM condition flags (sound across CALL_DIRECT/RET).
 
-    In the MOM oracle, only CMP_R/TEST_R write flags and BR_IF reads flags;
-    ALU/shift/inc/dec/neg ops are flag-inert. Returns `live_after[i]` = True
-    iff hardware flags must be preserved across microop `i`.
+    In the MOM oracle, flags are preserved across calls unless a callee executes
+    CMP_R/TEST_R, and ALU/shift/inc/dec/neg ops are flag-inert. Treating RET as
+    flags-live-out and CALL_DIRECT as preserving liveness ensures:
+      1) caller flags survive across a callee that does not execute CMP_R/TEST_R,
+      2) callee CMP_R/TEST_R flags survive across trailing flag-inert ops to RET.
     """
     n = len(mops)
     live_in = [False] * n
@@ -305,7 +307,7 @@ def _compute_flags_live_after(mops: List[Microop]) -> List[bool]:
             k = mops[i].kind
             ops = mops[i].operands
             if k is MicroopKind.RET:
-                out_v = False
+                out_v = True
             elif k is MicroopKind.BR:
                 tgt = int(ops[0].value) if ops and ops[0].tag == "label" else -1
                 out_v = live_in[tgt] if 0 <= tgt < n else False
@@ -319,7 +321,7 @@ def _compute_flags_live_after(mops: List[Microop]) -> List[bool]:
 
             if k is MicroopKind.BR_IF:
                 in_v = True
-            elif k in (MicroopKind.CMP_R, MicroopKind.TEST_R, MicroopKind.CALL_DIRECT, MicroopKind.RET):
+            elif k in (MicroopKind.CMP_R, MicroopKind.TEST_R):
                 in_v = False
             else:
                 in_v = out_v
