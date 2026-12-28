@@ -3228,3 +3228,4 @@ match_and_lifetimes	42
 explicit_drop_semantics	42
 supertrait_and_labels	42
 struct_range_lookup	42
+bitwise_shift_widths	42

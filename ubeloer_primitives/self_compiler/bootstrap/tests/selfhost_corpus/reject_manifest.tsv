@@ -179,3 +179,5 @@ trait_duplicate_impl	reject	type	E0119: conflicting duplicate trait implementati
 break_outside_loop	reject	control-flow	E0268: break statement outside of any enclosing loop
 continue_outside_loop	reject	control-flow	E0268: continue statement outside of any enclosing loop
 undeclared_loop_label	reject	control-flow	E0426: break targeting an undeclared loop label
+bitwise_mixed_width	reject	type	E0308: bitwise operands have different integer widths
+bitwise_mixed_sign	reject	type	E0308: bitwise operands have different signedness
