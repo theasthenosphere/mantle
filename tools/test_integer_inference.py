@@ -28,7 +28,7 @@ def main():
         ("u8", "uint8_t", "^", 85, 2),
         ("i8", "int8_t", "^", 77, 3),
     ]
-    source, declarations, checks = [], [], []
+    source, declarations, checks, definitions = [], [], [], []
     total_cases = 0
     for i, (ty, cty, op, constant, shift) in enumerate(cases):
         name = f"probe_{i}"
@@ -106,10 +106,112 @@ def main():
       }}
     }}""")
 
+    # External C-ABI returns: the C callee writes a narrow value in EAX/AL/AX,
+    # so our caller must canonicalize the result according to the declared
+    # ExternFn return type before using it in 64-bit operations.
+    definitions.extend([
+        "int32_t oracle_neg_i32(int32_t x) { return (int32_t)(0U - (uint32_t)x); }",
+        "int16_t oracle_neg_i16(int16_t x) { return (int16_t)(0U - (uint16_t)x); }",
+        "int8_t oracle_neg_i8(int8_t x) { return (int8_t)(0U - (uint8_t)x); }",
+        "uint32_t oracle_neg_u32(uint32_t x) { return 0U - x; }",
+        "uint16_t oracle_neg_u16(uint16_t x) { return (uint16_t)(0U - x); }",
+        "uint8_t oracle_neg_u8(uint8_t x) { return (uint8_t)(0U - x); }",
+    ])
+    source.extend([
+        'extern "C" fn oracle_neg_i32(x: i32) -> i32;',
+        'extern "C" fn oracle_neg_i16(x: i16) -> i16;',
+        'extern "C" fn oracle_neg_i8(x: i8) -> i8;',
+        'extern "C" fn oracle_neg_u32(x: u32) -> u32;',
+        'extern "C" fn oracle_neg_u16(x: u16) -> u16;',
+        'extern "C" fn oracle_neg_u8(x: u8) -> u8;',
+        "fn probe_extern_i32_shift(x: i32) -> i32 { (oracle_neg_i32(x) >> 1) - 7 }",
+        "fn probe_extern_i32_cmp(x: i32) -> i32 { if oracle_neg_i32(x) < 0 { -1 } else { 1 } }",
+        "fn probe_extern_i32_local(x: i32) -> i32 { let y = oracle_neg_i32(x); y >> 3 }",
+        "fn probe_extern_i16_shift(x: i16) -> i16 { oracle_neg_i16(x) >> 2 }",
+        "fn probe_extern_i8_shift(x: i8) -> i8 { oracle_neg_i8(x) >> 1 }",
+        "fn probe_extern_u32_shift(x: u32) -> u32 { oracle_neg_u32(x) >> 3 }",
+        "fn probe_extern_u16_shift(x: u16) -> u16 { oracle_neg_u16(x) >> 3 }",
+        "fn probe_extern_u8_shift(x: u8) -> u8 { oracle_neg_u8(x) >> 3 }",
+    ])
+    declarations.extend([
+        "extern int32_t probe_extern_i32_shift(int32_t);",
+        "extern int32_t probe_extern_i32_cmp(int32_t);",
+        "extern int32_t probe_extern_i32_local(int32_t);",
+        "extern int16_t probe_extern_i16_shift(int16_t);",
+        "extern int8_t probe_extern_i8_shift(int8_t);",
+        "extern uint32_t probe_extern_u32_shift(uint32_t);",
+        "extern uint16_t probe_extern_u16_shift(uint16_t);",
+        "extern uint8_t probe_extern_u8_shift(uint8_t);",
+    ])
+    ext_i32_vals = ["-1", "-5", "5", "127", "128", "-129", "0", "1", "255", "-65536", "INT32_MAX", "INT32_MIN"]
+    total_cases += len(ext_i32_vals) * 3
+    checks.append(f"""{{ int32_t xs[] = {{ {', '.join(ext_i32_vals)} }};
+      for (unsigned j = 0; j < sizeof(xs)/sizeof(xs[0]); ++j) {{
+        int32_t r = (int32_t)(0U - (uint32_t)xs[j]);
+        int32_t e_shift = (r >> 1) - 7;
+        int32_t e_cmp = r < 0 ? -1 : 1;
+        int32_t e_local = r >> 3;
+        int32_t a_shift = probe_extern_i32_shift(xs[j]);
+        int32_t a_cmp = probe_extern_i32_cmp(xs[j]);
+        int32_t a_local = probe_extern_i32_local(xs[j]);
+        if (a_shift != e_shift || a_cmp != e_cmp || a_local != e_local) {{
+          fprintf(stderr, "probe_extern_i32 case %u failed\\n", j); return 1;
+        }}
+      }}
+    }}""")
+    ext_i16_vals = ["-1", "-5", "5", "127", "-128", "32767", "-32768", "0", "1"]
+    total_cases += len(ext_i16_vals)
+    checks.append(f"""{{ int16_t xs[] = {{ {', '.join(ext_i16_vals)} }};
+      for (unsigned j = 0; j < sizeof(xs)/sizeof(xs[0]); ++j) {{
+        int16_t r = (int16_t)(0U - (uint16_t)xs[j]);
+        int16_t expected = (int16_t)(r >> 2);
+        int16_t actual = probe_extern_i16_shift(xs[j]);
+        if (actual != expected) {{ fprintf(stderr, "probe_extern_i16 case %u failed\\n", j); return 1; }}
+      }}
+    }}""")
+    ext_i8_vals = ["-1", "-5", "5", "127", "-128", "0", "1", "63"]
+    total_cases += len(ext_i8_vals)
+    checks.append(f"""{{ int8_t xs[] = {{ {', '.join(ext_i8_vals)} }};
+      for (unsigned j = 0; j < sizeof(xs)/sizeof(xs[0]); ++j) {{
+        int8_t r = (int8_t)(0U - (uint8_t)xs[j]);
+        int8_t expected = (int8_t)(r >> 1);
+        int8_t actual = probe_extern_i8_shift(xs[j]);
+        if (actual != expected) {{ fprintf(stderr, "probe_extern_i8 case %u failed\\n", j); return 1; }}
+      }}
+    }}""")
+    ext_u32_vals = ["0U", "1U", "0xFFFFFFFFU", "0x80000000U", "0x12345678U"]
+    total_cases += len(ext_u32_vals)
+    checks.append(f"""{{ uint32_t xs[] = {{ {', '.join(ext_u32_vals)} }};
+      for (unsigned j = 0; j < sizeof(xs)/sizeof(xs[0]); ++j) {{
+        uint32_t expected = (0U - xs[j]) >> 3;
+        uint32_t actual = probe_extern_u32_shift(xs[j]);
+        if (actual != expected) {{ fprintf(stderr, "probe_extern_u32 case %u failed\\n", j); return 1; }}
+      }}
+    }}""")
+    ext_u16_vals = ["0U", "1U", "0xFFFFU", "0x8000U", "0x1234U"]
+    total_cases += len(ext_u16_vals)
+    checks.append(f"""{{ uint16_t xs[] = {{ {', '.join(ext_u16_vals)} }};
+      for (unsigned j = 0; j < sizeof(xs)/sizeof(xs[0]); ++j) {{
+        uint16_t expected = (uint16_t)((uint16_t)(0U - xs[j]) >> 3);
+        uint16_t actual = probe_extern_u16_shift(xs[j]);
+        if (actual != expected) {{ fprintf(stderr, "probe_extern_u16 case %u failed\\n", j); return 1; }}
+      }}
+    }}""")
+    ext_u8_vals = ["0U", "1U", "0xFFU", "0x80U", "0x12U"]
+    total_cases += len(ext_u8_vals)
+    checks.append(f"""{{ uint8_t xs[] = {{ {', '.join(ext_u8_vals)} }};
+      for (unsigned j = 0; j < sizeof(xs)/sizeof(xs[0]); ++j) {{
+        uint8_t expected = (uint8_t)((uint8_t)(0U - xs[j]) >> 3);
+        uint8_t actual = probe_extern_u8_shift(xs[j]);
+        if (actual != expected) {{ fprintf(stderr, "probe_extern_u8 case %u failed\\n", j); return 1; }}
+      }}
+    }}""")
+
     with tempfile.TemporaryDirectory() as tmp:
         d = Path(tmp)
         (d / "probe.ub").write_text("\n".join(source) + "\nfn main() -> i32 { 0 }\n")
         (d / "oracle.c").write_text("#include <stdint.h>\n#include <stdio.h>\n" +
+                                  "\n".join(definitions) + "\n" +
                                   "\n".join(declarations) + "\nint main(void) {\n" +
                                   "\n".join(checks) + "\nreturn 0; }\n")
         subprocess.run([str(args.compiler.resolve()), str(d / "probe.ub"), str(d / "probe.o")], check=True, timeout=120)

@@ -47105,6 +47105,48 @@ pub {fn: lower_crate}
       {/body}
     {/arm}
     {arm}
+      !pat : ast::Item::ExternFn(effn)
+      {body}
+        // Mirror of lower.py:12990-13001: pre-register the extern function
+        // signature so call sites get the declared parameter/return types
+        // instead of falling back to an untyped Infer result. Codegen uses
+        // the return type to canonicalize narrow C-ABI return registers.
+        @ef_params :: Vec<Ty> : (fcall Vec::new)
+        {flow: stmt}
+          !kind : for
+          !pat : p
+          !iter : (ref (field effn params))
+          {body}
+            {flow: result}
+              !kind : match
+              !scrut : (call (field p ty) as_deref)
+              {arm}
+                !pat : Some(ty_box)
+                ~body : (call ef_params push (fcall ast_type_to_mir_ty ty_box ctx))
+              {/arm}
+              {arm}
+                !pat : None
+                ~body : (call ef_params push (call ctx fresh_infer))
+              {/arm}
+            {/flow: result}
+          {/body}
+        {/flow: stmt}
+        {flow: ef_ret}
+          !kind : match
+          !scrut : (call (field effn ret_type) as_deref)
+          {arm}
+            !pat : Some(rt)
+            ~body : (fcall ast_type_to_mir_ty rt ctx)
+          {/arm}
+          {arm}
+            !pat : None
+            ~body : Ty::Unit
+          {/arm}
+        {/flow: ef_ret}
+        !do : (call ctx register_fn (call (field effn name) clone) ef_params (call ctx resolve (ref ef_ret)))
+      {/body}
+    {/arm}
+    {arm}
       !pat : ast::Item::Struct(item_struct)
       {body}
         {flow: stmt}

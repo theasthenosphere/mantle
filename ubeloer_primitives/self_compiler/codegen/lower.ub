@@ -1539,6 +1539,40 @@ pub {struct: BytecodeLowerer}
       {/body}
     {/flow: stmt}
     !do : (call self emit (new Instruction opcode opcode operands call_operands))
+    // What: canonicalize narrow integer results from external/indirect calls.
+    // Why:  SysV defines only the low 32 bits of RAX for an i32 return, and a C
+    //       callee normally writes EAX (zero-extending into RAX), so negative
+    //       i32 results arrive as 0x00000000FFFFFFFF. Internal direct calls
+    //       already return canonicalized values from our own codegen.
+    {flow: stmt}
+      !kind : if
+      !cond : (or is_indirect (lt fn_id_or_vreg 0))
+      {then}
+        {flow: dest_norm}
+          !kind : match
+          !scrut : destination
+          {arm}
+            !pat : Some(place)
+            {body}
+              @dlocal :: usize : (field place local)
+              {flow: stmt}
+                !kind : if
+                !cond : (lt dlocal (call (field body locals) len))
+                {then}
+                  @dty :: &Ty : (ref (field (index (field body locals) dlocal) ty))
+                  !do : (call self normalize_reg_to_ty (cast dest_reg usize) dty)
+                {/then}
+              {/flow: stmt}
+            {/body}
+          {/arm}
+          {arm}
+            !pat : None
+            {body}
+            {/body}
+          {/arm}
+        {/flow: dest_norm}
+      {/then}
+    {/flow: stmt}
     {flow: result}
       !kind : match
       !scrut : target_bb
