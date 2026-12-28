@@ -192,6 +192,43 @@ fn main() -> i32 {
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(subprocess.run([str(exe)], timeout=10).returncode, 42)
 
+    @unittest.skipUnless(_has_flags("avx512_bf16"), "CPU lacks avx512_bf16")
+    def test_bf16_native_hardware_specials(self):
+        # Intel SDM VCVTNEPS2BF16: input denormals are treated as zero, MXCSR is
+        # not consulted/updated, NaN keeps upper payload with BF16 quiet bit set.
+        source = """
+fn main() -> i32 {
+  let page = __ubeloer_syscall6(9, 0, 4096, 3, 34, -1, 0) as usize;
+  __ubeloer_volatile_write32(page + 0, 0x00008000);
+  __ubeloer_volatile_write32(page + 4, 0x00008001);
+  __ubeloer_volatile_write32(page + 8, 0x007fffff);
+  __ubeloer_volatile_write32(page + 12, 0x80008000);
+  __ubeloer_volatile_write32(page + 16, 0x807fffff);
+  __ubeloer_volatile_write32(page + 20, 0x00800000);
+  __ubeloer_volatile_write32(page + 24, 0x7f800001);
+  __ubeloer_volatile_write32(page + 28, 0x7fbfffff);
+  __ubeloer_vcvtf32_to_bf16_8(page, page + 64);
+  if __ubeloer_volatile_read16(page + 64) != 0x0000 { return 1; }
+  if __ubeloer_volatile_read16(page + 66) != 0x0000 { return 2; }
+  if __ubeloer_volatile_read16(page + 68) != 0x0000 { return 3; }
+  if __ubeloer_volatile_read16(page + 70) != 0x8000 { return 4; }
+  if __ubeloer_volatile_read16(page + 72) != 0x8000 { return 5; }
+  if __ubeloer_volatile_read16(page + 74) != 0x0080 { return 6; }
+  if __ubeloer_volatile_read16(page + 76) != 0x7fc0 { return 7; }
+  if __ubeloer_volatile_read16(page + 78) != 0x7fff { return 8; }
+  42
+}
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            src = root / "case.ub"
+            exe = root / "case"
+            src.write_text(source)
+            result = subprocess.run([str(COMPILER), str(src), str(exe)],
+                                    capture_output=True, text=True, timeout=60)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(subprocess.run([str(exe)], timeout=10).returncode, 42)
+
 
 if __name__ == "__main__":
     unittest.main()
