@@ -16,7 +16,7 @@ CLI:
   python3 tools/test_opt_closed_loop.py [--compiler PATH] [--ext .ub|.sigil]
   python3 tools/test_opt_closed_loop.py --compare BASELINE OPT [--ext .ub|.sigil]
 
-`--compare` runs all 23 suites against two compiler binaries, asserts identical
+`--compare` runs all 25 suites against two compiler binaries, asserts identical
 function outputs across every case, and prints a before/after table of .text
 bytes, lifted microops, and dynamic MOM interpreter steps.
 """
@@ -1207,6 +1207,141 @@ fn main() -> i32 {
 }
 """
 
+PROGRAM_RLE_CODEC = r"""
+fn rle_byte(data: u64, pos: i64) -> i64 {
+    if pos < 0 { return 0; }
+    if pos >= 8 { return 0; }
+    let sh = ((pos & 7) * 8) as u64;
+    ((data >> sh) & 255u64) as i64
+}
+
+fn rle_run_count(data: u64, nbytes: i64) -> i64 {
+    if nbytes <= 0 { return 0; }
+    let mut lim = nbytes;
+    if lim > 8 { lim = 8; }
+    let mut i: i64 = 0;
+    let mut runs: i64 = 0;
+    let mut last: i64 = -1;
+    while i < lim {
+        let b = rle_byte(data, i);
+        if i == 0 { runs = 1; } else {
+            if b != last { runs = runs + 1; }
+        }
+        last = b;
+        i = i + 1;
+    }
+    runs
+}
+
+fn rle_pack_len(data: u64, nbytes: i64) -> i64 {
+    rle_run_count(data, nbytes) * 2
+}
+
+fn rle_pack_word(data: u64, nbytes: i64) -> u64 {
+    if nbytes <= 0 { return 0u64; }
+    let mut lim = nbytes;
+    if lim > 8 { lim = 8; }
+    let mut out: u64 = 0u64;
+    let mut oi: i64 = 0;
+    let mut i: i64 = 0;
+    while i < lim {
+        let b = rle_byte(data, i);
+        let mut cnt: i64 = 1;
+        let mut j: i64 = i + 1;
+        while j < lim {
+            if rle_byte(data, j) != b { break; }
+            cnt = cnt + 1;
+            j = j + 1;
+        }
+        if oi < 8 {
+            out = out | (((cnt & 255) as u64) << ((oi * 8) as u64));
+            oi = oi + 1;
+        }
+        if oi < 8 {
+            out = out | (((b & 255) as u64) << ((oi * 8) as u64));
+            oi = oi + 1;
+        }
+        i = i + cnt;
+    }
+    out
+}
+
+fn rle_unpack_word(packed: u64, packed_len: i64) -> u64 {
+    let mut lim = packed_len;
+    if lim < 0 { lim = 0; }
+    if lim > 8 { lim = 8; }
+    let mut out: u64 = 0u64;
+    let mut oi: i64 = 0;
+    let mut i: i64 = 0;
+    while i + 1 < lim {
+        let sh0 = (i * 8) as u64;
+        let sh1 = ((i + 1) * 8) as u64;
+        let cnt = ((packed >> sh0) & 255u64) as i64;
+        let val = (packed >> sh1) & 255u64;
+        let mut k: i64 = 0;
+        while k < cnt {
+            if oi < 8 {
+                out = out | (val << ((oi * 8) as u64));
+            }
+            oi = oi + 1;
+            k = k + 1;
+        }
+        i = i + 2;
+    }
+    out
+}
+
+fn rle_checksum(data: u64, nbytes: i64) -> u64 {
+    if nbytes <= 0 { return 14695981039346656037u64; }
+    let mut lim = nbytes;
+    if lim > 8 { lim = 8; }
+    let mut h: u64 = 14695981039346656037u64;
+    let mut i: i64 = 0;
+    while i < lim {
+        let b = rle_byte(data, i) as u64;
+        h = (h ^ b).wrapping_mul(1099511628211u64);
+        i = i + 1;
+    }
+    h
+}
+
+fn main() -> i32 {
+    let data = 4846791575839260993u64;
+    let p = rle_pack_word(data, 8);
+    let pl = rle_pack_len(data, 8);
+    let u = rle_unpack_word(p, pl);
+    let c = rle_checksum(data, 8);
+    let rc = rle_run_count(data, 8);
+    ((((p & 127u64) as i64) + ((u & 127u64) as i64) + ((c & 127u64) as i64) + rc) & 127) as i32
+}
+"""
+
+PROGRAM_INT_MAT3_DET = r"""
+fn mat_minor2(a: i64, b: i64, c: i64, d: i64) -> i64 {
+    a * d - b * c
+}
+
+fn mat_trace3(a: i64, b: i64, c: i64) -> i64 {
+    a + b + c
+}
+
+fn mat_det3(a: i64, b: i64, c: i64, d: i64, e: i64, f: i64, g: i64, h: i64, i: i64) -> i64 {
+    a * mat_minor2(e, f, h, i) - b * mat_minor2(d, f, g, i) + c * mat_minor2(d, e, g, h)
+}
+
+fn matmul_entry(a0: i64, a1: i64, a2: i64, b0: i64, b1: i64, b2: i64) -> i64 {
+    a0 * b0 + a1 * b1 + a2 * b2
+}
+
+fn main() -> i32 {
+    let d = mat_det3(1, 2, 3, 4, 5, 6, 7, 8, 10);
+    let t = mat_trace3(1, 5, 10);
+    let e = matmul_entry(1, 2, 3, 4, 5, 6);
+    let m = mat_minor2(4, 5, 6, 10);
+    ((d * 13 + t * 7 + e * 3 + m + 42) & 127) as i32
+}
+"""
+
 PROGRAM_WIDTHS = r"""
 fn mix16(a: i16, b: i16) -> i32 {
     let c: i16 = a + b;
@@ -2196,6 +2331,125 @@ def _expected_bloom_main() -> int:
     q2 = _bloom_query(bits, 44, 4)
     pc = _bloom_popcount64(bits)
     return ((q1 * 7) + (q2 * 3) + pc + (bits & 15)) & 127
+
+
+def _rle_byte(data: int, pos: int) -> int:
+    pos = _s64(pos)
+    if pos < 0 or pos >= 8:
+        return 0
+    return (_u64(data) >> ((pos & 7) * 8)) & 255
+
+
+def _rle_run_count(data: int, nbytes: int) -> int:
+    nbytes = _s64(nbytes)
+    if nbytes <= 0:
+        return 0
+    lim = min(nbytes, 8)
+    runs = 0
+    last = -1
+    for i in range(lim):
+        b = _rle_byte(data, i)
+        if i == 0:
+            runs = 1
+        elif b != last:
+            runs += 1
+        last = b
+    return runs
+
+
+def _rle_pack_len(data: int, nbytes: int) -> int:
+    return _rle_run_count(data, nbytes) * 2
+
+
+def _rle_pack_word(data: int, nbytes: int) -> int:
+    nbytes = _s64(nbytes)
+    if nbytes <= 0:
+        return 0
+    lim = min(nbytes, 8)
+    out = []
+    i = 0
+    while i < lim:
+        b = _rle_byte(data, i)
+        cnt = 1
+        j = i + 1
+        while j < lim and _rle_byte(data, j) == b:
+            cnt += 1
+            j += 1
+        out += [cnt & 255, b & 255]
+        i += cnt
+    v = 0
+    for k, b in enumerate(out[:8]):
+        v |= b << (8 * k)
+    return _u64(v)
+
+
+def _rle_unpack_word(packed: int, packed_len: int) -> int:
+    lim = max(0, min(_s64(packed_len), 8))
+    p = _u64(packed)
+    out = 0
+    oi = 0
+    i = 0
+    while i + 1 < lim:
+        cnt = (p >> (i * 8)) & 255
+        val = (p >> ((i + 1) * 8)) & 255
+        for _ in range(cnt):
+            if oi < 8:
+                out |= val << (oi * 8)
+            oi += 1
+        i += 2
+    return _u64(out)
+
+
+def _rle_checksum(data: int, nbytes: int) -> int:
+    h = 14695981039346656037
+    nbytes = _s64(nbytes)
+    if nbytes <= 0:
+        return _u64(h)
+    for i in range(min(nbytes, 8)):
+        h = _u64((h ^ _rle_byte(data, i)) * 1099511628211)
+    return _u64(h)
+
+
+def _expected_rle_main() -> int:
+    data = 4846791575839260993
+    p = _rle_pack_word(data, 8)
+    pl = _rle_pack_len(data, 8)
+    u = _rle_unpack_word(p, pl)
+    c = _rle_checksum(data, 8)
+    rc = _rle_run_count(data, 8)
+    return (((p & 127) + (u & 127) + (c & 127) + rc) & 127)
+
+
+def _mat_minor2(a: int, b: int, c: int, d: int) -> int:
+    return _s64(_s64(_s64(a) * _s64(d)) - _s64(_s64(b) * _s64(c)))
+
+
+def _mat_trace3(a: int, b: int, c: int) -> int:
+    return _s64(_s64(a) + _s64(b) + _s64(c))
+
+
+def _mat_det3(a: int, b: int, c: int, d: int, e: int, f: int, g: int, h: int, i: int) -> int:
+    return _s64(
+        _s64(_s64(a) * _mat_minor2(e, f, h, i))
+        - _s64(_s64(b) * _mat_minor2(d, f, g, i))
+        + _s64(_s64(c) * _mat_minor2(d, e, g, h))
+    )
+
+
+def _matmul_entry(a0: int, a1: int, a2: int, b0: int, b1: int, b2: int) -> int:
+    return _s64(
+        _s64(_s64(a0) * _s64(b0))
+        + _s64(_s64(a1) * _s64(b1))
+        + _s64(_s64(a2) * _s64(b2))
+    )
+
+
+def _expected_mat_main() -> int:
+    d = _mat_det3(1, 2, 3, 4, 5, 6, 7, 8, 10)
+    t = _mat_trace3(1, 5, 10)
+    e = _matmul_entry(1, 2, 3, 4, 5, 6)
+    m = _mat_minor2(4, 5, 6, 10)
+    return _s64(d * 13 + t * 7 + e * 3 + m + 42) & 127
 
 
 def _expected_shifts_main() -> int:
@@ -3413,6 +3667,157 @@ def _programs() -> List[Dict[str, Any]]:
                     ],
                 ),
                 "main": ("i32", [([], _expected_bloom_main())]),
+            },
+        },
+        {
+            "name": "rle_codec",
+            "source": PROGRAM_RLE_CODEC,
+            "main_exit": _expected_rle_main(),
+            "functions": {
+                "rle_byte": (
+                    "i64",
+                    [
+                        ([d, p], _rle_byte(d, p))
+                        for d, p in (
+                            [(_pack_bytes([65, 65, 65, 66, 66, 67, 67, 67]), i) for i in (0, 1, 2, 7, 8, -1)]
+                            + [(0, 0)]
+                        )
+                    ],
+                ),
+                "rle_run_count": (
+                    "i64",
+                    [
+                        ([d, n], _rle_run_count(d, n))
+                        for d, n in (
+                            (_pack_bytes([65, 65, 65, 66, 66, 67, 67, 67]), 8),
+                            (_pack_bytes([65, 65, 65, 66, 66, 67, 67, 67]), 0),
+                            (_pack_bytes([65, 65, 65, 66, 66, 67, 67, 67]), 3),
+                            (_pack_bytes([1, 2, 3, 4, 5, 6, 7, 8]), 8),
+                            (_pack_bytes([9, 9, 8, 8, 7]), 5),
+                            (0, 8), (2**64 - 1, 8),
+                            (_pack_bytes([65, 65, 65, 66, 66, 67, 67, 67]), 9),
+                        )
+                    ],
+                ),
+                "rle_pack_len": (
+                    "i64",
+                    [
+                        ([d, n], _rle_pack_len(d, n))
+                        for d, n in (
+                            (_pack_bytes([65, 65, 65, 66, 66, 67, 67, 67]), 8),
+                            (_pack_bytes([65, 65, 65, 66, 66, 67, 67, 67]), 0),
+                            (_pack_bytes([65, 65, 65, 66, 66, 67, 67, 67]), 3),
+                            (_pack_bytes([1, 2, 3, 4, 5, 6, 7, 8]), 8),
+                            (_pack_bytes([9, 9, 8, 8, 7]), 5),
+                            (0, 8), (2**64 - 1, 8),
+                        )
+                    ],
+                ),
+                "rle_pack_word": (
+                    "u64",
+                    [
+                        ([d, n], _rle_pack_word(d, n))
+                        for d, n in (
+                            (_pack_bytes([65, 65, 65, 66, 66, 67, 67, 67]), 8),
+                            (_pack_bytes([65, 65, 65, 66, 66, 67, 67, 67]), 0),
+                            (_pack_bytes([65, 65, 65, 66, 66, 67, 67, 67]), 3),
+                            (_pack_bytes([1, 2, 3, 4, 5, 6, 7, 8]), 8),
+                            (_pack_bytes([9, 9, 8, 8, 7]), 5),
+                            (0, 8), (2**64 - 1, 8),
+                            (_pack_bytes([65, 65, 65, 66, 66, 67, 67, 67]), 9),
+                        )
+                    ],
+                ),
+                "rle_unpack_word": (
+                    "u64",
+                    [
+                        ([p, plen], _rle_unpack_word(p, plen))
+                        for p, plen in (
+                            [(_rle_pack_word(d, n), _rle_pack_len(d, n))
+                             for d, n in (
+                                 (_pack_bytes([65, 65, 65, 66, 66, 67, 67, 67]), 8),
+                                 (_pack_bytes([65, 65, 65, 66, 66, 67, 67, 67]), 0),
+                                 (_pack_bytes([65, 65, 65, 66, 66, 67, 67, 67]), 3),
+                                 (_pack_bytes([1, 2, 3, 4, 5, 6, 7, 8]), 8),
+                                 (_pack_bytes([9, 9, 8, 8, 7]), 5),
+                                 (0, 8), (2**64 - 1, 8),
+                             )]
+                            + [
+                                (0, 0), (0, 1), (_pack_bytes([2, 65, 3, 66]), 4),
+                                (_pack_bytes([0, 65]), 2), (_pack_bytes([9, 65]), 2),
+                            ]
+                        )
+                    ],
+                ),
+                "rle_checksum": (
+                    "u64",
+                    [
+                        ([d, n], _rle_checksum(d, n))
+                        for d, n in (
+                            (_pack_bytes([65, 65, 65, 66, 66, 67, 67, 67]), 8),
+                            (_pack_bytes([65, 65, 65, 66, 66, 67, 67, 67]), 0),
+                            (_pack_bytes([65, 65, 65, 66, 66, 67, 67, 67]), 3),
+                            (_pack_bytes([1, 2, 3, 4, 5, 6, 7, 8]), 8),
+                            (_pack_bytes([9, 9, 8, 8, 7]), 5),
+                            (0, 8), (2**64 - 1, 8),
+                            (_pack_bytes([65, 65, 65, 66, 66, 67, 67, 67]), 9),
+                        )
+                    ],
+                ),
+                "main": ("i32", [([], _expected_rle_main())]),
+            },
+        },
+        {
+            "name": "int_mat3_det",
+            "source": PROGRAM_INT_MAT3_DET,
+            "main_exit": _expected_mat_main(),
+            "functions": {
+                "mat_minor2": (
+                    "i64",
+                    [
+                        ([a, b, c, d], _mat_minor2(a, b, c, d))
+                        for a, b, c, d in (
+                            (1, 2, 3, 4), (0, 0, 0, 0), (-3, 5, 7, -2),
+                            (100, 200, 300, 400), (-1, -2, -3, -4),
+                        )
+                    ],
+                ),
+                "mat_trace3": (
+                    "i64",
+                    [
+                        ([a, b, c], _mat_trace3(a, b, c))
+                        for a, b, c in (
+                            (1, 2, 3), (0, 0, 0), (-5, 7, 3),
+                            (1000000, -1000000, 42), (2**63 - 1, 1, -1),
+                        )
+                    ],
+                ),
+                "mat_det3": (
+                    "i64",
+                    [
+                        ([a, b, c, d, e, f, g, h, i], _mat_det3(a, b, c, d, e, f, g, h, i))
+                        for a, b, c, d, e, f, g, h, i in (
+                            (1, 0, 0, 0, 1, 0, 0, 0, 1),
+                            (2, 0, 0, 0, 3, 0, 0, 0, 4),
+                            (1, 2, 3, 4, 5, 6, 7, 8, 10),
+                            (1, 2, 3, 4, 5, 6, 7, 8, 9),
+                            (0, 1, 2, -1, 0, 3, -2, -3, 0),
+                            (-1, -2, -3, -4, -5, -6, -7, -8, -10),
+                        )
+                    ],
+                ),
+                "matmul_entry": (
+                    "i64",
+                    [
+                        ([a0, a1, a2, b0, b1, b2], _matmul_entry(a0, a1, a2, b0, b1, b2))
+                        for a0, a1, a2, b0, b1, b2 in (
+                            (1, 2, 3, 4, 5, 6), (0, 0, 0, 1, 2, 3),
+                            (-1, 2, -3, 4, -5, 6), (10, 20, 30, 1, 0, 1),
+                            (2**63 - 1, 1, 0, 1, 0, 0),
+                        )
+                    ],
+                ),
+                "main": ("i32", [([], _expected_mat_main())]),
             },
         },
     ]
