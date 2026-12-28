@@ -152,32 +152,38 @@ pub {fn: crate_to_elf_relocatable}
   //       reads to 0 and drops the writes. Every static is 8 bytes (i64/usize/ptr),
   //       8-aligned; the realign step is canon's and is a no-op at that uniform size.
   @bss_idx :: i32 : (neg 1)
-  @bss_sym_names :: Vec<String> : (fcall Vec::new)
-  @bss_sym_offsets :: Vec<u64> : (fcall Vec::new)
-  @bss_total_size :: u64 : 0
+  @data_sec_idx :: i32 : (neg 1)
+  @all_stat_names :: Vec<String> : (fcall Vec::new)
+  @all_stat_inits :: Vec<i64> : (fcall Vec::new)
   {flow: stmt}
     !kind : for
     !pat : module
     !iter : (ref (field crate_ modules))
     {body}
+      @rsidx :: usize : 0
       {flow: result}
         !kind : for
         !pat : sym_name
         !iter : (ref (field module bss_symbols))
         {body}
-          // Dedup by hand (cte_name_eq + integer sentinel), NOT Vec::contains:
-          // `contains` reported a hit on an EMPTY vec on this receiver form and
-          // silently swallowed every name. See the twin loop in
-          // crate_to_elf_executable for the evidence.
+          @rsinit :: i64 : 0
+          {flow: stmt}
+            !kind : if
+            !cond : (lt rsidx (call (field module bss_inits) len))
+            {then}
+              !set rsinit : (index (field module bss_inits) rsidx)
+            {/then}
+          {/flow: stmt}
+          !set rsidx : (add rsidx 1)
           @rb_hit :: i64 : (neg 1)
           @rbi :: usize : 0
           {flow: stmt}
             !kind : while
-            !cond : (lt rbi (call bss_sym_names len))
+            !cond : (lt rbi (call all_stat_names len))
             {body}
               {flow: stmt}
                 !kind : if
-                !cond : (fcall cte_name_eq (ref (index bss_sym_names rbi)) sym_name)
+                !cond : (fcall cte_name_eq (ref (index all_stat_names rbi)) sym_name)
                 {then}
                   !set rb_hit : (cast rbi i64)
                 {/then}
@@ -189,21 +195,69 @@ pub {fn: crate_to_elf_relocatable}
             !kind : if
             !cond : (lt rb_hit 0)
             {then}
+              !do : (call all_stat_names push (call sym_name clone))
+              !do : (call all_stat_inits push rsinit)
+            {/then}
+            {else}
               {flow: stmt}
                 !kind : if
-                !cond : (ne (rem bss_total_size 8) 0)
+                !cond : (and (ne rsinit 0) (eq (index all_stat_inits (cast rb_hit usize)) 0))
                 {then}
-                  !set bss_total_size : (add bss_total_size (sub 8 (rem bss_total_size 8)))
+                  !set (index all_stat_inits (cast rb_hit usize)) : rsinit
                 {/then}
               {/flow: stmt}
-              !do : (call bss_sym_names push (call sym_name clone))
-              !do : (call bss_sym_offsets push bss_total_size)
-              !set bss_total_size : (add bss_total_size 8)
-            {/then}
+            {/else}
           {/flow: result}
         {/body}
       {/flow: result}
     {/body}
+  {/flow: stmt}
+  @bss_sym_names :: Vec<String> : (fcall Vec::new)
+  @bss_sym_offsets :: Vec<u64> : (fcall Vec::new)
+  @bss_total_size :: u64 : 0
+  @data_sym_names :: Vec<String> : (fcall Vec::new)
+  @data_sym_offsets :: Vec<u64> : (fcall Vec::new)
+  @data_sym_bytes :: Vec<u8> : (fcall Vec::new)
+  @asi :: usize : 0
+  {flow: stmt}
+    !kind : while
+    !cond : (lt asi (call all_stat_names len))
+    {body}
+      @ainit :: i64 : (index all_stat_inits asi)
+      {flow: stmt}
+        !kind : if
+        !cond : (ne ainit 0)
+        {then}
+          @doff :: u64 : (cast (call data_sym_bytes len) u64)
+          !do : (call data_sym_names push (call (index all_stat_names asi) clone))
+          !do : (call data_sym_offsets push doff)
+          @avu :: u64 : (cast ainit u64)
+          @db :: usize : 0
+          {flow: stmt}
+            !kind : while
+            !cond : (lt db 8)
+            {body}
+              !do : (call data_sym_bytes push (cast (bitand (shr avu (mul (cast db u64) 8)) 255) u8))
+              !set db : (add db 1)
+            {/body}
+          {/flow: stmt}
+        {/then}
+        {else}
+          !do : (call bss_sym_names push (call (index all_stat_names asi) clone))
+          !do : (call bss_sym_offsets push bss_total_size)
+          !set bss_total_size : (add bss_total_size 8)
+        {/else}
+      {/flow: stmt}
+      !set asi : (add asi 1)
+    {/body}
+  {/flow: stmt}
+  {flow: stmt}
+    !kind : if
+    !cond : (not (call data_sym_bytes is_empty))
+    {then}
+      @data_sec (fcall make_data_section_default data_sym_bytes)
+      !set data_sec_idx : (cast (call writer add_section data_sec) i32)
+    {/then}
   {/flow: stmt}
   {flow: stmt}
     !kind : if
@@ -223,9 +277,22 @@ pub {fn: crate_to_elf_relocatable}
       !do : (call sym_indices insert (call fn_name clone) sym_idx)
     {/body}
   {/flow: stmt}
-  // What: Emit a DEFINED, globally-visible symbol for each .bss static.
-  // Why:  Mirror of canon crate_to_elf.py:221-235. This is what turns the
-  //       LoadExtern / StoreExtern relocations into real addresses at link time.
+  // Emit DEFINED, globally-visible symbols for non-zero-init .data statics and zero-init .bss statics.
+  {flow: stmt}
+    !kind : if
+    !cond : (ge data_sec_idx 0)
+    {then}
+      {flow: result}
+        !kind : for
+        !pat : dsi
+        !iter : (range 0 (call data_sym_names len))
+        {body}
+          @ds_idx (call writer add_symbol (ref (index data_sym_names dsi)) data_sec_idx (index data_sym_offsets dsi) 8 STB_GLOBAL STT_OBJECT)
+          !do : (call sym_indices insert (call (index data_sym_names dsi) clone) ds_idx)
+        {/body}
+      {/flow: result}
+    {/then}
+  {/flow: stmt}
   {flow: stmt}
     !kind : if
     !cond : (ge bss_idx 0)
