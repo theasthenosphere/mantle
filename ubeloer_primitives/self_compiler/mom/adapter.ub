@@ -2466,6 +2466,7 @@ pub {struct: LoweringResult}
   @body_microops (fcall peephole_copy_fold (ref body_microops))
   @body_microops (fcall peephole_microops (ref body_microops))
   @body_microops (fcall peephole_microops (ref body_microops))
+  @body_microops (fcall peephole_zero_loads (ref body_microops))
   !do : (fcall dbg_dump_microops (ref (field bc_fn name)) (ref body_microops))
   @callee_saved_list :: Vec<crate::self_compiler::mom::microop::PhysReg> : (fcall Vec::new)
   {flow: stmt}
@@ -4533,6 +4534,245 @@ pub {struct: LoweringResult}
     {/arm}
   {/flow: result}
 {/fn: peephole_gpr_idx}
+{fn: peephole_imm_shift_one}
+  {params}
+    @mop :: &Microop :
+  {/params}
+  @ret :: bool :
+  {flow: stmt}
+    !kind : if
+    !cond : (lt (call (field mop operands) len) 2)
+    {then}
+      !return : false
+    {/then}
+  {/flow: stmt}
+  {flow: result}
+    !kind : match
+    !scrut : (ref (index (field mop operands) 1))
+    {arm}
+      !pat : MopOperand::Imm(v)
+      ~body : (eq (bitand (deref v) 63) 1)
+    {/arm}
+    {arm}
+      !pat : _
+      ~body : false
+    {/arm}
+  {/flow: result}
+{/fn: peephole_imm_shift_one}
+{fn: peephole_mop_sets_all_flags}
+  {params}
+    @mop :: &Microop :
+  {/params}
+  @ret :: bool :
+  // What: true iff this microop definitely overwrites every condition flag a
+  //       following BrIf can read (so any older compare is dead).
+  // Why:  Used before lowering LoadImm 0 to xor r,r, which clobbers flags unlike
+  //       mov r32,0. Increment/decrement are excluded because x86 preserves CF;
+  //       multiply/divide are excluded because they leave some flags undefined.
+  {flow: result}
+    !kind : match
+    !scrut : (field mop kind)
+    {arm} !pat : MicroopKind::AddR ~body : true {/arm}
+    {arm} !pat : MicroopKind::SubR ~body : true {/arm}
+    {arm} !pat : MicroopKind::AndR ~body : true {/arm}
+    {arm} !pat : MicroopKind::OrR ~body : true {/arm}
+    {arm} !pat : MicroopKind::XorR ~body : true {/arm}
+    {arm} !pat : MicroopKind::NegR ~body : true {/arm}
+    {arm} !pat : MicroopKind::NotR ~body : true {/arm}
+    {arm} !pat : MicroopKind::CmpR ~body : true {/arm}
+    {arm} !pat : MicroopKind::TestR ~body : true {/arm}
+    {arm} !pat : MicroopKind::Fcmp ~body : true {/arm}
+    {arm} !pat : MicroopKind::ShlR ~body : (fcall peephole_imm_shift_one mop) {/arm}
+    {arm} !pat : MicroopKind::ShrR ~body : (fcall peephole_imm_shift_one mop) {/arm}
+    {arm} !pat : MicroopKind::SarR ~body : (fcall peephole_imm_shift_one mop) {/arm}
+    {arm} !pat : _ ~body : false {/arm}
+  {/flow: result}
+{/fn: peephole_mop_sets_all_flags}
+{fn: peephole_mop_pure_no_flags}
+  {params}
+    @kind :: &MicroopKind :
+  {/params}
+  @ret :: bool :
+  // What: true iff kind cannot observe CPU flags and does not transfer control.
+  // Why:  Pure ops may pass through in the backward flag-liveness scan; an op
+  //       that itself clobbers flags is harmless there (it only kills older flags).
+  {flow: result}
+    !kind : match
+    !scrut : kind
+    {arm} !pat : MicroopKind::MovR ~body : true {/arm}
+    {arm} !pat : MicroopKind::LoadImm ~body : true {/arm}
+    {arm} !pat : MicroopKind::LoadR ~body : true {/arm}
+    {arm} !pat : MicroopKind::StoreR ~body : true {/arm}
+    {arm} !pat : MicroopKind::StoreByteR ~body : true {/arm}
+    {arm} !pat : MicroopKind::LoadByteR ~body : true {/arm}
+    {arm} !pat : MicroopKind::LoadConstRef ~body : true {/arm}
+    {arm} !pat : MicroopKind::LoadExtern ~body : true {/arm}
+    {arm} !pat : MicroopKind::StoreExtern ~body : true {/arm}
+    {arm} !pat : MicroopKind::Lea ~body : true {/arm}
+    {arm} !pat : MicroopKind::LeaSym ~body : true {/arm}
+    {arm} !pat : MicroopKind::LoadRIdx ~body : true {/arm}
+    {arm} !pat : MicroopKind::LeaIdx ~body : true {/arm}
+    {arm} !pat : MicroopKind::LeaLocal ~body : true {/arm}
+    {arm} !pat : MicroopKind::LoadLocal ~body : true {/arm}
+    {arm} !pat : MicroopKind::StoreLocal ~body : true {/arm}
+    {arm} !pat : MicroopKind::PushR ~body : true {/arm}
+    {arm} !pat : MicroopKind::PopR ~body : true {/arm}
+    {arm} !pat : MicroopKind::Alloca ~body : true {/arm}
+    {arm} !pat : MicroopKind::BitNotR ~body : true {/arm}
+    {arm} !pat : MicroopKind::Fmov ~body : true {/arm}
+    {arm} !pat : MicroopKind::Fload ~body : true {/arm}
+    {arm} !pat : MicroopKind::Fstore ~body : true {/arm}
+    {arm} !pat : MicroopKind::Fadd ~body : true {/arm}
+    {arm} !pat : MicroopKind::Fsub ~body : true {/arm}
+    {arm} !pat : MicroopKind::Fmul ~body : true {/arm}
+    {arm} !pat : MicroopKind::Fdiv ~body : true {/arm}
+    {arm} !pat : MicroopKind::Fneg ~body : true {/arm}
+    {arm} !pat : MicroopKind::Fsqrt ~body : true {/arm}
+    {arm} !pat : MicroopKind::FcvtI2f ~body : true {/arm}
+    {arm} !pat : MicroopKind::FcvtF2i ~body : true {/arm}
+    {arm} !pat : MicroopKind::MovqToXmm ~body : true {/arm}
+    {arm} !pat : MicroopKind::MovqFromXmm ~body : true {/arm}
+    {arm} !pat : MicroopKind::Vload ~body : true {/arm}
+    {arm} !pat : MicroopKind::Vstore ~body : true {/arm}
+    {arm} !pat : MicroopKind::Vadd ~body : true {/arm}
+    {arm} !pat : MicroopKind::Vsub ~body : true {/arm}
+    {arm} !pat : MicroopKind::Vmul ~body : true {/arm}
+    {arm} !pat : MicroopKind::Vfma ~body : true {/arm}
+    {arm} !pat : MicroopKind::Vreduce ~body : true {/arm}
+    {arm} !pat : MicroopKind::Nop ~body : true {/arm}
+    {arm} !pat : _ ~body : false {/arm}
+  {/flow: result}
+{/fn: peephole_mop_pure_no_flags}
+{fn: peephole_zero_loads}
+  {params}
+    @microops :: &Vec<Microop> :
+  {/params}
+  @ret :: Vec<Microop> :
+  // What: final encoding pass converting LoadImm(r,0) to XorR(r,r) where flags are dead.
+  // Why:  xor r,r zeroes r cheaper than mov r32,0 but overwrites flags. Running after
+  //       all CFG/peephole rewrites means no later rewrite can delete a flag-setting
+  //       instruction the liveness scan relied on.
+  @total :: usize : (call microops len)
+  @is_target :: Vec<usize> : (fcall Vec::new)
+  @ti :: usize : 0
+  {flow: stmt}
+    !kind : while
+    !cond : (le ti total)
+    {body}
+      !do : (call is_target push 0)
+      !set ti : (add ti 1)
+    {/body}
+  {/flow: stmt}
+  @bi :: usize : 0
+  {flow: stmt}
+    !kind : while
+    !cond : (lt bi total)
+    {body}
+      @bmop (ref (index microops bi))
+      @is_b :: bool : (match (field bmop kind) (arm MicroopKind::Br true) (arm MicroopKind::BrIf true) (arm _ false))
+      {flow: stmt}
+        !kind : if
+        !cond : (and is_b (ge (call (field bmop operands) len) 1))
+        {then}
+          {flow: stmt}
+            !kind : iflet
+            !pat : MopOperand::Label(bt)
+            !scrut : (ref (index (field bmop operands) 0))
+            {then}
+              {flow: stmt}
+                !kind : if
+                !cond : (le (deref bt) total)
+                {then}
+                  !set (index is_target (deref bt)) : 1
+                {/then}
+              {/flow: stmt}
+            {/then}
+          {/flow: stmt}
+        {/then}
+      {/flow: stmt}
+      !set bi : (add bi 1)
+    {/body}
+  {/flow: stmt}
+  @out :: Vec<Microop> : (fcall Vec::new)
+  @ci :: usize : 0
+  {flow: stmt}
+    !kind : while
+    !cond : (lt ci total)
+    {body}
+      !do : (call out push (call (index microops ci) clone))
+      !set ci : (add ci 1)
+    {/body}
+  {/flow: stmt}
+  // gnext: walking right-to-left, whether the suffix starting at the current
+  // position reaches a full flag clobber before a target/barrier/end. A zero
+  // load converted on the way becomes a clobber for earlier zero loads.
+  @gnext :: bool : false
+  @zi :: usize : total
+  {flow: stmt}
+    !kind : while
+    !cond : (gt zi 0)
+    {body}
+      !set zi : (sub zi 1)
+      @zm :: Microop : (call (index out zi) clone)
+      @zconv :: bool : false
+      {flow: stmt}
+        !kind : if
+        !cond : (and gnext (and (match (field zm kind) (arm MicroopKind::LoadImm true) (arm _ false)) (eq (call (field zm operands) len) 2)))
+        {then}
+          @zg :: i64 : (fcall peephole_gpr_idx (ref (index (field zm operands) 0)))
+          @zzero :: bool : (match (ref (index (field zm operands) 1)) (arm MopOperand::Imm(v) (eq (deref v) 0)) (arm _ false))
+          {flow: stmt}
+            !kind : if
+            !cond : (and (ge zg 0) zzero)
+            {then}
+              @zops :: Vec<MopOperand> : (fcall Vec::new)
+              !do : (call zops push (call (index (field zm operands) 0) clone))
+              !do : (call zops push (call (index (field zm operands) 0) clone))
+              @zrw :: Microop : (fcall Microop::with_comment MicroopKind::XorR zops (call (field zm comment) clone))
+              !set (index out zi) : zrw
+              !set zconv : true
+            {/then}
+          {/flow: stmt}
+        {/then}
+      {/flow: stmt}
+      {flow: stmt}
+        !kind : if
+        !cond : zconv
+        {then}
+          !set gnext : true
+        {/then}
+        {else}
+          {flow: stmt}
+            !kind : if
+            !cond : (fcall peephole_mop_sets_all_flags (ref zm))
+            {then}
+              !set gnext : true
+            {/then}
+            {else}
+              {flow: stmt}
+                !kind : if
+                !cond : (ne (index is_target zi) 0)
+                {then}
+                  !set gnext : false
+                {/then}
+                {else}
+                  {flow: stmt}
+                    !kind : if
+                    !cond : (not (fcall peephole_mop_pure_no_flags (ref (field zm kind))))
+                    {then}
+                      !set gnext : false
+                    {/then}
+                  {/flow: stmt}
+                {/else}
+              {/flow: stmt}
+            {/else}
+          {/flow: stmt}
+        {/else}
+      {/flow: stmt}
+    {/body}
+  {/flow: stmt}
+  ~result out
+{/fn: peephole_zero_loads}
 {fn: peephole_is_same_move}
   {params}
     @prev :: &Microop :
