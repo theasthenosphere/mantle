@@ -51,6 +51,32 @@ fn vecfn() -> Vec<i32> { vec![1, 2] }
                         self.assertIn("aggregate equality is unsupported", result.stderr)
                         self.assertFalse(exe.exists())
 
+    def test_aggregate_references_rejected(self):
+        prefix = "struct Pair { x: i32 } "
+        cases = [
+            ("let a = &[1, 2]; let b = &[3, 4];", "a", "b"),
+            ("let p = Pair { x: 1 }; let q = Pair { x: 2 }; let a = &p; let b = &q;", "a", "b"),
+            ("", "&[1, 2]", "&[3, 4]"),
+            ("let a = &(1, 2); let b = &(3, 4);", "a", "b"),
+            ("let a = &vec![1, 2]; let b = &vec![3, 4];", "a", "b"),
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            for setup, left, right in cases:
+                for op in ("==", "!="):
+                    with self.subTest(setup=setup, left=left, op=op):
+                        source = prefix + f"fn main() -> i32 {{ {setup} if {left} {op} {right} {{ 1 }} else {{ 0 }} }}"
+                        result, exe = self.compile(Path(tmp), source)
+                        self.assertNotEqual(result.returncode, 0)
+                        self.assertIn("aggregate equality is unsupported", result.stderr)
+                        self.assertFalse(exe.exists())
+
+    def test_scalar_reference_comparison_remains_supported(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            source = "fn main() -> i32 { let x = 3; let a = &x; let b = &x; if a == b { 42 } else { 7 } }"
+            result, exe = self.compile(Path(tmp), source)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(subprocess.run([str(exe)], timeout=10).returncode, 42)
+
     def test_scalar_function_named_vec_remains_comparable(self):
         with tempfile.TemporaryDirectory() as tmp:
             source = "fn vec() -> i32 { 3 } fn main() -> i32 { if vec() == vec() { 42 } else { 7 } }"
