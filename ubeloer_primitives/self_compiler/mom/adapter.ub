@@ -1893,6 +1893,86 @@ pub {struct: LoweringResult}
       !set jj : (add jj 1)
     {/body}
   {/flow: stmt}
+  // Wave PERF-4: O(n) pre-pass counting non-nonvreg operand occurrences per vreg
+  // in a contiguous Vec<usize> so the candidate check below is O(1) (no O(n^2) scan,
+  // no negative-key HashMap hazard).
+  @max_v :: i64 : (neg 1)
+  @mi :: usize : 0
+  {flow: stmt}
+    !kind : while
+    !cond : (lt mi n)
+    {body}
+      @mins (ref (index (field bc_fn instructions) mi))
+      @mnops :: usize : (call (field mins operands) len)
+      @mk :: usize : 0
+      {flow: stmt}
+        !kind : while
+        !cond : (lt mk mnops)
+        {body}
+          {flow: stmt}
+            !kind : if
+            !cond : (not (fcall o1b_operand_is_nonvreg mins mk))
+            {then}
+              @mv :: i64 : (index (field mins operands) mk)
+              {flow: stmt}
+                !kind : if
+                !cond : (and (ge mv 0) (and (le mv 65535) (gt mv max_v)))
+                {then}
+                  !set max_v : mv
+                {/then}
+              {/flow: stmt}
+            {/then}
+          {/flow: stmt}
+          !set mk : (add mk 1)
+        {/body}
+      {/flow: stmt}
+      !set mi : (add mi 1)
+    {/body}
+  {/flow: stmt}
+  @vreg_use_count :: Vec<usize> : (fcall Vec::new)
+  @vc_len :: usize : (if (ge max_v 0) (add (cast max_v usize) 1) 0)
+  @vci :: usize : 0
+  {flow: stmt}
+    !kind : while
+    !cond : (lt vci vc_len)
+    {body}
+      !do : (call vreg_use_count push 0)
+      !set vci : (add vci 1)
+    {/body}
+  {/flow: stmt}
+  @ui :: usize : 0
+  {flow: stmt}
+    !kind : while
+    !cond : (lt ui n)
+    {body}
+      @uins (ref (index (field bc_fn instructions) ui))
+      @unops :: usize : (call (field uins operands) len)
+      @uk :: usize : 0
+      {flow: stmt}
+        !kind : while
+        !cond : (lt uk unops)
+        {body}
+          {flow: stmt}
+            !kind : if
+            !cond : (not (fcall o1b_operand_is_nonvreg uins uk))
+            {then}
+              @uv :: i64 : (index (field uins operands) uk)
+              {flow: stmt}
+                !kind : if
+                !cond : (and (ge uv 0) (lt (cast uv usize) vc_len))
+                {then}
+                  @uvu :: usize : (cast uv usize)
+                  !set (index vreg_use_count uvu) : (add (index vreg_use_count uvu) 1)
+                {/then}
+              {/flow: stmt}
+            {/then}
+          {/flow: stmt}
+          !set uk : (add uk 1)
+        {/body}
+      {/flow: stmt}
+      !set ui : (add ui 1)
+    {/body}
+  {/flow: stmt}
   @i :: usize : 0
   {flow: stmt}
     !kind : while
@@ -1944,34 +2024,45 @@ pub {struct: LoweringResult}
                     !kind : if
                     !cond : (eq (index is_jump_target (add i 1)) 0)
                     {then}
-                      @other_use :: bool : false
-                      @j :: usize : 0
+                      @other_use :: bool : true
                       {flow: stmt}
-                        !kind : while
-                        !cond : (lt j n)
-                        {body}
+                        !kind : if
+                        !cond : (and (ge dst 0) (lt (cast dst usize) vc_len))
+                        {then}
+                          @total_occ :: usize : (index vreg_use_count (cast dst usize))
+                          @self_occ :: usize : 0
+                          @ck :: usize : 0
                           {flow: stmt}
-                            !kind : if
-                            !cond : (and (ne j i) (ne j (add i 1)))
-                            {then}
-                              {flow: result}
+                            !kind : while
+                            !cond : (lt ck (call (field ci operands) len))
+                            {body}
+                              {flow: stmt}
                                 !kind : if
-                                !cond : (fcall o1b_reads_vreg (ref (index (field bc_fn instructions) j)) dst)
+                                !cond : (and (eq (index (field ci operands) ck) dst) (not (fcall o1b_operand_is_nonvreg ci ck)))
                                 {then}
-                                  !set other_use : true
-                                  !set j : n
+                                  !set self_occ : (add self_occ 1)
                                 {/then}
-                              {/flow: result}
-                            {/then}
+                              {/flow: stmt}
+                              !set ck : (add ck 1)
+                            {/body}
                           {/flow: stmt}
-                          {flow: result}
-                            !kind : if
-                            !cond : (lt j n)
-                            {then}
-                              !set j : (add j 1)
-                            {/then}
-                          {/flow: result}
-                        {/body}
+                          @bk :: usize : 0
+                          {flow: stmt}
+                            !kind : while
+                            !cond : (lt bk (call (field bi operands) len))
+                            {body}
+                              {flow: stmt}
+                                !kind : if
+                                !cond : (and (eq (index (field bi operands) bk) dst) (not (fcall o1b_operand_is_nonvreg bi bk)))
+                                {then}
+                                  !set self_occ : (add self_occ 1)
+                                {/then}
+                              {/flow: stmt}
+                              !set bk : (add bk 1)
+                            {/body}
+                          {/flow: stmt}
+                          !set other_use : (gt total_occ self_occ)
+                        {/then}
                       {/flow: stmt}
                       {flow: result}
                         !kind : if
@@ -2122,10 +2213,8 @@ pub {struct: LoweringResult}
     @bc_module :: &BytecodeModule :
     @const_offsets :: &HashMap<usize, usize> :
     @module_fn_names :: &HashMap<i64, String> :
-    @int_const_offsets :: &Vec<usize> :
-    @int_const_values :: &Vec<i64> :
-    @fnaddr_const_offsets :: &Vec<usize> :
-    @fnaddr_const_names :: &Vec<String> :
+    @int_const_map :: &HashMap<usize, i64> :
+    @fnaddr_const_map :: &HashMap<usize, String> :
     @target :: Target :
   {/params}
   @ret :: LoweringResult :
@@ -2154,8 +2243,6 @@ pub {struct: LoweringResult}
   @o1b_fuse_br (field o1b_fusion 1)
   @allocator (fcall PhysRegAllocator::new (call target clone))
   @alloc_result (call allocator allocate (cast (field bc_fn regs_count) usize) (ref (field bc_fn instructions)) param_count)
-  @label_map :: HashMap<usize, usize> : (fcall HashMap::new)
-  @estimated_idx :: usize : 0
   @regfile (fcall regfile_for_target target)
   @sysv_arg_regs (call regfile int_arg_regs)
   {flow: check_count}
@@ -2170,19 +2257,6 @@ pub {struct: LoweringResult}
   {/flow: check_count}
   @arg_recv_mops (fcall build_arg_recv_microops (ref alloc_result) (ref sysv_arg_regs) check_count)
   @stack_arg_mops (fcall build_stack_arg_microops (ref alloc_result) param_count (cast (field bc_fn regs_count) usize))
-  !set estimated_idx : (add (call arg_recv_mops len) (call stack_arg_mops len))
-  @dummy_ctx (new OpcodeMapContext vreg_map_keys (call (field alloc_result vtp_keys) clone) vreg_map_vals (call (field alloc_result vtp_vals) clone) const_offsets const_offsets label_map (fcall HashMap::new) fn_names module_fn_names current_microop_idx 0 fuse_cmp (call o1b_fuse_cmp clone) fuse_br_cc (call o1b_fuse_br clone) current_instr_idx 0)
-  {flow: stmt}
-    !kind : for
-    !pat : instr_idx
-    !iter : (range 0 (call (field bc_fn instructions) len))
-    {body}
-      !do : (call label_map insert instr_idx estimated_idx)
-      !set (field dummy_ctx current_instr_idx) : instr_idx
-      @mops (fcall map_instruction (ref (index (field bc_fn instructions) instr_idx)) (ref dummy_ctx))
-      !set estimated_idx : (add estimated_idx (call mops len))
-    {/body}
-  {/flow: stmt}
   @body_microops :: Vec<Microop> : (fcall Vec::new)
   @source_map (fcall MicroopSourceMap::new)
   @current_mop_idx :: usize : 0
@@ -2204,18 +2278,24 @@ pub {struct: LoweringResult}
       !set current_mop_idx : (add current_mop_idx 1)
     {/body}
   {/flow: stmt}
-  @ctx (new OpcodeMapContext vreg_map_keys (call (field alloc_result vtp_keys) clone) vreg_map_vals (call (field alloc_result vtp_vals) clone) const_offsets const_offsets label_map (call label_map clone) fn_names module_fn_names current_microop_idx current_mop_idx fuse_cmp (call o1b_fuse_cmp clone) fuse_br_cc (call o1b_fuse_br clone) current_instr_idx 0)
+  // Wave PERF-6: single-pass map_instruction + O(branches) label backpatch
+  // (eliminates the entire dummy map_instruction pass + HashMap label_map inserts).
+  @ctx (new OpcodeMapContext vreg_map_keys (call (field alloc_result vtp_keys) clone) vreg_map_vals (call (field alloc_result vtp_vals) clone) const_offsets const_offsets label_map (fcall HashMap::new) fn_names module_fn_names current_microop_idx current_mop_idx fuse_cmp o1b_fuse_cmp fuse_br_cc o1b_fuse_br current_instr_idx 0)
   !do : (fcall dbg_dump_bytecode (ref (field bc_fn name)) bc_fn (ref alloc_result))
+  @instr_to_mop :: Vec<usize> : (fcall Vec::new)
+  @br_fixup_mop :: Vec<usize> : (fcall Vec::new)
+  @br_fixup_bc :: Vec<usize> : (fcall Vec::new)
   {flow: stmt}
     !kind : for
     !pat : instr_idx
     !iter : (range 0 (call (field bc_fn instructions) len))
     {body}
-      !do : (call (field ctx label_map) insert instr_idx current_mop_idx)
+      !do : (call instr_to_mop push current_mop_idx)
       !set (field ctx current_microop_idx) : current_mop_idx
       !set (field ctx current_instr_idx) : instr_idx
-      @mops (fcall map_instruction (ref (index (field bc_fn instructions) instr_idx)) (ref ctx))
-      {flow: result}
+      @cur_bc (ref (index (field bc_fn instructions) instr_idx))
+      @mops (fcall map_instruction cur_bc (ref ctx))
+      {flow: stmt}
         !kind : for
         !pat : mop
         !iter : (ref mops)
@@ -2224,7 +2304,79 @@ pub {struct: LoweringResult}
           !do : (call body_microops push (call mop clone))
           !set current_mop_idx : (add current_mop_idx 1)
         {/body}
-      {/flow: result}
+      {/flow: stmt}
+      {flow: stmt}
+        !kind : match
+        !scrut : (field cur_bc opcode)
+        {arm}
+          !pat : Opcode::Jmp
+          {body}
+            {flow: stmt}
+              !kind : if
+              !cond : (and (gt current_mop_idx 0) (ge (call (field cur_bc operands) len) 1))
+              {then}
+                !do : (call br_fixup_mop push (sub current_mop_idx 1))
+                !do : (call br_fixup_bc push (cast (index (field cur_bc operands) 0) usize))
+              {/then}
+            {/flow: stmt}
+          {/body}
+        {/arm}
+        {arm}
+          !pat : Opcode::Jz
+          {body}
+            {flow: stmt}
+              !kind : if
+              !cond : (and (gt current_mop_idx 0) (ge (call (field cur_bc operands) len) 2))
+              {then}
+                !do : (call br_fixup_mop push (sub current_mop_idx 1))
+                !do : (call br_fixup_bc push (cast (index (field cur_bc operands) 1) usize))
+              {/then}
+            {/flow: stmt}
+          {/body}
+        {/arm}
+        {arm}
+          !pat : Opcode::Jnz
+          {body}
+            {flow: stmt}
+              !kind : if
+              !cond : (and (gt current_mop_idx 0) (ge (call (field cur_bc operands) len) 2))
+              {then}
+                !do : (call br_fixup_mop push (sub current_mop_idx 1))
+                !do : (call br_fixup_bc push (cast (index (field cur_bc operands) 1) usize))
+              {/then}
+            {/flow: stmt}
+          {/body}
+        {/arm}
+        {arm}
+          !pat : _
+          {body}
+          {/body}
+        {/arm}
+      {/flow: stmt}
+    {/body}
+  {/flow: stmt}
+  @fk :: usize : 0
+  {flow: stmt}
+    !kind : while
+    !cond : (lt fk (call br_fixup_mop len))
+    {body}
+      @fmi :: usize : (index br_fixup_mop fk)
+      @fbc :: usize : (index br_fixup_bc fk)
+      @fmop_t :: usize : (if (lt fbc (call instr_to_mop len)) (index instr_to_mop fbc) fbc)
+      @fm_ref (ref (index body_microops fmi))
+      @fnew_ops :: Vec<MopOperand> : (fcall Vec::new)
+      !do : (call fnew_ops push (fcall MopOperand::Label fmop_t))
+      @foi :: usize : 1
+      {flow: stmt}
+        !kind : while
+        !cond : (lt foi (call (field fm_ref operands) len))
+        {body}
+          !do : (call fnew_ops push (call (index (field fm_ref operands) foi) clone))
+          !set foi : (add foi 1)
+        {/body}
+      {/flow: stmt}
+      !set (index body_microops fmi) : (fcall Microop::with_comment (field fm_ref kind) fnew_ops (call (field fm_ref comment) clone))
+      !set fk : (add fk 1)
     {/body}
   {/flow: stmt}
   @substituted_body :: Vec<Microop> : (fcall Vec::new)
@@ -2252,50 +2404,38 @@ pub {struct: LoweringResult}
                 !pat : MopOperand::DataRef(off)
                 !scrut : (ref (index (field mop operands) 1))
                 {then}
-                  @k :: usize : 0
                   {flow: stmt}
-                    !kind : while
-                    !cond : (lt k (call int_const_offsets len))
-                    {body}
-                      {flow: result}
-                        !kind : if
-                        !cond : (eq (index int_const_offsets k) (deref off))
-                        {then}
-                          !set new_imm : (index int_const_values k)
-                          !set do_subst : true
-                          !set k : (call int_const_offsets len)
-                        {/then}
-                        {else}
-                          !set k : (add k 1)
-                        {/else}
-                      {/flow: result}
-                    {/body}
-                  {/flow: stmt}
-                  {flow: result}
-                    !kind : if
-                    !cond : (not do_subst)
-                    {then}
-                      @fk :: usize : 0
-                      {flow: result}
-                        !kind : while
-                        !cond : (lt fk (call fnaddr_const_offsets len))
-                        {body}
-                          {flow: result}
-                            !kind : if
-                            !cond : (eq (index fnaddr_const_offsets fk) (deref off))
-                            {then}
-                              !set fnaddr_name : (call (index fnaddr_const_names fk) clone)
+                    !kind : match
+                    !scrut : (call int_const_map get off)
+                    {arm}
+                      !pat : Some(iv)
+                      {body}
+                        !set new_imm : (deref iv)
+                        !set do_subst : true
+                      {/body}
+                    {/arm}
+                    {arm}
+                      !pat : None
+                      {body}
+                        {flow: stmt}
+                          !kind : match
+                          !scrut : (call fnaddr_const_map get off)
+                          {arm}
+                            !pat : Some(fnm)
+                            {body}
+                              !set fnaddr_name : (call fnm clone)
                               !set do_fnaddr : true
-                              !set fk : (call fnaddr_const_offsets len)
-                            {/then}
-                            {else}
-                              !set fk : (add fk 1)
-                            {/else}
-                          {/flow: result}
-                        {/body}
-                      {/flow: result}
-                    {/then}
-                  {/flow: result}
+                            {/body}
+                          {/arm}
+                          {arm}
+                            !pat : None
+                            {body}
+                            {/body}
+                          {/arm}
+                        {/flow: stmt}
+                      {/body}
+                    {/arm}
+                  {/flow: stmt}
                 {/then}
               {/flow: result}
             {/then}
@@ -2326,6 +2466,7 @@ pub {struct: LoweringResult}
   @body_microops substituted_body
   !do : (fcall dbg_dump_microops (ref (field bc_fn name)) (ref body_microops))
   @body_microops (fcall spill_patch_microops (ref body_microops) (cast (field bc_fn locals_count) usize))
+  @body_microops (fcall peephole_microops (ref body_microops))
   @body_microops (fcall peephole_microops (ref body_microops))
   !do : (fcall dbg_dump_microops (ref (field bc_fn name)) (ref body_microops))
   @callee_saved_list :: Vec<crate::self_compiler::mom::microop::PhysReg> : (fcall Vec::new)
@@ -2769,6 +2910,40 @@ pub {struct: LoweringResult}
   @fnaddr_const_offsets :: Vec<usize> : (fcall Vec::new)
   @fnaddr_const_names :: Vec<String> : (fcall Vec::new)
   !do : (fcall collect_const_tables bc_module (ref const_offsets) (refmut int_const_offsets) (refmut int_const_values) (refmut fnaddr_const_offsets) (refmut fnaddr_const_names))
+  @int_const_map :: HashMap<usize, i64> : (fcall HashMap::new)
+  @ici :: usize : 0
+  {flow: stmt}
+    !kind : while
+    !cond : (lt ici (call int_const_offsets len))
+    {body}
+      @icoff :: usize : (index int_const_offsets ici)
+      {flow: stmt}
+        !kind : if
+        !cond : (not (call int_const_map contains_key (ref icoff)))
+        {then}
+          !do : (call int_const_map insert icoff (index int_const_values ici))
+        {/then}
+      {/flow: stmt}
+      !set ici : (add ici 1)
+    {/body}
+  {/flow: stmt}
+  @fnaddr_const_map :: HashMap<usize, String> : (fcall HashMap::new)
+  @fci :: usize : 0
+  {flow: stmt}
+    !kind : while
+    !cond : (lt fci (call fnaddr_const_offsets len))
+    {body}
+      @fcoff :: usize : (index fnaddr_const_offsets fci)
+      {flow: stmt}
+        !kind : if
+        !cond : (not (call fnaddr_const_map contains_key (ref fcoff)))
+        {then}
+          !do : (call fnaddr_const_map insert fcoff (call (index fnaddr_const_names fci) clone))
+        {/then}
+      {/flow: stmt}
+      !set fci : (add fci 1)
+    {/body}
+  {/flow: stmt}
   {flow: stmt}
     !kind : for
     !pat : fn_idx
@@ -2782,7 +2957,7 @@ pub {struct: LoweringResult}
           !continue
         {/then}
       {/flow: stmt}
-      @result (fcall lower_function bc_fn bc_module (ref const_offsets) (ref module_fn_names) (ref int_const_offsets) (ref int_const_values) (ref fnaddr_const_offsets) (ref fnaddr_const_names) target)
+      @result (fcall lower_function bc_fn bc_module (ref const_offsets) (ref module_fn_names) (ref int_const_map) (ref fnaddr_const_map) target)
       {flow: stmt}
         !kind : for
         !pat : mop_idx
@@ -4296,6 +4471,642 @@ pub {struct: LoweringResult}
     {/arm}
   {/flow: result}
 {/fn: peephole_is_rev_move}
+{fn: peephole_gpr_idx}
+  {params}
+    @op :: &MopOperand :
+  {/params}
+  @ret :: i64 :
+  {flow: result}
+    !kind : match
+    !scrut : op
+    {arm}
+      !pat : MopOperand::Reg(r)
+      {body}
+        @is_gpr :: bool : (match (field r cls) (arm RegClass::GPR true) (arm _ false))
+        ~result (if (and is_gpr (lt (field r idx) 16)) (cast (field r idx) i64) (neg 1))
+      {/body}
+    {/arm}
+    {arm}
+      !pat : _
+      ~body : (neg 1)
+    {/arm}
+  {/flow: result}
+{/fn: peephole_gpr_idx}
+{fn: peephole_is_same_move}
+  {params}
+    @prev :: &Microop :
+    @cur :: &Microop :
+  {/params}
+  @ret :: bool :
+  @p_mov :: bool : (match (field prev kind) (arm MicroopKind::MovR true) (arm _ false))
+  @c_mov :: bool : (match (field cur kind) (arm MicroopKind::MovR true) (arm _ false))
+  {flow: stmt}
+    !kind : if
+    !cond : (or (not p_mov) (or (not c_mov) (or (ne (call (field prev operands) len) 2) (ne (call (field cur operands) len) 2))))
+    {then}
+      !return : false
+    {/then}
+  {/flow: stmt}
+  {flow: result}
+    !kind : match
+    !scrut : (ref (index (field prev operands) 0))
+    {arm}
+      !pat : MopOperand::Reg(pa)
+      {body}
+        {flow: result}
+          !kind : match
+          !scrut : (ref (index (field prev operands) 1))
+          {arm}
+            !pat : MopOperand::Reg(pb)
+            {body}
+              {flow: result}
+                !kind : match
+                !scrut : (ref (index (field cur operands) 0))
+                {arm}
+                  !pat : MopOperand::Reg(ca)
+                  {body}
+                    {flow: result}
+                      !kind : match
+                      !scrut : (ref (index (field cur operands) 1))
+                      {arm}
+                        !pat : MopOperand::Reg(cb)
+                        ~body : (and (fcall peephole_physreg_eq pa ca) (fcall peephole_physreg_eq pb cb))
+                      {/arm}
+                      {arm}
+                        !pat : _
+                        ~body : false
+                      {/arm}
+                    {/flow: result}
+                  {/body}
+                {/arm}
+                {arm}
+                  !pat : _
+                  ~body : false
+                {/arm}
+              {/flow: result}
+            {/body}
+          {/arm}
+          {arm}
+            !pat : _
+            ~body : false
+          {/arm}
+        {/flow: result}
+      {/body}
+    {/arm}
+    {arm}
+      !pat : _
+      ~body : false
+    {/arm}
+  {/flow: result}
+{/fn: peephole_is_same_move}
+{fn: peephole_is_dead_reg_overwrite}
+  {params}
+    @prev :: &Microop :
+    @cur :: &Microop :
+  {/params}
+  @ret :: bool :
+  @p_pure :: bool : (match (field prev kind) (arm MicroopKind::MovR true) (arm MicroopKind::LoadImm true) (arm _ false))
+  {flow: stmt}
+    !kind : if
+    !cond : (or (not p_pure) (lt (call (field prev operands) len) 2))
+    {then}
+      !return : false
+    {/then}
+  {/flow: stmt}
+  @pd :: i64 : (fcall peephole_gpr_idx (ref (index (field prev operands) 0)))
+  {flow: stmt}
+    !kind : if
+    !cond : (lt pd 0)
+    {then}
+      !return : false
+    {/then}
+  {/flow: stmt}
+  @c_li :: bool : (match (field cur kind) (arm MicroopKind::LoadImm true) (arm _ false))
+  @c_mv :: bool : (match (field cur kind) (arm MicroopKind::MovR true) (arm _ false))
+  {flow: stmt}
+    !kind : if
+    !cond : (or (not (or c_li c_mv)) (lt (call (field cur operands) len) 2))
+    {then}
+      !return : false
+    {/then}
+  {/flow: stmt}
+  @cd :: i64 : (fcall peephole_gpr_idx (ref (index (field cur operands) 0)))
+  {flow: stmt}
+    !kind : if
+    !cond : (ne cd pd)
+    {then}
+      !return : false
+    {/then}
+  {/flow: stmt}
+  {flow: stmt}
+    !kind : if
+    !cond : c_li
+    {then}
+      !return : true
+    {/then}
+  {/flow: stmt}
+  @cs :: i64 : (fcall peephole_gpr_idx (ref (index (field cur operands) 1)))
+  ~result (and (ge cs 0) (ne cs pd))
+{/fn: peephole_is_dead_reg_overwrite}
+{fn: peephole_is_dead_store}
+  {params}
+    @prev :: &Microop :
+    @cur :: &Microop :
+  {/params}
+  @ret :: bool :
+  @p_st :: bool : (match (field prev kind) (arm MicroopKind::StoreR true) (arm _ false))
+  @c_st :: bool : (match (field cur kind) (arm MicroopKind::StoreR true) (arm _ false))
+  {flow: stmt}
+    !kind : if
+    !cond : (or (not p_st) (or (not c_st) (or (ne (call (field prev operands) len) 2) (ne (call (field cur operands) len) 2))))
+    {then}
+      !return : false
+    {/then}
+  {/flow: stmt}
+  {flow: result}
+    !kind : match
+    !scrut : (ref (index (field prev operands) 0))
+    {arm}
+      !pat : MopOperand::Mem(pbase, poff)
+      {body}
+        {flow: result}
+          !kind : match
+          !scrut : (ref (index (field cur operands) 0))
+          {arm}
+            !pat : MopOperand::Mem(cbase, coff)
+            ~body : (and (fcall peephole_physreg_eq pbase cbase) (eq (deref poff) (deref coff)))
+          {/arm}
+          {arm}
+            !pat : _
+            ~body : false
+          {/arm}
+        {/flow: result}
+      {/body}
+    {/arm}
+    {arm}
+      !pat : _
+      ~body : false
+    {/arm}
+  {/flow: result}
+{/fn: peephole_is_dead_store}
+{fn: peephole_op_preserves_consts}
+  {params}
+    @kind :: &MicroopKind :
+  {/params}
+  @ret :: bool :
+  {flow: result}
+    !kind : match
+    !scrut : kind
+    {arm} !pat : MicroopKind::StoreR ~body : true {/arm}
+    {arm} !pat : MicroopKind::StoreByteR ~body : true {/arm}
+    {arm} !pat : MicroopKind::StoreExtern ~body : true {/arm}
+    {arm} !pat : MicroopKind::StoreLocal ~body : true {/arm}
+    {arm} !pat : MicroopKind::Fstore ~body : true {/arm}
+    {arm} !pat : MicroopKind::Vstore ~body : true {/arm}
+    {arm} !pat : MicroopKind::AtomicStore ~body : true {/arm}
+    {arm} !pat : MicroopKind::CmpR ~body : true {/arm}
+    {arm} !pat : MicroopKind::TestR ~body : true {/arm}
+    {arm} !pat : MicroopKind::Fcmp ~body : true {/arm}
+    {arm} !pat : MicroopKind::PushR ~body : true {/arm}
+    {arm} !pat : MicroopKind::Nop ~body : true {/arm}
+    {arm} !pat : MicroopKind::Fadd ~body : true {/arm}
+    {arm} !pat : MicroopKind::Fsub ~body : true {/arm}
+    {arm} !pat : MicroopKind::Fmul ~body : true {/arm}
+    {arm} !pat : MicroopKind::Fdiv ~body : true {/arm}
+    {arm} !pat : MicroopKind::Fneg ~body : true {/arm}
+    {arm} !pat : MicroopKind::Fsqrt ~body : true {/arm}
+    {arm} !pat : MicroopKind::Fmov ~body : true {/arm}
+    {arm} !pat : MicroopKind::Fload ~body : true {/arm}
+    {arm} !pat : MicroopKind::Vload ~body : true {/arm}
+    {arm} !pat : MicroopKind::Vadd ~body : true {/arm}
+    {arm} !pat : MicroopKind::Vsub ~body : true {/arm}
+    {arm} !pat : MicroopKind::Vmul ~body : true {/arm}
+    {arm} !pat : MicroopKind::Vfma ~body : true {/arm}
+    {arm} !pat : MicroopKind::Vreduce ~body : true {/arm}
+    {arm} !pat : MicroopKind::MovqToXmm ~body : true {/arm}
+    {arm} !pat : _ ~body : false {/arm}
+  {/flow: result}
+{/fn: peephole_op_preserves_consts}
+{fn: peephole_op_clears_all_consts}
+  {params}
+    @kind :: &MicroopKind :
+  {/params}
+  @ret :: bool :
+  {flow: result}
+    !kind : match
+    !scrut : kind
+    {arm} !pat : MicroopKind::CallDirect ~body : true {/arm}
+    {arm} !pat : MicroopKind::CallIndirect ~body : true {/arm}
+    {arm} !pat : MicroopKind::Syscall ~body : true {/arm}
+    {arm} !pat : MicroopKind::Br ~body : true {/arm}
+    {arm} !pat : MicroopKind::BrIf ~body : true {/arm}
+    {arm} !pat : MicroopKind::BrTable ~body : true {/arm}
+    {arm} !pat : MicroopKind::Ret ~body : true {/arm}
+    {arm} !pat : MicroopKind::Trap ~body : true {/arm}
+    {arm} !pat : MicroopKind::Brk ~body : true {/arm}
+    {arm} !pat : MicroopKind::DivR ~body : true {/arm}
+    {arm} !pat : MicroopKind::ModR ~body : true {/arm}
+    {arm} !pat : MicroopKind::UDivR ~body : true {/arm}
+    {arm} !pat : MicroopKind::UModR ~body : true {/arm}
+    {arm} !pat : MicroopKind::AtomicCas ~body : true {/arm}
+    {arm} !pat : MicroopKind::AtomicFadd ~body : true {/arm}
+    {arm} !pat : MicroopKind::AtomicLoad ~body : true {/arm}
+    {arm} !pat : MicroopKind::Alloca ~body : true {/arm}
+    {arm} !pat : MicroopKind::PopR ~body : true {/arm}
+    {arm} !pat : _ ~body : false {/arm}
+  {/flow: result}
+{/fn: peephole_op_clears_all_consts}
+{fn: peephole_invert_cc}
+  {params}
+    @cc :: usize :
+  {/params}
+  @ret :: usize :
+  {flow: result}
+    !kind : match
+    !scrut : cc
+    {arm} !pat : 0 ~body : 1 {/arm}
+    {arm} !pat : 1 ~body : 0 {/arm}
+    {arm} !pat : 2 ~body : 5 {/arm}
+    {arm} !pat : 5 ~body : 2 {/arm}
+    {arm} !pat : 3 ~body : 4 {/arm}
+    {arm} !pat : 4 ~body : 3 {/arm}
+    {arm} !pat : 6 ~body : 7 {/arm}
+    {arm} !pat : 7 ~body : 6 {/arm}
+    {arm} !pat : 8 ~body : 11 {/arm}
+    {arm} !pat : 11 ~body : 8 {/arm}
+    {arm} !pat : 9 ~body : 10 {/arm}
+    {arm} !pat : 10 ~body : 9 {/arm}
+    {arm} !pat : 12 ~body : 13 {/arm}
+    {arm} !pat : 13 ~body : 12 {/arm}
+    {arm} !pat : _ ~body : 999 {/arm}
+  {/flow: result}
+{/fn: peephole_invert_cc}
+{fn: peephole_clear_i64_16}
+  {params}
+    @arr :: &mut Vec<i64> :
+  {/params}
+  @ci :: usize : 0
+  {flow: stmt}
+    !kind : while
+    !cond : (lt ci 16)
+    {body}
+      !set (index arr ci) : (neg 1)
+      !set ci : (add ci 1)
+    {/body}
+  {/flow: stmt}
+{/fn: peephole_clear_i64_16}
+{fn: peephole_inval_copy}
+  {params}
+    @copy_of :: &mut Vec<i64> :
+    @reg :: usize :
+  {/params}
+  !set (index copy_of reg) : (neg 1)
+  @ci :: usize : 0
+  {flow: stmt}
+    !kind : while
+    !cond : (lt ci 16)
+    {body}
+      {flow: stmt}
+        !kind : if
+        !cond : (eq (index copy_of ci) (cast reg i64))
+        {then}
+          !set (index copy_of ci) : (neg 1)
+        {/then}
+      {/flow: stmt}
+      !set ci : (add ci 1)
+    {/body}
+  {/flow: stmt}
+{/fn: peephole_inval_copy}
+{fn: peephole_mark_op_reg_read}
+  {params}
+    @op :: &MopOperand :
+    @last_def :: &mut Vec<i64> :
+  {/params}
+  {flow: stmt}
+    !kind : match
+    !scrut : op
+    {arm}
+      !pat : MopOperand::Reg(r)
+      {body}
+        @is_g :: bool : (match (field r cls) (arm RegClass::GPR true) (arm _ false))
+        {flow: stmt}
+          !kind : if
+          !cond : (and is_g (lt (field r idx) 16))
+          {then}
+            !set (index last_def (field r idx)) : (neg 1)
+          {/then}
+        {/flow: stmt}
+      {/body}
+    {/arm}
+    {arm}
+      !pat : MopOperand::Mem(base, _)
+      {body}
+        @is_g :: bool : (match (field base cls) (arm RegClass::GPR true) (arm _ false))
+        {flow: stmt}
+          !kind : if
+          !cond : (and is_g (lt (field base idx) 16))
+          {then}
+            !set (index last_def (field base idx)) : (neg 1)
+          {/then}
+        {/flow: stmt}
+      {/body}
+    {/arm}
+    {arm}
+      !pat : _
+      {body}
+      {/body}
+    {/arm}
+  {/flow: stmt}
+{/fn: peephole_mark_op_reg_read}
+{fn: peephole_mark_reads}
+  {params}
+    @mop :: &Microop :
+    @last_def :: &mut Vec<i64> :
+  {/params}
+  @nops :: usize : (call (field mop operands) len)
+  {flow: stmt}
+    !kind : match
+    !scrut : (field mop kind)
+    {arm}
+      !pat : MicroopKind::LoadImm
+      {body}
+      {/body}
+    {/arm}
+    {arm}
+      !pat : MicroopKind::MovR
+      {body}
+        {flow: stmt}
+          !kind : if
+          !cond : (ge nops 2)
+          {then}
+            !do : (fcall peephole_mark_op_reg_read (ref (index (field mop operands) 1)) last_def)
+          {/then}
+        {/flow: stmt}
+      {/body}
+    {/arm}
+    {arm}
+      !pat : MicroopKind::LoadR
+      {body}
+        {flow: stmt}
+          !kind : if
+          !cond : (ge nops 2)
+          {then}
+            !do : (fcall peephole_mark_op_reg_read (ref (index (field mop operands) 1)) last_def)
+          {/then}
+        {/flow: stmt}
+      {/body}
+    {/arm}
+    {arm}
+      !pat : MicroopKind::LoadByteR
+      {body}
+        {flow: stmt}
+          !kind : if
+          !cond : (ge nops 2)
+          {then}
+            !do : (fcall peephole_mark_op_reg_read (ref (index (field mop operands) 1)) last_def)
+          {/then}
+        {/flow: stmt}
+      {/body}
+    {/arm}
+    {arm}
+      !pat : MicroopKind::StoreR
+      {body}
+        {flow: stmt}
+          !kind : if
+          !cond : (ge nops 2)
+          {then}
+            !do : (fcall peephole_mark_op_reg_read (ref (index (field mop operands) 0)) last_def)
+            !do : (fcall peephole_mark_op_reg_read (ref (index (field mop operands) 1)) last_def)
+          {/then}
+        {/flow: stmt}
+      {/body}
+    {/arm}
+    {arm}
+      !pat : MicroopKind::StoreByteR
+      {body}
+        {flow: stmt}
+          !kind : if
+          !cond : (ge nops 2)
+          {then}
+            !do : (fcall peephole_mark_op_reg_read (ref (index (field mop operands) 0)) last_def)
+            !do : (fcall peephole_mark_op_reg_read (ref (index (field mop operands) 1)) last_def)
+          {/then}
+        {/flow: stmt}
+      {/body}
+    {/arm}
+    {arm}
+      !pat : MicroopKind::AddR
+      {body}
+        {flow: stmt}
+          !kind : if
+          !cond : (ge nops 2)
+          {then}
+            !do : (fcall peephole_mark_op_reg_read (ref (index (field mop operands) 0)) last_def)
+            !do : (fcall peephole_mark_op_reg_read (ref (index (field mop operands) 1)) last_def)
+          {/then}
+        {/flow: stmt}
+      {/body}
+    {/arm}
+    {arm}
+      !pat : MicroopKind::SubR
+      {body}
+        {flow: stmt}
+          !kind : if
+          !cond : (ge nops 2)
+          {then}
+            !do : (fcall peephole_mark_op_reg_read (ref (index (field mop operands) 0)) last_def)
+            !do : (fcall peephole_mark_op_reg_read (ref (index (field mop operands) 1)) last_def)
+          {/then}
+        {/flow: stmt}
+      {/body}
+    {/arm}
+    {arm}
+      !pat : MicroopKind::MulR
+      {body}
+        {flow: stmt}
+          !kind : if
+          !cond : (ge nops 2)
+          {then}
+            !do : (fcall peephole_mark_op_reg_read (ref (index (field mop operands) 0)) last_def)
+            !do : (fcall peephole_mark_op_reg_read (ref (index (field mop operands) 1)) last_def)
+          {/then}
+        {/flow: stmt}
+      {/body}
+    {/arm}
+    {arm}
+      !pat : MicroopKind::AndR
+      {body}
+        {flow: stmt}
+          !kind : if
+          !cond : (ge nops 2)
+          {then}
+            !do : (fcall peephole_mark_op_reg_read (ref (index (field mop operands) 0)) last_def)
+            !do : (fcall peephole_mark_op_reg_read (ref (index (field mop operands) 1)) last_def)
+          {/then}
+        {/flow: stmt}
+      {/body}
+    {/arm}
+    {arm}
+      !pat : MicroopKind::OrR
+      {body}
+        {flow: stmt}
+          !kind : if
+          !cond : (ge nops 2)
+          {then}
+            !do : (fcall peephole_mark_op_reg_read (ref (index (field mop operands) 0)) last_def)
+            !do : (fcall peephole_mark_op_reg_read (ref (index (field mop operands) 1)) last_def)
+          {/then}
+        {/flow: stmt}
+      {/body}
+    {/arm}
+    {arm}
+      !pat : MicroopKind::XorR
+      {body}
+        {flow: stmt}
+          !kind : if
+          !cond : (ge nops 2)
+          {then}
+            !do : (fcall peephole_mark_op_reg_read (ref (index (field mop operands) 0)) last_def)
+            !do : (fcall peephole_mark_op_reg_read (ref (index (field mop operands) 1)) last_def)
+          {/then}
+        {/flow: stmt}
+      {/body}
+    {/arm}
+    {arm}
+      !pat : MicroopKind::CmpR
+      {body}
+        {flow: stmt}
+          !kind : if
+          !cond : (ge nops 2)
+          {then}
+            !do : (fcall peephole_mark_op_reg_read (ref (index (field mop operands) 0)) last_def)
+            !do : (fcall peephole_mark_op_reg_read (ref (index (field mop operands) 1)) last_def)
+          {/then}
+        {/flow: stmt}
+      {/body}
+    {/arm}
+    {arm}
+      !pat : MicroopKind::TestR
+      {body}
+        {flow: stmt}
+          !kind : if
+          !cond : (ge nops 2)
+          {then}
+            !do : (fcall peephole_mark_op_reg_read (ref (index (field mop operands) 0)) last_def)
+            !do : (fcall peephole_mark_op_reg_read (ref (index (field mop operands) 1)) last_def)
+          {/then}
+        {/flow: stmt}
+      {/body}
+    {/arm}
+    {arm}
+      !pat : MicroopKind::ShlR
+      {body}
+        {flow: stmt}
+          !kind : if
+          !cond : (ge nops 1)
+          {then}
+            !do : (fcall peephole_mark_op_reg_read (ref (index (field mop operands) 0)) last_def)
+          {/then}
+        {/flow: stmt}
+        @is_imm_sh :: bool : (and (ge nops 2) (match (ref (index (field mop operands) 1)) (arm MopOperand::Imm(_) true) (arm _ false)))
+        {flow: stmt}
+          !kind : if
+          !cond : (not is_imm_sh)
+          {then}
+            !set (index last_def 1) : (neg 1)
+          {/then}
+        {/flow: stmt}
+      {/body}
+    {/arm}
+    {arm}
+      !pat : MicroopKind::ShrR
+      {body}
+        {flow: stmt}
+          !kind : if
+          !cond : (ge nops 1)
+          {then}
+            !do : (fcall peephole_mark_op_reg_read (ref (index (field mop operands) 0)) last_def)
+          {/then}
+        {/flow: stmt}
+        @is_imm_sh :: bool : (and (ge nops 2) (match (ref (index (field mop operands) 1)) (arm MopOperand::Imm(_) true) (arm _ false)))
+        {flow: stmt}
+          !kind : if
+          !cond : (not is_imm_sh)
+          {then}
+            !set (index last_def 1) : (neg 1)
+          {/then}
+        {/flow: stmt}
+      {/body}
+    {/arm}
+    {arm}
+      !pat : MicroopKind::SarR
+      {body}
+        {flow: stmt}
+          !kind : if
+          !cond : (ge nops 1)
+          {then}
+            !do : (fcall peephole_mark_op_reg_read (ref (index (field mop operands) 0)) last_def)
+          {/then}
+        {/flow: stmt}
+        @is_imm_sh :: bool : (and (ge nops 2) (match (ref (index (field mop operands) 1)) (arm MopOperand::Imm(_) true) (arm _ false)))
+        {flow: stmt}
+          !kind : if
+          !cond : (not is_imm_sh)
+          {then}
+            !set (index last_def 1) : (neg 1)
+          {/then}
+        {/flow: stmt}
+      {/body}
+    {/arm}
+    {arm}
+      !pat : MicroopKind::NegR
+      {body}
+        {flow: stmt}
+          !kind : if
+          !cond : (ge nops 1)
+          {then}
+            !do : (fcall peephole_mark_op_reg_read (ref (index (field mop operands) 0)) last_def)
+          {/then}
+        {/flow: stmt}
+      {/body}
+    {/arm}
+    {arm}
+      !pat : MicroopKind::NotR
+      {body}
+        {flow: stmt}
+          !kind : if
+          !cond : (ge nops 1)
+          {then}
+            !do : (fcall peephole_mark_op_reg_read (ref (index (field mop operands) 0)) last_def)
+          {/then}
+        {/flow: stmt}
+      {/body}
+    {/arm}
+    {arm}
+      !pat : MicroopKind::BitNotR
+      {body}
+        {flow: stmt}
+          !kind : if
+          !cond : (ge nops 1)
+          {then}
+            !do : (fcall peephole_mark_op_reg_read (ref (index (field mop operands) 0)) last_def)
+          {/then}
+        {/flow: stmt}
+      {/body}
+    {/arm}
+    {arm}
+      !pat : MicroopKind::Nop
+      {body}
+      {/body}
+    {/arm}
+    {arm}
+      !pat : _
+      {body}
+        !do : (fcall peephole_clear_i64_16 last_def)
+      {/body}
+    {/arm}
+  {/flow: stmt}
+{/fn: peephole_mark_reads}
 {fn: peephole_microops}
   {params}
     @microops :: &Vec<Microop> :
@@ -4345,15 +5156,71 @@ pub {struct: LoweringResult}
   {/flow: stmt}
   @opt_mops :: Vec<Microop> : (fcall Vec::new)
   @drop_mop :: Vec<usize> : (fcall Vec::new)
+  @c_valid :: Vec<usize> : (fcall Vec::new)
+  @c_val :: Vec<i64> : (fcall Vec::new)
+  @copy_of :: Vec<i64> : (fcall Vec::new)
+  @last_def :: Vec<i64> : (fcall Vec::new)
+  @ci :: usize : 0
+  {flow: stmt}
+    !kind : while
+    !cond : (lt ci 16)
+    {body}
+      !do : (call c_valid push 0)
+      !do : (call c_val push 0)
+      !do : (call copy_of push (neg 1))
+      !do : (call last_def push (neg 1))
+      !set ci : (add ci 1)
+    {/body}
+  {/flow: stmt}
   @di :: usize : 0
+  @last_kept :: i64 : (neg 1)
   {flow: stmt}
     !kind : while
     !cond : (lt di total)
     {body}
+      {flow: stmt}
+        !kind : if
+        !cond : (ne (index is_target di) 0)
+        {then}
+          !set last_kept : (neg 1)
+          @zr :: usize : 0
+          {flow: stmt}
+            !kind : while
+            !cond : (lt zr 16)
+            {body}
+              !set (index c_valid zr) : 0
+              !set (index copy_of zr) : (neg 1)
+              !set (index last_def zr) : (neg 1)
+              !set zr : (add zr 1)
+            {/body}
+          {/flow: stmt}
+        {/then}
+      {/flow: stmt}
       @cur_m (ref (index microops di))
       @next_is_brif :: bool : (if (lt (add di 1) total) (fcall peephole_is_brif (ref (index microops (add di 1)))) false)
       @do_drop :: usize : (if (fcall peephole_is_self_move cur_m) 1 0)
       @rewritten :: Microop : (call cur_m clone)
+      // Wave OPT-2: drop fallthrough unconditional branch Br(di + 1)
+      {flow: stmt}
+        !kind : if
+        !cond : (and (eq do_drop 0) (and (match (field cur_m kind) (arm MicroopKind::Br true) (arm _ false)) (ge (call (field cur_m operands) len) 1)))
+        {then}
+          {flow: stmt}
+            !kind : iflet
+            !pat : MopOperand::Label(bt_ft)
+            !scrut : (ref (index (field cur_m operands) 0))
+            {then}
+              {flow: stmt}
+                !kind : if
+                !cond : (eq (deref bt_ft) (add di 1))
+                {then}
+                  !set do_drop : 1
+                {/then}
+              {/flow: stmt}
+            {/then}
+          {/flow: stmt}
+        {/then}
+      {/flow: stmt}
       {flow: stmt}
         !kind : if
         !cond : (and (eq do_drop 0) (and (not next_is_brif) (fcall peephole_is_nop_or_identity cur_m)))
@@ -4361,29 +5228,106 @@ pub {struct: LoweringResult}
           !set do_drop : 1
         {/then}
       {/flow: stmt}
-      // Strength reduction: MulR r, 2^k -> ShlR r, k; MulR r, 0 -> LoadImm r, 0
+      // Strength reduction: MulR r, 2^k -> ShlR r, k; MulR r, 0 -> LoadImm r, 0 (Imm or known-const Reg)
       {flow: stmt}
         !kind : if
         !cond : (and (eq do_drop 0) (and (not next_is_brif) (and (match (field cur_m kind) (arm MicroopKind::MulR true) (arm _ false)) (eq (call (field cur_m operands) len) 2))))
         {then}
+          @mk_known :: bool : false
+          @mk_val :: i64 : 0
           {flow: stmt}
-            !kind : iflet
-            !pat : MopOperand::Imm(mk)
+            !kind : match
             !scrut : (ref (index (field cur_m operands) 1))
+            {arm}
+              !pat : MopOperand::Imm(mk)
+              {body}
+                !set mk_known : true
+                !set mk_val : (deref mk)
+              {/body}
+            {/arm}
+            {arm}
+              !pat : MopOperand::Reg(mr)
+              {body}
+                @mr_gpr :: bool : (match (field mr cls) (arm RegClass::GPR true) (arm _ false))
+                {flow: stmt}
+                  !kind : if
+                  !cond : (and mr_gpr (lt (field mr idx) 16))
+                  {then}
+                    {flow: stmt}
+                      !kind : if
+                      !cond : (ne (index c_valid (field mr idx)) 0)
+                      {then}
+                        !set mk_known : true
+                        !set mk_val : (index c_val (field mr idx))
+                      {/then}
+                    {/flow: stmt}
+                  {/then}
+                {/flow: stmt}
+              {/body}
+            {/arm}
+            {arm}
+              !pat : _
+              {body}
+              {/body}
+            {/arm}
+          {/flow: stmt}
+          {flow: stmt}
+            !kind : if
+            !cond : mk_known
             {then}
               {flow: stmt}
                 !kind : if
-                !cond : (eq (deref mk) 0)
+                !cond : (eq mk_val 1)
                 {then}
-                  !set rewritten : (fcall Microop::with_comment MicroopKind::LoadImm (mac vec (call (index (field cur_m operands) 0) clone) (fcall MopOperand::Imm 0)) (call (field cur_m comment) clone))
+                  !set do_drop : 1
                 {/then}
                 {else}
-                  @sh_k :: i64 : (fcall peephole_pow2_shift (deref mk))
                   {flow: stmt}
                     !kind : if
-                    !cond : (gt sh_k 0)
+                    !cond : (eq mk_val 0)
                     {then}
-                      !set rewritten : (fcall Microop::with_comment MicroopKind::ShlR (mac vec (call (index (field cur_m operands) 0) clone) (fcall MopOperand::Imm sh_k)) (call (field cur_m comment) clone))
+                      !set rewritten : (fcall Microop::with_comment MicroopKind::LoadImm (mac vec (call (index (field cur_m operands) 0) clone) (fcall MopOperand::Imm 0)) (call (field cur_m comment) clone))
+                    {/then}
+                    {else}
+                      @sh_k :: i64 : (fcall peephole_pow2_shift mk_val)
+                      {flow: stmt}
+                        !kind : if
+                        !cond : (gt sh_k 0)
+                        {then}
+                          !set rewritten : (fcall Microop::with_comment MicroopKind::ShlR (mac vec (call (index (field cur_m operands) 0) clone) (fcall MopOperand::Imm sh_k)) (call (field cur_m comment) clone))
+                        {/then}
+                      {/flow: stmt}
+                    {/else}
+                  {/flow: stmt}
+                {/else}
+              {/flow: stmt}
+            {/then}
+          {/flow: stmt}
+        {/then}
+      {/flow: stmt}
+      // Wave OPT-2: algebraic identity with known-zero RHS register (AddR/SubR/OrR/XorR/ShlR/ShrR/SarR r, zero_reg -> drop; AndR r, zero_reg -> LoadImm r, 0)
+      {flow: stmt}
+        !kind : if
+        !cond : (and (eq do_drop 0) (and (not next_is_brif) (eq (call (field rewritten operands) len) 2)))
+        {then}
+          @rhs_g :: i64 : (fcall peephole_gpr_idx (ref (index (field rewritten operands) 1)))
+          {flow: stmt}
+            !kind : if
+            !cond : (and (ge rhs_g 0) (and (ne (index c_valid (cast rhs_g usize)) 0) (eq (index c_val (cast rhs_g usize)) 0)))
+            {then}
+              @is_z_id_op :: bool : (match (field rewritten kind) (arm MicroopKind::AddR true) (arm MicroopKind::SubR true) (arm MicroopKind::OrR true) (arm MicroopKind::XorR true) (arm MicroopKind::ShlR true) (arm MicroopKind::ShrR true) (arm MicroopKind::SarR true) (arm _ false))
+              {flow: stmt}
+                !kind : if
+                !cond : is_z_id_op
+                {then}
+                  !set do_drop : 1
+                {/then}
+                {else}
+                  {flow: stmt}
+                    !kind : if
+                    !cond : (match (field rewritten kind) (arm MicroopKind::AndR true) (arm _ false))
+                    {then}
+                      !set rewritten : (fcall Microop::with_comment MicroopKind::LoadImm (mac vec (call (index (field rewritten operands) 0) clone) (fcall MopOperand::Imm 0)) (call (field rewritten comment) clone))
                     {/then}
                   {/flow: stmt}
                 {/else}
@@ -4392,13 +5336,166 @@ pub {struct: LoweringResult}
           {/flow: stmt}
         {/then}
       {/flow: stmt}
-      // Pair-wise store-to-load forwarding & redundant reverse-move elimination
+      // Wave OPT-3: constant-RHS immediate folding (CmpR/AddR/SubR/AndR/OrR/XorR imm32; ShlR/ShrR/SarR 1..63)
       {flow: stmt}
         !kind : if
-        !cond : (and (eq do_drop 0) (and (gt di 0) (and (eq (index is_target di) 0) (eq (index drop_mop (sub di 1)) 0))))
+        !cond : (and (eq do_drop 0) (eq (call (field rewritten operands) len) 2))
         {then}
-          @prev_m (ref (index opt_mops (sub di 1)))
-          @slf :: i64 : (fcall peephole_store_load_fwd prev_m cur_m)
+          @fold_rhs :: i64 : (fcall peephole_gpr_idx (ref (index (field rewritten operands) 1)))
+          {flow: stmt}
+            !kind : if
+            !cond : (and (ge fold_rhs 0) (ne (index c_valid (cast fold_rhs usize)) 0))
+            {then}
+              @fv :: i64 : (index c_val (cast fold_rhs usize))
+              @is_imm32_op :: bool : (match (field rewritten kind) (arm MicroopKind::CmpR true) (arm MicroopKind::AddR true) (arm MicroopKind::SubR true) (arm MicroopKind::AndR true) (arm MicroopKind::OrR true) (arm MicroopKind::XorR true) (arm _ false))
+              @is_shift_op :: bool : (match (field rewritten kind) (arm MicroopKind::ShlR true) (arm MicroopKind::ShrR true) (arm MicroopKind::SarR true) (arm _ false))
+              {flow: stmt}
+                !kind : if
+                !cond : (and is_imm32_op (and (ge fv (neg 2147483648)) (le fv 2147483647)))
+                {then}
+                  !set rewritten : (fcall Microop::with_comment (field rewritten kind) (mac vec (call (index (field rewritten operands) 0) clone) (fcall MopOperand::Imm fv)) (call (field rewritten comment) clone))
+                {/then}
+                {else}
+                  {flow: stmt}
+                    !kind : if
+                    !cond : (and is_shift_op (and (not next_is_brif) (and (ge fv 1) (le fv 63))))
+                    {then}
+                      !set rewritten : (fcall Microop::with_comment (field rewritten kind) (mac vec (call (index (field rewritten operands) 0) clone) (fcall MopOperand::Imm fv)) (call (field rewritten comment) clone))
+                    {/then}
+                  {/flow: stmt}
+                {/else}
+              {/flow: stmt}
+            {/then}
+          {/flow: stmt}
+        {/then}
+      {/flow: stmt}
+      // Wave OPT-3: basic-block copy propagation on MovR and 2-op ALU/CmpR RHS
+      {flow: stmt}
+        !kind : if
+        !cond : (and (eq do_drop 0) (eq (call (field rewritten operands) len) 2))
+        {then}
+          @cp_is_mov :: bool : (match (field rewritten kind) (arm MicroopKind::MovR true) (arm _ false))
+          {flow: stmt}
+            !kind : if
+            !cond : cp_is_mov
+            {then}
+              @cpd :: i64 : (fcall peephole_gpr_idx (ref (index (field rewritten operands) 0)))
+              @cps :: i64 : (fcall peephole_gpr_idx (ref (index (field rewritten operands) 1)))
+              {flow: stmt}
+                !kind : if
+                !cond : (and (ge cpd 0) (ge cps 0))
+                {then}
+                  // Wave OPT-4: MovR d, s where s holds a known i32 constant -> LoadImm d, c
+                  // (breaks dependency on s so s's LoadImm becomes dead in pass 2; skip when
+                  // next_is_brif because LoadImm 0 emits xor which modifies flags).
+                  @mv_const_done :: bool : false
+                  {flow: stmt}
+                    !kind : if
+                    !cond : (and (not next_is_brif) (and (ne (index c_valid (cast cps usize)) 0) (and (ge (index c_val (cast cps usize)) (neg 2147483648)) (le (index c_val (cast cps usize)) 2147483647))))
+                    {then}
+                      @mv_cv :: i64 : (index c_val (cast cps usize))
+                      {flow: stmt}
+                        !kind : if
+                        !cond : (and (ne (index c_valid (cast cpd usize)) 0) (eq (index c_val (cast cpd usize)) mv_cv))
+                        {then}
+                          !set do_drop : 1
+                        {/then}
+                        {else}
+                          !set rewritten : (fcall Microop::with_comment MicroopKind::LoadImm (mac vec (call (index (field rewritten operands) 0) clone) (fcall MopOperand::Imm mv_cv)) (call (field rewritten comment) clone))
+                        {/else}
+                      {/flow: stmt}
+                      !set mv_const_done : true
+                    {/then}
+                  {/flow: stmt}
+                  {flow: stmt}
+                    !kind : if
+                    !cond : (not mv_const_done)
+                    {then}
+                      @root_s :: i64 : (index copy_of (cast cps usize))
+                      {flow: stmt}
+                        !kind : if
+                        !cond : (ge root_s 0)
+                        {then}
+                          {flow: stmt}
+                            !kind : if
+                            !cond : (eq root_s cpd)
+                            {then}
+                              !set do_drop : 1
+                            {/then}
+                            {else}
+                              !set rewritten : (fcall Microop::with_comment MicroopKind::MovR (mac vec (call (index (field rewritten operands) 0) clone) (fcall MopOperand::Reg (fcall PhysReg::gpr (cast root_s usize)))) (call (field rewritten comment) clone))
+                            {/else}
+                          {/flow: stmt}
+                        {/then}
+                      {/flow: stmt}
+                    {/then}
+                  {/flow: stmt}
+                {/then}
+              {/flow: stmt}
+            {/then}
+            {else}
+              @cp_is_alu :: bool : (match (field rewritten kind) (arm MicroopKind::CmpR true) (arm MicroopKind::AddR true) (arm MicroopKind::SubR true) (arm MicroopKind::MulR true) (arm MicroopKind::AndR true) (arm MicroopKind::OrR true) (arm MicroopKind::XorR true) (arm _ false))
+              {flow: stmt}
+                !kind : if
+                !cond : cp_is_alu
+                {then}
+                  @cp_rhs :: i64 : (fcall peephole_gpr_idx (ref (index (field rewritten operands) 1)))
+                  {flow: stmt}
+                    !kind : if
+                    !cond : (ge cp_rhs 0)
+                    {then}
+                      @cp_root :: i64 : (index copy_of (cast cp_rhs usize))
+                      {flow: stmt}
+                        !kind : if
+                        !cond : (ge cp_root 0)
+                        {then}
+                          !set rewritten : (fcall Microop::with_comment (field rewritten kind) (mac vec (call (index (field rewritten operands) 0) clone) (fcall MopOperand::Reg (fcall PhysReg::gpr (cast cp_root usize)))) (call (field rewritten comment) clone))
+                        {/then}
+                      {/flow: stmt}
+                    {/then}
+                  {/flow: stmt}
+                {/then}
+              {/flow: stmt}
+            {/else}
+          {/flow: stmt}
+        {/then}
+      {/flow: stmt}
+      // Wave OPT-2: redundant LoadImm r, c when r already holds c
+      {flow: stmt}
+        !kind : if
+        !cond : (and (eq do_drop 0) (and (match (field rewritten kind) (arm MicroopKind::LoadImm true) (arm _ false)) (eq (call (field rewritten operands) len) 2)))
+        {then}
+          @li_d :: i64 : (fcall peephole_gpr_idx (ref (index (field rewritten operands) 0)))
+          {flow: stmt}
+            !kind : if
+            !cond : (and (ge li_d 0) (ne (index c_valid (cast li_d usize)) 0))
+            {then}
+              {flow: stmt}
+                !kind : iflet
+                !pat : MopOperand::Imm(liv)
+                !scrut : (ref (index (field rewritten operands) 1))
+                {then}
+                  {flow: stmt}
+                    !kind : if
+                    !cond : (eq (deref liv) (index c_val (cast li_d usize)))
+                    {then}
+                      !set do_drop : 1
+                    {/then}
+                  {/flow: stmt}
+                {/then}
+              {/flow: stmt}
+            {/then}
+          {/flow: stmt}
+        {/then}
+      {/flow: stmt}
+      // Pair-wise store-to-load forwarding, reverse/duplicate move elim, dead reg/store overwrite elim
+      {flow: stmt}
+        !kind : if
+        !cond : (and (eq do_drop 0) (and (ge last_kept 0) (eq (index is_target di) 0)))
+        {then}
+          @pk :: usize : (cast last_kept usize)
+          @prev_m (ref (index opt_mops pk))
+          @slf :: i64 : (fcall peephole_store_load_fwd prev_m (ref rewritten))
           {flow: stmt}
             !kind : if
             !cond : (eq slf 1)
@@ -4410,15 +5507,200 @@ pub {struct: LoweringResult}
                 !kind : if
                 !cond : (eq slf 2)
                 {then}
-                  !set rewritten : (fcall Microop::with_comment MicroopKind::MovR (mac vec (call (index (field cur_m operands) 0) clone) (call (index (field prev_m operands) 1) clone)) (call (field cur_m comment) clone))
+                  !set rewritten : (fcall Microop::with_comment MicroopKind::MovR (mac vec (call (index (field rewritten operands) 0) clone) (call (index (field prev_m operands) 1) clone)) (call (field rewritten comment) clone))
                 {/then}
                 {else}
                   {flow: stmt}
                     !kind : if
-                    !cond : (fcall peephole_is_rev_move prev_m cur_m)
+                    !cond : (or (fcall peephole_is_rev_move prev_m (ref rewritten)) (fcall peephole_is_same_move prev_m (ref rewritten)))
                     {then}
                       !set do_drop : 1
                     {/then}
+                    {else}
+                      {flow: stmt}
+                        !kind : if
+                        !cond : (or (fcall peephole_is_dead_reg_overwrite prev_m (ref rewritten)) (fcall peephole_is_dead_store prev_m (ref rewritten)))
+                        {then}
+                          !set (index drop_mop pk) : 1
+                        {/then}
+                      {/flow: stmt}
+                    {/else}
+                  {/flow: stmt}
+                {/else}
+              {/flow: stmt}
+            {/else}
+          {/flow: stmt}
+        {/then}
+      {/flow: stmt}
+      // Wave OPT-2/OPT-3: update basic-block constant, copy_of, and last_def tables for surviving microop
+      {flow: stmt}
+        !kind : if
+        !cond : (eq do_drop 0)
+        {then}
+          !do : (fcall peephole_mark_reads (ref rewritten) (refmut last_def))
+          {flow: stmt}
+            !kind : if
+            !cond : (and (match (field rewritten kind) (arm MicroopKind::LoadImm true) (arm _ false)) (eq (call (field rewritten operands) len) 2))
+            {then}
+              @ud :: i64 : (fcall peephole_gpr_idx (ref (index (field rewritten operands) 0)))
+              {flow: stmt}
+                !kind : if
+                !cond : (ge ud 0)
+                {then}
+                  @udu :: usize : (cast ud usize)
+                  {flow: stmt}
+                    !kind : if
+                    !cond : (and (ne udu 4) (ne udu 5))
+                    {then}
+                      @prev_def :: i64 : (index last_def udu)
+                      {flow: stmt}
+                        !kind : if
+                        !cond : (ge prev_def 0)
+                        {then}
+                          !set (index drop_mop (cast prev_def usize)) : 1
+                        {/then}
+                      {/flow: stmt}
+                      !set (index last_def udu) : (if next_is_brif (neg 1) (cast di i64))
+                    {/then}
+                  {/flow: stmt}
+                  !do : (fcall peephole_inval_copy (refmut copy_of) udu)
+                  {flow: stmt}
+                    !kind : iflet
+                    !pat : MopOperand::Imm(uv)
+                    !scrut : (ref (index (field rewritten operands) 1))
+                    {then}
+                      !set (index c_valid udu) : 1
+                      !set (index c_val udu) : (deref uv)
+                    {/then}
+                    {else}
+                      !set (index c_valid udu) : 0
+                    {/else}
+                  {/flow: stmt}
+                {/then}
+              {/flow: stmt}
+            {/then}
+            {else}
+              {flow: stmt}
+                !kind : if
+                !cond : (and (match (field rewritten kind) (arm MicroopKind::MovR true) (arm _ false)) (eq (call (field rewritten operands) len) 2))
+                {then}
+                  @md :: i64 : (fcall peephole_gpr_idx (ref (index (field rewritten operands) 0)))
+                  @ms :: i64 : (fcall peephole_gpr_idx (ref (index (field rewritten operands) 1)))
+                  {flow: stmt}
+                    !kind : if
+                    !cond : (ge md 0)
+                    {then}
+                      @mdu :: usize : (cast md usize)
+                      {flow: stmt}
+                        !kind : if
+                        !cond : (and (ne mdu 4) (ne mdu 5))
+                        {then}
+                          @prev_mdef :: i64 : (index last_def mdu)
+                          {flow: stmt}
+                            !kind : if
+                            !cond : (ge prev_mdef 0)
+                            {then}
+                              !set (index drop_mop (cast prev_mdef usize)) : 1
+                            {/then}
+                          {/flow: stmt}
+                          !set (index last_def mdu) : (if next_is_brif (neg 1) (cast di i64))
+                        {/then}
+                      {/flow: stmt}
+                      !do : (fcall peephole_inval_copy (refmut copy_of) mdu)
+                      {flow: stmt}
+                        !kind : if
+                        !cond : (and (ge ms 0) (and (ne ms md) (and (ne mdu 4) (and (ne mdu 5) (and (ne ms 4) (ne ms 5))))))
+                        {then}
+                          @ms_root :: i64 : (index copy_of (cast ms usize))
+                          !set (index copy_of mdu) : (if (ge ms_root 0) ms_root ms)
+                        {/then}
+                      {/flow: stmt}
+                      {flow: stmt}
+                        !kind : if
+                        !cond : (and (ge ms 0) (ne (index c_valid (cast ms usize)) 0))
+                        {then}
+                          !set (index c_valid mdu) : 1
+                          !set (index c_val mdu) : (index c_val (cast ms usize))
+                        {/then}
+                        {else}
+                          !set (index c_valid mdu) : 0
+                        {/else}
+                      {/flow: stmt}
+                    {/then}
+                  {/flow: stmt}
+                {/then}
+                {else}
+                  {flow: stmt}
+                    !kind : if
+                    !cond : (fcall peephole_op_preserves_consts (ref (field rewritten kind)))
+                    {then}
+                    {/then}
+                    {else}
+                      {flow: stmt}
+                        !kind : if
+                        !cond : (fcall peephole_op_clears_all_consts (ref (field rewritten kind)))
+                        {then}
+                          @zr2 :: usize : 0
+                          {flow: stmt}
+                            !kind : while
+                            !cond : (lt zr2 16)
+                            {body}
+                              !set (index c_valid zr2) : 0
+                              !set (index copy_of zr2) : (neg 1)
+                              !set (index last_def zr2) : (neg 1)
+                              !set zr2 : (add zr2 1)
+                            {/body}
+                          {/flow: stmt}
+                        {/then}
+                        {else}
+                          {flow: stmt}
+                            !kind : if
+                            !cond : (ge (call (field rewritten operands) len) 1)
+                            {then}
+                              @od :: i64 : (fcall peephole_gpr_idx (ref (index (field rewritten operands) 0)))
+                              {flow: stmt}
+                                !kind : if
+                                !cond : (ge od 0)
+                                {then}
+                                  @odu :: usize : (cast od usize)
+                                  @is_load_ow :: bool : (match (field rewritten kind) (arm MicroopKind::LoadR true) (arm MicroopKind::LoadByteR true) (arm _ false))
+                                  {flow: stmt}
+                                    !kind : if
+                                    !cond : (and is_load_ow (and (ne odu 4) (ne odu 5)))
+                                    {then}
+                                      @prev_ldef :: i64 : (index last_def odu)
+                                      {flow: stmt}
+                                        !kind : if
+                                        !cond : (ge prev_ldef 0)
+                                        {then}
+                                          !set (index drop_mop (cast prev_ldef usize)) : 1
+                                        {/then}
+                                      {/flow: stmt}
+                                    {/then}
+                                  {/flow: stmt}
+                                  !set (index last_def odu) : (neg 1)
+                                  !do : (fcall peephole_inval_copy (refmut copy_of) odu)
+                                  !set (index c_valid odu) : 0
+                                {/then}
+                                {else}
+                                  @zr3 :: usize : 0
+                                  {flow: stmt}
+                                    !kind : while
+                                    !cond : (lt zr3 16)
+                                    {body}
+                                      !set (index c_valid zr3) : 0
+                                      !set (index copy_of zr3) : (neg 1)
+                                      !set (index last_def zr3) : (neg 1)
+                                      !set zr3 : (add zr3 1)
+                                    {/body}
+                                  {/flow: stmt}
+                                {/else}
+                              {/flow: stmt}
+                            {/then}
+                          {/flow: stmt}
+                        {/else}
+                      {/flow: stmt}
+                    {/else}
                   {/flow: stmt}
                 {/else}
               {/flow: stmt}
@@ -4428,6 +5710,13 @@ pub {struct: LoweringResult}
       {/flow: stmt}
       !do : (call opt_mops push rewritten)
       !do : (call drop_mop push do_drop)
+      {flow: stmt}
+        !kind : if
+        !cond : (eq do_drop 0)
+        {then}
+          !set last_kept : (cast di i64)
+        {/then}
+      {/flow: stmt}
       !set di : (add di 1)
     {/body}
   {/flow: stmt}
@@ -4479,6 +5768,65 @@ pub {struct: LoweringResult}
           !set (index next_surv_from i) : i
         {/else}
       {/flow: result}
+    {/body}
+  {/flow: stmt}
+  // Wave OPT-3: branch inversion (BrIf(@T, cc); Br(@X) where @T falls through after Br(@X) -> BrIf(@X, !cc) + drop Br)
+  @bi_inv :: usize : total
+  {flow: stmt}
+    !kind : while
+    !cond : (gt bi_inv 0)
+    {body}
+      !set bi_inv : (sub bi_inv 1)
+      {flow: stmt}
+        !kind : if
+        !cond : (eq (index drop_mop bi_inv) 0)
+        {then}
+          @is_brif_i :: bool : (match (field (index opt_mops bi_inv) kind) (arm MicroopKind::BrIf true) (arm _ false))
+          {flow: stmt}
+            !kind : if
+            !cond : (and is_brif_i (ge (call (field (index opt_mops bi_inv) operands) len) 2))
+            {then}
+              @next_j :: usize : (index next_surv_from (add bi_inv 1))
+              {flow: stmt}
+                !kind : if
+                !cond : (and (lt next_j total) (and (eq (index drop_mop next_j) 0) (eq (index is_target next_j) 0)))
+                {then}
+                  @is_br_j :: bool : (match (field (index opt_mops next_j) kind) (arm MicroopKind::Br true) (arm _ false))
+                  {flow: stmt}
+                    !kind : if
+                    !cond : (and is_br_j (ge (call (field (index opt_mops next_j) operands) len) 1))
+                    {then}
+                      @t_if :: usize : (match (ref (index (field (index opt_mops bi_inv) operands) 0)) (arm MopOperand::Label(v) (deref v)) (arm _ (add total 1)))
+                      @cc_if :: usize : (match (ref (index (field (index opt_mops bi_inv) operands) 1)) (arm MopOperand::Cond(v) (deref v)) (arm _ 999))
+                      @t_else :: usize : (match (ref (index (field (index opt_mops next_j) operands) 0)) (arm MopOperand::Label(v) (deref v)) (arm _ (add total 1)))
+                      {flow: stmt}
+                        !kind : if
+                        !cond : (and (le t_if total) (le t_else total))
+                        {then}
+                          @eff_if :: usize : (index next_surv_from t_if)
+                          @eff_after :: usize : (index next_surv_from (add next_j 1))
+                          @inv_cc :: usize : (fcall peephole_invert_cc cc_if)
+                          {flow: stmt}
+                            !kind : if
+                            !cond : (and (eq eff_if eff_after) (ne inv_cc 999))
+                            {then}
+                              @inv_ops :: Vec<MopOperand> : (mac vec (fcall MopOperand::Label t_else) (fcall MopOperand::Cond inv_cc))
+                              @inv_cmt :: String : (call (field (index opt_mops bi_inv) comment) clone)
+                              !set (index opt_mops bi_inv) : (fcall Microop::with_comment MicroopKind::BrIf inv_ops inv_cmt)
+                              !set (index drop_mop next_j) : 1
+                              !set (index next_surv_from next_j) : eff_after
+                            {/then}
+                          {/flow: stmt}
+                        {/then}
+                      {/flow: stmt}
+                    {/then}
+                  {/flow: stmt}
+                {/then}
+              {/flow: stmt}
+            {/then}
+          {/flow: stmt}
+        {/then}
+      {/flow: stmt}
     {/body}
   {/flow: stmt}
   @old_to_new :: Vec<usize> : (fcall Vec::new)

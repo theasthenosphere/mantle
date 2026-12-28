@@ -1,0 +1,15 @@
+enum Color {
+    Red,
+    Blue,
+}
+
+fn check(c: &Color) -> i32 {
+    match c {
+        Color::Red => 1,
+    }
+}
+
+fn main() -> i32 {
+    let c = Color::Blue;
+    check(&c)
+}

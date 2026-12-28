@@ -172,7 +172,7 @@
     {/body}
   {/flow: stmt}
   @new_ret :: Option<Box<ast::Type>> : (match (call (field f ret_type) as_deref) (arm Some(t) (fcall Some (fcall Box::new (call t clone)))) (arm None None))
-  ~result (new ast::ItemFn name (call (field f name) clone) generics (fcall inl_empty_generic) params new_params ret_type new_ret body new_body vis (new ast::Visibility is_pub (field (field f vis) is_pub) span None) is_async (field f is_async) span (call (field f span) clone))
+  ~result (new ast::ItemFn name (call (field f name) clone) generics (call (field f generics) clone) params new_params ret_type new_ret body new_body vis (new ast::Visibility is_pub (field (field f vis) is_pub) span None) is_async (field f is_async) span (call (field f span) clone))
 {/fn: inl_rebuild_fn}
 {fn: inl_empty_generic}
   @ret :: ast::Generic :

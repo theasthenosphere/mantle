@@ -810,51 +810,33 @@ pub {struct: ElfWriter}
               {then}
                 @sd :: Vec<u8> : (call (field sec data) clone)
                 @dn :: usize : (call sd len)
-                @bi :: usize : 0
-                {flow: result}
+                @k :: usize : 0
+                {flow: stmt}
                   !kind : while
-                  !cond : (lt bi dn)
+                  !cond : (lt k (call dreloc_offsets len))
                   {body}
-                    @hit :: i64 : (neg 1)
-                    @k :: usize : 0
+                    @off :: usize : (index dreloc_offsets k)
                     {flow: stmt}
-                      !kind : while
-                      !cond : (lt k (call dreloc_offsets len))
-                      {body}
-                        {flow: stmt}
-                          !kind : if
-                          !cond : (eq (index dreloc_offsets k) bi)
-                          {then}
-                            !set hit : (cast k i64)
-                          {/then}
-                        {/flow: stmt}
-                        !set k : (add k 1)
-                      {/body}
-                    {/flow: stmt}
-                    {flow: result}
                       !kind : if
-                      !cond : (and (ge hit 0) (le (add bi 8) dn))
+                      !cond : (le (add off 8) dn)
                       {then}
-                        @va :: u64 : (index dreloc_vaddrs (cast hit usize))
+                        @va :: u64 : (index dreloc_vaddrs k)
                         @wb :: usize : 0
                         {flow: stmt}
                           !kind : while
                           !cond : (lt wb 8)
                           {body}
                             @shifted :: u64 : (shr va (mul (cast wb u64) 8))
-                            !do : (call output push (cast (bitand shifted 255) u8))
+                            !set (index sd (add off wb)) : (cast (bitand shifted 255) u8)
                             !set wb : (add wb 1)
                           {/body}
                         {/flow: stmt}
-                        !set bi : (add bi 8)
                       {/then}
-                      {else}
-                        !do : (call output push (index sd bi))
-                        !set bi : (add bi 1)
-                      {/else}
-                    {/flow: result}
+                    {/flow: stmt}
+                    !set k : (add k 1)
                   {/body}
-                {/flow: result}
+                {/flow: stmt}
+                !do : (call output extend_from_slice (ref sd))
               {/then}
               {else}
                 !do : (call output extend_from_slice (ref (field sec data)))

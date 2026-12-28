@@ -1,0 +1,44 @@
+trait Base {
+    fn base_val(&self) -> i32;
+}
+
+trait Sub: Base {
+    fn sub_val(&self) -> i32;
+}
+
+struct Item {
+    v: i32,
+}
+
+impl Base for Item {
+    fn base_val(&self) -> i32 {
+        self.v
+    }
+}
+
+impl Sub for Item {
+    fn sub_val(&self) -> i32 {
+        self.v + 10
+    }
+}
+
+fn main() -> i32 {
+    let it = Item { v: 12 };
+    let mut acc = it.base_val() + it.sub_val();
+    let mut i = 0;
+    'outer: loop {
+        i = i + 1;
+        let mut j = 0;
+        loop {
+            j = j + 1;
+            if j == 2 && i == 2 {
+                acc = acc + 8;
+                break 'outer;
+            }
+            if j == 3 {
+                continue 'outer;
+            }
+        }
+    }
+    acc
+}

@@ -1155,6 +1155,10 @@
       !pat : TokenKind::Eof
       ~body : 97
     {/arm}
+    {arm}
+      !pat : _
+      ~body : 99
+    {/arm}
   {/flow: result}
 {/fn: token_kind_tag}
 {fn: discriminant_eq}
@@ -7341,9 +7345,9 @@ pub {struct: Parser}
       {/then}
     {/flow: stmt}
     !do : (call self advance)
-    @type_params (fcall Vec::new)
-    @lifetime_params (fcall Vec::new)
-    @const_params (fcall Vec::new)
+    @type_params :: Vec<TypeParam> : (fcall Vec::new)
+    @lifetime_params :: Vec<LifetimeParam> : (fcall Vec::new)
+    @const_params :: Vec<ConstParam> : (fcall Vec::new)
     {flow: stmt}
       !kind : while
       !cond : (and (not (call self check (ref TokenKind::Gt))) (not (call self at_eof)))
@@ -7354,39 +7358,48 @@ pub {struct: Parser}
           {arm}
             !pat : TokenKind::Lifetime(_)
             {body}
-              {flow: name}
-                !kind : match
-                !scrut : (ref (field (call self advance) kind))
-                {arm}
-                  !pat : TokenKind::Lifetime(n)
-                  ~body : (call n clone)
-                {/arm}
-                {arm}
-                  !pat : _
-                  ~body : (fcall String::new)
-                {/arm}
-              {/flow: name}
-              @bounds (fcall Vec::new)
+              @name :: String : (fcall String::new)
+              {flow: stmt}
+                !kind : iflet
+                !pat : TokenKind::Lifetime(n)
+                !scrut : (ref (field (call self current) kind))
+                {then}
+                  !set name : (call n clone)
+                {/then}
+              {/flow: stmt}
+              !do : (call self advance)
+              @bounds :: Vec<String> : (fcall Vec::new)
               {flow: stmt}
                 !kind : if
                 !cond : (call self eat (ref TokenKind::Colon))
                 {then}
-                  {flow: result}
-                    !kind : whilelet
-                    !pat : TokenKind::Lifetime(b)
-                    !scrut : (ref (field (call self current) kind))
+                  @more_lb :: bool : true
+                  {flow: stmt}
+                    !kind : while
+                    !cond : more_lb
                     {body}
-                      !do : (call bounds push (call b clone))
-                      !do : (call self advance)
-                      {flow: result}
-                        !kind : if
-                        !cond : (not (call self eat (ref TokenKind::Plus)))
+                      @got_lb :: bool : false
+                      {flow: stmt}
+                        !kind : iflet
+                        !pat : TokenKind::Lifetime(b)
+                        !scrut : (ref (field (call self current) kind))
                         {then}
-                          !break
+                          !do : (call bounds push (call b clone))
+                          !do : (call self advance)
+                          !set got_lb : true
                         {/then}
-                      {/flow: result}
+                      {/flow: stmt}
+                      {flow: stmt}
+                        !kind : if
+                        !cond : (and got_lb (call self eat (ref TokenKind::Plus)))
+                        {then}
+                        {/then}
+                        {else}
+                          !set more_lb : false
+                        {/else}
+                      {/flow: stmt}
                     {/body}
-                  {/flow: result}
+                  {/flow: stmt}
                 {/then}
               {/flow: stmt}
               !do : (call lifetime_params push (new LifetimeParam name name bounds bounds span None))
@@ -12365,18 +12378,38 @@ pub {struct: Parser}
         !pat : TokenKind::Amp
         {body}
           !do : (call self advance)
+          @lt :: Option<String> : None
+          {flow: stmt}
+            !kind : iflet
+            !pat : TokenKind::Lifetime(ltn)
+            !scrut : (ref (field (call self current) kind))
+            {then}
+              !set lt : (fcall Some (call ltn clone))
+              !do : (call self advance)
+            {/then}
+          {/flow: stmt}
           @is_mut (call self eat (ref TokenKind::Mut))
           @ty (try (call self parse_type))
-          ~result (fcall Ok (fcall Type::Ref (fcall Box::new ty) is_mut None))
+          ~result (fcall Ok (fcall Type::Ref (fcall Box::new ty) is_mut lt))
         {/body}
       {/arm}
       {arm}
         !pat : TokenKind::AmpAmp
         {body}
           !do : (call self advance)
+          @lt :: Option<String> : None
+          {flow: stmt}
+            !kind : iflet
+            !pat : TokenKind::Lifetime(ltn)
+            !scrut : (ref (field (call self current) kind))
+            {then}
+              !set lt : (fcall Some (call ltn clone))
+              !do : (call self advance)
+            {/then}
+          {/flow: stmt}
           @is_mut (call self eat (ref TokenKind::Mut))
           @ty (try (call self parse_type))
-          @inner (fcall Type::Ref (fcall Box::new ty) is_mut None)
+          @inner (fcall Type::Ref (fcall Box::new ty) is_mut lt)
           ~result (fcall Ok (fcall Type::Ref (fcall Box::new inner) false None))
         {/body}
       {/arm}

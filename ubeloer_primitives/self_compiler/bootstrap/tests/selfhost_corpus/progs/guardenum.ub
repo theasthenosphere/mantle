@@ -10,6 +10,7 @@ fn classify(c: &Class) -> i32 {
     match c {
         Class::Small(k) if k < 10 => k,
         Class::Small(k) => k + 100,
+        Class::Big(_) => 0,
     }
 }
 fn main() -> i32 {
