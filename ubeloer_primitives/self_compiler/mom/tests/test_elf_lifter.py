@@ -4954,6 +4954,123 @@ add_lt:
     print("switch_live_register_and_flag_effects: PASS (base/dst/index-alias/flags + native materialization + negative)")
 
 
+def test_switch_expansion_and_span_tracking_bounds() -> None:
+    """Switch lowering must gate/limit span retention and bound cumulative expansion budgets."""
+    from unittest import mock
+    from ubeloer_primitives.self_compiler.mom import elf_lifter
+    from ubeloer_primitives.self_compiler.mom.elf_lifter import (
+        ElfLiftError, SwitchExpansionBudget, lift_function_bytes,
+    )
+
+    pattern = bytes.fromhex(
+        "48 83 ff 01"           # cmp rdi,1
+        "77 00"                 # ja default (patched)
+        "48 89 d0"              # mov rax,rdx
+        "48 8d 0d 00 00 00 00"  # lea rcx,[rip+disp32]
+        "48 63 14 b9"           # movsxd rdx,[rcx+rdi*4]
+        "48 01 ca"              # add rdx,rcx
+        "ff e2"                 # jmp rdx
+    )
+
+    def _multi_site(n_sites: int):
+        code = bytearray()
+        site_offsets = []
+        for _ in range(n_sites):
+            site_offsets.append(len(code))
+            code += pattern
+        case0_off = len(code)
+        code += bytes.fromhex("48 8d 04 06 c3")
+        case1_off = len(code)
+        code += bytes.fromhex("48 8d 04 70 c3")
+        default_off = len(code)
+        code += bytes.fromhex("48 c7 c0 ff ff ff ff c3")
+        code_vaddr = 0x401000
+        table_va = 0x402000
+        for s in site_offsets:
+            code[s + 5] = (default_off - (s + 6)) & 0xFF
+            struct.pack_into("<i", code, s + 12, table_va - (code_vaddr + s + 16))
+        table = struct.pack(
+            "<ii",
+            code_vaddr + case0_off - table_va,
+            code_vaddr + case1_off - table_va,
+        )
+        return bytes(code), code_vaddr, table_va, table
+
+    code2, code_vaddr, table_va, table = _multi_site(2)
+    ranges = [(table_va, table_va + len(table), table)]
+    # Both sites are individually valid and lift under default budgets.
+    fn = lift_function_bytes(
+        "multi_site", code2, 0, {}, {}, {},
+        code_vaddr_base=code_vaddr,
+        readonly_data_ranges=ranges,
+    )
+    assert fn.microops
+
+    # Per-function cumulative entry budget is checked before lowering the second site.
+    try:
+        with mock.patch.object(elf_lifter, "_MAX_SWITCH_ENTRIES_PER_FUNCTION", 3):
+            lift_function_bytes(
+                "multi_site_over", code2, 0, {}, {}, {},
+                code_vaddr_base=code_vaddr,
+                readonly_data_ranges=ranges,
+            )
+    except ElfLiftError as exc:
+        assert "cumulative switch jump-table expansion per-function budget" in str(exc), str(exc)
+    else:
+        raise AssertionError("per-function cumulative switch expansion must fail closed")
+
+    # Crate budget is shared across separate lift_function_bytes calls.
+    single_code, single_va, single_table_va, single_table = _multi_site(1)
+    single_ranges = [(single_table_va, single_table_va + len(single_table), single_table)]
+    shared_budget = SwitchExpansionBudget(max_entries=3)
+    lift_function_bytes(
+        "crate_first", single_code, 0, {}, {}, {},
+        code_vaddr_base=single_va,
+        readonly_data_ranges=single_ranges,
+        switch_expansion_budget=shared_budget,
+    )
+    assert shared_budget.used_entries == 2
+    try:
+        lift_function_bytes(
+            "crate_second", single_code, 0, {}, {}, {},
+            code_vaddr_base=single_va,
+            readonly_data_ranges=single_ranges,
+            switch_expansion_budget=shared_budget,
+        )
+    except ElfLiftError as exc:
+        assert "cumulative switch jump-table expansion crate budget" in str(exc), str(exc)
+    else:
+        raise AssertionError("crate cumulative switch expansion must fail closed")
+
+    # Span tracking is gated on switch prerequisites and retains at most six spans.
+    instances = []
+    orig_tracker = elf_lifter._SwitchSpanTracker
+
+    class RecordingTracker(orig_tracker):
+        def __init__(self):
+            super().__init__()
+            instances.append(self)
+
+    with mock.patch.object(elf_lifter, "_SwitchSpanTracker", RecordingTracker):
+        plain = b"\x90" * 100 + b"\xc3"
+        lift_function_bytes("plain", plain, 0, {}, {}, {})
+        assert instances == [], "plain lift must not construct switch span tracker"
+        lift_function_bytes(
+            "tracked", plain, 0, {}, {}, {},
+            code_vaddr_base=0x401000,
+            readonly_data_ranges=[(0x402000, 0x402004, b"\x00" * 4)],
+        )
+        assert len(instances) == 1
+        assert len(instances[0].spans) <= elf_lifter._SWITCH_TRACK_SPANS
+        # Direct tracker also enforces the six-span rolling window.
+        t = elf_lifter._SwitchSpanTracker()
+        for i in range(20):
+            t.record(i, i + 1)
+        assert t.spans == [(14, 15), (15, 16), (16, 17), (17, 18), (18, 19), (19, 20)]
+
+    print("switch_expansion_and_span_tracking_bounds: PASS")
+
+
 def test_dead_flag_pruning_shared_tail_is_linear() -> None:
     from ubeloer_primitives.self_compiler.mom.elf_lifter import (
         _SYNTH_FLAGS_COMMENT, _prune_dead_alu_flag_cmps,
@@ -5064,4 +5181,5 @@ if __name__ == "__main__":
 
     test_switch_jump_table_dispatch_parity()
     test_switch_live_register_and_flag_effects()
+    test_switch_expansion_and_span_tracking_bounds()
     print("ALL MOM ELF LIFTER TESTS PASSED!")

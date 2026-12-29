@@ -297,7 +297,44 @@ def _s32(v: int) -> int:
 #   jmp dst
 # Lowered to CMP_R/BR_IF dispatch microops; no runtime indirect jump.
 _MAX_SWITCH_TABLE_ENTRIES = 256
+_MAX_SWITCH_ENTRIES_PER_FUNCTION = 1024
+_MAX_SWITCH_ENTRIES_PER_CRATE = 8192
 _SWITCH_MAX_INTERVENING_INSNS = 4
+_SWITCH_TRACK_SPANS = 6  # CMP + JA + up to four intervening moves
+
+
+class SwitchExpansionBudget:
+    """Shared crate-level bounded budget for lowered switch dispatch entries."""
+
+    __slots__ = ("max_entries", "used_entries")
+
+    def __init__(self, max_entries: Optional[int] = None) -> None:
+        self.max_entries = _MAX_SWITCH_ENTRIES_PER_CRATE if max_entries is None else max_entries
+        self.used_entries = 0
+
+    def reserve(self, entries: int) -> None:
+        if entries <= 0:
+            return
+        if self.used_entries + entries > self.max_entries:
+            raise ElfLiftError(
+                f"Excessive cumulative switch jump-table expansion crate budget "
+                f"({self.used_entries + entries} > {self.max_entries})"
+            )
+        self.used_entries += entries
+
+
+class _SwitchSpanTracker:
+    """Retain only the last spans needed for switch guard/suffix lookback."""
+
+    __slots__ = ("spans",)
+
+    def __init__(self) -> None:
+        self.spans: List[Tuple[int, int]] = []
+
+    def record(self, start: int, end: int) -> None:
+        self.spans.append((start, end))
+        if len(self.spans) > _SWITCH_TRACK_SPANS:
+            del self.spans[0]
 
 
 @dataclass(frozen=True)
@@ -1275,6 +1312,8 @@ def lift_function_bytes(
     plt_section_ranges: Optional[List[Tuple[int, int, str]]] = None,
     import_got_by_vaddr: Optional[Dict[int, str]] = None,
     readonly_data_ranges: Optional[List[Tuple[int, int, bytes]]] = None,
+    switch_code_vaddr_base: Optional[int] = None,
+    switch_expansion_budget: Optional[SwitchExpansionBudget] = None,
 ) -> MicroopFn:
     """Decode x86-64 machine code for one function into a MOM MicroopFn. Fail-closed."""
     mops: List[Microop] = []
@@ -1282,9 +1321,16 @@ def lift_function_bytes(
     off_to_mop: Dict[int, int] = {}
     # Deferred branch fixups: (mop_index, operand_index, target_byte_off, insn_off)
     branch_fixups: List[Tuple[int, int, int, int]] = []
-    # Decoded instruction spans for bounded switch-guard lookback.
-    decoded_spans: List[Tuple[int, int]] = []
+    switch_code_base = (
+        switch_code_vaddr_base if switch_code_vaddr_base is not None else code_vaddr_base
+    )
+    span_tracker = (
+        _SwitchSpanTracker()
+        if readonly_data_ranges is not None and switch_code_base is not None
+        else None
+    )
     prev_insn_off: Optional[int] = None
+    switch_entries_used = 0
 
     # Data relocations inside this function -> (reloc type, symbol synthetic
     # addr, addend). Covers RIP-relative PC32 operands and absolute disp32
@@ -1371,9 +1417,10 @@ def lift_function_bytes(
         _stamp_pending_segment()
         insn_mop_start = len(mops)
         insn_off = pos
-        if prev_insn_off is not None:
-            decoded_spans.append((prev_insn_off, insn_off))
-        prev_insn_off = insn_off
+        if span_tracker is not None:
+            if prev_insn_off is not None:
+                span_tracker.record(prev_insn_off, insn_off)
+            prev_insn_off = insn_off
         off_to_mop[insn_off] = len(mops)
 
         # Handle endbr64 (F3 0F 1E FA) as NOP
@@ -2553,16 +2600,17 @@ def lift_function_bytes(
 
         # LEA r32/r64, [mem] (0x8D)
         if op == 0x8D:
-            if readonly_data_ranges is not None and code_vaddr_base is not None:
+            if span_tracker is not None:
                 _sw = _parse_switch_lea_suffix(code, insn_off)
                 if _sw is not None:
-                    k = len(decoded_spans) - 1
+                    spans = span_tracker.spans
+                    k = len(spans) - 1
                     skipped = 0
                     while (
                         k >= 0
                         and skipped < _SWITCH_MAX_INTERVENING_INSNS
                         and _switch_intervening_span_ok(
-                            code, decoded_spans[k][0], decoded_spans[k][1], _sw.index_reg_idx
+                            code, spans[k][0], spans[k][1], _sw.index_reg_idx
                         )
                     ):
                         k -= 1
@@ -2571,13 +2619,13 @@ def lift_function_bytes(
                     bound: Optional[int] = None
                     if k >= 1:
                         ja_target = _parse_switch_ja_span(
-                            code, decoded_spans[k][0], decoded_spans[k][1]
+                            code, spans[k][0], spans[k][1]
                         )
                         if ja_target is not None:
                             bound = _parse_switch_cmp_imm_span(
                                 code,
-                                decoded_spans[k - 1][0],
-                                decoded_spans[k - 1][1],
+                                spans[k - 1][0],
+                                spans[k - 1][1],
                                 _sw.index_reg_idx,
                             )
                     if ja_target is not None and bound is not None and bound >= 0:
@@ -2587,7 +2635,18 @@ def lift_function_bytes(
                                 f"{fn_name}+0x{insn_off:x}: switch jump table has {entries} entries "
                                 f"(limit {_MAX_SWITCH_TABLE_ENTRIES})"
                             )
-                        table_va = (code_vaddr_base + _sw.lea_end + _sw.disp32) & 0xFFFFFFFFFFFFFFFF
+                        if switch_entries_used + entries > _MAX_SWITCH_ENTRIES_PER_FUNCTION:
+                            raise ElfLiftError(
+                                f"{fn_name}+0x{insn_off:x}: Excessive cumulative switch jump-table "
+                                f"expansion per-function budget "
+                                f"({switch_entries_used + entries} > "
+                                f"{_MAX_SWITCH_ENTRIES_PER_FUNCTION})"
+                            )
+                        pending_entries = switch_entries_used + entries
+                        if switch_expansion_budget is not None:
+                            switch_expansion_budget.reserve(entries)
+                        switch_entries_used = pending_entries
+                        table_va = (switch_code_base + _sw.lea_end + _sw.disp32) & 0xFFFFFFFFFFFFFFFF
                         # Preserve the architectural LEA base value in the lift's
                         # relocated data-address space (same value normal LEA decoding
                         # would compute) and the MOVSXD/ADD destination value per case.
@@ -2620,7 +2679,7 @@ def lift_function_bytes(
                             (raw_rel,) = struct.unpack_from("<i", table_bytes, i * 4)
                             rel_s = _s32(raw_rel)
                             target_va = (table_va + rel_s) & 0xFFFFFFFFFFFFFFFF
-                            target_off = target_va - code_vaddr_base
+                            target_off = target_va - switch_code_base
                             if target_off < 0 or target_off >= n:
                                 raise ElfLiftError(
                                     f"{fn_name}+0x{insn_off:x}: switch jump table entry {i} "
@@ -3168,8 +3227,8 @@ def lift_function_bytes(
         )
 
     _stamp_pending_segment()
-    if prev_insn_off is not None:
-        decoded_spans.append((prev_insn_off, n))
+    if span_tracker is not None and prev_insn_off is not None:
+        span_tracker.record(prev_insn_off, n)
 
     # Resolve all intra-function branch targets (fail-closed if target is out of range or mid-instruction)
     for mop_idx, op_idx, target_off, src_off in branch_fixups:
@@ -3493,6 +3552,7 @@ def lift_elf64_to_mom(
         fn_ids_by_name[name] = idx
         fn_ids_by_section_off[text_off] = idx
 
+    switch_expansion_budget = SwitchExpansionBudget()
     functions: List[MicroopFn] = []
     for name, text_off, size in func_entries:
         code = text_sec.data[text_off:text_off + size]
@@ -3510,6 +3570,7 @@ def lift_elf64_to_mom(
             plt_section_ranges=plt_section_ranges,
             import_got_by_vaddr=import_got_by_vaddr,
             readonly_data_ranges=readonly_data_ranges,
+            switch_expansion_budget=switch_expansion_budget,
         )
         functions.append(fn)
 
