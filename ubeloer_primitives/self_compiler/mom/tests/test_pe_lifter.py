@@ -1531,7 +1531,8 @@ __attribute__((ms_abi)) uint64_t pop_weight(uint64_t x, uint64_t idx) {
 
         # 2. Overlapping non-.pdata scans count toward the scanned-byte budget.
         #    caller@0x00 scans [0,0x20) (32B) and discovers leaf@0x10, whose scan
-        #    [0x10,0x20) (16B) overlaps caller's scan -> 48 total scanned bytes.
+        #    [0x10,0x20) (16B) overlaps caller's scan: 48 function-scan bytes,
+    #    plus 2 suffix-trim inspections = 50 total charged bytes.
         caller = bytes.fromhex("e8 0b 00 00 00 c3").ljust(16, b"\x90")
         leaf = bytes.fromhex("b8 2a 00 00 00 c3").ljust(16, b"\x90")
         tail = bytes.fromhex("c3")
