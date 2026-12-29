@@ -2207,6 +2207,140 @@ int64_t subword_classify(uint64_t raw_a, uint64_t raw_b) {
                 with self.assertRaisesRegex(MaterializeError, regex):
                     materialize_crate_to_elf64(crate, name)
 
+    def test_not_r_physical_virtual_and_flag_preservation_parity(self) -> None:
+        """NOT_R 64-bit bitwise complement across physical GPRs, high GPRs (R12),
+        virtual GPRs (GPR16), and live-flag preservation across CMP_R -> NOT_R -> BR_IF."""
+        rax = Operand.reg(PhysReg(RegClass.GPR, 0))
+        rdi = Operand.reg(PhysReg(RegClass.GPR, 7))
+        rsi = Operand.reg(PhysReg(RegClass.GPR, 6))
+        r12 = Operand.reg(PhysReg(RegClass.GPR, 12))
+        g16 = Operand.reg(PhysReg(RegClass.GPR, 16))
+        interp = MicroopInterpreter()
+
+        for val in (0, 1, -1, 0x0123456789ABCDEF, 0x8000000000000000, 0x7FFFFFFFFFFFFFFF):
+            for label, mops in (
+                (
+                    "not_rax",
+                    [
+                        Microop(MicroopKind.MOV_R, [rax, rdi]),
+                        Microop(MicroopKind.NOT_R, [rax]),
+                        Microop(MicroopKind.RET, []),
+                    ],
+                ),
+                (
+                    "not_r12",
+                    [
+                        Microop(MicroopKind.MOV_R, [r12, rdi]),
+                        Microop(MicroopKind.NOT_R, [r12]),
+                        Microop(MicroopKind.MOV_R, [rax, r12]),
+                        Microop(MicroopKind.RET, []),
+                    ],
+                ),
+                (
+                    "not_g16",
+                    [
+                        Microop(MicroopKind.MOV_R, [g16, rdi]),
+                        Microop(MicroopKind.NOT_R, [g16]),
+                        Microop(MicroopKind.MOV_R, [rax, g16]),
+                        Microop(MicroopKind.RET, []),
+                    ],
+                ),
+            ):
+                with self.subTest(case=label, val=hex(val & 0xFFFFFFFFFFFFFFFF)):
+                    crate = MicroopCrate(
+                        name=label,
+                        target=Target.X86_64Linux,
+                        modules=[MicroopModule(name="m", functions=[MicroopFn(name="f", microops=mops)], data_segment=DataSegment(data=b""))],
+                    )
+                    self.assertEqual(
+                        _run_materialized_native(crate, "f", [val]),
+                        interp.run(crate, entry="f", args=[val]),
+                    )
+
+        # Verify NOT_R preserves all live CMP_R flags (hardware NOT does not touch RFLAGS).
+        for cc in (CC_EQ, CC_NE, CC_LT, CC_ULT):
+            mops = [
+                Microop(MicroopKind.MOV_R, [g16, rdi]),
+                Microop(MicroopKind.CMP_R, [rdi, rsi, Operand.imm(64)]),
+                Microop(MicroopKind.NOT_R, [g16]),
+                Microop(MicroopKind.BR_IF, [Operand.label(6), Operand.cond(cc)]),
+                Microop(MicroopKind.MOV_R, [rax, g16]),
+                Microop(MicroopKind.RET, []),
+                Microop(MicroopKind.MOV_R, [rax, g16]),
+                Microop(MicroopKind.XOR_R, [rax, Operand.imm(0x5A)]),
+                Microop(MicroopKind.RET, []),
+            ]
+            crate = MicroopCrate(
+                name=f"not_flags_{cc}",
+                target=Target.X86_64Linux,
+                modules=[MicroopModule(name="m", functions=[MicroopFn(name="f", microops=mops)], data_segment=DataSegment(data=b""))],
+            )
+            for a, b in ((5, 5), (3, 10), (-4, 2), (0xFFFFFFFFFFFFFFFF, 1)):
+                with self.subTest(cc=cc, a=a, b=b):
+                    self.assertEqual(
+                        _run_materialized_native(crate, "f", [a, b]),
+                        interp.run(crate, entry="f", args=[a, b]),
+                    )
+
+    @unittest.skipUnless(shutil.which("gcc"), "gcc required for native vs MOM parity tests")
+    def test_gcc_elf64_and_pe32plus_not_sha256_ch_native_parity(self) -> None:
+        """End-to-end: GCC -O2 SHA-256 Ch(x,y,z) + 8/16/32/64-bit bitwise complement
+        compiled to BOTH Linux ELF64 and Windows PE32+ -> MOM -> native ELF64 parity."""
+        c_src = r"""
+#include <stdint.h>
+
+uint64_t sha256_ch_and_not(uint64_t x, uint64_t y, uint64_t z) {
+    uint64_t ch64 = (x & y) ^ ((~x) & z);
+    uint32_t ch32 = ((uint32_t)x & (uint32_t)y) ^ ((~(uint32_t)x) & (uint32_t)z);
+    uint16_t n16 = (uint16_t)(~(uint16_t)y);
+    uint8_t n8 = (uint8_t)(~(uint8_t)z);
+    return ch64 ^ ((uint64_t)ch32 << 1) ^ ((uint64_t)n16 << 16) ^ (uint64_t)n8;
+}
+"""
+        elf_bytes = _compile_linux_elf_obj(c_src, "O2")
+        _, elf_crate = lift_dropin_binary(elf_bytes, module_name="not_elf")
+        all_kinds = {
+            m.kind
+            for mod in elf_crate.modules
+            for fn in mod.functions
+            for m in fn.microops
+        }
+        self.assertIn(MicroopKind.NOT_R, all_kinds)
+
+        pe_bytes = _compile_win64_c_to_pe(c_src, "O2", pic=True)
+        _, pe_crate = lift_dropin_binary(pe_bytes, module_name="not_pe")
+
+        for args in (
+            [0, 0, 0],
+            [0xFFFFFFFFFFFFFFFF, 0x0123456789ABCDEF, 0xFEDCBA9876543210],
+            [0x6A09E667BB67AE85, 0x3C6EF372A54FF53A, 0x510E527F9B05688C],
+            [0x8000000000000001, 0x5555555555555555, 0xAAAAAAAAAAAAAAAA],
+        ):
+            oracle = run_dropin_crate(elf_crate, "sha256_ch_and_not", args)
+            elf_native = _run_materialized_native(elf_crate, "sha256_ch_and_not", args)
+            pe_native = _run_materialized_native(pe_crate, "sha256_ch_and_not", args)
+            self.assertEqual(elf_native, oracle)
+            self.assertEqual(pe_native, oracle)
+
+    def test_not_r_fail_closed(self) -> None:
+        rax = Operand.reg(PhysReg(RegClass.GPR, 0))
+        rsi = Operand.reg(PhysReg(RegClass.GPR, 6))
+        bad_cases = [
+            ("arity_0", [Microop(MicroopKind.NOT_R, []), Microop(MicroopKind.RET, [])], "NOT_R expects 1 operand"),
+            ("arity_2", [Microop(MicroopKind.NOT_R, [rax, rsi]), Microop(MicroopKind.RET, [])], "NOT_R expects 1 operand"),
+            ("imm_op", [Microop(MicroopKind.NOT_R, [Operand.imm(1)]), Microop(MicroopKind.RET, [])], "Expected GPR operand"),
+            ("mem_op", [Microop(MicroopKind.NOT_R, [Operand.mem(PhysReg(RegClass.GPR, 4), 0)]), Microop(MicroopKind.RET, [])], "Expected GPR operand"),
+        ]
+        for name, mops, regex in bad_cases:
+            with self.subTest(case=name):
+                fn = MicroopFn(name=name, microops=mops)
+                crate = MicroopCrate(
+                    name="c", target=Target.X86_64Linux,
+                    modules=[MicroopModule(name="m", functions=[fn], data_segment=DataSegment(data=b""))],
+                )
+                with self.assertRaisesRegex(MaterializeError, regex):
+                    materialize_crate_to_elf64(crate, name)
+
 
 if __name__ == "__main__":
     unittest.main()

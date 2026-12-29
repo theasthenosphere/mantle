@@ -974,6 +974,17 @@ def _encode_function(
             buf.append(op_pair[0] if width == 1 else op_pair[1])
             continue
 
+        if k is MicroopKind.NOT_R:
+            if len(ops) != 1:
+                raise MaterializeError(f"{fn.name}@{mop_idx}: NOT_R expects 1 operand, got {len(ops)}")
+            dst = _check_gpr(ops[0])
+            vmap, rplan = _resolve_regs(buf, [dst], [dst])
+            hd = vmap.get(dst, dst)
+            buf.append(_rex(w=1, b=(hd >> 3)))
+            buf.extend((0xF7, _modrm(3, 2, hd & 7)))
+            _finish_regs(buf, rplan)
+            continue
+
         if k in (MicroopKind.NEG_R, MicroopKind.BIT_NOT_R):
             ext = 3 if k is MicroopKind.NEG_R else 2
             dst = _check_gpr(ops[0])
