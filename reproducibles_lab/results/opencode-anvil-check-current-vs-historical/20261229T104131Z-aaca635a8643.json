@@ -1,0 +1,11 @@
+{
+  "schema": 1,
+  "id": "opencode-anvil-check-current-vs-historical",
+  "recorded_at": "20261229T104131Z",
+  "commit": "5c7424329d2e3c60374e6fff9793ccb832e0e693",
+  "seed_sha256": "8496df30c6aee917f71a17cd4ddb761a73620c23d771c4fb118b001c862b0299",
+  "status": "expected-outcome-reproduced",
+  "observations": 5,
+  "unit": "5/5 observations (4 historical invalid-edit cases rejected by warm/poisoned-cache fixed checker and full compiler agreement; 1 unchanged-source warm fast-path skip).",
+  "receipt_canonical_sha256": "aaca635a8643afdcf06d15b143e1d8e6a57f992cfcdf0503948fdc0303f0477c"
+}

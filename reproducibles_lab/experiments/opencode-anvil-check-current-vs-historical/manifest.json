@@ -1,0 +1,25 @@
+{
+  "schema": 1,
+  "id": "opencode-anvil-check-current-vs-historical",
+  "title": "Fixed Anvil checker rejects historical false successes and preserves warm skip",
+  "category": "diagnostics",
+  "claim": "At public commit 5c742432, tools/anvil_check.py rejects all four historical 7e54bae false-success edits (parse, borrow, type, unresolved symbol) after a warm cache, ignores poisoned schema-v2 cache entries, rejects invalid edits by full compiler agreement, and preserves the unchanged-source warm fast-path skip.",
+  "limits": "Synthetic temporary checkouts/caches only; contrasts against Cairn's historical checker-cache-20261228 evidence without rerunning the older checker and without claiming general checker soundness beyond these four cases and the warm-skip regression.",
+  "status": "runnable",
+  "mantle": {
+    "commit": "5c7424329d2e3c60374e6fff9793ccb832e0e693",
+    "seed_sha256": "8496df30c6aee917f71a17cd4ddb761a73620c23d771c4fb118b001c862b0299",
+    "seed_path": "ubeloer_primitives/self_compiler/bootstrap/seeds/rc2.seed"
+  },
+  "dependencies": [
+    "git"
+  ],
+  "expected": "5/5 observations (4 historical invalid-edit cases rejected by warm/poisoned-cache fixed checker and full compiler agreement; 1 unchanged-source warm fast-path skip).",
+  "provenance": [
+    {
+      "kind": "Authored independent fixed-checker runner pinned to public commit 5c7424329d2e3c60374e6fff9793ccb832e0e693; historical case set cross-referenced from Cairn checker-cache-20261228 at 7e54bae without duplication",
+      "origin": "Mantle quad-channel OpenCode diagnostics module"
+    }
+  ],
+  "expected_checks": 5
+}
