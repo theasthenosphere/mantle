@@ -2670,7 +2670,7 @@ def lift_function_bytes(
                             lea_value = table_va
                         else:
                             table_va = (
-                                code_vaddr_base + _sw.lea_end + _sw.disp32
+                                switch_code_base + _sw.lea_end + _sw.disp32
                             ) & 0xFFFFFFFFFFFFFFFF
                             if rel is not None and rel[0] in (R_X86_64_PC32, R_X86_64_PLT32):
                                 lea_value = (rel[1] + rel[2] + 4) & 0xFFFFFFFFFFFFFFFF
@@ -3579,7 +3579,8 @@ def lift_elf64_to_mom(
                     fn_ids_by_section_off=placeholder,
                     relocs_by_sec_off={},
                     data_sym_addrs=None,
-                    code_vaddr_base=synth_text_base + start,
+                    code_vaddr_base=(text_vaddr_base + start) if linked else None,
+                    switch_code_vaddr_base=synth_text_base + start,
                     vaddr_resolver=_resolve_vaddr,
                     discovered_calls=discovered,
                     plt_symbol_by_vaddr=plt_symbol_by_vaddr,
@@ -3637,7 +3638,8 @@ def lift_elf64_to_mom(
             fn_ids_by_section_off=fn_ids_by_section_off,
             relocs_by_sec_off=relocs_by_sec_off,
             data_sym_addrs=data_sym_addrs,
-            code_vaddr_base=synth_text_base + text_off,
+            code_vaddr_base=(text_vaddr_base + text_off) if linked else None,
+            switch_code_vaddr_base=synth_text_base + text_off,
             vaddr_resolver=_resolve_vaddr if linked else None,
             plt_symbol_by_vaddr=plt_symbol_by_vaddr,
             plt_section_ranges=plt_section_ranges,

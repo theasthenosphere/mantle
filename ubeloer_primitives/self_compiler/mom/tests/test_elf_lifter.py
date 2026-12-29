@@ -5268,6 +5268,90 @@ table:
     print("relocatable_object_switch_jump_table_parity: PASS (multi-table ET_REL .o + flags + native/MantleOS + fail-closed)")
 
 
+def test_relocatable_object_plt_overlap_local_call_parity() -> None:
+    """ET_REL .plt section addresses must not shadow overlapping local direct CALL/JMP."""
+    import shutil
+    from ubeloer_primitives.self_compiler.mom.elf_lifter import parse_elf64
+
+    if not shutil.which("clang"):
+        raise unittest.SkipTest("clang required for relocatable-object PLT overlap test")
+
+    src = r"""
+.intel_syntax noprefix
+.text
+.globl local_caller
+.type local_caller,@function
+local_caller:
+  push rdi
+  call local_target
+  pop rdi
+  add eax, 1
+  ret
+.size local_caller,.-local_caller
+.globl local_jmp_caller
+.type local_jmp_caller,@function
+local_jmp_caller:
+  .byte 0xe9
+  .long local_target - . - 4
+.size local_jmp_caller,.-local_jmp_caller
+.local local_target
+.type local_target,@function
+local_target:
+  mov eax, 41
+  ret
+.size local_target,.-local_target
+.extern ext_fn
+.globl call_ext
+.type call_ext,@function
+call_ext:
+  call ext_fn@PLT
+  ret
+.size call_ext,.-call_ext
+.section .plt,"ax",@progbits
+.space 64
+.section .note.GNU-stack,"",@progbits
+"""
+    with tempfile.TemporaryDirectory(prefix="mom_etrel_plt_overlap_") as td:
+        root = pathlib.Path(td)
+        asm_s = root / "plt_overlap.s"
+        asm_o = root / "plt_overlap.o"
+        asm_s.write_text(src)
+        subprocess.run(["clang", "-c", str(asm_s), "-o", str(asm_o)], check=True, capture_output=True)
+        raw = asm_o.read_bytes()
+        obj = parse_elf64(raw)
+        local_sym = next(
+            s for s in obj.symbols
+            if s.name == "local_target" and s.st_type == 2 and s.st_size > 0
+        )
+        plt_ranges = [
+            (s.sh_addr, s.sh_addr + s.sh_size)
+            for s in obj.sections
+            if s.name.startswith(".plt") and s.sh_size > 0
+        ]
+        assert any(lo <= local_sym.st_value < hi for lo, hi in plt_ranges), (
+            local_sym.st_value, plt_ranges,
+        )
+
+        crate_call = lift_elf64_to_mom(
+            raw, module_name="etrel_plt_call",
+            fn_filter=["local_caller", "local_target"],
+        )
+        assert MicroopInterpreter().run(crate_call, "local_caller", []) == 42
+        crate_jmp = lift_elf64_to_mom(
+            raw, module_name="etrel_plt_jmp",
+            fn_filter=["local_jmp_caller", "local_target"],
+        )
+        assert MicroopInterpreter().run(crate_jmp, "local_jmp_caller", []) == 41
+        try:
+            lift_elf64_to_mom(raw, module_name="etrel_plt_ext", fn_filter=["call_ext"])
+        except ElfLiftError as exc:
+            assert "ext_fn" in str(exc), str(exc)
+        else:
+            raise AssertionError("ET_REL imported call with .plt present must fail closed")
+
+    print("relocatable_object_plt_overlap_local_call_parity: PASS (local CALL/JMP + imported fail-closed)")
+
+
 def test_dead_flag_pruning_shared_tail_is_linear() -> None:
     from ubeloer_primitives.self_compiler.mom.elf_lifter import (
         _SYNTH_FLAGS_COMMENT, _prune_dead_alu_flag_cmps,
@@ -5380,4 +5464,5 @@ if __name__ == "__main__":
     test_switch_live_register_and_flag_effects()
     test_switch_expansion_and_span_tracking_bounds()
     test_relocatable_object_switch_jump_table_parity()
+    test_relocatable_object_plt_overlap_local_call_parity()
     print("ALL MOM ELF LIFTER TESTS PASSED!")
