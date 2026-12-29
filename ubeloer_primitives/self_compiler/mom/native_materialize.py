@@ -93,6 +93,8 @@ _FLAG_CLOBBERING_KINDS = frozenset({
     MicroopKind.ADD_R,
     MicroopKind.SUB_R,
     MicroopKind.MUL_R,
+    MicroopKind.DIV_R,
+    MicroopKind.UDIV_R,
     MicroopKind.AND_R,
     MicroopKind.OR_R,
     MicroopKind.XOR_R,
@@ -588,6 +590,70 @@ def _encode_function(
             _finish_regs(buf, rplan)
             if merge_cf:
                 _emit_merge_cf_into_saved_flags_redzone_safe(buf)
+            continue
+
+        if k in (MicroopKind.DIV_R, MicroopKind.UDIV_R):
+            if len(ops) < 2 or len(ops) > 4:
+                raise MaterializeError(
+                    f"{fn.name}@{mop_idx}: {k.name} expects 2 to 4 operands, got {len(ops)}"
+                )
+            ext = 7 if k is MicroopKind.DIV_R else 6
+            dst = _check_gpr(ops[0])
+            divisor = _check_gpr(ops[1])
+            if len(ops) >= 3:
+                hi_reg = _check_gpr(ops[2])
+                if dst != 0 or hi_reg != 2:
+                    raise MaterializeError(
+                        f"{fn.name}@{mop_idx}: {k.name} two-limb form requires dst=RAX and hi=RDX"
+                    )
+                if len(ops) == 4:
+                    if ops[3].tag != "imm":
+                        raise MaterializeError(
+                            f"{fn.name}@{mop_idx}: {k.name} width operand must be imm, got {ops[3]!r}"
+                        )
+                    width = int(ops[3].value)
+                else:
+                    width = 64
+                if width not in (32, 64):
+                    raise MaterializeError(
+                        f"{fn.name}@{mop_idx}: unsupported {k.name} width {width}"
+                    )
+                vmap, rplan = _resolve_regs(buf, [divisor], [])
+                hs = vmap.get(divisor, divisor)
+                if width == 64:
+                    buf.append(_rex(w=1, b=(hs >> 3)))
+                elif hs >= 8:
+                    buf.append(_rex(w=0, b=1))
+                buf.extend((0xF7, _modrm(3, ext, hs & 7)))
+                _finish_regs(buf, rplan)
+            else:
+                # 2-operand 64-bit form: [dst, divisor] -> RAX=quot, RDX=rem.
+                vmap, rplan = _resolve_regs(buf, [dst, divisor], [])
+                hd = vmap.get(dst, dst)
+                hs = vmap.get(divisor, divisor)
+                if hs in (0, 2):
+                    tmp = 11 if hd != 11 else 10
+                    _emit_mov_abs32_store(buf, _SAVE_RCX_ADDR, tmp)
+                    _emit_mov_r64_r64(buf, tmp, hs)
+                    _emit_mov_r64_r64(buf, 0, hd)
+                    if k is MicroopKind.DIV_R:
+                        buf.extend((0x48, 0x99))  # CQO: sign-extend RAX -> RDX:RAX
+                    else:
+                        buf.extend((0x48, 0x31, 0xD2))  # XOR RDX, RDX
+                    buf.append(_rex(w=1, b=(tmp >> 3)))
+                    buf.extend((0xF7, _modrm(3, ext, tmp & 7)))
+                    _emit_mov_abs32_load(buf, tmp, _SAVE_RCX_ADDR)
+                else:
+                    _emit_mov_r64_r64(buf, 0, hd)
+                    if k is MicroopKind.DIV_R:
+                        buf.extend((0x48, 0x99))  # CQO
+                    else:
+                        buf.extend((0x48, 0x31, 0xD2))  # XOR RDX, RDX
+                    buf.append(_rex(w=1, b=(hs >> 3)))
+                    buf.extend((0xF7, _modrm(3, ext, hs & 7)))
+                _finish_regs(buf, rplan)
+            if preserve_flags:
+                _emit_restore_flags_redzone_safe(buf)
             continue
 
         if k in (MicroopKind.SHL_R, MicroopKind.SHR_R, MicroopKind.SAR_R):

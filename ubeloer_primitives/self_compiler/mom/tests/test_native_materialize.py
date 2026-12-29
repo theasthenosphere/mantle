@@ -1541,6 +1541,268 @@ uint64_t rep_string_kernel(uint64_t fill_byte, uint64_t mutate_idx) {
                 with self.assertRaisesRegex(MaterializeError, regex):
                     materialize_crate_to_elf64(crate, name)
 
+    def test_div_and_udiv_two_limb_and_two_op_parity(self) -> None:
+        """DIV_R / UDIV_R parity vs MicroopInterpreter for 32/64-bit two-limb hardware
+        forms and 2-operand 64-bit forms, including negative values, non-zero high limb,
+        extended reg R12, virtual GPR16, and divisor==RAX/RDX."""
+        rax = Operand.reg(PhysReg(RegClass.GPR, 0))
+        rdx = Operand.reg(PhysReg(RegClass.GPR, 2))
+        rsi = Operand.reg(PhysReg(RegClass.GPR, 6))
+        rdi = Operand.reg(PhysReg(RegClass.GPR, 7))
+        r12 = Operand.reg(PhysReg(RegClass.GPR, 12))
+        g16 = Operand.reg(PhysReg(RegClass.GPR, 16))
+        g17 = Operand.reg(PhysReg(RegClass.GPR, 17))
+
+        def _check(label: str, mops: list[Microop], args: list[int]) -> None:
+            fn = MicroopFn(name="div_fn", microops=mops)
+            crate = MicroopCrate(
+                name="div_test", target=Target.X86_64Linux,
+                modules=[MicroopModule(name="m", functions=[fn], data_segment=DataSegment(data=b""))],
+            )
+            oracle = MicroopInterpreter().run(crate, entry="div_fn", args=args)
+            native = _run_materialized_native(crate, "div_fn", args)
+            self.assertEqual(native, oracle, f"{label}: native={hex(native & 0xFFFFFFFFFFFFFFFF)} oracle={hex(oracle & 0xFFFFFFFFFFFFFFFF)}")
+
+        # 1. Signed two-limb DIV_R (32-bit and 64-bit)
+        for width, hi, lo, dv in (
+            (32, 0, 100, 7),
+            (32, 0xFFFFFFFF, (-100) & 0xFFFFFFFF, 7),
+            (32, 0, 100, (-7) & 0xFFFFFFFF),
+            (32, 0xFFFFFFFF, (-100) & 0xFFFFFFFF, (-7) & 0xFFFFFFFF),
+            (64, 0, 1000000000000, 97),
+            (64, -1, -1000000000000, 97),
+            (64, 0, 1000000000000, -97),
+            (64, -1, -1000000000000, -97),
+            (64, 5, 0x123456789ABCDEF0, 1000003),
+        ):
+            with self.subTest(op="DIV_R", width=width, lo=lo, dv=dv):
+                _check(
+                    f"div_w{width}_r12",
+                    [
+                        Microop(MicroopKind.MOV_R, [rax, rdi]),
+                        Microop(MicroopKind.MOV_R, [rdx, rsi]),
+                        Microop(MicroopKind.LOAD_IMM, [r12, Operand.imm(dv)]),
+                        Microop(MicroopKind.DIV_R, [rax, r12, rdx, Operand.imm(width)]),
+                        Microop(MicroopKind.SHL_R, [rdx, Operand.imm(1)]),
+                        Microop(MicroopKind.XOR_R, [rax, rdx]),
+                        Microop(MicroopKind.RET, []),
+                    ],
+                    [lo, hi],
+                )
+                # Virtual GPR16 divisor
+                _check(
+                    f"div_w{width}_vreg",
+                    [
+                        Microop(MicroopKind.MOV_R, [rax, rdi]),
+                        Microop(MicroopKind.MOV_R, [rdx, rsi]),
+                        Microop(MicroopKind.LOAD_IMM, [g16, Operand.imm(dv)]),
+                        Microop(MicroopKind.DIV_R, [rax, g16, rdx, Operand.imm(width)]),
+                        Microop(MicroopKind.XOR_R, [rax, rdx]),
+                        Microop(MicroopKind.RET, []),
+                    ],
+                    [lo, hi],
+                )
+
+        # 2. Unsigned two-limb UDIV_R (32-bit and 64-bit, including non-zero high limb)
+        for width, hi, lo, dv in (
+            (32, 0, 0xFFFFFFFF, 13),
+            (32, 3, 0x12345678, 17),
+            (64, 0, 0xFFFFFFFFFFFFFFFF, 13),
+            (64, 7, 0xDEADBEEFCAFEBABE, 1000000007),
+        ):
+            with self.subTest(op="UDIV_R", width=width, hi=hi, dv=dv):
+                _check(
+                    f"udiv_w{width}_r12",
+                    [
+                        Microop(MicroopKind.MOV_R, [rax, rdi]),
+                        Microop(MicroopKind.MOV_R, [rdx, rsi]),
+                        Microop(MicroopKind.LOAD_IMM, [r12, Operand.imm(dv)]),
+                        Microop(MicroopKind.UDIV_R, [rax, r12, rdx, Operand.imm(width)]),
+                        Microop(MicroopKind.XOR_R, [rax, rdx]),
+                        Microop(MicroopKind.RET, []),
+                    ],
+                    [lo, hi],
+                )
+
+        # 3. 2-operand 64-bit form including divisor==RAX, divisor==RDX, and virtual GPRs
+        for kind in (MicroopKind.DIV_R, MicroopKind.UDIV_R):
+            _check(
+                f"{kind.name}_2op_div_rax",
+                [
+                    Microop(MicroopKind.MOV_R, [rax, rsi]),
+                    Microop(kind, [rdi, rax]),
+                    Microop(MicroopKind.XOR_R, [rax, rdx]),
+                    Microop(MicroopKind.RET, []),
+                ],
+                [123456789, 97],
+            )
+            _check(
+                f"{kind.name}_2op_vreg",
+                [
+                    Microop(MicroopKind.MOV_R, [g16, rdi]),
+                    Microop(MicroopKind.MOV_R, [g17, rsi]),
+                    Microop(kind, [g16, g17]),
+                    Microop(MicroopKind.XOR_R, [rax, rdx]),
+                    Microop(MicroopKind.RET, []),
+                ],
+                [-987654321 if kind is MicroopKind.DIV_R else 987654321, 131],
+            )
+
+    def test_div_preserves_live_flags_and_red_zone(self) -> None:
+        """DIV_R/UDIV_R leave hardware flags undefined while MicroopInterpreter preserves
+        flags. Verify prior CMP_R flags and SysV red zone [RSP-8] survive division."""
+        rax = Operand.reg(PhysReg(RegClass.GPR, 0))
+        rdx = Operand.reg(PhysReg(RegClass.GPR, 2))
+        rdi = Operand.reg(PhysReg(RegClass.GPR, 7))
+        rsi = Operand.reg(PhysReg(RegClass.GPR, 6))
+        r8 = Operand.reg(PhysReg(RegClass.GPR, 8))
+        r9 = Operand.reg(PhysReg(RegClass.GPR, 9))
+        rsp_reg = PhysReg(RegClass.GPR, 4)
+
+        mops = [
+            Microop(MicroopKind.LOAD_IMM, [r8, Operand.imm(0x55AA55AA11223344)]),
+            Microop(MicroopKind.STORE_R, [Operand.mem(rsp_reg, -8), r8, Operand.imm(8)]),
+            Microop(MicroopKind.CMP_R, [rdi, rsi, Operand.imm(64)]),
+            Microop(MicroopKind.LOAD_IMM, [rax, Operand.imm(1000)]),
+            Microop(MicroopKind.LOAD_IMM, [rdx, Operand.imm(0)]),
+            Microop(MicroopKind.LOAD_IMM, [r9, Operand.imm(13)]),
+            Microop(MicroopKind.UDIV_R, [rax, r9, rdx, Operand.imm(64)]),
+            Microop(MicroopKind.BR_IF, [Operand.label(10), Operand.cond(CC_ULT)]),
+            Microop(MicroopKind.ADD_R, [rax, Operand.imm(100)]),
+            Microop(MicroopKind.BR, [Operand.label(11)]),
+            Microop(MicroopKind.ADD_R, [rax, Operand.imm(200)]),
+            Microop(MicroopKind.LOAD_R, [r8, Operand.mem(rsp_reg, -8), Operand.imm(8)]),
+            Microop(MicroopKind.ADD_R, [rax, r8]),
+            Microop(MicroopKind.RET, []),
+        ]
+        crate = MicroopCrate(
+            name="div_flags", target=Target.X86_64Linux,
+            modules=[MicroopModule(name="m", functions=[MicroopFn(name="f", microops=mops)], data_segment=DataSegment(data=b""))],
+        )
+        interp = MicroopInterpreter()
+        for a, b in ((3, 10), (10, 3), (7, 7)):
+            self.assertEqual(
+                _run_materialized_native(crate, "f", [a, b]),
+                interp.run(crate, entry="f", args=[a, b]),
+            )
+
+    @unittest.skipUnless(shutil.which("gcc"), "gcc required for native vs MOM parity tests")
+    def test_gcc_elf64_and_pe32plus_div_mod_native_parity(self) -> None:
+        """End-to-end: GCC -O2 signed+unsigned 32/64-bit division & modulo compiled to
+        BOTH Linux ELF64 and Windows PE32+ -> MOM -> native ELF64 -> host CPU parity."""
+        c_src = r"""
+#include <stdint.h>
+
+int64_t div_mod_kernel(int64_t a, int64_t b, uint64_t ua, uint64_t ub) {
+    int64_t sq = a / b;
+    int64_t sr = a % b;
+    uint64_t uq = ua / ub;
+    uint64_t ur = ua % ub;
+    int32_t sq32 = (int32_t)a / (int32_t)b;
+    uint32_t ur32 = (uint32_t)ua % (uint32_t)ub;
+    return (sq ^ sr) + (int64_t)(uq ^ ur) + (int64_t)sq32 + (int64_t)ur32;
+}
+"""
+        elf_bytes = _compile_linux_elf_obj(c_src, "O2")
+        _, elf_crate = lift_dropin_binary(elf_bytes, module_name="div_elf")
+        all_kinds = {
+            m.kind
+            for mod in elf_crate.modules
+            for fn in mod.functions
+            for m in fn.microops
+        }
+        self.assertIn(MicroopKind.DIV_R, all_kinds)
+        self.assertIn(MicroopKind.UDIV_R, all_kinds)
+
+        pe_bytes = _compile_win64_c_to_pe(c_src, "O2", pic=True)
+        _, pe_crate = lift_dropin_binary(pe_bytes, module_name="div_pe")
+
+        for args in (
+            [1000, 7, 1000, 7],
+            [-123456789, 97, 0xFEDCBA9876543210, 1000003],
+            [987654321, -131, 0x00000001FFFFFFFF, 37],
+            [-987654321, -131, 42, 42],
+        ):
+            oracle = run_dropin_crate(elf_crate, "div_mod_kernel", args)
+            elf_native = _run_materialized_native(elf_crate, "div_mod_kernel", args)
+            pe_native = _run_materialized_native(pe_crate, "div_mod_kernel", args)
+            self.assertEqual(elf_native, oracle)
+            self.assertEqual(pe_native, oracle)
+
+    def test_div_fail_closed(self) -> None:
+        rax = Operand.reg(PhysReg(RegClass.GPR, 0))
+        rcx = Operand.reg(PhysReg(RegClass.GPR, 1))
+        rdx = Operand.reg(PhysReg(RegClass.GPR, 2))
+        bad_cases = [
+            ("too_few", [Microop(MicroopKind.DIV_R, [rax]), Microop(MicroopKind.RET, [])], "expects 2 to 4 operands"),
+            ("too_many", [Microop(MicroopKind.UDIV_R, [rax, rcx, rdx, Operand.imm(64), Operand.imm(0)]), Microop(MicroopKind.RET, [])], "expects 2 to 4 operands"),
+            ("bad_dst", [Microop(MicroopKind.DIV_R, [rcx, rax, rdx, Operand.imm(64)]), Microop(MicroopKind.RET, [])], "requires dst=RAX and hi=RDX"),
+            ("bad_hi", [Microop(MicroopKind.UDIV_R, [rax, rcx, rcx, Operand.imm(64)]), Microop(MicroopKind.RET, [])], "requires dst=RAX and hi=RDX"),
+            ("width_16", [Microop(MicroopKind.DIV_R, [rax, rcx, rdx, Operand.imm(16)]), Microop(MicroopKind.RET, [])], "unsupported DIV_R width"),
+            ("width_8", [Microop(MicroopKind.UDIV_R, [rax, rcx, rdx, Operand.imm(8)]), Microop(MicroopKind.RET, [])], "unsupported UDIV_R width"),
+            ("bad_width_tag", [Microop(MicroopKind.DIV_R, [rax, rcx, rdx, rcx]), Microop(MicroopKind.RET, [])], "width operand must be imm"),
+            ("bad_div_tag", [Microop(MicroopKind.UDIV_R, [rax, Operand.imm(3)]), Microop(MicroopKind.RET, [])], "Expected GPR operand"),
+        ]
+        for name, mops, regex in bad_cases:
+            with self.subTest(case=name):
+                fn = MicroopFn(name=name, microops=mops)
+                crate = MicroopCrate(
+                    name="c", target=Target.X86_64Linux,
+                    modules=[MicroopModule(name="m", functions=[fn], data_segment=DataSegment(data=b""))],
+                )
+                with self.assertRaisesRegex(MaterializeError, regex):
+                    materialize_crate_to_elf64(crate, name)
+
+    def test_div_zero_and_signed_overflow_trap_with_sigfpe(self) -> None:
+        """Division by zero and signed INT64_MIN/-1 (#DE) raise MicroopRuntimeError in
+        the oracle and trap natively with SIGFPE (-8) rather than silently succeeding."""
+        from ubeloer_primitives.self_compiler.mom.interpreter import MicroopRuntimeError
+        rax = Operand.reg(PhysReg(RegClass.GPR, 0))
+        rcx = Operand.reg(PhysReg(RegClass.GPR, 1))
+        rdx = Operand.reg(PhysReg(RegClass.GPR, 2))
+        rdi = Operand.reg(PhysReg(RegClass.GPR, 7))
+        rsi = Operand.reg(PhysReg(RegClass.GPR, 6))
+
+        for label, mops, args in (
+            (
+                "udiv_zero",
+                [
+                    Microop(MicroopKind.MOV_R, [rax, rdi]),
+                    Microop(MicroopKind.LOAD_IMM, [rdx, Operand.imm(0)]),
+                    Microop(MicroopKind.MOV_R, [rcx, rsi]),
+                    Microop(MicroopKind.UDIV_R, [rax, rcx, rdx, Operand.imm(64)]),
+                    Microop(MicroopKind.RET, []),
+                ],
+                [42, 0],
+            ),
+            (
+                "idiv_int64_min_overflow",
+                [
+                    Microop(MicroopKind.MOV_R, [rax, rdi]),
+                    Microop(MicroopKind.LOAD_IMM, [rdx, Operand.imm(-1)]),
+                    Microop(MicroopKind.MOV_R, [rcx, rsi]),
+                    Microop(MicroopKind.DIV_R, [rax, rcx, rdx, Operand.imm(64)]),
+                    Microop(MicroopKind.RET, []),
+                ],
+                [-1 << 63, -1],
+            ),
+        ):
+            with self.subTest(case=label):
+                crate = MicroopCrate(
+                    name=label, target=Target.X86_64Linux,
+                    modules=[MicroopModule(name="m", functions=[MicroopFn(name="f", microops=mops)], data_segment=DataSegment(data=b""))],
+                )
+                with self.assertRaises(MicroopRuntimeError):
+                    MicroopInterpreter().run(crate, entry="f", args=args)
+                elf_bytes = materialize_crate_to_elf64(crate, "f", args)
+                with tempfile.TemporaryDirectory(prefix="mom-div-de-") as td:
+                    bin_path = Path(td) / "trap_bin"
+                    bin_path.write_bytes(elf_bytes)
+                    bin_path.chmod(0o755)
+                    validate_linux_elf(bin_path)
+                    proc = subprocess.run([str(bin_path)], capture_output=True, timeout=10)
+                    self.assertEqual(proc.returncode, -8, f"{label}: expected SIGFPE (-8), got {proc.returncode}")
+
 
 if __name__ == "__main__":
     unittest.main()
