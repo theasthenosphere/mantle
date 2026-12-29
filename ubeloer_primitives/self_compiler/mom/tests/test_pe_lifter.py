@@ -2688,6 +2688,114 @@ __declspec(dllexport) int64_t __cdecl relu_clamp_l2_i64(int64_t a, int64_t b, in
                 )
                 self.assertGreaterEqual(len(r_map), 4, f"expected >=4 .rdata relocs, got {len(r_map)}")
 
+                # End-to-end lift + MOM interpreter == materialized native Linux ELF + MantleOS ELF
+                from ubeloer_primitives.self_compiler.mom.native_dropin import materialize_dropin_binary
+
+                crate_rc = lift_pe32plus_to_mom(dll_bytes, module_name="win64_relu_clamp")
+                rc_cases = [
+                    ((0, 0, 20, 0), 42),       # norm=60.0 -> clamped to 42.0 via MINSD
+                    ((2, 2, -10, -5), 5),      # negative lanes ReLU'd via MAXSD -> sqrt(3^2 + 4^2) = 5
+                    ((-1, -2, -3, -4), 0),     # all lanes ReLU'd to 0.0
+                    ((2, 0, 4, 0), 12),        # sqrt(3^2 + 12^2) = 12.369 -> 12
+                ]
+                for idx, (args, expected) in enumerate(rc_cases):
+                    with self.subTest(relu_clamp_l2_i64=args):
+                        self.assertEqual(run_lifted_pe_function(crate_rc, "relu_clamp_l2_i64", list(args)), expected)
+                        elf_lin = materialize_dropin_binary(
+                            dll_bytes, entry="relu_clamp_l2_i64", args=list(args), module_name=f"rc_{idx}"
+                        )
+                        exe_p = td_path / f"rc_{idx}"
+                        exe_p.write_bytes(elf_lin)
+                        exe_p.chmod(0o755)
+                        proc = subprocess.run([str(exe_p)], capture_output=True, timeout=10)
+                        self.assertEqual(proc.returncode, 0, proc.stderr)
+                        self.assertEqual(struct.unpack("<q", proc.stdout)[0], expected)
+
+                elf_mos = materialize_dropin_binary(
+                    dll_bytes, entry="relu_clamp_l2_i64", args=[0, 0, 20, 0], module_name="mos_rc", os_profile="mantleos"
+                )
+                self.assertTrue(elf_mos.startswith(b"\x7fELF"))
+
+        # 5. Synthetic Win64 PE32+ MAXSD/MINSD (reg-reg + RIP-relative .data) differential parity:
+        #    orderings, +0.0/-0.0 ties, and qNaN/sNaN exact bit preservation across interpreter & native ELF.
+        from ubeloer_primitives.self_compiler.mom.native_dropin import materialize_dropin_binary
+
+        text_rva = 0x1000
+        data_rva = 0x3000  # .text=0x1000, .edata=0x2000, .data=0x3000
+        # fn(rcx=a_bits, rdx=b_bits):
+        #   xmm0 = movq rcx; xmm1 = movq rdx
+        #   maxsd xmm0, [rip+.data+0]   (floor = -0.0)
+        #   minsd xmm0, xmm1            (upper = b_bits)
+        #   movq rax, xmm0; ret
+        synth_code = (
+            bytes.fromhex("66 48 0f 6e c1")                                        # 0x00: movq xmm0, rcx
+            + bytes.fromhex("66 48 0f 6e ca")                                      # 0x05: movq xmm1, rdx
+            + bytes.fromhex("f2 0f 5f 05") + struct.pack("<i", data_rva - (text_rva + 0x12))  # 0x0a: maxsd xmm0, [rip+.data+0]
+            + bytes.fromhex("f2 0f 5d c1")                                         # 0x12: minsd xmm0, xmm1
+            + bytes.fromhex("66 48 0f 7e c0")                                      # 0x16: movq rax, xmm0
+            + bytes.fromhex("c3")                                                  # 0x1b: ret
+        )
+        neg_zero_u = 0x8000000000000000
+        pos_zero_u = 0x0000000000000000
+        qnan_u = 0x7FF8000000000123
+        snan_u = 0x7FF0000000000001
+        pe_synth = build_minimal_pe32plus(
+            synth_code,
+            exports={"pe_maxmin_mem": 0},
+            data_bytes=struct.pack("<Q", neg_zero_u),
+        )
+        crate_synth = lift_pe32plus_to_mom(pe_synth, module_name="pe_maxmin_mem_synth")
+
+        def _f64_u(v: float) -> int:
+            return struct.unpack("<Q", struct.pack("<d", v))[0]
+
+        def _s64(u: int) -> int:
+            return struct.unpack("<q", struct.pack("<Q", u))[0]
+
+        synth_cases = [
+            ("clamp_mid", _f64_u(3.5), _f64_u(10.0), _f64_u(3.5)),
+            ("clamp_hi", _f64_u(25.0), _f64_u(10.0), _f64_u(10.0)),
+            ("clamp_neg_to_neg0", _f64_u(-5.0), _f64_u(10.0), neg_zero_u),
+            ("tie_pos0_neg0_then_pos0", pos_zero_u, pos_zero_u, pos_zero_u),
+            ("tie_pos0_neg0_then_neg0", pos_zero_u, neg_zero_u, neg_zero_u),
+            ("qnan_a_selects_neg0", qnan_u, _f64_u(10.0), neg_zero_u),
+            ("qnan_b_preserved", _f64_u(3.5), qnan_u, qnan_u),
+            ("snan_b_preserved", _f64_u(3.5), snan_u, snan_u),
+        ]
+        with tempfile.TemporaryDirectory(prefix="pe-a5b-synth-") as td:
+            td_path = Path(td)
+            for idx, (label, a_u, b_u, exp_u) in enumerate(synth_cases):
+                with self.subTest(synth_maxmin=label):
+                    got_interp = run_lifted_pe_function(crate_synth, "pe_maxmin_mem", [_s64(a_u), _s64(b_u)])
+                    self.assertEqual(got_interp & 0xFFFFFFFFFFFFFFFF, exp_u)
+                    elf_lin = materialize_dropin_binary(
+                        pe_synth, entry="pe_maxmin_mem", args=[_s64(a_u), _s64(b_u)], module_name=f"pe_mm_{idx}"
+                    )
+                    exe_p = td_path / f"pe_mm_{idx}"
+                    exe_p.write_bytes(elf_lin)
+                    exe_p.chmod(0o755)
+                    proc = subprocess.run([str(exe_p)], capture_output=True, timeout=10)
+                    self.assertEqual(proc.returncode, 0, proc.stderr)
+                    self.assertEqual(struct.unpack("<Q", proc.stdout)[0], exp_u)
+
+        # 6. High-level lift_pe32plus_to_mom fail-closed checks for unsupported MAXSD/MINSD encodings
+        high_level_bad_mm = [
+            ("lift_maxpd_66", "66 0f 5f c1 c3"),
+            ("lift_minpd_66", "66 0f 5d c1 c3"),
+            ("lift_maxss_f3", "f3 0f 5f c1 c3"),
+            ("lift_minss_f3", "f3 0f 5d c1 c3"),
+            ("lift_maxps_bare", "0f 5f c1 c3"),
+            ("lift_minps_bare", "0f 5d c1 c3"),
+            ("lift_maxsd_rex_w", "f2 48 0f 5f c1 c3"),
+            ("lift_minsd_reg_rex_x", "f2 42 0f 5d c1 c3"),
+            ("lift_maxsd_dup_f2", "f2 f2 0f 5f c1 c3"),
+        ]
+        for label, hex_bytes in high_level_bad_mm:
+            with self.subTest(lift_bad_maxmin=label):
+                pe_bad = build_minimal_pe32plus(bytes.fromhex(hex_bytes), exports={"bad_mm": 0})
+                with self.assertRaises(PeLiftError, msg=f"{label} must fail closed in lift_pe32plus_to_mom"):
+                    lift_pe32plus_to_mom(pe_bad, module_name=label)
+
 
 if __name__ == "__main__":
     unittest.main()
