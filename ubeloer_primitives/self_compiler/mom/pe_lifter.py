@@ -843,25 +843,53 @@ def lift_pe32plus_to_mom(
     text_limit = min(text_limit, len(text_sec.data))
     text_bytes = text_sec.data[:text_limit]
 
+    def _require_in_code_section(label: str, rva: int) -> int:
+        if text_start <= rva < text_start + text_limit:
+            return rva - text_start
+        sec = image.rva_to_section(rva)
+        if sec is None:
+            raise PeLiftError(
+                f"{label} at RVA 0x{rva:x} is outside mapped PE32+ sections"
+            )
+        if sec.index == text_sec.index:
+            raise PeLiftError(
+                f"{label} at RVA 0x{rva:x} exceeds code section '{text_sec.name}' raw bytes "
+                f"(0x{text_start:x}..0x{text_start + text_limit:x})"
+            )
+        if sec.is_executable:
+            raise PeLiftError(
+                f"{label} at RVA 0x{rva:x} targets secondary executable section '{sec.name}' "
+                f"(only single code section '{text_sec.name}' is supported)"
+            )
+        raise PeLiftError(
+            f"{label} at RVA 0x{rva:x} targets non-executable section '{sec.name}'"
+        )
+
     # Collect liftable function start offsets (relative to text_sec.virtual_address)
     candidates: List[Tuple[int, str]] = []
     seen_rvas: Dict[int, str] = {}
     for exp in image.exports:
-        if text_start <= exp.rva < text_start + text_limit:
-            off = exp.rva - text_start
-            candidates.append((off, exp.name))
-            seen_rvas[exp.rva] = exp.name
+        off = _require_in_code_section(f"PE32+ export '{exp.name}'", exp.rva)
+        candidates.append((off, exp.name))
+        seen_rvas[exp.rva] = exp.name
 
-    if image.entry_rva != 0 and text_start <= image.entry_rva < text_start + text_limit:
+    if image.entry_rva != 0:
+        entry_off = _require_in_code_section("PE32+ entrypoint", image.entry_rva)
         if image.entry_rva not in seen_rvas:
-            candidates.append((image.entry_rva - text_start, "_entry"))
+            candidates.append((entry_off, "_entry"))
             seen_rvas[image.entry_rva] = "_entry"
 
     # Discover unexported internal functions from .pdata RUNTIME_FUNCTION starts
-    for begin_rva in sorted((image.pdata_bounds or {}).keys()):
-        if text_start <= begin_rva < text_start + text_limit and begin_rva not in seen_rvas:
+    for begin_rva, end_rva in sorted((image.pdata_bounds or {}).items()):
+        begin_off = _require_in_code_section("PE32+ .pdata RUNTIME_FUNCTION", begin_rva)
+        if end_rva > text_start + text_limit:
+            raise PeLiftError(
+                f"PE32+ .pdata RUNTIME_FUNCTION 0x{begin_rva:x}..0x{end_rva:x} exceeds code section "
+                f"'{text_sec.name}' raw bytes (0x{text_start:x}..0x{text_start + text_limit:x})"
+            )
+        if begin_rva not in seen_rvas:
             synth_name = f"sub_{begin_rva:x}"
-            candidates.append((begin_rva - text_start, synth_name))
+            candidates.append((begin_off, synth_name))
             seen_rvas[begin_rva] = synth_name
 
     if not candidates:

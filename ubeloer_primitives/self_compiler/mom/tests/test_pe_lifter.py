@@ -1229,6 +1229,136 @@ __attribute__((ms_abi)) uint64_t pop_weight(uint64_t x, uint64_t idx) {
         with self.assertRaisesRegex(PeLiftError, "Forwarded PE export"):
             parse_pe32plus(bytes(pe_fwd_alias))
 
+    def test_pe32plus_non_text_sole_executable_section_native_parity(self) -> None:
+        """A valid PE32+ image whose sole executable section is named '.code' (not '.text')
+        lifts and matches interpreter + native ELF64 execution."""
+        import struct
+        import subprocess
+        import tempfile
+        from pathlib import Path
+
+        from ubeloer_primitives.self_compiler.mom.native_dropin import materialize_dropin_binary
+
+        text_rva = 0x1000
+        rdata_rva = 0x3000  # .code=0x1000, .edata=0x2000, .rdata=0x3000
+        rdata = struct.pack("<Q", 777)
+        # mov rax, [rip + disp32]; add rax, rcx; ret
+        disp = struct.pack("<i", rdata_rva - (text_rva + 7))
+        code = bytes.fromhex("48 8b 05") + disp + bytes.fromhex("48 01 c8 c3")
+        pe_buf = bytearray(build_minimal_pe32plus(code, exports={"add_const": 0}, rdata_bytes=rdata))
+
+        # Locate section table and rename ".text" -> ".code"
+        pe_off = struct.unpack_from("<I", pe_buf, 0x3C)[0]
+        opt_size = struct.unpack_from("<H", pe_buf, pe_off + 20)[0]
+        sec_table_off = pe_off + 24 + opt_size
+        self.assertEqual(pe_buf[sec_table_off : sec_table_off + 8], b".text\x00\x00\x00")
+        pe_buf[sec_table_off : sec_table_off + 8] = b".code\x00\x00\x00"
+        pe_bytes = bytes(pe_buf)
+
+        parsed = parse_pe32plus(pe_bytes)
+        self.assertNotIn(".text", parsed.sections_by_name)
+        self.assertIn(".code", parsed.sections_by_name)
+        crate = lift_pe32plus_to_mom(pe_bytes, module_name="pe_non_text")
+
+        with tempfile.TemporaryDirectory(prefix="pe-code-sec-") as td:
+            td_path = Path(td)
+            for idx, arg in enumerate([0, 23, -100]):
+                expected = arg + 777
+                with self.subTest(arg=arg):
+                    self.assertEqual(run_lifted_pe_function(crate, "add_const", [arg]), expected)
+                    elf_bytes = materialize_dropin_binary(
+                        pe_bytes, "add_const", [arg], module_name="pe_non_text_nat"
+                    )
+                    exe_p = td_path / f"code_{idx}"
+                    exe_p.write_bytes(elf_bytes)
+                    exe_p.chmod(0o755)
+                    proc = subprocess.run([str(exe_p)], capture_output=True, timeout=10)
+                    self.assertEqual(proc.returncode, 0, proc.stderr)
+                    self.assertEqual(struct.unpack("<q", proc.stdout)[0], expected)
+
+    def test_pe32plus_out_of_code_section_entry_export_and_pdata_fail_closed(self) -> None:
+        """entry_rva, exports, and .pdata entries targeting non-executable sections,
+        unmapped RVAs, or secondary executable sections must fail closed with concrete diagnostics."""
+        import struct
+
+        fn0 = bytes.fromhex("48 89 c8 c3")  # mov rax, rcx; ret
+        rdata = struct.pack("<QQ", 123, 456)
+        pe_base = build_minimal_pe32plus(
+            fn0,
+            exports={"good_fn": 0, "bad_exp": 0},
+            rdata_bytes=rdata,
+            pdata_entries=[(0, len(fn0))],
+        )
+        img = parse_pe32plus(pe_base)
+        pe_off = struct.unpack_from("<I", pe_base, 0x3C)[0]
+        opt_off = pe_off + 24
+        opt_size = struct.unpack_from("<H", pe_base, pe_off + 20)[0]
+        sec_table_off = opt_off + opt_size
+
+        edata_sec = img.sections_by_name[".edata"]
+        rdata_sec = img.sections_by_name[".rdata"]
+        pdata_sec = img.sections_by_name[".pdata"]
+        edata_off = edata_sec.raw_offset
+        addr_funcs_rva = struct.unpack_from("<I", pe_base, edata_off + 28)[0]
+        funcs_off = edata_off + (addr_funcs_rva - edata_sec.virtual_address)
+        # Sorted exports: index 0 = "bad_exp", index 1 = "good_fn"
+        rdata_sec_hdr_off = sec_table_off + rdata_sec.index * 40
+
+        # 1. entry_rva targeting non-executable .rdata
+        buf = bytearray(pe_base)
+        struct.pack_into("<I", buf, opt_off + 16, rdata_sec.virtual_address)
+        with self.assertRaisesRegex(PeLiftError, "PE32\\+ entrypoint at RVA .* targets non-executable section '\\.rdata'"):
+            lift_pe32plus_to_mom(bytes(buf), module_name="bad_entry_rdata")
+
+        # 2. entry_rva targeting unmapped RVA
+        buf = bytearray(pe_base)
+        struct.pack_into("<I", buf, opt_off + 16, 0x99000)
+        with self.assertRaisesRegex(PeLiftError, "PE32\\+ entrypoint at RVA 0x99000 is outside mapped PE32\\+ sections"):
+            lift_pe32plus_to_mom(bytes(buf), module_name="bad_entry_unmapped")
+
+        # 3. Export targeting non-executable .rdata (data export unsupported)
+        buf = bytearray(pe_base)
+        struct.pack_into("<I", buf, funcs_off, rdata_sec.virtual_address)
+        with self.assertRaisesRegex(PeLiftError, "PE32\\+ export 'bad_exp' at RVA .* targets non-executable section '\\.rdata'"):
+            lift_pe32plus_to_mom(bytes(buf), module_name="bad_exp_rdata")
+
+        # 4. Export targeting unmapped RVA
+        buf = bytearray(pe_base)
+        struct.pack_into("<I", buf, funcs_off, 0x88000)
+        with self.assertRaisesRegex(PeLiftError, "PE32\\+ export 'bad_exp' at RVA 0x88000 is outside mapped PE32\\+ sections"):
+            lift_pe32plus_to_mom(bytes(buf), module_name="bad_exp_unmapped")
+
+        # 5. Secondary executable section (.rdata marked IMAGE_SCN_MEM_EXECUTE alongside .text):
+        #    5a. Export targeting secondary executable section
+        buf = bytearray(pe_base)
+        struct.pack_into("<I", buf, rdata_sec_hdr_off + 36, rdata_sec.characteristics | 0x20000000)
+        struct.pack_into("<I", buf, funcs_off, rdata_sec.virtual_address)
+        with self.assertRaisesRegex(
+            PeLiftError,
+            "PE32\\+ export 'bad_exp' at RVA .* targets secondary executable section '\\.rdata' \\(only single code section '\\.text' is supported\\)",
+        ):
+            lift_pe32plus_to_mom(bytes(buf), module_name="sec_exec_exp")
+
+        #    5b. entry_rva targeting secondary executable section
+        buf = bytearray(pe_base)
+        struct.pack_into("<I", buf, rdata_sec_hdr_off + 36, rdata_sec.characteristics | 0x20000000)
+        struct.pack_into("<I", buf, opt_off + 16, rdata_sec.virtual_address)
+        with self.assertRaisesRegex(
+            PeLiftError,
+            "PE32\\+ entrypoint at RVA .* targets secondary executable section '\\.rdata'",
+        ):
+            lift_pe32plus_to_mom(bytes(buf), module_name="sec_exec_entry")
+
+        #    5c. .pdata RUNTIME_FUNCTION targeting secondary executable section
+        buf = bytearray(pe_base)
+        struct.pack_into("<I", buf, rdata_sec_hdr_off + 36, rdata_sec.characteristics | 0x20000000)
+        struct.pack_into("<III", buf, pdata_sec.raw_offset, rdata_sec.virtual_address, rdata_sec.virtual_address + 4, 0)
+        with self.assertRaisesRegex(
+            PeLiftError,
+            "PE32\\+ \\.pdata RUNTIME_FUNCTION at RVA .* targets secondary executable section '\\.rdata'",
+        ):
+            lift_pe32plus_to_mom(bytes(buf), module_name="sec_exec_pdata")
+
 
 if __name__ == "__main__":
     unittest.main()
