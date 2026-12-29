@@ -1042,6 +1042,193 @@ __attribute__((ms_abi)) uint64_t pop_weight(uint64_t x, uint64_t idx) {
         with self.assertRaisesRegex(PeLiftError, "target RVA 0x1000 is outside mapped data sections"):
             lift_pe32plus_to_mom(pe_text_ptr, module_name="pe_dir64_text")
 
+    def test_pe32plus_aliased_exports_self_loop_rip_reloc_and_win64_stack_args_parity(self) -> None:
+        """Aliased PE32+ exports (both single-slot num_names > num_funcs and multi-slot same-RVA)
+        deduplicate RIP-relative relocations, lower alias E9 self-jumps to local BR (not sibling
+        CALL_DIRECT), preserve Win64 5th stack arg, and match interpreter + native ELF64 parity."""
+        import struct
+        import subprocess
+        import tempfile
+        from pathlib import Path
+        from unittest import mock
+
+        from ubeloer_primitives.self_compiler.mom import pe_lifter as pe_mod
+        from ubeloer_primitives.self_compiler.mom.microop import MicroopKind
+        from ubeloer_primitives.self_compiler.mom.native_dropin import materialize_dropin_binary
+
+        text_rva = 0x1000
+        rdata_rva = 0x3000  # .text=0x1000, .edata=0x2000, .rdata=0x3000
+        rdata = struct.pack("<Q", 1000)
+
+        # Win64 5-arg function with E9 self-loop to offset 0 + RIP-rel .rdata load + [rsp+40] stack arg:
+        #   0: test rcx, rcx               (48 85 c9)
+        #   3: jle +12 -> 17               (7e 0c)
+        #   5: add rdx, r8                 (4c 01 c2)
+        #   8: sub rcx, 1                  (48 83 e9 01)
+        #  12: jmp -17 -> 0                (e9 ef ff ff ff)
+        #  17: mov rax, [rip + disp32]     (48 8b 05 <disp32>, next_ip=24)
+        #  24: add rax, rdx                (48 01 d0)
+        #  27: add rax, r9                 (4c 01 c8)
+        #  30: add rax, [rsp+0x28]         (48 03 44 24 28)
+        #  35: ret                         (c3)
+        disp = struct.pack("<i", rdata_rva - (text_rva + 24))
+        loop_code = (
+            bytes.fromhex("48 85 c9 7e 0c 4c 01 c2 48 83 e9 01 e9 ef ff ff ff")
+            + bytes.fromhex("48 8b 05") + disp
+            + bytes.fromhex("48 01 d0 4c 01 c8 48 03 44 24 28 c3")
+        )
+        self.assertEqual(len(loop_code), 36)
+
+        # 1. Single-slot alias: num_funcs=1, num_names=2, both names point to ordinal slot 0.
+        base_pe = bytearray(
+            build_minimal_pe32plus(
+                loop_code,
+                exports={"alpha_loop": 0, "zeta_loop": 0},
+                rdata_bytes=rdata,
+            )
+        )
+        base_img = parse_pe32plus(bytes(base_pe))
+        edata_sec = base_img.sections_by_name[".edata"]
+        edata_off = edata_sec.raw_offset
+        addr_ords_rva = struct.unpack_from("<I", base_pe, edata_off + 36)[0]
+        ords_off = edata_off + (addr_ords_rva - edata_sec.virtual_address)
+        struct.pack_into("<I", base_pe, edata_off + 20, 1)  # NumberOfFunctions = 1 < NumberOfNames = 2
+        struct.pack_into("<HH", base_pe, ords_off, 0, 0)    # both names map to ordinal slot 0
+        single_slot_pe = bytes(base_pe)
+
+        parsed = parse_pe32plus(single_slot_pe)
+        self.assertEqual([(e.name, e.ordinal, e.rva) for e in parsed.exports], [
+            ("alpha_loop", 1, text_rva),
+            ("zeta_loop", 1, text_rva),
+        ])
+
+        with mock.patch.object(
+            pe_mod, "_synthesize_pe_rip_relocs", wraps=pe_mod._synthesize_pe_rip_relocs
+        ) as spy_relocs:
+            crate = lift_pe32plus_to_mom(single_slot_pe, module_name="pe_alias_single")
+        self.assertEqual(spy_relocs.call_count, 1)
+
+        fns_by_name = {fn.name: fn for fn in crate.modules[0].functions}
+        self.assertEqual(sorted(fns_by_name.keys()), ["alpha_loop", "zeta_loop"])
+        for alias_name in ("alpha_loop", "zeta_loop"):
+            call_ops = [op for op in fns_by_name[alias_name].microops if op.kind == MicroopKind.CALL_DIRECT]
+            self.assertEqual(call_ops, [], f"Alias {alias_name} emitted spurious CALL_DIRECT on self-loop")
+
+        with tempfile.TemporaryDirectory(prefix="pe-alias-nat-") as td:
+            td_path = Path(td)
+            cases = [
+                (0, 10, 7, 3, 5),
+                (5, 10, 7, 3, 5),
+                (50, -20, 3, 11, 42),
+            ]
+            for cidx, args in enumerate(cases):
+                n, acc, step, bias, stack_bonus = args
+                expected = 1000 + acc + n * step + bias + stack_bonus
+                for alias_name in ("alpha_loop", "zeta_loop"):
+                    with self.subTest(alias=alias_name, args=args):
+                        self.assertEqual(run_lifted_pe_function(crate, alias_name, list(args)), expected)
+                        elf_bytes = materialize_dropin_binary(
+                            single_slot_pe, alias_name, list(args), module_name="pe_alias_nat"
+                        )
+                        exe_p = td_path / f"{alias_name}_{cidx}"
+                        exe_p.write_bytes(elf_bytes)
+                        exe_p.chmod(0o755)
+                        proc = subprocess.run([str(exe_p)], capture_output=True, timeout=10)
+                        self.assertEqual(proc.returncode, 0, proc.stderr)
+                        self.assertEqual(struct.unpack("<q", proc.stdout)[0], expected)
+
+            # 2. Multi-slot alias + external caller E8 direct call resolves deterministically to canonical fn_id=0.
+            # caller(rcx, rdx): call alpha_alias (off 0); ret
+            # alpha_alias / beta_alias at off 0: mov rax, rcx; add rax, rdx; ret (7 bytes: 48 89 c8 48 01 d0 c3)
+            # pad to off 16; caller at off 16: e8 eb ff ff ff c3 (next_ip=21, 21-21=0)
+            fn_body = bytes.fromhex("48 89 c8 48 01 d0 c3")
+            caller_code = bytes.fromhex("e8 eb ff ff ff c3")
+            multi_text = fn_body + b"\xcc" * (16 - len(fn_body)) + caller_code
+            multi_pe = build_minimal_pe32plus(
+                multi_text,
+                exports={"alpha_alias": 0, "beta_alias": 0, "caller": 16},
+            )
+            multi_crate = lift_pe32plus_to_mom(multi_pe, module_name="pe_alias_multi")
+            multi_fns = {fn.name: fn for fn in multi_crate.modules[0].functions}
+            caller_calls = [op for op in multi_fns["caller"].microops if op.kind == MicroopKind.CALL_DIRECT]
+            self.assertEqual(len(caller_calls), 1)
+            self.assertEqual(caller_calls[0].operands[0].value, 0)  # canonical first sorted alias ("alpha_alias")
+            for entry_name in ("alpha_alias", "beta_alias", "caller"):
+                with self.subTest(multi_entry=entry_name):
+                    self.assertEqual(run_lifted_pe_function(multi_crate, entry_name, [19, 23]), 42)
+                    elf_bytes = materialize_dropin_binary(
+                        multi_pe, entry_name, [19, 23], module_name="pe_alias_multi_nat"
+                    )
+                    exe_p = td_path / f"multi_{entry_name}"
+                    exe_p.write_bytes(elf_bytes)
+                    exe_p.chmod(0o755)
+                    proc = subprocess.run([str(exe_p)], capture_output=True, timeout=10)
+                    self.assertEqual(proc.returncode, 0, proc.stderr)
+                    self.assertEqual(struct.unpack("<q", proc.stdout)[0], 42)
+
+    def test_pe32plus_aliased_exports_and_named_zero_rva_fail_closed(self) -> None:
+        """Named zero-RVA exports, zero-function/nonzero-name counts, excessive name counts,
+        duplicate alias names, out-of-range ordinals, and forwarded aliases fail closed,
+        while ordinal-only empty slots remain skipped."""
+        import struct
+
+        fn0 = bytes.fromhex("48 89 c8 c3")  # mov rax, rcx; ret
+        pe_base = build_minimal_pe32plus(
+            fn0,
+            exports={"a_fn": 0, "b_fn": 0},
+            ordinal_exports={3: None},  # empty ordinal-only slot (fn_rva == 0) must still skip cleanly
+        )
+        ok_img = parse_pe32plus(pe_base)
+        self.assertEqual([e.name for e in ok_img.exports], ["a_fn", "b_fn"])
+        edata_sec = ok_img.sections_by_name[".edata"]
+        edata_off = edata_sec.raw_offset
+        addr_funcs_rva, addr_names_rva, addr_ords_rva = struct.unpack_from("<III", pe_base, edata_off + 28)
+        funcs_off = edata_off + (addr_funcs_rva - edata_sec.virtual_address)
+        names_off = edata_off + (addr_names_rva - edata_sec.virtual_address)
+        ords_off = edata_off + (addr_ords_rva - edata_sec.virtual_address)
+
+        # 1. Named export resolving to fn_rva == 0 fails closed
+        pe_zero_named = bytearray(pe_base)
+        struct.pack_into("<I", pe_zero_named, funcs_off, 0)
+        with self.assertRaisesRegex(PeLiftError, "Zero RVA for named PE export 'a_fn'"):
+            parse_pe32plus(bytes(pe_zero_named))
+
+        # 2. num_funcs == 0 with num_names > 0 fails closed
+        pe_zero_funcs = bytearray(pe_base)
+        struct.pack_into("<II", pe_zero_funcs, edata_off + 20, 0, 1)
+        with self.assertRaisesRegex(PeLiftError, "Invalid export table counts"):
+            parse_pe32plus(bytes(pe_zero_funcs))
+
+        # 3. num_names > _MAX_EXPORTS fails closed
+        pe_too_many_names = bytearray(pe_base)
+        struct.pack_into("<I", pe_too_many_names, edata_off + 24, 65537)
+        with self.assertRaisesRegex(PeLiftError, "Invalid export table counts"):
+            parse_pe32plus(bytes(pe_too_many_names))
+
+        # 4. Duplicate identical export names on aliased ordinal slot fail closed
+        pe_dup_name = bytearray(pe_base)
+        first_name_rva = struct.unpack_from("<I", pe_dup_name, names_off)[0]
+        struct.pack_into("<I", pe_dup_name, names_off + 4, first_name_rva)
+        struct.pack_into("<I", pe_dup_name, edata_off + 20, 1)
+        struct.pack_into("<HH", pe_dup_name, ords_off, 0, 0)
+        with self.assertRaisesRegex(PeLiftError, "Duplicate PE export name 'a_fn'"):
+            parse_pe32plus(bytes(pe_dup_name))
+
+        # 5. Out-of-range ordinal index on aliased table fails closed
+        pe_oob_ord = bytearray(pe_base)
+        struct.pack_into("<I", pe_oob_ord, edata_off + 20, 1)
+        struct.pack_into("<HH", pe_oob_ord, ords_off, 0, 1)
+        with self.assertRaisesRegex(PeLiftError, "Export ordinal index 1 out of range"):
+            parse_pe32plus(bytes(pe_oob_ord))
+
+        # 6. Forwarded aliased export fails closed
+        pe_fwd_alias = bytearray(pe_base)
+        struct.pack_into("<I", pe_fwd_alias, edata_off + 20, 1)
+        struct.pack_into("<HH", pe_fwd_alias, ords_off, 0, 0)
+        struct.pack_into("<I", pe_fwd_alias, funcs_off, edata_sec.virtual_address + 40)
+        with self.assertRaisesRegex(PeLiftError, "Forwarded PE export"):
+            parse_pe32plus(bytes(pe_fwd_alias))
+
 
 if __name__ == "__main__":
     unittest.main()

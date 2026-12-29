@@ -526,7 +526,7 @@ def parse_pe32plus(data: bytes) -> PeImage:
             addr_names_rva,
             addr_ords_rva,
         ) = struct.unpack_from("<IIHHIIIIIII", data, exp_off)
-        if num_funcs > _MAX_EXPORTS or num_names > _MAX_EXPORTS or num_names > num_funcs:
+        if num_funcs > _MAX_EXPORTS or num_names > _MAX_EXPORTS or (num_names > 0 and num_funcs == 0):
             raise PeLiftError(
                 f"Invalid export table counts: functions={num_funcs}, names={num_names}"
             )
@@ -572,6 +572,8 @@ def parse_pe32plus(data: bytes) -> PeImage:
                     fn_name = _read_cstr_in_section(data, name_sec, name_off)
                     if not fn_name:
                         raise PeLiftError(f"Empty export name at index {i}")
+                    if fn_rva == 0:
+                        raise PeLiftError(f"Zero RVA for named PE export '{fn_name}'")
                     if fn_name in image.exports_by_name:
                         raise PeLiftError(f"Duplicate PE export name '{fn_name}'")
                     exp = PeExport(name=fn_name, ordinal=ordinal_base + ord_idx, rva=fn_rva)
@@ -886,7 +888,7 @@ def lift_pe32plus_to_mom(
     fn_ids_by_section_off: Dict[int, int] = {}
     for idx, (off, name) in enumerate(selected):
         fn_ids_by_name[name] = idx
-        fn_ids_by_section_off[off] = idx
+        fn_ids_by_section_off.setdefault(off, idx)
 
     # Materialize non-executable readable PE data sections (.rdata/.data/.bss) into
     # GLOBAL_DATA_BASE and record RVA ranges for RIP-relative relocation synthesis.
@@ -953,6 +955,7 @@ def lift_pe32plus_to_mom(
     relocs_by_sec_off: Dict[int, ElfReloc] = {}
     data_sym_addrs: Dict[int, int] = {}
     next_sym_id = 1
+    synthesized_reloc_spans: set[Tuple[int, int]] = set()
 
     functions: List[MicroopFn] = []
     for off, name in selected:
@@ -975,7 +978,8 @@ def lift_pe32plus_to_mom(
         else:
             end_off = next_start_map[off]
             code = _trim_pe_padding(text_bytes[off:end_off])
-        if mapped_data_ranges:
+        span_key = (off, len(code))
+        if mapped_data_ranges and span_key not in synthesized_reloc_spans:
             next_sym_id = _synthesize_pe_rip_relocs(
                 code=code,
                 text_rva=text_start,
@@ -985,13 +989,20 @@ def lift_pe32plus_to_mom(
                 data_sym_addrs=data_sym_addrs,
                 next_sym_id=next_sym_id,
             )
+            synthesized_reloc_spans.add(span_key)
+        fn_id = fn_ids_by_name[name]
+        if fn_ids_by_section_off.get(off) == fn_id:
+            fn_ids_by_off_for_fn = fn_ids_by_section_off
+        else:
+            fn_ids_by_off_for_fn = dict(fn_ids_by_section_off)
+            fn_ids_by_off_for_fn[off] = fn_id
         try:
             fn = lift_function_bytes(
                 fn_name=name,
                 code=code,
                 fn_section_offset=off,
                 fn_ids_by_name=fn_ids_by_name,
-                fn_ids_by_section_off=fn_ids_by_section_off,
+                fn_ids_by_section_off=fn_ids_by_off_for_fn,
                 relocs_by_sec_off=relocs_by_sec_off,
                 data_sym_addrs=data_sym_addrs,
             )
