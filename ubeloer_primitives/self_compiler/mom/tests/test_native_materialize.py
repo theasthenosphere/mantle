@@ -218,9 +218,12 @@ class NativeMaterializeTests(unittest.TestCase):
         self.assertEqual(native, oracle)
 
     def test_flag_inert_shl_and_alu_preserve_prior_cmp_flags(self) -> None:
-        """Regression for OpenCode review blocker #1: SHL_R / ALU ops are flag-inert
-        in the MOM oracle and must preserve prior CMP_R/TEST_R flags natively."""
-        # Exact OpenCode repro: cmp rdi, 1; shl rdi, 1; je +6; mov eax, 2; ret; mov eax, 1; ret
+        """2-operand SHL_R / ALU ops are flag-inert in the MOM oracle and must
+        preserve prior CMP_R/TEST_R flags natively; lifted x86-64 shifts (3-op
+        SHL_R with width) update flags on non-zero count per x86-64 semantics."""
+        # Lifted x86-64: cmp rdi, 1; shl rdi, 1; je +6; mov eax, 2; ret; mov eax, 1; ret
+        # On real x86-64, shl rdi, 1 overwrites ZF from cmp rdi, 1:
+        #   rdi=1 -> 2 (ZF=0 -> 2), rdi=2 -> 4 (ZF=0 -> 2), rdi=0 -> 0 (ZF=1 -> 1).
         repro_code = bytes.fromhex("4883ff0148d1e77406b802000000c3b801000000c3")
         fn = lift_function_bytes(
             fn_name="repro_shl_flags",
@@ -233,15 +236,40 @@ class NativeMaterializeTests(unittest.TestCase):
         )
         mod = MicroopModule(name="m", functions=[fn], data_segment=DataSegment(data=b""))
         crate = MicroopCrate(name="c", target=Target.X86_64Linux, modules=[mod])
-        for arg, expected in ((1, 1), (2, 2), (0, 2)):
+        for arg, expected in ((1, 2), (2, 2), (0, 1)):
             oracle = run_dropin_crate(crate, "repro_shl_flags", [arg])
             native = _run_materialized_native(crate, "repro_shl_flags", [arg])
             self.assertEqual(oracle, expected)
-            self.assertEqual(native, oracle, f"flag preservation mismatch for arg={arg}")
+            self.assertEqual(native, oracle, f"lifted shift flag mismatch for arg={arg}")
 
-        # Also verify RSP SUB_R/ADD_R (lowered via flag-inert LEA) + XOR_R preserve live flags
+        # Hand-authored 2-operand SHL_R remains flag-inert and must preserve CMP_R flags.
         rax = Operand.reg(PhysReg(RegClass.GPR, 0))
         rdi = Operand.reg(PhysReg(RegClass.GPR, 7))
+        mops_2op = [
+            Microop(MicroopKind.CMP_R, [rdi, Operand.imm(1), Operand.imm(64)]),
+            Microop(MicroopKind.SHL_R, [rdi, Operand.imm(1)]),
+            Microop(MicroopKind.BR_IF, [Operand.label(5), Operand.cond(CC_EQ)]),
+            Microop(MicroopKind.LOAD_IMM, [rax, Operand.imm(2)]),
+            Microop(MicroopKind.RET, []),
+            Microop(MicroopKind.LOAD_IMM, [rax, Operand.imm(1)]),
+            Microop(MicroopKind.RET, []),
+        ]
+        crate_2op = MicroopCrate(
+            name="c_2op",
+            target=Target.X86_64Linux,
+            modules=[MicroopModule(
+                name="m",
+                functions=[MicroopFn(name="shl_2op_inert", microops=mops_2op)],
+                data_segment=DataSegment(data=b""),
+            )],
+        )
+        for arg, expected in ((1, 1), (2, 2), (0, 2)):
+            oracle = run_dropin_crate(crate_2op, "shl_2op_inert", [arg])
+            native = _run_materialized_native(crate_2op, "shl_2op_inert", [arg])
+            self.assertEqual(oracle, expected)
+            self.assertEqual(native, oracle, f"2-op flag preservation mismatch for arg={arg}")
+
+        # Also verify RSP SUB_R/ADD_R (lowered via flag-inert LEA) + XOR_R preserve live flags
         rsp = Operand.reg(PhysReg(RegClass.GPR, 4))
         mops = [
             Microop(MicroopKind.CMP_R, [rdi, Operand.imm(7), Operand.imm(64)]),
@@ -3344,6 +3372,156 @@ int64_t qdot_table(uint64_t x_pack, int64_t bias) {
                     self._assert_mantleos_elf_admit(
                         mantleos_elf, expect_data_vaddr=MANTLEOS_DATA_BASE
                     )
+
+    def test_shift_width_flags_parity_and_fail_closed(self) -> None:
+        """3-operand SHL_R/SHR_R/SAR_R parity vs MicroopInterpreter across widths
+        1/2/4/8, imm & CL counts, ZF/SF/CF/OF flags, count==0 flag preservation,
+        virtual/high/byte-REX registers, and fail-closed validation."""
+        rax = Operand.reg(PhysReg(RegClass.GPR, 0))
+        rcx = Operand.reg(PhysReg(RegClass.GPR, 1))
+        rdi = Operand.reg(PhysReg(RegClass.GPR, 7))
+        rsi = Operand.reg(PhysReg(RegClass.GPR, 6))
+        r8 = Operand.reg(PhysReg(RegClass.GPR, 8))
+        g16 = Operand.reg(PhysReg(RegClass.GPR, 16))
+
+        def _make_crate(name: str, mops: list[Microop]) -> MicroopCrate:
+            return MicroopCrate(
+                name=name,
+                target=Target.X86_64Linux,
+                modules=[MicroopModule(
+                    name="m",
+                    functions=[MicroopFn(name=name, microops=mops)],
+                    data_segment=DataSegment(data=b""),
+                )],
+            )
+
+        # 1. Value + ZF/CF/LT parity across widths 1, 2, 4, 8 for imm & CL counts,
+        #    including count==0 / count==32 / count==64 flag preservation.
+        #    Args: (rdi=val, rsi=cnt, rdx=prior_cmp_val) -> packs
+        #      bit0: ZF (CC_EQ), bit1: CF (CC_ULT), bit2: LT (CC_LT),
+        #      plus shifted value in upper bits (tested separately).
+        for kind in (MicroopKind.SHL_R, MicroopKind.SHR_R, MicroopKind.SAR_R):
+            for width in (1, 2, 4, 8):
+                # Test CL-variable shift with preceding CMP_R(rsi, 0) + flag-inert ADD_R
+                # so prior flags must survive into the shift when (CL & mask) == 0.
+                # Args: rdi=val, rsi=cnt_in_cl, rdx=prior_a (compared against 0).
+                rdx = Operand.reg(PhysReg(RegClass.GPR, 2))
+                for cc_name, cc in (("eq", CC_EQ), ("ult", CC_ULT), ("lt", CC_LT)):
+                    mops = [
+                        Microop(MicroopKind.MOV_R, [rax, rdi]),
+                        Microop(MicroopKind.MOV_R, [rcx, rsi]),
+                        Microop(MicroopKind.CMP_R, [rdx, Operand.imm(0), Operand.imm(64)]),
+                        Microop(MicroopKind.ADD_R, [r8, Operand.imm(1)]),  # flag-inert before CL shift
+                        Microop(kind, [rax, rcx, Operand.imm(width)]),
+                        Microop(MicroopKind.BR_IF, [Operand.label(8), Operand.cond(cc)]),
+                        Microop(MicroopKind.LOAD_IMM, [rax, Operand.imm(10)]),
+                        Microop(MicroopKind.RET, []),
+                        Microop(MicroopKind.LOAD_IMM, [rax, Operand.imm(20)]),
+                        Microop(MicroopKind.RET, []),
+                    ]
+                    crate = _make_crate(f"sh_{kind.name}_{width}_{cc_name}", mops)
+                    # Test counts where flags are architecturally defined:
+                    # 0 (preserves prior CMP), 1 (defines ZF/SF/CF/OF),
+                    # 2 (defines ZF/SF/CF; skip CC_LT for cnt>1 since OF is x86-undefined),
+                    # 32 (eff 0 for width 1/2/4; eff 32 for width 8),
+                    # 64 (eff 0 for all widths).
+                    cnts = (0, 1, 32, 64) if cc == CC_LT else (0, 1, 2, 32, 64)
+                    vals = (
+                        0,
+                        1,
+                        0x80,
+                        0xFF,
+                        0x8000,
+                        0x80000001,
+                        0xDEADBEEF00000003,
+                        0x8000000000000001,
+                    )
+                    for val in vals:
+                        for cnt in cnts:
+                            # Skip CF check when eff_cnt > bits (undefined on x86 for 8/16-bit)
+                            eff = cnt & (0x3F if width == 8 else 0x1F)
+                            if cc == CC_ULT and eff > width * 8:
+                                continue
+                            # Skip CC_LT when eff_cnt > 1 (OF undefined on x86)
+                            if cc == CC_LT and eff > 1:
+                                continue
+                            for prior in (0, 1):
+                                with self.subTest(
+                                    kind=kind.name, width=width, cc=cc_name,
+                                    val=hex(val), cnt=cnt, prior=prior,
+                                ):
+                                    oracle = run_dropin_crate(crate, crate.name, [val, cnt, prior])
+                                    native = _run_materialized_native(crate, crate.name, [val, cnt, prior])
+                                    self.assertEqual(native, oracle)
+
+        # 2. Value parity for width=1 on SIL/DIL (hd=6/7, requires REX to avoid DH/BH!),
+        #    width=4 zero-extension at count==0 / CL==32, virtual GPR g16, and dst==RCX.
+        value_cases = [
+            ("byte_dil_imm", [
+                Microop(MicroopKind.SHL_R, [rdi, Operand.imm(1), Operand.imm(1)]),
+                Microop(MicroopKind.MOV_R, [rax, rdi]),
+                Microop(MicroopKind.RET, []),
+            ], [0x1122334455667781]),
+            ("byte_sil_cl", [
+                Microop(MicroopKind.LOAD_IMM, [rcx, Operand.imm(2)]),
+                Microop(MicroopKind.SHR_R, [rsi, rcx, Operand.imm(1)]),
+                Microop(MicroopKind.MOV_R, [rax, rsi]),
+                Microop(MicroopKind.RET, []),
+            ], [0, 0xAABBCCDD112233FC]),
+            ("dword_zext_imm0", [
+                Microop(MicroopKind.SHR_R, [rdi, Operand.imm(0), Operand.imm(4)]),
+                Microop(MicroopKind.MOV_R, [rax, rdi]),
+                Microop(MicroopKind.RET, []),
+            ], [0xDEADBEEF12345678]),
+            ("dword_zext_cl32", [
+                Microop(MicroopKind.LOAD_IMM, [rcx, Operand.imm(32)]),
+                Microop(MicroopKind.SHL_R, [rdi, rcx, Operand.imm(4)]),
+                Microop(MicroopKind.MOV_R, [rax, rdi]),
+                Microop(MicroopKind.RET, []),
+            ], [0xDEADBEEF12345678]),
+            ("vreg_g16_sar", [
+                Microop(MicroopKind.MOV_R, [g16, rdi]),
+                Microop(MicroopKind.SAR_R, [g16, Operand.imm(3), Operand.imm(4)]),
+                Microop(MicroopKind.MOV_R, [rax, g16]),
+                Microop(MicroopKind.RET, []),
+            ], [0x0000000080000010]),
+            ("dst_rcx_cl", [
+                Microop(MicroopKind.MOV_R, [rcx, rdi]),
+                Microop(MicroopKind.SHL_R, [rcx, rcx, Operand.imm(8)]),
+                Microop(MicroopKind.MOV_R, [rax, rcx]),
+                Microop(MicroopKind.RET, []),
+            ], [0x0000000000000003]),
+        ]
+        for cname, mops, args in value_cases:
+            with self.subTest(case=cname):
+                crate = _make_crate(cname, mops)
+                oracle = run_dropin_crate(crate, cname, args)
+                native = _run_materialized_native(crate, cname, args)
+                self.assertEqual(native, oracle)
+
+        # 3. Fail-closed validation in both MicroopInterpreter and native_materialize.
+        bad_cases = [
+            ("too_few", [Microop(MicroopKind.SHR_R, [rax]), Microop(MicroopKind.RET, [])], "expects 2 or 3 operands"),
+            ("too_many", [Microop(MicroopKind.SHL_R, [rax, Operand.imm(1), Operand.imm(4), Operand.imm(0)]), Microop(MicroopKind.RET, [])], "expects 2 or 3 operands"),
+            ("bad_width_0", [Microop(MicroopKind.SHR_R, [rax, Operand.imm(1), Operand.imm(0)]), Microop(MicroopKind.RET, [])], "unsupported SHR_R width"),
+            ("bad_width_3", [Microop(MicroopKind.SAR_R, [rax, Operand.imm(1), Operand.imm(3)]), Microop(MicroopKind.RET, [])], "unsupported SAR_R width"),
+            ("bad_width_16", [Microop(MicroopKind.SHL_R, [rax, Operand.imm(1), Operand.imm(16)]), Microop(MicroopKind.RET, [])], "unsupported SHL_R width"),
+            ("bad_width_tag", [Microop(MicroopKind.SHR_R, [rax, Operand.imm(1), rax]), Microop(MicroopKind.RET, [])], "width operand must be imm"),
+        ]
+        for bname, mops, msg in bad_cases:
+            with self.subTest(bad=bname):
+                crate = _make_crate(bname, mops)
+                with self.assertRaisesRegex(MaterializeError, msg):
+                    materialize_crate_to_elf64(crate, bname)
+                with self.assertRaisesRegex(Exception, msg):
+                    run_dropin_crate(crate, bname, [1])
+        # Non-RCX register count fails closed in native_materialize
+        non_rcx_crate = _make_crate("non_rcx_shift", [
+            Microop(MicroopKind.SHR_R, [rax, rsi, Operand.imm(4)]),
+            Microop(MicroopKind.RET, []),
+        ])
+        with self.assertRaisesRegex(MaterializeError, "register shift count must be RCX/CL"):
+            materialize_crate_to_elf64(non_rcx_crate, "non_rcx_shift")
 
 
 if __name__ == "__main__":

@@ -629,12 +629,77 @@ class MicroopInterpreter:
             dst = self._resolve_reg(ops[0])
             self._write_gpr(dst, ~self._read_gpr(dst))
             return None
-        if k == MicroopKind.SHL_R:
-            return self._binary_gpr(ops, lambda a, b: a << (b & 63))
-        if k == MicroopKind.SHR_R:
-            return self._binary_gpr(ops, lambda a, b: (a & _MASK64) >> (b & 63))
-        if k == MicroopKind.SAR_R:
-            return self._binary_gpr(ops, lambda a, b: a >> (b & 63))
+        if k in (MicroopKind.SHL_R, MicroopKind.SHR_R, MicroopKind.SAR_R):
+            if len(ops) == 2:
+                if k == MicroopKind.SHL_R:
+                    return self._binary_gpr(ops, lambda a, b: a << (b & 63))
+                if k == MicroopKind.SHR_R:
+                    return self._binary_gpr(ops, lambda a, b: (a & _MASK64) >> (b & 63))
+                return self._binary_gpr(ops, lambda a, b: a >> (b & 63))
+            if len(ops) != 3:
+                raise MicroopRuntimeError(
+                    f"{k.name} expects 2 or 3 operands, got {len(ops)}"
+                )
+            if ops[2].tag != "imm":
+                raise MicroopRuntimeError(
+                    f"{k.name} width operand must be imm, got {ops[2]!r}"
+                )
+            width = int(ops[2].value)
+            if width not in (1, 2, 4, 8):
+                raise MicroopRuntimeError(f"unsupported {k.name} width {width}")
+            dst = self._resolve_reg(ops[0])
+            if ops[1].tag == "imm":
+                raw_count = int(ops[1].value) & 0xFF
+            else:
+                raw_count = self._read_gpr(self._resolve_reg(ops[1])) & 0xFF
+            bits = width * 8
+            mask = (1 << bits) - 1
+            sign_bit = 1 << (bits - 1)
+            eff_cnt = raw_count & (0x3F if width == 8 else 0x1F)
+            full_orig = self._read_gpr(dst) & _MASK64
+            orig = full_orig & mask
+            if eff_cnt == 0:
+                if width == 4:
+                    # Hardware 32-bit shift with effective count 0 zero-extends dst
+                    # while preserving all EFLAGS.
+                    self._write_gpr(dst, orig)
+                return None
+            if k == MicroopKind.SHL_R:
+                result = (orig << eff_cnt) & mask
+                carry = ((orig >> (bits - eff_cnt)) & 1) if eff_cnt <= bits else 0
+            elif k == MicroopKind.SHR_R:
+                result = orig >> eff_cnt
+                carry = ((orig >> (eff_cnt - 1)) & 1) if eff_cnt <= bits else 0
+            else:
+                signed_orig = orig - (1 << bits) if (orig & sign_bit) else orig
+                result = (signed_orig >> eff_cnt) & mask
+                carry = (
+                    ((orig >> (eff_cnt - 1)) & 1)
+                    if eff_cnt < bits
+                    else ((orig >> (bits - 1)) & 1)
+                )
+            if width in (1, 2):
+                self._write_gpr(dst, (full_orig & ~mask) | result)
+            else:
+                self._write_gpr(dst, result)
+            zero = result == 0
+            sign = (result & sign_bit) != 0
+            if eff_cnt == 1:
+                if k == MicroopKind.SHL_R:
+                    overflow = sign != bool(carry)
+                elif k == MicroopKind.SHR_R:
+                    overflow = (orig & sign_bit) != 0
+                else:
+                    overflow = False
+            else:
+                # x86 defines OF only for count == 1; model deterministically as False
+                # for count > 1 (matching SHLD_R/SHRD_R).
+                overflow = False
+            self._flags_zero = zero
+            self._flags_sign = sign
+            self._flags_below = bool(carry)
+            self._flags_less = sign != overflow
+            return None
 
         # What: Double-precision shifts (`shld`/`shrd`): shift dst while pulling
         #       bits from src. Operands: [dst, src, count (imm8 or RCX), width].

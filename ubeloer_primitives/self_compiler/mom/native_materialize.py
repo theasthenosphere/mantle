@@ -456,6 +456,15 @@ def _compute_flags_live_after(mops: List[Microop]) -> List[bool]:
                 MicroopKind.ATOMIC_CAS,
             ):
                 in_v = False
+            elif (
+                k in (MicroopKind.SHL_R, MicroopKind.SHR_R, MicroopKind.SAR_R)
+                and len(ops) == 3
+                and ops[1].tag == "imm"
+                and ops[2].tag == "imm"
+                and int(ops[2].value) in (1, 2, 4, 8)
+                and (int(ops[1].value) & (0x3F if int(ops[2].value) == 8 else 0x1F)) != 0
+            ):
+                in_v = False
             else:
                 in_v = out_v
 
@@ -619,7 +628,17 @@ def _encode_function(
 
         # Preserve hardware RFLAGS across flag-inert MOM ALU/shift/rotate/inc/dec/neg ops
         # whenever a subsequent BR_IF can observe the prior CMP_R/TEST_R flags.
-        preserve_flags = (k in _FLAG_CLOBBERING_KINDS) and flags_live_after[mop_idx]
+        # 3-operand SHL_R/SHR_R/SAR_R carry an explicit x86 operand width (1/2/4/8) and
+        # intentionally update RFLAGS on non-zero effective count (preserving RFLAGS on 0).
+        is_flag_setting_shift = (
+            k in (MicroopKind.SHL_R, MicroopKind.SHR_R, MicroopKind.SAR_R)
+            and len(ops) == 3
+        )
+        preserve_flags = (
+            (k in _FLAG_CLOBBERING_KINDS)
+            and (not is_flag_setting_shift)
+            and flags_live_after[mop_idx]
+        )
         if preserve_flags:
             if not ops:
                 raise MaterializeError(f"{fn.name}@{mop_idx}: {k.name} missing destination operand")
@@ -826,23 +845,37 @@ def _encode_function(
             continue
 
         if k in (MicroopKind.SHL_R, MicroopKind.SHR_R, MicroopKind.SAR_R):
+            if len(ops) < 2 or len(ops) > 3:
+                raise MaterializeError(
+                    f"{fn.name}@{mop_idx}: {k.name} expects 2 or 3 operands, got {len(ops)}"
+                )
             ext = {MicroopKind.SHL_R: 4, MicroopKind.SHR_R: 5, MicroopKind.SAR_R: 7}[k]
             dst = _check_gpr(ops[0])
+            if len(ops) == 3:
+                if ops[2].tag != "imm":
+                    raise MaterializeError(
+                        f"{fn.name}@{mop_idx}: {k.name} width operand must be imm, got {ops[2]!r}"
+                    )
+                width = int(ops[2].value)
+                if width not in (1, 2, 4, 8):
+                    raise MaterializeError(
+                        f"{fn.name}@{mop_idx}: unsupported {k.name} width {width}"
+                    )
+            else:
+                width = 8
             if ops[1].tag == "imm":
-                cnt = int(ops[1].value) & 0x3F
+                cnt = int(ops[1].value) & (0xFF if len(ops) == 3 else 0x3F)
                 vmap, rplan = _resolve_regs(buf, [dst], [dst])
                 hd = vmap.get(dst, dst)
-                buf.append(_rex(w=1, b=(hd >> 3)))
-                buf.extend((0xC1, _modrm(3, ext, hd & 7), cnt))
+                _emit_rotate_imm(buf, ext, hd, width, cnt)
                 _finish_regs(buf, rplan)
             elif ops[1].tag == "reg":
                 src = _check_gpr(ops[1])
                 if src != 1:  # CL
                     raise MaterializeError(f"{fn.name}@{mop_idx}: register shift count must be RCX/CL")
-                vmap, rplan = _resolve_regs(buf, [dst], [dst])
+                vmap, rplan = _resolve_regs(buf, [dst, 1], [dst])
                 hd = vmap.get(dst, dst)
-                buf.append(_rex(w=1, b=(hd >> 3)))
-                buf.extend((0xD3, _modrm(3, ext, hd & 7)))
+                _emit_rotate_cl(buf, ext, hd, width)
                 _finish_regs(buf, rplan)
             else:
                 raise MaterializeError(f"{fn.name}@{mop_idx}: unsupported shift operand {ops[1]!r}")

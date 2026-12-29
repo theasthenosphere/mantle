@@ -539,6 +539,18 @@ def _alu_flags_are_dead(mops: List[Microop], start: int, cache: dict[int, bool])
         if k in _FLAG_SETTER_KINDS:
             result = True
             break
+        if (
+            k in (MicroopKind.SHL_R, MicroopKind.SHR_R, MicroopKind.SAR_R)
+            and len(mop.operands) == 3
+            and mop.operands[1].tag == "imm"
+            and mop.operands[2].tag == "imm"
+        ):
+            w = int(mop.operands[2].value)
+            if w in (1, 2, 4, 8):
+                eff = int(mop.operands[1].value) & (0x3F if w == 8 else 0x1F)
+                if eff != 0:
+                    result = True
+                    break
         # RET can expose flags to a caller in the interpreter.
         if k == MicroopKind.RET:
             break
@@ -768,34 +780,6 @@ def _emit_word_alu_mem_src(
     mops.append(Microop(MicroopKind.AND_R, [Operand.reg(t1), Operand.imm(0xFFFF)]))
     _emit_set_low_word_reg(mops, dst, t1)
     _emit_alu_flags_cmp(mops, t1, 16)
-
-
-def _emit_subword_shift(
-    mops: List[Microop], kind: MicroopKind, dst: PhysReg, bits: int,
-    count_reg: Optional[PhysReg], count_imm: Optional[int],
-) -> None:
-    """Shift low 8/16 bits of dst preserving upper bits; count masked to 5 bits."""
-    mask = (1 << bits) - 1
-    sign_bit = 1 << (bits - 1)
-    t1 = _SCRATCH_TMP1
-    mops.append(Microop(MicroopKind.MOV_R, [Operand.reg(t1), Operand.reg(dst)]))
-    mops.append(Microop(MicroopKind.AND_R, [Operand.reg(t1), Operand.imm(mask)]))
-    if kind == MicroopKind.SAR_R:
-        mops.append(Microop(MicroopKind.XOR_R, [Operand.reg(t1), Operand.imm(sign_bit)]))
-        mops.append(Microop(MicroopKind.SUB_R, [Operand.reg(t1), Operand.imm(sign_bit)]))
-    if count_reg is not None:
-        t2 = _SCRATCH_TMP2
-        mops.append(Microop(MicroopKind.MOV_R, [Operand.reg(t2), Operand.reg(count_reg)]))
-        mops.append(Microop(MicroopKind.AND_R, [Operand.reg(t2), Operand.imm(0x1F)]))
-        shift_rhs = Operand.reg(t2)
-    else:
-        shift_rhs = Operand.imm((count_imm if count_imm is not None else 0) & 0x1F)
-    mops.append(Microop(kind, [Operand.reg(t1), shift_rhs]))
-    mops.append(Microop(MicroopKind.AND_R, [Operand.reg(t1), Operand.imm(mask)]))
-    if bits == 8:
-        _emit_set_low_byte_reg(mops, dst, t1)
-    else:
-        _emit_set_low_word_reg(mops, dst, t1)
 
 
 def _emit_word_incdec(
@@ -1256,17 +1240,15 @@ def lift_function_bytes(
                     count_imm = code[pos]
                     pos += 1
                 dst = _GPRS[rm | (rex_b << 3)]
+                count_op = Operand.reg(count_reg) if count_reg is not None else Operand.imm(count_imm or 0)
                 if reg_f in (0, 1):
                     rot_kind = MicroopKind.ROL_R if reg_f == 0 else MicroopKind.ROR_R
-                    count_op = Operand.reg(count_reg) if count_reg is not None else Operand.imm(count_imm or 0)
                     mops.append(Microop(rot_kind, [Operand.reg(dst), count_op, Operand.imm(2)]))
                     continue
                 shift_map = {4: MicroopKind.SHL_R, 5: MicroopKind.SHR_R, 7: MicroopKind.SAR_R}
                 if reg_f not in shift_map:
                     raise ElfLiftError(f"{fn_name}+0x{insn_off:x}: unsupported 0x66 shift 0x{op:02x} /{reg_f}")
-                _emit_subword_shift(
-                    mops, shift_map[reg_f], dst, 16, count_reg, count_imm,
-                )
+                mops.append(Microop(shift_map[reg_f], [Operand.reg(dst), count_op, Operand.imm(2)]))
                 continue
             if op == 0x89:
                 src = _GPRS[reg_f | (rex_r << 3)]
@@ -2489,17 +2471,15 @@ def lift_function_bytes(
                 count_imm = code[pos]
                 pos += 1
             dst = _GPRS[rm | (rex_b << 3)]
+            count_op = Operand.reg(count_reg) if count_reg is not None else Operand.imm(count_imm or 0)
             if subop in (0, 1):
                 rot_kind = MicroopKind.ROL_R if subop == 0 else MicroopKind.ROR_R
-                count_op = Operand.reg(count_reg) if count_reg is not None else Operand.imm(count_imm or 0)
                 mops.append(Microop(rot_kind, [Operand.reg(dst), count_op, Operand.imm(1)]))
                 continue
             shift_map = {4: MicroopKind.SHL_R, 5: MicroopKind.SHR_R, 7: MicroopKind.SAR_R}
             if subop not in shift_map:
                 raise ElfLiftError(f"{fn_name}+0x{insn_off:x}: unsupported byte shift 0x{op:02x} /{subop}")
-            _emit_subword_shift(
-                mops, shift_map[subop], dst, 8, count_reg, count_imm,
-            )
+            mops.append(Microop(shift_map[subop], [Operand.reg(dst), count_op, Operand.imm(1)]))
             continue
 
         # Shifts: 0xC1 (imm8), 0xD1 (by 1), 0xD3 (by CL)
@@ -2532,14 +2512,9 @@ def lift_function_bytes(
             if subop not in _SHIFT_MAP:
                 raise ElfLiftError(f"{fn_name}+0x{insn_off:x}: unsupported shift 0x{op:02x} /{subop}")
             kind = _SHIFT_MAP[subop]
-            if not rex_w:
-                if kind == MicroopKind.SHR_R:
-                    _emit_zext32(mops, dst)
-                elif kind == MicroopKind.SAR_R:
-                    _emit_sext32(mops, dst)
-            mops.append(Microop(kind, [Operand.reg(dst), count_op]))
-            if not rex_w:
-                _emit_zext32(mops, dst)
+            mops.append(Microop(
+                kind, [Operand.reg(dst), count_op, Operand.imm(8 if rex_w else 4)],
+            ))
             continue
 
         # Group 3 byte (0xF6): /0,/1 TEST imm8, /2 NOT, /3 NEG (reg or mem)
