@@ -282,7 +282,8 @@ def _validate_mantleos_elf(path: Path) -> None:
                 if entry_size > note_end - cursor:
                     raise MaterializeError("MantleOS output has a truncated PT_NOTE entry payload")
                 if (
-                    namesz == 8
+                    cursor == p_offset
+                    and namesz == 8
                     and descsz == 16
                     and n_type == 1
                     and blob[cursor : cursor + 36] == MANTLEOS_UBMETA_NOTE

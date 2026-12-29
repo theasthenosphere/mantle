@@ -930,10 +930,20 @@ int64_t global_lookup(int64_t idx, int64_t extra) {
         # 9. Corrupted ABI descriptor (keep UBELoER\0 and major=1, corrupt features word)
         note_off = struct.unpack_from("<Q", valid_mos, e_phoff + note_idx * 56 + 8)[0]
         mut_bad_desc = _mut(lambda b: struct.pack_into("<I", b, note_off + 28, 0xDEADBEEF))
+        # 10. Valid ubmeta placed as second note behind a 12-byte dummy note (guest only checks first note)
+        def _make_second_note(b: bytearray) -> None:
+            new_note_off = len(b)
+            dummy_note = struct.pack("<III", 0, 0, 0)
+            b.extend(dummy_note)
+            b.extend(mantle_dropin.MANTLEOS_UBMETA_NOTE)
+            struct.pack_into("<Q", b, e_phoff + note_idx * 56 + 8, new_note_off)
+            struct.pack_into("<Q", b, e_phoff + note_idx * 56 + 32, len(dummy_note) + len(mantle_dropin.MANTLEOS_UBMETA_NOTE))
+            struct.pack_into("<Q", b, e_phoff + note_idx * 56 + 40, len(dummy_note) + len(mantle_dropin.MANTLEOS_UBMETA_NOTE))
+        mut_second_note = _mut(_make_second_note)
 
         with tempfile.TemporaryDirectory(prefix="test-mantle-dropin-mos-val-") as td:
             td_path = Path(td)
-            # Cross-check mutations 1..8 against BOTH _validate_mantleos_elf and guest_validator
+            # Cross-check mutations against BOTH _validate_mantleos_elf and guest_validator
             for label, bad_bytes, check_guest in (
                 ("linux_elf", mut_linux, True),
                 ("rwx_load", mut_rwx, True),
@@ -944,6 +954,7 @@ int64_t global_lookup(int64_t idx, int64_t extra) {
                 ("overlap_load", mut_overlap, True),
                 ("non_exec_entry", mut_noexec, True),
                 ("bad_abi_desc", mut_bad_desc, False),
+                ("second_note_ubmeta", mut_second_note, True),
             ):
                 with self.subTest(case=label):
                     p = td_path / f"bad_{label}.elf"
