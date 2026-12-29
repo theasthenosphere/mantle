@@ -797,6 +797,14 @@ _SCRATCH_ADDR = PhysReg(RegClass.GPR, 16)
 _SCRATCH_VAL = PhysReg(RegClass.GPR, 17)
 _SCRATCH_TMP1 = PhysReg(RegClass.GPR, 18)
 _SCRATCH_TMP2 = PhysReg(RegClass.GPR, 19)
+# Dedicated virtual GPR20 scratch+96, reserved exclusively for Win64
+# volatile-XMM low-64 spill/restore around scalar-f64 memory temporaries.
+# Never used by integer/address/value lowering and never as a memory base.
+# Closed scalar-harness soundness boundary: MOVQ_FROM_XMM/MOVQ_TO_XMM save and
+# restore only low 64 bits and zero upper 64 bits, which is sound only while
+# XMM bits [127:64] are unobservable across the self-contained MOM subset and
+# the spilled tmp_x is a Win64-volatile XMM0..5 (never nonvolatile XMM6..15).
+_SCRATCH_SPILL = PhysReg(RegClass.GPR, 20)
 
 # Marker comment on synthetic CMP_R microops that only model architectural
 # condition flags after a non-CMP ALU instruction. The MicroopInterpreter
@@ -1324,11 +1332,32 @@ def _xmm_temp_candidates(target: Target, fn_name: str) -> Tuple[int, ...]:
 
 
 def _resolve_xmm_temp_placeholders(
-    mops: List[Microop], fn_name: str, target: Target,
-) -> List[Microop]:
-    """Replace XMM temp placeholders with one unused ABI-volatile XMM register."""
+    mops: List[Microop],
+    fn_name: str,
+    target: Target,
+    off_to_mop: Dict[int, int],
+    branch_fixups: List[Tuple[int, int, int, int]],
+) -> Tuple[List[Microop], Dict[int, int], List[Tuple[int, int, int, int]]]:
+    """Resolve scalar f64 memory temp placeholders.
+
+    Normal path: lowest unused ABI-volatile XMM (Win64 0..5; SysV 0..15).
+    Win64 fallback when all XMM0..5 are referenced: spill/restore a volatile
+    tmp_x low-64 via dedicated GPR20 scratch (never XMM6..15) and remap mop
+    indices, off_to_mop, labels, and branch fixups when inserting save/restore.
+    SysV all-XMM0..15 exhaustion remains fail-closed.
+    """
+    placeholder_idx = _XMM_TEMP_PLACEHOLDER.idx
+
+    def _is_placeholder(op: Operand) -> bool:
+        return (
+            op.tag == "reg"
+            and isinstance(op.value, PhysReg)
+            and op.value.cls == RegClass.XMM
+            and op.value.idx == placeholder_idx
+        )
+
     used_xmm: set = set()
-    has_placeholder = False
+    placeholder_count = 0
     for mop in mops:
         for op in mop.operands:
             if (
@@ -1337,50 +1366,123 @@ def _resolve_xmm_temp_placeholders(
                 and op.value.cls == RegClass.XMM
             ):
                 idx = op.value.idx
-                if idx == _XMM_TEMP_PLACEHOLDER.idx:
-                    has_placeholder = True
+                if idx == placeholder_idx:
+                    placeholder_count += 1
                 elif 0 <= idx < len(_XMMS):
                     used_xmm.add(idx)
-    if not has_placeholder:
-        return mops
+    if placeholder_count == 0:
+        return mops, off_to_mop, branch_fixups
+
+    sites: List[Tuple[int, int, int, Optional[int]]] = []
+    for i, mop in enumerate(mops):
+        if mop.kind is not MicroopKind.MOVQ_TO_XMM or not mop.operands or not _is_placeholder(mop.operands[0]):
+            continue
+        if i < 1 or i + 1 >= len(mops):
+            raise ElfLiftError(f"{fn_name}: malformed scalar f64 XMM temp sequence")
+        if mops[i - 1].kind is not MicroopKind.LOAD_R:
+            raise ElfLiftError(f"{fn_name}: malformed scalar f64 XMM temp load sequence")
+        fop = mops[i + 1]
+        if sum(1 for op in fop.operands if _is_placeholder(op)) != 1:
+            raise ElfLiftError(f"{fn_name}: malformed scalar f64 XMM temp FP sequence")
+        dst_x_idx: Optional[int] = None
+        if fop.operands and fop.operands[0].tag == "reg":
+            v = fop.operands[0].value
+            if isinstance(v, PhysReg) and v.cls == RegClass.XMM:
+                dst_x_idx = v.idx
+        sites.append((i - 1, i, i + 1, dst_x_idx))
+    if placeholder_count != 2 * len(sites):
+        raise ElfLiftError(f"{fn_name}: unexpected scalar f64 XMM temp placeholder layout")
+
     candidates = _xmm_temp_candidates(target, fn_name)
     free_idx = next((i for i in candidates if i not in used_xmm), None)
-    if free_idx is None:
-        if target is Target.X86_64Windows:
-            raise ElfLiftError(
-                f"{fn_name}: no unused volatile XMM register available for scalar f64 "
-                f"memory temporary (Win64 XMM0..XMM5 all referenced; XMM6..XMM15 are "
-                f"nonvolatile); fail-closed"
-            )
+    if free_idx is not None:
+        temp_reg = _XMMS[free_idx]
+        resolved: List[Microop] = []
+        for mop in mops:
+            if any(_is_placeholder(op) for op in mop.operands):
+                new_ops = [
+                    Operand.reg(temp_reg) if _is_placeholder(op) else op
+                    for op in mop.operands
+                ]
+                resolved.append(Microop(mop.kind, new_ops, mop.comment, mop.segment))
+            else:
+                resolved.append(mop)
+        return resolved, off_to_mop, branch_fixups
+
+    if target is not Target.X86_64Windows:
         raise ElfLiftError(
             f"{fn_name}: no unused XMM register available for scalar f64 memory temporary "
             f"(all XMM0..XMM15 are referenced); fail-closed"
         )
-    temp_reg = _XMMS[free_idx]
-    resolved: List[Microop] = []
-    for mop in mops:
-        if any(
-            op.tag == "reg"
-            and isinstance(op.value, PhysReg)
-            and op.value.cls == RegClass.XMM
-            and op.value.idx == _XMM_TEMP_PLACEHOLDER.idx
-            for op in mop.operands
-        ):
-            new_ops = [
-                Operand.reg(temp_reg)
-                if (
-                    op.tag == "reg"
-                    and isinstance(op.value, PhysReg)
-                    and op.value.cls == RegClass.XMM
-                    and op.value.idx == _XMM_TEMP_PLACEHOLDER.idx
-                )
-                else op
-                for op in mop.operands
-            ]
-            resolved.append(Microop(mop.kind, new_ops, mop.comment, mop.segment))
+
+    # Win64-only spill fallback: tmp_x is always volatile XMM0..5 (never
+    # XMM6..15), saved/restored low-64 via dedicated GPR20 scratch+96.
+    insert_before: Dict[int, List[Microop]] = {}
+    insert_after: Dict[int, List[Microop]] = {}
+    placeholder_repl: Dict[int, PhysReg] = {}
+    for load_idx, movq_idx, fop_idx, dst_x_idx in sites:
+        if dst_x_idx is None:
+            tmp_idx = 0  # CVTTSD2SI r64, m64: no XMM destination
         else:
-            resolved.append(mop)
-    return resolved
+            tmp_idx = 0 if dst_x_idx != 0 else 1
+        if not (0 <= tmp_idx < 6):
+            raise ElfLiftError(f"{fn_name}: invalid Win64 volatile XMM temp index {tmp_idx}")
+        tmp_reg = _XMMS[tmp_idx]
+        if load_idx in insert_before or movq_idx in placeholder_repl or fop_idx in placeholder_repl:
+            raise ElfLiftError(f"{fn_name}: overlapping scalar f64 XMM temp sites")
+        placeholder_repl[movq_idx] = tmp_reg
+        placeholder_repl[fop_idx] = tmp_reg
+        insert_before[load_idx] = [Microop(
+            MicroopKind.MOVQ_FROM_XMM,
+            [Operand.reg(_SCRATCH_SPILL), Operand.reg(tmp_reg)],
+        )]
+        insert_after[fop_idx] = [Microop(
+            MicroopKind.MOVQ_TO_XMM,
+            [Operand.reg(tmp_reg), Operand.reg(_SCRATCH_SPILL)],
+        )]
+
+    old_to_group_start = [0] * (len(mops) + 1)
+    old_to_exact = [0] * len(mops)
+    cursor = 0
+    for i in range(len(mops)):
+        old_to_group_start[i] = cursor
+        cursor += len(insert_before.get(i, ()))
+        old_to_exact[i] = cursor
+        cursor += 1
+        cursor += len(insert_after.get(i, ()))
+    old_to_group_start[len(mops)] = cursor
+
+    new_mops: List[Microop] = []
+    for i, mop in enumerate(mops):
+        new_mops.extend(insert_before.get(i, ()))
+        new_ops: List[Operand] = []
+        for op in mop.operands:
+            if _is_placeholder(op):
+                repl = placeholder_repl.get(i)
+                if repl is None:
+                    raise ElfLiftError(f"{fn_name}: unresolved scalar f64 XMM temp placeholder")
+                new_ops.append(Operand.reg(repl))
+            elif op.tag == "label":
+                v = op.value
+                if not isinstance(v, int) or not (0 <= v <= len(mops)):
+                    raise ElfLiftError(f"{fn_name}: invalid MOM label during XMM spill remap")
+                new_ops.append(Operand.label(old_to_group_start[v]))
+            else:
+                new_ops.append(op)
+        new_mops.append(Microop(mop.kind, new_ops, mop.comment, mop.segment))
+        new_mops.extend(insert_after.get(i, ()))
+
+    new_off_to_mop: Dict[int, int] = {}
+    for off, old_idx in off_to_mop.items():
+        if not (0 <= old_idx <= len(mops)):
+            raise ElfLiftError(f"{fn_name}: invalid instruction mop index during XMM spill remap")
+        new_off_to_mop[off] = old_to_group_start[old_idx]
+    new_fixups: List[Tuple[int, int, int, int]] = []
+    for mop_idx, op_idx, target_off, src_off in branch_fixups:
+        if not (0 <= mop_idx < len(mops)):
+            raise ElfLiftError(f"{fn_name}: invalid branch mop index during XMM spill remap")
+        new_fixups.append((old_to_exact[mop_idx], op_idx, target_off, src_off))
+    return new_mops, new_off_to_mop, new_fixups
 
 
 def lift_function_bytes(
@@ -3721,6 +3823,12 @@ def lift_function_bytes(
     if span_tracker is not None and prev_insn_off is not None:
         span_tracker.record(prev_insn_off, n)
 
+    # Resolve XMM temp placeholders (and Win64 GPR20 spill insertions) before
+    # branch labels/off_to_mop are fixed so inserted mops shift targets safely.
+    mops, off_to_mop, branch_fixups = _resolve_xmm_temp_placeholders(
+        mops, fn_name, target, off_to_mop, branch_fixups,
+    )
+
     # Resolve all intra-function branch targets (fail-closed if target is out of range or mid-instruction)
     for mop_idx, op_idx, target_off, src_off in branch_fixups:
         if target_off not in off_to_mop:
@@ -3730,7 +3838,6 @@ def lift_function_bytes(
         mops[mop_idx].operands[op_idx] = Operand.label(off_to_mop[target_off])
 
     mops = _prune_dead_alu_flag_cmps(mops)
-    mops = _resolve_xmm_temp_placeholders(mops, fn_name, target)
 
     return MicroopFn(name=fn_name, microops=mops)
 

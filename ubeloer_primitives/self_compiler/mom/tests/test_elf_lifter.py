@@ -5318,12 +5318,13 @@ f64_xorpd_zero:
 
 
 def test_scalar_f64_windows_temp_xmm_abi_policy() -> None:
-    """Win64 target temp selection must use only volatile XMM0..XMM5, fail closed
-    when all volatile XMMs are referenced, preserve live XMM6 across nested calls,
-    and keep SysV's all-XMM0..15 volatile policy separate."""
+    """Win64 target temp selection must use only volatile XMM0..5; when all six
+    are referenced, dedicated-GPR20 low-64 spill/restore fallback preserves the
+    volatile temp, live XMM6 across nested calls, and SysV's all-XMM0..15
+    fail-closed policy separately."""
     from ubeloer_primitives.self_compiler.mom.microop import MicroopKind, RegClass, Target
     from ubeloer_primitives.self_compiler.mom.pe_lifter import (
-        PeLiftError, build_minimal_pe32plus, lift_pe32plus_to_mom, run_lifted_pe_function,
+        build_minimal_pe32plus, lift_pe32plus_to_mom, run_lifted_pe_function,
     )
 
     def _fmov_self(n: int) -> bytes:
@@ -5353,18 +5354,29 @@ def test_scalar_f64_windows_temp_xmm_abi_policy() -> None:
                 if op.tag == "reg" and op.value.cls is RegClass.XMM:
                     assert 0 <= op.value.idx <= 5, (op, mop)
 
-    # 2. Windows/default target: all volatile XMM0..5 referenced -> fail closed
-    #    instead of selecting nonvolatile XMM6..15.
+    # 2. Windows/default target: all volatile XMM0..5 referenced -> Win64
+    #    GPR20 spill/restore fallback using volatile tmp_x=XMM1 (dst XMM0).
     refs_0_5 = b"".join(_fmov_self(i) for i in range(6)) + mem_addsd_rdi
     for kwargs in ({}, {"target": Target.X86_64Windows}):
-        try:
-            lift_function_bytes("win_refs05", refs_0_5, 0, {}, {}, {}, **kwargs)
-        except ElfLiftError as exc:
-            msg = str(exc)
-            assert "no unused volatile XMM register" in msg, msg
-            assert "XMM6..XMM15 are nonvolatile" in msg, msg
-        else:
-            raise AssertionError("Win64 target must fail closed when XMM0..5 are all referenced")
+        fn_fb = lift_function_bytes("win_refs05", refs_0_5, 0, {}, {}, {}, **kwargs)
+        tail = fn_fb.microops[-6:]
+        assert [m.kind for m in tail] == [
+            MicroopKind.MOVQ_FROM_XMM, MicroopKind.LOAD_R, MicroopKind.MOVQ_TO_XMM,
+            MicroopKind.FADD, MicroopKind.MOVQ_TO_XMM, MicroopKind.RET,
+        ], (kwargs, [m.kind for m in fn_fb.microops])
+        assert tail[0].operands[0].value.idx == 20
+        assert tail[0].operands[1].value.idx == 1
+        assert tail[1].operands[0].value.idx == 18
+        assert tail[1].operands[2].tag == "imm" and tail[1].operands[2].value == 8
+        assert tail[2].operands[0].value.idx == 1
+        assert tail[2].operands[1].value.idx == 18
+        assert [op.value.idx for op in tail[3].operands] == [0, 1]
+        assert tail[4].operands[0].value.idx == 1
+        assert tail[4].operands[1].value.idx == 20
+        for mop in fn_fb.microops:
+            for op in mop.operands:
+                if op.tag == "reg" and op.value.cls is RegClass.XMM:
+                    assert 0 <= op.value.idx <= 5, (kwargs, op, mop)
 
     # 3. SysV target preserves full XMM0..15 volatile policy: same XMM0..5
     #    referenced function selects XMM6.
@@ -5401,14 +5413,22 @@ def test_scalar_f64_windows_temp_xmm_abi_policy() -> None:
     assert fn_pe.name == "mem_addsd"
     assert _temp_xmm(fn_pe) <= 5
 
-    pe_bad_code = b"".join(_fmov_self(i) for i in range(6)) + bytes.fromhex("f2 0f 58 00 c3")
-    pe_bad = build_minimal_pe32plus(pe_bad_code, exports={"bad_fn": 0})
-    try:
-        lift_pe32plus_to_mom(pe_bad, module_name="pe_win_no_volatile")
-    except PeLiftError as exc:
-        assert "no unused volatile XMM register" in str(exc), str(exc)
-    else:
-        raise AssertionError("PE function referencing all Win64 volatile XMMs must fail closed")
+    pe_fb_code = b"".join(_fmov_self(i) for i in range(6)) + bytes.fromhex("f2 0f 58 00 c3")
+    pe_fb = build_minimal_pe32plus(pe_fb_code, exports={"fb_fn": 0})
+    crate_pe_fb = lift_pe32plus_to_mom(pe_fb, module_name="pe_win_spill")
+    fn_pe_fb = crate_pe_fb.modules[0].functions[0]
+    assert fn_pe_fb.name == "fb_fn"
+    fb_tail = fn_pe_fb.microops[-6:]
+    assert [m.kind for m in fb_tail] == [
+        MicroopKind.MOVQ_FROM_XMM, MicroopKind.LOAD_R, MicroopKind.MOVQ_TO_XMM,
+        MicroopKind.FADD, MicroopKind.MOVQ_TO_XMM, MicroopKind.RET,
+    ]
+    assert fb_tail[0].operands[0].value.idx == 20
+    assert fb_tail[0].operands[1].value.idx == 1
+    for mop in fn_pe_fb.microops:
+        for op in mop.operands:
+            if op.tag == "reg" and op.value.cls is RegClass.XMM:
+                assert 0 <= op.value.idx <= 5, (op, mop)
 
     # 6. Nested PE call with live nonvolatile XMM6: callee memory temp is
     #    volatile and XMM6 bit pattern survives the call.
@@ -5436,7 +5456,8 @@ def test_scalar_f64_windows_temp_xmm_abi_policy() -> None:
         assert got == arg, f"live XMM6 arg={arg} -> {got}"
 
     # 7. Nested PE call where callee references all volatile XMM0..5 plus a
-    #    memory temp must fail closed (never select nonvolatile live XMM6).
+    #    memory temp: Win64 spill fallback keeps tmp_x volatile, saves/restores
+    #    low-64 via GPR20, and preserves caller live nonvolatile XMM6.
     callee_bad = (
         b"".join(_fmov_self(i) for i in range(6))
         + bytes.fromhex("f2 0f 58 44 24 08 c3")
@@ -5444,14 +5465,23 @@ def test_scalar_f64_windows_temp_xmm_abi_policy() -> None:
     pe_nested_bad = build_minimal_pe32plus(
         caller + callee_bad, exports={"caller": 0, "callee": len(caller)},
     )
-    try:
-        lift_pe32plus_to_mom(pe_nested_bad, module_name="pe_nested_xmm6_bad")
-    except PeLiftError as exc:
-        assert "no unused volatile XMM register" in str(exc), str(exc)
-    else:
-        raise AssertionError("nested PE callee with all volatile XMMs referenced must fail closed")
+    crate_nested_bad = lift_pe32plus_to_mom(pe_nested_bad, module_name="pe_nested_xmm6_fb")
+    fn_callee_bad = next(
+        f for f in crate_nested_bad.modules[0].functions if f.name == "callee"
+    )
+    assert any(
+        m.kind is MicroopKind.MOVQ_FROM_XMM and m.operands[0].value.idx == 20
+        for m in fn_callee_bad.microops
+    )
+    assert all(
+        not (op.tag == "reg" and op.value.cls is RegClass.XMM and op.value.idx >= 6)
+        for m in fn_callee_bad.microops for op in m.operands
+    )
+    for arg in (0, 1, -1, 0x123456789ABC, indef, nan_signed):
+        got = run_lifted_pe_function(crate_nested_bad, "caller", [arg])
+        assert got == arg, f"live XMM6 fallback arg={arg} -> {got}"
 
-    print("scalar_f64_windows_temp_xmm_abi_policy: PASS (Win64 volatile-only temp + fail-closed + live XMM6 nested call + SysV policy)")
+    print("scalar_f64_windows_temp_xmm_abi_policy: PASS (Win64 volatile-only temp + GPR20 spill fallback + live XMM6 nested call + SysV policy)")
 
 
 def test_sqrtsd_sse2_lift_matrix_and_parity() -> None:
@@ -5942,14 +5972,21 @@ def test_maxsd_minsd_sse2_lift_matrix_and_parity() -> None:
         "f2 0f 5f 07 c3"
     )
     for kwargs in ({}, {"target": Target.X86_64Windows}):
-        try:
-            lift_function_bytes("win_maxsd_refs05", refs_0_5, 0, {}, {}, {}, **kwargs)
-        except ElfLiftError as exc:
-            msg = str(exc)
-            assert "no unused volatile XMM register" in msg, msg
-            assert "XMM6..XMM15 are nonvolatile" in msg, msg
-        else:
-            raise AssertionError("Win64 MAXSD memory must fail closed when XMM0..5 all referenced")
+        fn_fb = lift_function_bytes("win_maxsd_refs05", refs_0_5, 0, {}, {}, {}, **kwargs)
+        fb_tail = fn_fb.microops[-6:]
+        assert [m.kind for m in fb_tail] == [
+            MicroopKind.MOVQ_FROM_XMM, MicroopKind.LOAD_R, MicroopKind.MOVQ_TO_XMM,
+            MicroopKind.FMAX, MicroopKind.MOVQ_TO_XMM, MicroopKind.RET,
+        ]
+        assert fb_tail[0].operands[0].value.idx == 20
+        assert fb_tail[0].operands[1].value.idx == 1
+        assert [op.value.idx for op in fb_tail[3].operands] == [0, 1]
+        assert fb_tail[4].operands[0].value.idx == 1
+        assert fb_tail[4].operands[1].value.idx == 20
+        for mop in fn_fb.microops:
+            for op in mop.operands:
+                if op.tag == "reg" and op.value.cls is XMM:
+                    assert 0 <= op.value.idx <= 5, (op, mop)
 
     fn_sysv = lift_function_bytes(
         "sysv_maxsd_refs05", refs_0_5, 0, {}, {}, {}, target=Target.X86_64Linux,
@@ -6504,6 +6541,367 @@ movaps_flags_preserved:
             assert nat == mom == mat == expected, (cmpv, hex(bits), nat, mom, mat, expected)
 
     print("movaps_movapd_sse2_lift_matrix_and_parity: PASS (reg-direct FMOV + reject matrix + ET_REL/native/materialized low-64 parity; closed-subset upper lane boundary)")
+
+
+def test_win64_gpr20_xmm_spill_fallback_and_branches() -> None:
+    """A6b Win64-only GPR20 volatile-XMM spill fallback.
+
+    Closed scalar-harness soundness boundary: save/restore uses MOVQ low-64
+    only via dedicated GPR20 scratch+96 and volatile tmp_x XMM0..5; XMM bits
+    [127:64] are unobservable under the supported scalar-f64 MOM subset, and
+    XMM6..15/red-zone are never used for spills. System V all-XMM exhaustion
+    remains fail-closed.
+    """
+    from ubeloer_primitives.self_compiler.mom.elf_lifter import (
+        _XMM_TEMP_PLACEHOLDER, _resolve_xmm_temp_placeholders,
+    )
+    from ubeloer_primitives.self_compiler.mom.microop import (
+        Microop, MicroopCrate, MicroopKind, MicroopModule, Operand, PhysReg,
+        RegClass, Target,
+    )
+    from ubeloer_primitives.self_compiler.mom.pe_lifter import (
+        build_minimal_pe32plus, lift_pe32plus_to_mom, run_lifted_pe_function,
+    )
+    from ubeloer_primitives.self_compiler.mom.native_materialize import (
+        materialize_crate_to_elf64,
+    )
+
+    GPR = RegClass.GPR
+    XMM = RegClass.XMM
+
+    def _fmov_self(n: int) -> bytes:
+        modrm = 0xC0 | ((n & 7) << 3) | (n & 7)
+        if n >= 8:
+            return bytes((0xF2, 0x45, 0x0F, 0x10, modrm))
+        return bytes((0xF2, 0x0F, 0x10, modrm))
+
+    refs = b"".join(_fmov_self(i) for i in range(6))
+
+    def _norm(op):
+        if op.tag == "reg":
+            return ("reg", op.value.cls, op.value.idx)
+        if op.tag == "mem":
+            return ("mem", op.value[0].cls, op.value[0].idx, op.value[1])
+        return (op.tag, op.value)
+
+    # 1. Win64 fallback shape for every memory-temp form when XMM0..5 are all
+    #    referenced: save XMM tmp_x via GPR20 -> LOAD_R(8) -> MOVQ_TO_XMM ->
+    #    FOP/FCVT_F2I -> restore XMM tmp_x via GPR20 -> RET.
+    forms = (
+        ("addsd", "f2 0f 58 07 c3", MicroopKind.FADD, 1, ("xmm", 0)),
+        ("subsd", "f2 0f 5c 07 c3", MicroopKind.FSUB, 1, ("xmm", 0)),
+        ("mulsd", "f2 0f 59 07 c3", MicroopKind.FMUL, 1, ("xmm", 0)),
+        ("divsd", "f2 0f 5e 07 c3", MicroopKind.FDIV, 1, ("xmm", 0)),
+        ("maxsd", "f2 0f 5f 07 c3", MicroopKind.FMAX, 1, ("xmm", 0)),
+        ("minsd", "f2 0f 5d 07 c3", MicroopKind.FMIN, 1, ("xmm", 0)),
+        ("ucomisd", "66 0f 2e 07 c3", MicroopKind.FCMP, 1, ("xmm", 0)),
+        ("cvttsd2si", "f2 48 0f 2c 07 c3", MicroopKind.FCVT_F2I, 0, ("gpr", 0)),
+        ("addsd_xmm1_dst", "f2 0f 58 0f c3", MicroopKind.FADD, 0, ("xmm", 1)),
+        ("addsd_hi_dst", "f2 44 0f 58 07 c3", MicroopKind.FADD, 0, ("xmm", 8)),
+    )
+    for name, hex_op, fop_kind, exp_tmp, dst in forms:
+        code = refs + bytes.fromhex(hex_op)
+        fn = lift_function_bytes(
+            f"win_fb_{name}", code, 0, {}, {}, {}, target=Target.X86_64Windows,
+        )
+        tail = fn.microops[-6:]
+        assert [m.kind for m in tail] == [
+            MicroopKind.MOVQ_FROM_XMM, MicroopKind.LOAD_R, MicroopKind.MOVQ_TO_XMM,
+            fop_kind, MicroopKind.MOVQ_TO_XMM, MicroopKind.RET,
+        ], (name, [(m.kind, tuple(_norm(o) for o in m.operands)) for m in fn.microops])
+        assert tuple(_norm(o) for o in tail[0].operands) == (
+            ("reg", GPR, 20), ("reg", XMM, exp_tmp),
+        ), (name, tail[0])
+        assert tuple(_norm(o) for o in tail[1].operands) == (
+            ("reg", GPR, 18), ("mem", GPR, 7, 0), ("imm", 8),
+        ), (name, tail[1])
+        assert tuple(_norm(o) for o in tail[2].operands) == (
+            ("reg", XMM, exp_tmp), ("reg", GPR, 18),
+        ), (name, tail[2])
+        if dst[0] == "xmm":
+            assert tuple(_norm(o) for o in tail[3].operands) == (
+                ("reg", XMM, dst[1]), ("reg", XMM, exp_tmp),
+            ), (name, tail[3])
+        else:
+            assert tuple(_norm(o) for o in tail[3].operands) == (
+                ("reg", GPR, dst[1]), ("reg", XMM, exp_tmp),
+            ), (name, tail[3])
+        assert tuple(_norm(o) for o in tail[4].operands) == (
+            ("reg", XMM, exp_tmp), ("reg", GPR, 20),
+        ), (name, tail[4])
+        # No nonvolatile XMM temp and no GPR21/-1/17/19 in fallback spill ops.
+        for mop in tail[:5]:
+            virtual = {
+                op.value.idx for op in mop.operands
+                if op.tag == "reg" and op.value.cls is GPR and op.value.idx >= 16
+            }
+            assert len(virtual) <= 2, (name, mop, virtual)
+            assert 21 not in virtual, (name, mop)
+            if mop.kind in (MicroopKind.MOVQ_FROM_XMM, MicroopKind.MOVQ_TO_XMM):
+                assert all(op.tag != "mem" for op in mop.operands)
+                assert not any(
+                    op.tag == "reg" and op.value.cls is XMM and 6 <= op.value.idx <= 15
+                    for op in mop.operands
+                ), (name, mop)
+        # Only explicit architectural dst may be XMM6..15 in whole function.
+        if dst[0] == "xmm" and dst[1] >= 6:
+            assert dst[1] == 8
+        else:
+            assert all(
+                not (op.tag == "reg" and op.value.cls is XMM and op.value.idx >= 6)
+                for mop in fn.microops for op in mop.operands
+            )
+
+    # SIB/address-calc memory form: GPR16 holds the computed address across
+    # fallback save/load; spill remains GPR20/GPR18-only.
+    sib_code = refs + bytes.fromhex("f2 0f 58 44 8f 08 c3")  # addsd xmm0,[rdi+rcx*4+8]
+    fn_sib = lift_function_bytes(
+        "win_fb_sib", sib_code, 0, {}, {}, {}, target=Target.X86_64Windows,
+    )
+    tail = fn_sib.microops[-6:]
+    assert [m.kind for m in tail] == [
+        MicroopKind.MOVQ_FROM_XMM, MicroopKind.LOAD_R, MicroopKind.MOVQ_TO_XMM,
+        MicroopKind.FADD, MicroopKind.MOVQ_TO_XMM, MicroopKind.RET,
+    ]
+    assert tuple(_norm(o) for o in tail[1].operands) == (
+        ("reg", GPR, 18), ("mem", GPR, 16, 0), ("imm", 8),
+    )
+
+    # SysV all-16-XMM exhaustion remains fail-closed.
+    all16 = b"".join(_fmov_self(i) for i in range(16)) + bytes.fromhex("f2 0f 58 07 c3")
+    try:
+        lift_function_bytes(
+            "sysv_all16_flush", all16, 0, {}, {}, {},
+            target=Target.X86_64Linux,
+        )
+    except ElfLiftError as exc:
+        assert "no unused XMM register" in str(exc), str(exc)
+    else:
+        raise AssertionError("SysV all-XMM exhaustion must remain fail-closed")
+
+    # 2. Branch/off_to_mop remap + execution: branch targets fallback
+    #    instruction start, which must include the inserted GPR20 save mop;
+    #    XMM1 sentinel must restore after memory op and return unchanged.
+    def _crate_for(fn):
+        return MicroopCrate(
+            name=fn.name, target=Target.X86_64Windows,
+            modules=[MicroopModule(name="m", functions=[fn])],
+        )
+
+    # RCX (Win64 arg0) -> XMM1 sentinel; refs XMM0,2,3,4,5; jmp rel8 0 to the
+    # fallback instruction at offset 27; addsd xmm0,[rsp+8]; branch to ret;
+    # movq rax,xmm1; ret.
+    branch_code = bytearray()
+    branch_code += bytes.fromhex("66 48 0f 6e c9")  # movq xmm1, rcx (offset 0..5)
+    branch_code += b"".join(_fmov_self(i) for i in (0, 2, 3, 4, 5))  # offsets 5..25
+    jmp1_off = len(branch_code)
+    branch_code += bytes.fromhex("eb 00")  # jmp to fallback instruction start
+    fb_off = len(branch_code)
+    branch_code += bytes.fromhex("f2 0f 58 44 24 08")  # addsd xmm0,[rsp+8] fallback
+    jmp2_off = len(branch_code)
+    branch_code += bytes.fromhex("eb 00")  # jmp to ret
+    ret_off = len(branch_code)
+    branch_code += bytes.fromhex("66 48 0f 7e c8")  # movq rax,xmm1
+    branch_code += bytes.fromhex("c3")
+    fn_branch = lift_function_bytes(
+        "win_fb_branch", bytes(branch_code), 0, {}, {}, {},
+        target=Target.X86_64Windows,
+    )
+    kinds = [m.kind for m in fn_branch.microops]
+    # JMP rel8 lowers to BR.
+    br_indices = [i for i, m in enumerate(fn_branch.microops) if m.kind is MicroopKind.BR]
+    assert len(br_indices) == 2, (kinds, br_indices)
+    save_idx = next(
+        i for i, m in enumerate(fn_branch.microops)
+        if m.kind is MicroopKind.MOVQ_FROM_XMM and m.operands[0].value.idx == 20
+    )
+    # First branch targets fallback start -> save mop; second targets ret.
+    assert fn_branch.microops[br_indices[0]].operands[0].value == save_idx, (
+        fn_branch.microops[br_indices[0]], save_idx,
+    )
+    movq_ret_idx = next(
+        i for i, m in enumerate(fn_branch.microops)
+        if m.kind is MicroopKind.MOVQ_FROM_XMM
+        and m.operands[0].value.cls is GPR and m.operands[0].value.idx == 0
+        and m.operands[1].value.cls is XMM and m.operands[1].value.idx == 1
+    )
+    assert fn_branch.microops[br_indices[1]].operands[0].value == movq_ret_idx, (
+        fn_branch.microops[br_indices[1]], movq_ret_idx,
+    )
+    crate_branch = _crate_for(fn_branch)
+    mask = (1 << 64) - 1
+    for bits in (
+        0x0000000000000000,
+        0x3ff0000000000000,
+        0xbff0000000000000,
+        0x7ff8000000000001,
+        0xfff0000012345678,
+    ):
+        s_in = bits - (1 << 64) if bits >= (1 << 63) else bits
+        got = run_lifted_pe_function(crate_branch, "win_fb_branch", [s_in]) & mask
+        assert got == bits, (hex(bits), hex(got))
+
+    # 2b. Native materialization executes the GPR20 spill sequence (absolute
+    #     scratch+96 slot, no stack/red-zone spill traffic). Function uses RDI
+    #     for SysV materializer args, contains XMM0/2/3/4/5 refs + XMM1 sentinel
+    #     (then addsd memory fallback and movq rax,xmm1) and returns bits intact.
+    nat_code = (
+        bytes.fromhex("66 48 0f 6e cf")  # movq xmm1, rdi
+        + b"".join(_fmov_self(i) for i in (0, 2, 3, 4, 5))
+        + bytes.fromhex("f2 0f 58 44 24 08")  # addsd xmm0,[rsp+8]
+        + bytes.fromhex("66 48 0f 7e c8")     # movq rax, xmm1
+        + bytes.fromhex("c3")
+    )
+    fn_nat = lift_function_bytes(
+        "win_fb_native", nat_code, 0, {}, {}, {},
+        target=Target.X86_64Windows,
+    )
+    crate_nat = MicroopCrate(
+        name="win_fb_native", target=Target.X86_64Linux,
+        modules=[MicroopModule(name="m", functions=[fn_nat])],
+    )
+    with tempfile.TemporaryDirectory(prefix="mom_gpr20_native_") as td:
+        root = pathlib.Path(td)
+        for idx, bits in enumerate((
+            0x0000000000000000,
+            0x3ff0000000000000,
+            0xbff0000000000000,
+            0x7ff8000000000001,
+            0xfff0000012345678,
+        )):
+            s_in = bits - (1 << 64) if bits >= (1 << 63) else bits
+            elf = materialize_crate_to_elf64(crate_nat, "win_fb_native", [s_in])
+            exe = root / f"win_fb_native_{idx}"
+            exe.write_bytes(elf)
+            exe.chmod(0o755)
+            proc = subprocess.run([str(exe)], capture_output=True, timeout=10)
+            assert proc.returncode == 0, (hex(bits), proc.stderr)
+            got = struct.unpack("<q", proc.stdout)[0] & mask
+            assert got == bits, (hex(bits), hex(got))
+
+    # 3. FCMP/UCOMISD flags observed after GPR20 restore: function refs
+    #    XMM0..5, compares xmm0 (RCX bits) vs zero stack shadow [rsp+8], then
+    #    seta; restore of tmp_x=XMM1 occurs before seta and must preserve flags.
+    pe_cmp_code = (
+        bytes.fromhex("66 48 0f 6e c1")        # movq xmm0, rcx
+        + b"".join(_fmov_self(i) for i in range(1, 6))
+        + bytes.fromhex("66 0f 2e 44 24 08")  # ucomisd xmm0,[rsp+8] (memory temp fallback)
+        + bytes.fromhex("0f 97 c0")            # seta al
+        + bytes.fromhex("0f b6 c0")            # movzx eax,al
+        + bytes.fromhex("c3")
+    )
+    pe_cmp = build_minimal_pe32plus(pe_cmp_code, exports={"cmp_fb": 0})
+    crate_cmp = lift_pe32plus_to_mom(pe_cmp, module_name="pe_win_cmp_fb")
+    fn_cmp = crate_cmp.modules[0].functions[0]
+    cmp_kinds = [m.kind for m in fn_cmp.microops]
+    assert MicroopKind.FCMP in cmp_kinds
+    assert any(
+        m.kind is MicroopKind.MOVQ_FROM_XMM and m.operands[0].value.idx == 20
+        for m in fn_cmp.microops
+    )
+    for bits, expected in (
+        (0x3ff0000000000000, 1),  # 1.0 > 0.0
+        (0x0000000000000000, 0),  # 0.0 > 0.0 false
+        (0xbff0000000000000, 0),  # -1.0 > 0.0 false
+        (0x7ff8000000000001, 0),  # NaN > 0.0 false (unordered)
+    ):
+        s_in = bits - (1 << 64) if bits >= (1 << 63) else bits
+        got = run_lifted_pe_function(crate_cmp, "cmp_fb", [s_in])
+        assert got == expected, (hex(bits), got, expected)
+
+    # 4. Mixed integer/float Win64 function: integer product in RAX survives
+    #    fallback memory MAXSD with GPR20 spill; XMM1 sentinel also survives.
+    mixed_code = (
+        bytes.fromhex("48 89 c8")              # mov rax, rcx
+        + bytes.fromhex("48 0f af c2")         # imul rax, rdx
+        + bytes.fromhex("66 48 0f 6e c9")      # movq xmm1, rcx (sentinel)
+        + b"".join(_fmov_self(i) for i in (0, 2, 3, 4, 5))
+        + bytes.fromhex("f2 0f 5f 44 24 08")  # maxsd xmm0,[rsp+8] fallback
+        + bytes.fromhex("48 83 c0 07")         # add rax, 7
+        + bytes.fromhex("c3")
+    )
+    pe_mixed = build_minimal_pe32plus(mixed_code, exports={"mixed_fb": 0})
+    crate_mixed = lift_pe32plus_to_mom(pe_mixed, module_name="pe_win_mixed_fb")
+    for a, b in ((3, 5), (-4, 7), (0, 9), (11, -13)):
+        got = run_lifted_pe_function(crate_mixed, "mixed_fb", [a, b])
+        assert got == a * b + 7, (a, b, got)
+
+    # 5. Direct helper test with live virtual GPR16/17/18/19 values consumed
+    #    after the fallback site: spill/restore must use dedicated GPR20 only,
+    #    leaving prior GPR17/GPR19/GPR16 operands untouched and remapping
+    #    off_to_mop/branch fixups/labels when save+restore mops are inserted.
+    def _g(i):
+        return Operand.reg(PhysReg(RegClass.GPR, i))
+
+    def _x(i):
+        return Operand.reg(PhysReg(RegClass.XMM, i))
+
+    synth = [
+        Microop(MicroopKind.LOAD_IMM, [_g(17), Operand.imm(11)]),          # old 0
+        Microop(MicroopKind.LOAD_IMM, [_g(19), Operand.imm(22)]),          # old 1
+        Microop(MicroopKind.LOAD_IMM, [_g(16), Operand.imm(100)]),         # old 2
+        Microop(MicroopKind.FMOV, [_x(0), _x(0)]),                        # old 3
+        Microop(MicroopKind.FMOV, [_x(1), _x(1)]),                        # old 4
+        Microop(MicroopKind.FMOV, [_x(2), _x(2)]),                        # old 5
+        Microop(MicroopKind.FMOV, [_x(3), _x(3)]),                        # old 6
+        Microop(MicroopKind.FMOV, [_x(4), _x(4)]),                        # old 7
+        Microop(MicroopKind.FMOV, [_x(5), _x(5)]),                        # old 8
+        Microop(MicroopKind.LOAD_R, [                                      # old 9
+            _g(18), Operand.mem(PhysReg(RegClass.GPR, 16), 0), Operand.imm(8),
+        ]),
+        Microop(MicroopKind.MOVQ_TO_XMM, [Operand.reg(_XMM_TEMP_PLACEHOLDER), _g(18)]),  # old 10
+        Microop(MicroopKind.FADD, [_x(0), Operand.reg(_XMM_TEMP_PLACEHOLDER)]),          # old 11
+        Microop(MicroopKind.ADD_R, [_g(17), _g(19)]),                     # old 12
+        Microop(MicroopKind.BR, [Operand.label(14)]),                     # old 13
+        Microop(MicroopKind.RET, []),                                     # old 14
+    ]
+    off_to_mop = {0: 0, 9: 9, 14: 14}
+    fixups = [(13, 0, 14, 0)]
+    new_mops, new_off, new_fixups = _resolve_xmm_temp_placeholders(
+        synth, "synth_gpr_live", Target.X86_64Windows, off_to_mop, fixups,
+    )
+    assert len(new_mops) == len(synth) + 2
+    # Inserted save at old LOAD_R index 9 -> new index 9; old 10->11, old 11->12,
+    # restore after FADD -> new index 13, old 12->14, old 13->15, old 14->16.
+    assert new_mops[9].kind is MicroopKind.MOVQ_FROM_XMM
+    assert tuple(_norm(o) for o in new_mops[9].operands) == (
+        ("reg", GPR, 20), ("reg", XMM, 1),
+    )
+    assert new_mops[10].kind is MicroopKind.LOAD_R
+    assert new_mops[11].kind is MicroopKind.MOVQ_TO_XMM
+    assert new_mops[12].kind is MicroopKind.FADD
+    assert new_mops[13].kind is MicroopKind.MOVQ_TO_XMM
+    assert tuple(_norm(o) for o in new_mops[13].operands) == (
+        ("reg", XMM, 1), ("reg", GPR, 20),
+    )
+    # Existing GPR16/17/18/19 operands unchanged (only inserted ops use GPR20).
+    assert tuple(_norm(o) for o in new_mops[0].operands) == (
+        ("reg", GPR, 17), ("imm", 11),
+    )
+    assert tuple(_norm(o) for o in new_mops[1].operands) == (
+        ("reg", GPR, 19), ("imm", 22),
+    )
+    assert tuple(_norm(o) for o in new_mops[2].operands) == (
+        ("reg", GPR, 16), ("imm", 100),
+    )
+    assert tuple(_norm(o) for o in new_mops[10].operands) == (
+        ("reg", GPR, 18), ("mem", GPR, 16, 0), ("imm", 8),
+    )
+    assert new_mops[14].kind is MicroopKind.ADD_R
+    assert tuple(_norm(o) for o in new_mops[14].operands) == (
+        ("reg", GPR, 17), ("reg", GPR, 19),
+    )
+    # Branch fixup mop_idx shifted by +2; label target old RET shifted by +2;
+    # off_to_mop for fallback instruction start (9) now points to save (9),
+    # and old RET offset 14 points to new RET index 16.
+    assert new_fixups == [(15, 0, 14, 0)]
+    assert new_off[9] == 9
+    assert new_off[14] == 16
+    assert new_mops[15].kind is MicroopKind.BR
+    assert new_mops[15].operands[0].value == 16
+    assert new_mops[16].kind is MicroopKind.RET
+
+    print("win64_gpr20_xmm_spill_fallback_and_branches: PASS (all memory-temp forms + GPR20 spill + branch/remap + FCMP flags + live GPR16..19/XMM6 safety + SysV fail-closed)")
 
 
 def test_switch_jump_table_dispatch_parity() -> None:
@@ -7402,6 +7800,7 @@ if __name__ == "__main__":
     test_sqrtsd_sse2_lift_matrix_and_parity()
     test_maxsd_minsd_sse2_lift_matrix_and_parity()
     test_movaps_movapd_sse2_lift_matrix_and_parity()
+    test_win64_gpr20_xmm_spill_fallback_and_branches()
     test_relocatable_object_plt_overlap_local_call_parity()
     test_relocatable_object_switch_jump_table_parity()
     test_switch_expansion_and_span_tracking_bounds()
