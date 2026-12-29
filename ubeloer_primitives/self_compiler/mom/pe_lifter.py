@@ -710,6 +710,7 @@ def _walk_pe_x86_64(code: bytes):
         require_reg_modrm = False
         require_mem_modrm = False
         require_self_reg_modrm = False
+        reject_reg_rex_x = False
         imm_len = 0
         is_group3 = False
         insn_kind = "other"
@@ -734,6 +735,10 @@ def _walk_pe_x86_64(code: bytes):
             ):
                 # Scalar f64 reg-reg or mem: MOVSD/ADDSD/MULSD/SUBSD/DIVSD xmm, xmm/m64 (strictly single F2)
                 has_modrm = True
+            elif op2 == 0x51 and prefix_count == 1 and has_f2 and not rex_w:
+                # Scalar f64 reg-reg or mem: SQRTSD xmm, xmm/m64 (strictly single F2, REX.W==0; REX.X rejected on mod==3)
+                has_modrm = True
+                reject_reg_rex_x = True
             elif op2 == 0x11 and prefix_count == 1 and has_f2:
                 # Scalar f64 store: MOVSD m64, xmm (strictly single F2, memory operand only)
                 has_modrm = True
@@ -886,6 +891,9 @@ def _walk_pe_x86_64(code: bytes):
             yield ("decode_stop", start_pos)
             break
         if require_self_reg_modrm and ((rex_r << 3) | reg) != ((rex_b << 3) | rm):
+            yield ("decode_stop", start_pos)
+            break
+        if reject_reg_rex_x and mod == 3 and rex_x:
             yield ("decode_stop", start_pos)
             break
 

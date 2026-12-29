@@ -2327,6 +2327,213 @@ __declspec(dllexport) int64_t __cdecl fp_dot_i64(int64_t a, int64_t b, int64_t c
                 )
                 self.assertTrue(elf_mos.startswith(b"\x7fELF"))
 
+    def test_pe32plus_walker_a4b_sqrtsd_reg_mem_and_fail_closed(self) -> None:
+        """A4b-PE walker decodes SQRTSD (F2 [REX] 0F 51 /r) for reg-reg and m64 operands
+        (yielding RIP-relative .rdata/.data relocations, ignoring no-SIB REX.X on memory,
+        using REX.X for SIB index) and fails closed on REX.W, reg-direct REX.X, wrong/duplicate/
+        conflicting legacy prefixes, and truncation."""
+        import subprocess
+        from ubeloer_primitives.self_compiler.mom.pe_lifter import (
+            _synthesize_pe_rip_relocs,
+            _walk_pe_x86_64,
+        )
+
+        # 1. Positive sequence covering reg-reg (low/extended), RIP-relative, base, no-SIB REX.X,
+        #    SIB+REX.X+REX.B, disp8, plus trailing direct CALL and RET.
+        seq = bytes.fromhex(
+            "f2 0f 51 c0"                # sqrtsd xmm0, xmm0
+            "f2 45 0f 51 f8"             # sqrtsd xmm15, xmm8
+            "f2 0f 51 05 00 20 00 00"    # sqrtsd xmm0, [rip+0x2000]  (RIP #1)
+            "f2 44 0f 51 00"             # sqrtsd xmm8, [rax]
+            "f2 42 0f 51 00"             # sqrtsd xmm0, [rax] (no-SIB REX.X ignored per x86/ELF contract)
+            "f2 43 0f 51 04 c8"          # sqrtsd xmm0, [r8+r9*8] (SIB + REX.X + REX.B)
+            "f2 0f 51 40 08"             # sqrtsd xmm0, [rax+8]
+            "e8 10 00 00 00"             # call   +0x10
+            "c3"                         # ret
+        )
+        events = list(_walk_pe_x86_64(seq))
+        stops = [e for e in events if e[0] == "decode_stop"]
+        self.assertEqual(stops, [], f"unexpected decode_stop in valid SQRTSD sequence: {events}")
+        insns = [e for e in events if e[0] == "insn"]
+        self.assertEqual(len(insns), 9)
+        self.assertEqual(insns[-1], ("insn", len(seq) - 1, len(seq), "term", None))
+        rip_events = [e for e in events if e[0] == "rip_disp"]
+        self.assertEqual(len(rip_events), 1)
+        rel32_events = [e for e in events if e[0] == "rel32_branch"]
+        self.assertEqual(len(rel32_events), 1)
+        self.assertEqual(rel32_events[0][1], 0xE8)
+        self.assertEqual(rel32_events[0][4], 0x10)
+
+        # 2. RIP-relative SQRTSD memory operand synthesizes PE data relocation
+        relocs: Dict[int, object] = {}
+        data_syms: Dict[int, int] = {}
+        next_id = _synthesize_pe_rip_relocs(
+            code=seq,
+            text_rva=0x1000,
+            fn_off=0,
+            map_rva_to_data_addr=lambda rva: 0x04100000 + (rva - 0x3000) if 0x3000 <= rva < 0x4000 else None,
+            relocs_by_sec_off=relocs,
+            data_sym_addrs=data_syms,
+            next_sym_id=1,
+        )
+        self.assertEqual(next_id, 2)
+        self.assertEqual(len(relocs), 1)
+        self.assertEqual(len(data_syms), 1)
+
+        # 3. Fail-closed negative matrix for SQRTSD boundaries
+        bad_sqrtsd = [
+            ("sqrtsd_rex_w_reg", "f2 48 0f 51 c0"),
+            ("sqrtsd_rex_w_mem", "f2 48 0f 51 00"),
+            ("sqrtsd_reg_rex_x", "f2 42 0f 51 c0"),
+            ("sqrtsd_reg_rex_rx", "f2 46 0f 51 c0"),
+            ("sqrtsd_dup_f2", "f2 f2 0f 51 c0"),
+            ("sqrtps_no_prefix", "0f 51 c0"),
+            ("sqrtpd_66", "66 0f 51 c0"),
+            ("sqrtss_f3", "f3 0f 51 c0"),
+            ("sqrtsd_conflict_66_f2", "66 f2 0f 51 c0"),
+            ("sqrtsd_conflict_f2_66", "f2 66 0f 51 c0"),
+            ("sqrtsd_lock_f0", "f0 f2 0f 51 c0"),
+            ("sqrtsd_addr_67", "67 f2 0f 51 00"),
+            ("sqrtsd_seg_fs", "64 f2 0f 51 c0"),
+            ("sqrtsd_trunc_no_modrm", "f2 0f 51"),
+            ("sqrtsd_trunc_rip", "f2 0f 51 05 00 10"),
+        ]
+        for label, hex_bytes in bad_sqrtsd:
+            with self.subTest(bad_sqrtsd=label):
+                evs = list(_walk_pe_x86_64(bytes.fromhex(hex_bytes)))
+                self.assertEqual(evs, [("decode_stop", 0)], f"{label} must stop fail-closed at 0")
+
+        # 4. End-to-end synthetic PE32+ SQRTSD (reg-reg + RIP-relative .data m64 + sNaN quieting)
+        import struct
+        from ubeloer_primitives.self_compiler.mom.native_dropin import materialize_dropin_binary
+
+        # pe_sqrtsd_mem(a_bits) -> movq xmm1, rcx; sqrtsd xmm1, xmm1; sqrtsd xmm0, [rip+.data+0] (16.0->4.0);
+        #                          addsd xmm0, xmm1; movq rax, xmm0; ret
+        text_rva = 0x1000
+        data_rva = 0x3000  # .text=0x1000, .edata=0x2000, .data=0x3000
+        disp_16 = data_rva - (text_rva + 0x11)
+        sqrtsd_synth_code = (
+            bytes.fromhex("66 48 0f 6e c9")                        # 0x00: movq xmm1, rcx
+            + bytes.fromhex("f2 0f 51 c9")                         # 0x05: sqrtsd xmm1, xmm1
+            + bytes.fromhex("f2 0f 51 05") + struct.pack("<i", disp_16)  # 0x09: sqrtsd xmm0, [rip+.data+0]
+            + bytes.fromhex("f2 0f 58 c1")                         # 0x11: addsd xmm0, xmm1
+            + bytes.fromhex("66 48 0f 7e c0")                      # 0x15: movq rax, xmm0
+            + bytes.fromhex("c3")                                  # 0x1a: ret
+        )
+        pe_sqrt_synth = build_minimal_pe32plus(
+            sqrtsd_synth_code,
+            exports={"pe_sqrtsd_mem": 0},
+            data_bytes=struct.pack("<d", 16.0),
+        )
+        crate_sqrt_synth = lift_pe32plus_to_mom(pe_sqrt_synth, module_name="pe_sqrtsd_synth")
+        with tempfile.TemporaryDirectory(prefix="pe-a4b-synth-") as td:
+            td_path = Path(td)
+            for idx, (a_val, exp_val) in enumerate(((9.0, 7.0), (0.25, 4.5), (0.0, 4.0))):
+                a_bits = struct.unpack("<q", struct.pack("<d", a_val))[0]
+                exp_bits = struct.unpack("<q", struct.pack("<d", exp_val))[0]
+                with self.subTest(sqrtsd_synth=a_val):
+                    self.assertEqual(run_lifted_pe_function(crate_sqrt_synth, "pe_sqrtsd_mem", [a_bits]), exp_bits)
+                    elf_lin = materialize_dropin_binary(
+                        pe_sqrt_synth, entry="pe_sqrtsd_mem", args=[a_bits], module_name=f"pe_sqrt_s_{idx}"
+                    )
+                    exe_p = td_path / f"pe_sqrt_s_{idx}"
+                    exe_p.write_bytes(elf_lin)
+                    exe_p.chmod(0o755)
+                    proc = subprocess.run([str(exe_p)], capture_output=True, timeout=10)
+                    self.assertEqual(proc.returncode, 0, proc.stderr)
+                    self.assertEqual(struct.unpack("<q", proc.stdout)[0], exp_bits)
+
+        # 5. High-level lift_pe32plus_to_mom fail-closed checks for unsupported SQRTSD forms
+        high_level_bad_sqrt = [
+            ("lift_sqrtsd_rex_w", "f2 48 0f 51 c0 c3"),
+            ("lift_sqrtsd_reg_rex_x", "f2 42 0f 51 c0 c3"),
+            ("lift_sqrtsd_dup_f2", "f2 f2 0f 51 c0 c3"),
+            ("lift_sqrtpd_66", "66 0f 51 c0 c3"),
+            ("lift_sqrtss_f3", "f3 0f 51 c0 c3"),
+            ("lift_sqrtps_noprefix", "0f 51 c0 c3"),
+        ]
+        for label, hex_bytes in high_level_bad_sqrt:
+            with self.subTest(lift_bad_sqrt=label):
+                pe_bad = build_minimal_pe32plus(bytes.fromhex(hex_bytes), exports={"bad_sqrt": 0})
+                with self.assertRaises(PeLiftError, msg=f"{label} must fail closed in lift_pe32plus_to_mom"):
+                    lift_pe32plus_to_mom(pe_bad, module_name=label)
+
+        # 6. Real clang -O2 -fno-math-errno + lld-link Win64 weighted L2-norm DLL containing SQRTSD:
+        #    walker + full lift_pe32plus_to_mom + MOM interpreter == native Linux ELF + MantleOS ELF.
+        if shutil.which("clang") and shutil.which("lld-link"):
+            src = r"""
+#include <stdint.h>
+int _fltused = 1;
+static const double W[4] = {1.5, -2.0, 3.0, 4.0};
+__declspec(dllexport) int64_t __cdecl l2_norm_i64(int64_t a, int64_t b, int64_t c, int64_t d) {
+    double v0 = (double)a * W[0];
+    double v1 = (double)b * W[1];
+    double v2 = (double)c * W[2];
+    double v3 = (double)d * W[3];
+    return (int64_t)__builtin_sqrt(v0 * v0 + v1 * v1 + v2 * v2 + v3 * v3);
+}
+"""
+            with tempfile.TemporaryDirectory(prefix="pe-a4b-sqrtsd-") as td:
+                td_path = Path(td)
+                c_p = td_path / "l2_norm.c"
+                o_p = td_path / "l2_norm.obj"
+                d_p = td_path / "l2_norm.dll"
+                c_p.write_text(src, encoding="utf-8")
+                r1 = subprocess.run(
+                    [
+                        "clang", "--target=x86_64-pc-windows-msvc", "-O2",
+                        "-fno-math-errno", "-fno-stack-protector", "-mno-stack-arg-probe",
+                        "-mno-avx", "-mno-fma", "-fno-vectorize", "-fno-slp-vectorize",
+                        "-c", str(c_p), "-o", str(o_p),
+                    ],
+                    capture_output=True, text=True, timeout=30,
+                )
+                self.assertEqual(r1.returncode, 0, r1.stderr)
+                r2 = subprocess.run(
+                    ["lld-link", "/DLL", "/NOENTRY", "/OPT:REF", f"/OUT:{d_p}", str(o_p)],
+                    capture_output=True, text=True, timeout=30,
+                )
+                self.assertEqual(r2.returncode, 0, r2.stderr)
+                dll_bytes = d_p.read_bytes()
+                img = parse_pe32plus(dll_bytes)
+                text_sec = next(s for s in img.sections if s.is_executable)
+                exp = next(e for e in img.exports if e.name == "l2_norm_i64")
+                fn_off = exp.rva - text_sec.virtual_address
+                if img.pdata_bounds and exp.rva in img.pdata_bounds:
+                    p_end = img.pdata_bounds[exp.rva] - text_sec.virtual_address
+                else:
+                    p_end = min(len(text_sec.data), text_sec.virtual_size)
+                fn_bytes = text_sec.data[fn_off:p_end]
+                self.assertIn(b"\xf2\x0f\x51", fn_bytes, "expected clang to emit SQRTSD (F2 0F 51)")
+                evs = list(_walk_pe_x86_64(fn_bytes))
+                self.assertEqual([e for e in evs if e[0] == "decode_stop"], [], f"l2_norm_i64 stopped: {evs}")
+
+                # End-to-end lift + interpreter + materialized native Linux ELF + MantleOS ELF
+                crate_l2 = lift_pe32plus_to_mom(dll_bytes, module_name="win64_l2_norm")
+                l2_cases = [
+                    ((0, 0, 14, 0), 42),      # sqrt((14*3)^2) = 42
+                    ((2, -2, 0, 0), 5),       # sqrt(3^2 + 4^2) = 5
+                    ((2, 0, 4, 0), 12),       # sqrt(3^2 + 12^2) = sqrt(153) = 12.369 -> 12
+                    ((0, 0, 0, 0), 0),        # sqrt(0.0) = 0
+                ]
+                for idx, (args, expected) in enumerate(l2_cases):
+                    with self.subTest(l2_norm_i64=args):
+                        self.assertEqual(run_lifted_pe_function(crate_l2, "l2_norm_i64", list(args)), expected)
+                        elf_lin = materialize_dropin_binary(
+                            dll_bytes, entry="l2_norm_i64", args=list(args), module_name=f"l2_norm_{idx}"
+                        )
+                        exe_p = td_path / f"l2_norm_{idx}"
+                        exe_p.write_bytes(elf_lin)
+                        exe_p.chmod(0o755)
+                        proc = subprocess.run([str(exe_p)], capture_output=True, timeout=10)
+                        self.assertEqual(proc.returncode, 0, proc.stderr)
+                        self.assertEqual(struct.unpack("<q", proc.stdout)[0], expected)
+
+                elf_mos = materialize_dropin_binary(
+                    dll_bytes, entry="l2_norm_i64", args=[0, 0, 14, 0], module_name="mos_l2_norm", os_profile="mantleos"
+                )
+                self.assertTrue(elf_mos.startswith(b"\x7fELF"))
+
 
 if __name__ == "__main__":
     unittest.main()
