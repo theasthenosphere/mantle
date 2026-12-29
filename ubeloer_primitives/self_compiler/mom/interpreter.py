@@ -682,6 +682,33 @@ class MicroopInterpreter:
             else:
                 self._xmms[dst.idx] = math.sqrt(val)
             return None
+        if k in (MicroopKind.FMAX, MicroopKind.FMIN):
+            if len(ops) != 2:
+                raise MicroopRuntimeError(f"{k.name} expects 2 operands, got {len(ops)}")
+            if (
+                ops[0].tag != "reg"
+                or ops[1].tag != "reg"
+                or not isinstance(ops[0].value, PhysReg)
+                or not isinstance(ops[1].value, PhysReg)
+            ):
+                raise MicroopRuntimeError(f"{k.name} requires register operands, got {ops!r}")
+            dst = self._resolve_reg(ops[0])
+            src = self._resolve_reg(ops[1])
+            if dst.cls != RegClass.XMM or not (0 <= dst.idx < len(self._xmms)):
+                raise MicroopRuntimeError(f"{k.name} destination must be XMM0..XMM15, got {dst!r}")
+            if src.cls != RegClass.XMM or not (0 <= src.idx < len(self._xmms)):
+                raise MicroopRuntimeError(f"{k.name} source must be XMM0..XMM15, got {src!r}")
+            # Exact SSE2 MAXSD/MINSD selection (MXCSR exception status is not modeled):
+            # FMAX selects source1 (dst) iff source1 > source2; FMIN iff source1 < source2.
+            # Otherwise selects source2 verbatim (including equality, +0.0/-0.0 ties, and
+            # unordered NaNs in either operand), preserving exact 64-bit patterns.
+            a = self._xmms[dst.idx]
+            b = self._xmms[src.idx]
+            if k == MicroopKind.FMAX:
+                self._xmms[dst.idx] = a if (a > b) else b
+            else:
+                self._xmms[dst.idx] = a if (a < b) else b
+            return None
         if k == MicroopKind.FNEG:
             dst = self._resolve_reg(ops[0])
             if dst.cls == RegClass.XMM:

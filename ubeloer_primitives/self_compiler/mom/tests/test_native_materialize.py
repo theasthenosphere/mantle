@@ -4027,6 +4027,142 @@ int64_t qdot_table(uint64_t x_pack, int64_t bias) {
                 with self.assertRaisesRegex(MaterializeError, regex):
                     materialize_crate_to_elf64(crate, bname)
 
+    def test_fmax_fmin_native_differential_parity_and_fail_closed(self) -> None:
+        """A5a: FMAX (MAXSD: F2 0F 5F) and FMIN (MINSD: F2 0F 5D) native vs
+        MicroopInterpreter bitwise parity across orderings, +0.0/-0.0 ties,
+        qNaN/sNaN in either operand (masked MXCSR exceptions), XMM0..15,
+        live RFLAGS preservation, and fail-closed invalid operands."""
+        self.assertEqual(MicroopKind.FMAX, 0x2E)
+        self.assertEqual(MicroopKind.FMIN, 0x2F)
+
+        def _make_crate(name: str, mops: list[Microop]) -> MicroopCrate:
+            return MicroopCrate(
+                name=name,
+                target=Target.X86_64Linux,
+                modules=[MicroopModule(name="m", functions=[MicroopFn(name=name, microops=mops)], data_segment=DataSegment(data=b""))],
+            )
+
+        def _f64_bits(v: float) -> int:
+            return struct.unpack("<Q", struct.pack("<d", v))[0]
+
+        def _s64(u: int) -> int:
+            return struct.unpack("<q", struct.pack("<Q", u))[0]
+
+        rax = Operand.reg(PhysReg(RegClass.GPR, 0))
+        rdi = Operand.reg(PhysReg(RegClass.GPR, 7))
+        rsi = Operand.reg(PhysReg(RegClass.GPR, 6))
+        rdx = Operand.reg(PhysReg(RegClass.GPR, 2))
+        stk0 = Operand.reg(PhysReg(RegClass.STACK, 0))
+        xmm0 = Operand.reg(PhysReg(RegClass.XMM, 0))
+        xmm1 = Operand.reg(PhysReg(RegClass.XMM, 1))
+        xmm8 = Operand.reg(PhysReg(RegClass.XMM, 8))
+        xmm15 = Operand.reg(PhysReg(RegClass.XMM, 15))
+        xmm_neg = Operand.reg(PhysReg(RegClass.XMM, -1))
+        xmm16 = Operand.reg(PhysReg(RegClass.XMM, 16))
+
+        pos_zero = 0x0000000000000000
+        neg_zero = 0x8000000000000000
+        pos_inf = 0x7FF0000000000000
+        neg_inf = 0xFFF0000000000000
+        min_sub = 0x0000000000000001
+        neg_sub = 0x8000000000000001
+        qnan1 = 0x7FF8000000000123
+        qnan2 = 0xFFF8000000000456
+        snan1 = 0x7FF0000000000001
+        snan2 = 0xFFF0000012345678
+
+        pairs = [
+            ("gt_pos", _f64_bits(5.5), _f64_bits(2.25)),
+            ("lt_pos", _f64_bits(2.25), _f64_bits(5.5)),
+            ("gt_neg", _f64_bits(-1.5), _f64_bits(-9.0)),
+            ("lt_neg", _f64_bits(-9.0), _f64_bits(-1.5)),
+            ("eq_val", _f64_bits(42.0), _f64_bits(42.0)),
+            ("pos0_neg0", pos_zero, neg_zero),
+            ("neg0_pos0", neg_zero, pos_zero),
+            ("pos_inf_big", pos_inf, _f64_bits(1e300)),
+            ("neg_inf_small", neg_inf, _f64_bits(-1e300)),
+            ("subnormals_gt", min_sub, neg_sub),
+            ("subnormals_lt", neg_sub, min_sub),
+            ("qnan_dst", qnan1, _f64_bits(2.0)),
+            ("qnan_src", _f64_bits(2.0), qnan1),
+            ("snan_dst", snan1, _f64_bits(-3.0)),
+            ("snan_src", _f64_bits(-3.0), snan1),
+            ("snan_dst_neg0", snan1, neg_zero),
+            ("neg0_snan_src", neg_zero, snan2),
+            ("qnan_both", qnan1, qnan2),
+            ("snan_both", snan1, snan2),
+        ]
+
+        # 1. Exact bitwise parity vs hardware SSE2 MAXSD/MINSD (low regs XMM0/1 & high regs XMM8/15)
+        for kind in (MicroopKind.FMAX, MicroopKind.FMIN):
+            lo_name = f"{kind.name.lower()}_lo"
+            hi_name = f"{kind.name.lower()}_hi"
+            lo_crate = _make_crate(lo_name, [
+                Microop(MicroopKind.MOVQ_TO_XMM, [xmm0, rdi]),
+                Microop(MicroopKind.MOVQ_TO_XMM, [xmm1, rsi]),
+                Microop(kind, [xmm0, xmm1]),
+                Microop(MicroopKind.MOVQ_FROM_XMM, [rax, xmm0]),
+                Microop(MicroopKind.RET, []),
+            ])
+            hi_crate = _make_crate(hi_name, [
+                Microop(MicroopKind.MOVQ_TO_XMM, [xmm8, rdi]),
+                Microop(MicroopKind.MOVQ_TO_XMM, [xmm15, rsi]),
+                Microop(kind, [xmm8, xmm15]),
+                Microop(MicroopKind.MOVQ_FROM_XMM, [rax, xmm8]),
+                Microop(MicroopKind.RET, []),
+            ])
+            for label, a_bits, b_bits in pairs:
+                for fn_name, crate in ((lo_name, lo_crate), (hi_name, hi_crate)):
+                    with self.subTest(op=fn_name, case=label):
+                        oracle = run_dropin_crate(crate, fn_name, [_s64(a_bits), _s64(b_bits)])
+                        native = _run_materialized_native(crate, fn_name, [_s64(a_bits), _s64(b_bits)])
+                        self.assertEqual(
+                            native & 0xFFFFFFFFFFFFFFFF,
+                            oracle & 0xFFFFFFFFFFFFFFFF,
+                            f"{fn_name} {label}: native={hex(native & 0xFFFFFFFFFFFFFFFF)} oracle={hex(oracle & 0xFFFFFFFFFFFFFFFF)}",
+                        )
+
+            # 2. Live-RFLAGS preservation across FMAX/FMIN (MXCSR exception state not modeled)
+            flag_name = f"{kind.name.lower()}_live_flags"
+            flag_crate = _make_crate(flag_name, [
+                Microop(MicroopKind.MOVQ_TO_XMM, [xmm8, rsi]),
+                Microop(MicroopKind.MOVQ_TO_XMM, [xmm15, rdx]),
+                Microop(MicroopKind.CMP_R, [rdi, Operand.imm(9), Operand.imm(64)]),
+                Microop(kind, [xmm8, xmm15]),
+                Microop(MicroopKind.BR_IF, [Operand.label(7), Operand.cond(CC_EQ)]),
+                Microop(MicroopKind.LOAD_IMM, [rax, Operand.imm(11)]),
+                Microop(MicroopKind.RET, []),
+                Microop(MicroopKind.LOAD_IMM, [rax, Operand.imm(22)]),
+                Microop(MicroopKind.RET, []),
+            ])
+            for arg, expected in ((9, 22), (10, 11)):
+                with self.subTest(op=flag_name, arg=arg):
+                    oracle = run_dropin_crate(flag_crate, flag_name, [arg, _s64(snan1), _s64(neg_zero)])
+                    native = _run_materialized_native(flag_crate, flag_name, [arg, _s64(snan1), _s64(neg_zero)])
+                    self.assertEqual(oracle, expected)
+                    self.assertEqual(native, oracle)
+
+            # 3. Fail-closed malformed operands
+            bad_cases = [
+                (f"{kind.name}_arity0", [Microop(kind, []), Microop(MicroopKind.RET, [])], "expects 2 operands"),
+                (f"{kind.name}_arity1", [Microop(kind, [xmm0]), Microop(MicroopKind.RET, [])], "expects 2 operands"),
+                (f"{kind.name}_arity3", [Microop(kind, [xmm0, xmm8, xmm15]), Microop(MicroopKind.RET, [])], "expects 2 operands"),
+                (f"{kind.name}_dst_gpr", [Microop(kind, [rax, xmm0]), Microop(MicroopKind.RET, [])], "Expected XMM operand"),
+                (f"{kind.name}_src_gpr", [Microop(kind, [xmm0, rax]), Microop(MicroopKind.RET, [])], "Expected XMM operand"),
+                (f"{kind.name}_dst_stk", [Microop(kind, [stk0, xmm0]), Microop(MicroopKind.RET, [])], "Expected XMM operand"),
+                (f"{kind.name}_src_imm", [Microop(kind, [xmm0, Operand.imm(4)]), Microop(MicroopKind.RET, [])], "Expected XMM operand"),
+                (f"{kind.name}_src_mem", [Microop(kind, [xmm0, Operand.mem(PhysReg(RegClass.GPR, 0), 0)]), Microop(MicroopKind.RET, [])], "Expected XMM operand"),
+                (f"{kind.name}_dst_neg", [Microop(kind, [xmm_neg, xmm0]), Microop(MicroopKind.RET, [])], "XMM index out of range"),
+                (f"{kind.name}_dst_16", [Microop(kind, [xmm16, xmm0]), Microop(MicroopKind.RET, [])], "XMM index out of range"),
+                (f"{kind.name}_src_neg", [Microop(kind, [xmm0, xmm_neg]), Microop(MicroopKind.RET, [])], "XMM index out of range"),
+                (f"{kind.name}_src_16", [Microop(kind, [xmm0, xmm16]), Microop(MicroopKind.RET, [])], "XMM index out of range"),
+            ]
+            for bname, mops, regex in bad_cases:
+                with self.subTest(bad=bname):
+                    crate = _make_crate(bname, mops)
+                    with self.assertRaisesRegex(MaterializeError, regex):
+                        materialize_crate_to_elf64(crate, bname)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -697,6 +697,127 @@ class TestMicroopInterpreterFloatF64:
             with pytest.raises(MicroopRuntimeError):
                 MicroopInterpreter().run(crate, "main")
 
+    def test_fmax_fmin_semantics_ties_nans_and_flags(self):
+        """A5a: FMAX (0x2E) / FMIN (0x2F) exact SSE2 MAXSD/MINSD selection,
+        signed-zero ties, qNaN/sNaN bit preservation, and RFLAGS-inertness."""
+        import struct
+        from ubeloer_primitives.self_compiler.mom.microop import PhysReg, RegClass, RDI, RSI, CC_EQ
+
+        assert MicroopKind.FMAX == 0x2E
+        assert MicroopKind.FMIN == 0x2F
+
+        def _f64_bits(v: float) -> int:
+            return struct.unpack("<Q", struct.pack("<d", v))[0]
+
+        def _s64(u: int) -> int:
+            return struct.unpack("<q", struct.pack("<Q", u))[0]
+
+        xmm8 = Operand.reg(PhysReg(RegClass.XMM, 8))
+        xmm15 = Operand.reg(PhysReg(RegClass.XMM, 15))
+        rax = Operand.reg(RAX)
+        rdi = Operand.reg(RDI)
+        rsi = Operand.reg(RSI)
+
+        pos_zero = 0x0000000000000000
+        neg_zero = 0x8000000000000000
+        pos_inf = 0x7FF0000000000000
+        neg_inf = 0xFFF0000000000000
+        min_sub = 0x0000000000000001
+        neg_sub = 0x8000000000000001
+        qnan1 = 0x7FF8000000000123
+        qnan2 = 0xFFF8000000000456
+        snan1 = 0x7FF0000000000001
+        snan2 = 0xFFF0000012345678
+
+        # (a_bits, b_bits, expected_fmax_bits, expected_fmin_bits)
+        cases = [
+            (_f64_bits(3.5), _f64_bits(1.25), _f64_bits(3.5), _f64_bits(1.25)),
+            (_f64_bits(1.25), _f64_bits(3.5), _f64_bits(3.5), _f64_bits(1.25)),
+            (_f64_bits(-2.0), _f64_bits(-5.0), _f64_bits(-2.0), _f64_bits(-5.0)),
+            (_f64_bits(-5.0), _f64_bits(-2.0), _f64_bits(-2.0), _f64_bits(-5.0)),
+            (_f64_bits(4.0), _f64_bits(4.0), _f64_bits(4.0), _f64_bits(4.0)),
+            # +0.0 / -0.0 ties always select src2 verbatim
+            (pos_zero, neg_zero, neg_zero, neg_zero),
+            (neg_zero, pos_zero, pos_zero, pos_zero),
+            # infinities & subnormals
+            (pos_inf, _f64_bits(1e300), pos_inf, _f64_bits(1e300)),
+            (neg_inf, _f64_bits(-1e300), _f64_bits(-1e300), neg_inf),
+            (min_sub, neg_sub, min_sub, neg_sub),
+            (neg_sub, min_sub, min_sub, neg_sub),
+            # NaNs in either or both operands select src2 verbatim (no canonicalization/quieting)
+            (qnan1, _f64_bits(2.0), _f64_bits(2.0), _f64_bits(2.0)),
+            (_f64_bits(2.0), qnan1, qnan1, qnan1),
+            (snan1, _f64_bits(-3.0), _f64_bits(-3.0), _f64_bits(-3.0)),
+            (_f64_bits(-3.0), snan1, snan1, snan1),
+            (snan1, neg_zero, neg_zero, neg_zero),
+            (neg_zero, snan2, snan2, snan2),
+            (qnan1, qnan2, qnan2, qnan2),
+            (snan1, snan2, snan2, snan2),
+        ]
+
+        for kind, exp_idx in ((MicroopKind.FMAX, 2), (MicroopKind.FMIN, 3)):
+            crate = self._make_fn([
+                Microop(MicroopKind.MOVQ_TO_XMM, (xmm8, rdi)),
+                Microop(MicroopKind.MOVQ_TO_XMM, (xmm15, rsi)),
+                Microop(kind, (xmm8, xmm15)),
+                Microop(MicroopKind.MOVQ_FROM_XMM, (rax, xmm8)),
+                Microop(MicroopKind.RET, ()),
+            ])
+            for row in cases:
+                a_bits, b_bits = row[0], row[1]
+                exp_bits = row[exp_idx]
+                interp = MicroopInterpreter()
+                got = interp.run(crate, "main", [_s64(a_bits), _s64(b_bits)]) & 0xFFFFFFFFFFFFFFFF
+                assert got == exp_bits, f"{kind.name}({hex(a_bits)}, {hex(b_bits)}): got {hex(got)} != {hex(exp_bits)}"
+                # Verify src2 (XMM15) is not clobbered
+                assert _f64_bits(interp._xmms[15]) == b_bits
+
+            # RFLAGS-inert across FMAX/FMIN (MXCSR exception state not modeled)
+            flag_crate = self._make_fn([
+                Microop(MicroopKind.MOVQ_TO_XMM, (xmm8, rsi)),
+                Microop(MicroopKind.MOVQ_TO_XMM, (xmm15, rdi)),
+                Microop(MicroopKind.CMP_R, (rdi, Operand.imm(9), Operand.imm(64))),
+                Microop(kind, (xmm8, xmm15)),
+                Microop(MicroopKind.BR_IF, (Operand.label(7), Operand.cond(CC_EQ))),
+                Microop(MicroopKind.LOAD_IMM, (rax, Operand.imm(11))),
+                Microop(MicroopKind.RET, ()),
+                Microop(MicroopKind.LOAD_IMM, (rax, Operand.imm(22))),
+                Microop(MicroopKind.RET, ()),
+            ])
+            assert MicroopInterpreter().run(flag_crate, "main", [9, _s64(snan1)]) == 22
+            assert MicroopInterpreter().run(flag_crate, "main", [10, _s64(snan1)]) == 11
+
+    def test_fmax_fmin_fail_closed_malformed_operands(self):
+        import pytest
+        from ubeloer_primitives.self_compiler.mom.microop import PhysReg, RegClass
+        from ubeloer_primitives.self_compiler.mom.interpreter import MicroopRuntimeError
+
+        xmm0 = Operand.reg(PhysReg(RegClass.XMM, 0))
+        xmm_neg = Operand.reg(PhysReg(RegClass.XMM, -1))
+        xmm16 = Operand.reg(PhysReg(RegClass.XMM, 16))
+        stk0 = Operand.reg(PhysReg(RegClass.STACK, 0))
+        rax = Operand.reg(RAX)
+        for kind in (MicroopKind.FMAX, MicroopKind.FMIN):
+            bad_ops = [
+                Microop(kind, ()),
+                Microop(kind, (xmm0,)),
+                Microop(kind, (xmm0, xmm0, xmm0)),
+                Microop(kind, (rax, xmm0)),
+                Microop(kind, (xmm0, rax)),
+                Microop(kind, (stk0, xmm0)),
+                Microop(kind, (xmm0, stk0)),
+                Microop(kind, (xmm_neg, xmm0)),
+                Microop(kind, (xmm16, xmm0)),
+                Microop(kind, (xmm0, xmm_neg)),
+                Microop(kind, (xmm0, xmm16)),
+                Microop(kind, (xmm0, Operand.imm(4))),
+                Microop(kind, (xmm0, Operand.mem(RAX, 0))),
+            ]
+            for mop in bad_ops:
+                crate = self._make_fn([mop, Microop(MicroopKind.RET, ())])
+                with pytest.raises(MicroopRuntimeError):
+                    MicroopInterpreter().run(crate, "main")
+
 
 # =============================================================================
 # FOOTER

@@ -183,6 +183,8 @@ class MicroopKind(IntEnum):
     FCVT_F2I = 0x2B      # What: convert float XMM to int register
     MOVQ_TO_XMM = 0x2C   # What: MOVQ xmm, r64 (66 REX.W 0F 6E) -- GPR bits -> XMM
     MOVQ_FROM_XMM = 0x2D # What: MOVQ r64, xmm (66 REX.W 0F 7E) -- XMM -> GPR bits
+    FMAX = 0x2E          # What: scalar f64 MAXSD semantics (dst = dst > src ? dst : src)
+    FMIN = 0x2F          # What: scalar f64 MINSD semantics (dst = dst < src ? dst : src)
 
     # What: Bitwise operations (0x30-0x3F)
     AND_R = 0x30
