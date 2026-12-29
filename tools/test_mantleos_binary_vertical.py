@@ -16,9 +16,11 @@ import hashlib
 import json
 import os
 import re
+import secrets
 import shutil
 import signal
 import socket
+import string
 import struct
 import subprocess
 import sys
@@ -254,6 +256,22 @@ def run_self_tests() -> Tuple[bool, List[Dict[str, object]]]:
     return all_ok, results
 
 
+def parse_info_registers(text: str) -> Dict[str, object]:
+    """Parse the out-of-band HMP `info registers` CPU state."""
+    m_cpl = re.search(r"\bCPL=(\d+)", text)
+    m_rip = re.search(r"\bRIP=([0-9A-Fa-f]+)", text)
+    m_cs = re.search(r"\bCS\s*=([0-9A-Fa-f]{4})", text)
+    if not (m_cpl and m_rip and m_cs):
+        raise ValueError("could not parse CPL/RIP/CS from info registers")
+    cs = int(m_cs.group(1), 16)
+    return {
+        "cpl": int(m_cpl.group(1)),
+        "rip": int(m_rip.group(1), 16),
+        "cs": cs,
+        "cs_rpl": cs & 3,
+    }
+
+
 class QMP:
     def __init__(self, path: Path, timeout: float = 15.0):
         deadline = time.monotonic() + timeout
@@ -295,9 +313,64 @@ class QMP:
             self.key({" ": "spc", ".": "dot"}.get(ch, ch))
         self.key("ret")
 
+    def info_registers(self) -> Dict[str, object]:
+        text = self.request("human-monitor-command", **{"command-line": "info registers"})
+        return parse_info_registers(str(text))
+
     def close(self) -> None:
         self.stream.close()
         self.sock.close()
+
+
+def wait_for_kernel_resume(client: QMP, timeout: float) -> Tuple[bool, Optional[Dict[str, object]], str]:
+    """Wait until the vCPU is out of ring 3 and executing kernel text.
+
+    This is an out-of-band QEMU CPU-state observation, not guest-writable
+    serial text.  A ring-3 guest that keeps looping after printing a forged
+    marker stays CPL=3/RIP in the user window and fails this check.
+    """
+    deadline = time.monotonic() + timeout
+    last: Optional[Dict[str, object]] = None
+    kernel_samples = 0
+    while time.monotonic() < deadline:
+        try:
+            state = client.info_registers()
+        except Exception as exc:
+            return False, last, f"info registers failed: {exc}"
+        last = state
+        in_user = LOAD_MIN <= int(state["rip"]) < 0x05000000
+        if int(state["cpl"]) == 0 and int(state["cs_rpl"]) == 0 and not in_user:
+            kernel_samples += 1
+            if kernel_samples >= 2:
+                return True, state, ""
+        else:
+            kernel_samples = 0
+        time.sleep(0.05)
+    return False, last, "kernel did not resume (CPL/RIP remained user or unresolvable)"
+
+
+def shell_liveness_challenge(client: QMP, serial: Path, timeout: float) -> Tuple[bool, str, str, Dict[str, object]]:
+    """Send a fresh nonce command and require the kernel shell to process it."""
+    nonce = "lv" + "".join(secrets.choice(string.ascii_lowercase) for _ in range(8))
+    before = serial.stat().st_size if serial.exists() else 0
+    client.type_text(f"echo {nonce}")
+    deadline = time.monotonic() + timeout
+    text = b""
+    while time.monotonic() < deadline:
+        data = serial.read_bytes() if serial.exists() else b""
+        text = data[before:]
+        flat = text.replace(b".", b"").replace(b"!", b"")
+        if nonce.encode() in flat and b"RDY>" in flat:
+            try:
+                state = client.info_registers()
+            except Exception as exc:
+                return False, nonce, text[-1000:].decode("latin-1", "replace"), {"error": str(exc)}
+            in_user = LOAD_MIN <= int(state["rip"]) < 0x05000000
+            if int(state["cpl"]) == 0 and int(state["cs_rpl"]) == 0 and not in_user:
+                return True, nonce, text[-1000:].decode("latin-1", "replace"), state
+            return False, nonce, text[-1000:].decode("latin-1", "replace"), state
+        time.sleep(0.1)
+    return False, nonce, text[-1000:].decode("latin-1", "replace"), {}
 
 
 def wait_for(proc: subprocess.Popen, serial: Path, predicate, seconds: float, description: str) -> bytes:
@@ -330,6 +403,8 @@ def main() -> int:
                         help="optional redundant assertion of admitted entry (must equal admitted entry)")
     parser.add_argument("--boot-timeout", type=float, default=120.0)
     parser.add_argument("--run-timeout", type=float, default=60.0)
+    parser.add_argument("--kernel-resume-timeout", type=float, default=5.0)
+    parser.add_argument("--shell-timeout", type=float, default=5.0)
     parser.add_argument("--self-test", action="store_true",
                         help="run synthetic attribution tests and exit")
     args = parser.parse_args()
@@ -524,17 +599,46 @@ def main() -> int:
             prelaunch = data[:before]
             tail = data[before:]
             text = data.decode("latin-1", "replace")
+            flat_tail = tail.replace(b".", b"").replace(b"!", b"")
             evaluated = evaluate_guest_evidence(
                 prelaunch, tail, expected_output, args.expect_exit,
                 admitted_entry, expect_entry_override,
             )
+            rejection = (b"NUB" in flat_tail or b"ELBAD" in flat_tail or b"F V=" in tail)
+            kernel_resumed = False
+            cpu_state: Dict[str, object] = {}
+            resume_error = ""
+            challenge_ok = False
+            challenge_nonce = ""
+            challenge_tail = ""
+            challenge_state: Dict[str, object] = {}
+            if not rejection and client is not None:
+                kernel_resumed, state, resume_error = wait_for_kernel_resume(
+                    client, args.kernel_resume_timeout
+                )
+                if state:
+                    cpu_state = state
+                if kernel_resumed:
+                    challenge_ok, challenge_nonce, challenge_tail, challenge_state = \
+                        shell_liveness_challenge(client, serial, args.shell_timeout)
+            passed = bool(evaluated["passed"]) and not rejection and kernel_resumed and challenge_ok
             report.update({
                 "serial_path": str(serial),
                 "boot_heartbeat_seen": True,
                 "serial_before_offset": before,
                 **evaluated,
+                "rejected": rejection,
+                "kernel_resumed": kernel_resumed,
+                "kernel_resume_timeout": args.kernel_resume_timeout,
+                "resume_error": resume_error,
+                "cpu_state": cpu_state,
+                "shell_challenge_ok": challenge_ok,
+                "shell_challenge_nonce": challenge_nonce,
+                "shell_challenge_tail": challenge_tail,
+                "shell_challenge_state": challenge_state,
                 "fault_lines": [ln for ln in text.splitlines() if "F V=" in ln][-4:],
                 "serial_tail": tail[-2000:].decode("latin-1", "replace"),
+                "passed": passed,
             })
     finally:
         if client is not None:
