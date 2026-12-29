@@ -502,37 +502,64 @@ def parse_pe32plus(data: bytes) -> PeImage:
             raise PeLiftError(
                 f"Invalid export table counts: functions={num_funcs}, names={num_names}"
             )
-        if num_names > 0:
+        if num_funcs > 0:
             funcs_off = image.rva_to_file_offset(addr_funcs_rva)
-            names_off = image.rva_to_file_offset(addr_names_rva)
-            ords_off = image.rva_to_file_offset(addr_ords_rva)
-            if funcs_off is None or names_off is None or ords_off is None:
-                raise PeLiftError("Export directory sub-table RVA out of bounds")
-            if (
-                funcs_off + num_funcs * 4 > len(data)
-                or names_off + num_names * 4 > len(data)
-                or ords_off + num_names * 2 > len(data)
-            ):
-                raise PeLiftError("Export directory sub-table truncated")
-            for i in range(num_names):
-                (fn_name_rva,) = struct.unpack_from("<I", data, names_off + i * 4)
-                (ord_idx,) = struct.unpack_from("<H", data, ords_off + i * 2)
-                if ord_idx >= num_funcs:
-                    raise PeLiftError(f"Export ordinal index {ord_idx} out of range ({num_funcs})")
+            if funcs_off is None:
+                raise PeLiftError("Export directory AddressOfFunctions RVA out of bounds")
+            if funcs_off + num_funcs * 4 > len(data):
+                raise PeLiftError("Export directory AddressOfFunctions table truncated")
+            named_ord_indices: set[int] = set()
+            if num_names > 0:
+                names_off = image.rva_to_file_offset(addr_names_rva)
+                ords_off = image.rva_to_file_offset(addr_ords_rva)
+                if names_off is None or ords_off is None:
+                    raise PeLiftError("Export directory sub-table RVA out of bounds")
+                if (
+                    names_off + num_names * 4 > len(data)
+                    or ords_off + num_names * 2 > len(data)
+                ):
+                    raise PeLiftError("Export directory sub-table truncated")
+                for i in range(num_names):
+                    (fn_name_rva,) = struct.unpack_from("<I", data, names_off + i * 4)
+                    (ord_idx,) = struct.unpack_from("<H", data, ords_off + i * 2)
+                    if ord_idx >= num_funcs:
+                        raise PeLiftError(f"Export ordinal index {ord_idx} out of range ({num_funcs})")
+                    (fn_rva,) = struct.unpack_from("<I", data, funcs_off + ord_idx * 4)
+                    if export_rva <= fn_rva < export_rva + export_size:
+                        raise PeLiftError(
+                            f"Forwarded PE export at RVA 0x{fn_rva:x} is unsupported"
+                        )
+                    name_off = image.rva_to_file_offset(fn_name_rva)
+                    if name_off is None:
+                        raise PeLiftError(f"Export name RVA 0x{fn_name_rva:x} out of bounds")
+                    fn_name = _read_cstr_checked(data, name_off)
+                    if not fn_name:
+                        raise PeLiftError(f"Empty export name at index {i}")
+                    if fn_name in image.exports_by_name:
+                        raise PeLiftError(f"Duplicate PE export name '{fn_name}'")
+                    exp = PeExport(name=fn_name, ordinal=ordinal_base + ord_idx, rva=fn_rva)
+                    image.exports.append(exp)
+                    image.exports_by_name[fn_name] = exp
+                    named_ord_indices.add(ord_idx)
+            for ord_idx in range(num_funcs):
+                if ord_idx in named_ord_indices:
+                    continue
                 (fn_rva,) = struct.unpack_from("<I", data, funcs_off + ord_idx * 4)
+                if fn_rva == 0:
+                    continue
+                ordinal_num = ordinal_base + ord_idx
                 if export_rva <= fn_rva < export_rva + export_size:
                     raise PeLiftError(
-                        f"Forwarded PE export at RVA 0x{fn_rva:x} is unsupported"
+                        f"Forwarded PE ordinal export #{ordinal_num} at RVA 0x{fn_rva:x} is unsupported"
                     )
-                name_off = image.rva_to_file_offset(fn_name_rva)
-                if name_off is None:
-                    raise PeLiftError(f"Export name RVA 0x{fn_name_rva:x} out of bounds")
-                fn_name = _read_cstr_checked(data, name_off)
-                if not fn_name:
-                    raise PeLiftError(f"Empty export name at index {i}")
-                exp = PeExport(name=fn_name, ordinal=ordinal_base + ord_idx, rva=fn_rva)
+                ord_name = f"ordinal_{ordinal_num}"
+                if ord_name in image.exports_by_name:
+                    raise PeLiftError(
+                        f"PE export name collision with ordinal export '{ord_name}'"
+                    )
+                exp = PeExport(name=ord_name, ordinal=ordinal_num, rva=fn_rva)
                 image.exports.append(exp)
-                image.exports_by_name[fn_name] = exp
+                image.exports_by_name[ord_name] = exp
 
     return image
 
@@ -977,6 +1004,7 @@ def build_minimal_pe32plus(
     reloc_dir64_rvas: Optional[List[int]] = None,
     imports: Optional[Dict[str, List[object]]] = None,
     image_base: int = 0x140000000,
+    ordinal_exports: Optional[Dict[int, Optional[int]]] = None,
 ) -> bytes:
     """Build a spec-compliant minimal PE32+ x86-64 image from raw .text and export offsets.
 
@@ -1006,13 +1034,23 @@ def build_minimal_pe32plus(
 
     export_rva = 0
     export_size = 0
-    if export_items:
+    ord_items = sorted((ordinal_exports or {}).items(), key=lambda kv: kv[0])
+    if export_items or ord_items:
         export_rva = next_rva
-        n = len(export_items)
+        n_names = len(export_items)
+        max_ord = n_names
+        for ord_num, _ in ord_items:
+            if ord_num < 1:
+                raise ValueError(f"ordinal_exports ordinal must be >= 1, got {ord_num}")
+            if ord_num <= n_names:
+                raise ValueError(f"ordinal_exports ordinal {ord_num} overlaps named export slots 1..{n_names}")
+            if ord_num > max_ord:
+                max_ord = ord_num
+        n_funcs = max_ord
         funcs_off = 40
-        names_off = funcs_off + n * 4
-        ords_off = names_off + n * 4
-        str_off = ords_off + n * 2
+        names_off = funcs_off + n_funcs * 4
+        ords_off = names_off + n_names * 4
+        str_off = ords_off + n_names * 2
         dll_name = b"lifted.dll\x00"
         dll_name_rva = export_rva + str_off
         strings = bytearray(dll_name)
@@ -1030,17 +1068,22 @@ def build_minimal_pe32plus(
             0, 0,                # Major/MinorVersion
             dll_name_rva,        # Name RVA
             1,                   # OrdinalBase
-            n,                   # NumberOfFunctions
-            n,                   # NumberOfNames
+            n_funcs,             # NumberOfFunctions
+            n_names,             # NumberOfNames
             export_rva + funcs_off,
-            export_rva + names_off,
-            export_rva + ords_off,
+            (export_rva + names_off) if n_names else 0,
+            (export_rva + ords_off) if n_names else 0,
         )
-        for _, off in export_items:
-            edata.extend(struct.pack("<I", text_rva + off))
+        func_rvas = [0] * n_funcs
+        for idx, (_, off) in enumerate(export_items):
+            func_rvas[idx] = text_rva + off
+        for ord_num, off in ord_items:
+            func_rvas[ord_num - 1] = 0 if off is None else text_rva + off
+        for frva in func_rvas:
+            edata.extend(struct.pack("<I", frva))
         for nrva in name_rvas:
             edata.extend(struct.pack("<I", nrva))
-        for i in range(n):
+        for i in range(n_names):
             edata.extend(struct.pack("<H", i))
         edata.extend(strings)
         export_size = len(edata)

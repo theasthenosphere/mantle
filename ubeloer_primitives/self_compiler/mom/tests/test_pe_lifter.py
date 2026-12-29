@@ -473,6 +473,119 @@ class PeLifterTests(unittest.TestCase):
                     (sbox[3] & 0xFFFF) + 117,
                 )
 
+    def test_pe32plus_pure_and_mixed_ordinal_only_exports_mom_and_native_parity(self) -> None:
+        """Pure ordinal-only (num_names == 0) and mixed named+ordinal+unused-slot PE32+
+        exports lift to deterministic `ordinal_<N>` names and match native host execution."""
+        from ubeloer_primitives.self_compiler.mom.native_dropin import materialize_dropin_binary
+
+        # Two tiny Win64 functions:
+        # fn0 @ 0x00: lea rax, [rcx + rdx]; ret        -> 48 8d 04 11 c3
+        # fn1 @ 0x05: lea rax, [rcx + rdx*2 + 7]; ret  -> 48 8d 44 51 07 c3
+        fn0 = bytes.fromhex("48 8d 04 11 c3")
+        fn1 = bytes.fromhex("48 8d 44 51 07 c3")
+        text = fn0 + fn1
+
+        def _exec_native(pe_raw: bytes, entry: str, args: list[int]) -> int:
+            elf_bytes = materialize_dropin_binary(pe_raw, entry, args, module_name="pe_ord_nat")
+            with tempfile.TemporaryDirectory(prefix="pe-ord-nat-") as td:
+                p = Path(td) / "prog"
+                p.write_bytes(elf_bytes)
+                p.chmod(0o755)
+                proc = subprocess.run([str(p)], capture_output=True, timeout=10)
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+                return struct.unpack("<q", proc.stdout)[0]
+
+        # 1. Pure ordinal-only exports (num_names == 0) with unused zero-RVA slot at ordinal 2
+        pe_pure = build_minimal_pe32plus(
+            text,
+            exports=None,
+            ordinal_exports={1: 0, 2: None, 3: len(fn0)},
+            entry_offset=0,
+        )
+        img_pure = parse_pe32plus(pe_pure)
+        self.assertEqual([e.name for e in img_pure.exports], ["ordinal_1", "ordinal_3"])
+        self.assertEqual([e.ordinal for e in img_pure.exports], [1, 3])
+        crate_pure = lift_pe32plus_to_mom(pe_pure, module_name="pe_pure_ord")
+        self.assertEqual(run_lifted_pe_function(crate_pure, "ordinal_1", [10, 25]), 35)
+        self.assertEqual(run_lifted_pe_function(crate_pure, "ordinal_3", [10, 25]), 67)
+        self.assertEqual(_exec_native(pe_pure, "ordinal_1", [10, 25]), 35)
+        self.assertEqual(_exec_native(pe_pure, "ordinal_3", [10, 25]), 67)
+
+        # 2. Mixed named + ordinal-only + unused zero-RVA slot
+        pe_mixed = build_minimal_pe32plus(
+            text,
+            exports={"add_win64": 0},
+            ordinal_exports={2: None, 3: len(fn0)},
+            entry_offset=0,
+        )
+        img_mixed = parse_pe32plus(pe_mixed)
+        self.assertEqual([e.name for e in img_mixed.exports], ["add_win64", "ordinal_3"])
+        crate_mixed = lift_pe32plus_to_mom(pe_mixed, module_name="pe_mixed_ord")
+        self.assertEqual(run_lifted_pe_function(crate_mixed, "add_win64", [4, 9]), 13)
+        self.assertEqual(run_lifted_pe_function(crate_mixed, "ordinal_3", [4, 9]), 29)
+        self.assertEqual(_exec_native(pe_mixed, "add_win64", [4, 9]), 13)
+        self.assertEqual(_exec_native(pe_mixed, "ordinal_3", [4, 9]), 29)
+
+    def test_pe32plus_ordinal_exports_fail_closed(self) -> None:
+        """Forwarded ordinal-only exports, truncated/OOB AddressOfFunctions with num_names==0,
+        and name collisions with ordinal_<N> must fail closed with PeLiftError."""
+        fn0 = bytes.fromhex("48 8d 04 11 c3")
+
+        # 1. Forwarded ordinal-only export (RVA pointing inside .edata directory)
+        pe_fwd = bytearray(
+            build_minimal_pe32plus(fn0, exports=None, ordinal_exports={1: 0}, entry_offset=0)
+        )
+        img = parse_pe32plus(bytes(pe_fwd))
+        edata_sec = img.sections_by_name[".edata"]
+        funcs_file_off = edata_sec.raw_offset + 40
+        # Point ordinal #1 RVA inside .edata (export_rva + 44)
+        struct.pack_into("<I", pe_fwd, funcs_file_off, edata_sec.virtual_address + 44)
+        with self.assertRaisesRegex(PeLiftError, "Forwarded PE ordinal export #1"):
+            parse_pe32plus(bytes(pe_fwd))
+
+        # 2. Truncated AddressOfFunctions with num_names == 0
+        pe_trunc = bytearray(
+            build_minimal_pe32plus(fn0, exports=None, ordinal_exports={1: 0}, entry_offset=0)
+        )
+        img_t = parse_pe32plus(bytes(pe_trunc))
+        exp_off = img_t.sections_by_name[".edata"].raw_offset
+        # Inflate NumberOfFunctions to 1000 while keeping NumberOfNames == 0
+        struct.pack_into("<I", pe_trunc, exp_off + 20, 1000)
+        with self.assertRaisesRegex(PeLiftError, "AddressOfFunctions table truncated"):
+            parse_pe32plus(bytes(pe_trunc))
+
+        # 3. Out-of-bounds AddressOfFunctions RVA with num_names == 0
+        pe_oob = bytearray(
+            build_minimal_pe32plus(fn0, exports=None, ordinal_exports={1: 0}, entry_offset=0)
+        )
+        exp_off_oob = parse_pe32plus(bytes(pe_oob)).sections_by_name[".edata"].raw_offset
+        struct.pack_into("<I", pe_oob, exp_off_oob + 28, 0x7FFF0000)
+        with self.assertRaisesRegex(PeLiftError, "AddressOfFunctions RVA out of bounds"):
+            parse_pe32plus(bytes(pe_oob))
+
+        # 4. Named export colliding with synthetic ordinal_<N>
+        pe_coll = build_minimal_pe32plus(
+            fn0 + fn0,
+            exports={"ordinal_2": 0},
+            ordinal_exports={2: len(fn0)},
+            entry_offset=0,
+        )
+        with self.assertRaisesRegex(PeLiftError, "collision with ordinal export 'ordinal_2'"):
+            parse_pe32plus(pe_coll)
+
+        # 5. Duplicate named export rejected
+        pe_dup = bytearray(
+            build_minimal_pe32plus(fn0 + fn0, exports={"a": 0, "b": len(fn0)}, entry_offset=0)
+        )
+        img_d = parse_pe32plus(bytes(pe_dup))
+        edata_off = img_d.sections_by_name[".edata"].raw_offset
+        # Point name[1] RVA to name[0] RVA so both decode to "a"
+        names_off = edata_off + 40 + 2 * 4
+        (name0_rva,) = struct.unpack_from("<I", pe_dup, names_off)
+        struct.pack_into("<I", pe_dup, names_off + 4, name0_rva)
+        with self.assertRaisesRegex(PeLiftError, "Duplicate PE export name 'a'"):
+            parse_pe32plus(bytes(pe_dup))
+
 
 if __name__ == "__main__":
     unittest.main()
