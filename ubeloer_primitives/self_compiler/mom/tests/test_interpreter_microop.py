@@ -459,7 +459,7 @@ class TestMicroopInterpreterFloatF64:
         xmm0 = Operand.reg(PhysReg(RegClass.XMM, 0))
         xmm16 = Operand.reg(PhysReg(RegClass.XMM, 16))
         gpr_neg = Operand.reg(PhysReg(RegClass.GPR, -1))
-        gpr20 = Operand.reg(PhysReg(RegClass.GPR, 20))
+        gpr21 = Operand.reg(PhysReg(RegClass.GPR, 21))
         rax = Operand.reg(RAX)
         bad_ops = [
             Microop(MicroopKind.FCVT_I2F, (xmm0,)),
@@ -467,14 +467,14 @@ class TestMicroopInterpreterFloatF64:
             Microop(MicroopKind.FCVT_I2F, (xmm0, xmm0)),
             Microop(MicroopKind.FCVT_I2F, (xmm16, rax)),
             Microop(MicroopKind.FCVT_I2F, (xmm0, gpr_neg)),
-            Microop(MicroopKind.FCVT_I2F, (xmm0, gpr20)),
+            Microop(MicroopKind.FCVT_I2F, (xmm0, gpr21)),
             Microop(MicroopKind.FCVT_I2F, (xmm0, Operand.imm(1))),
             Microop(MicroopKind.FCVT_F2I, (rax,)),
             Microop(MicroopKind.FCVT_F2I, (xmm0, xmm0)),
             Microop(MicroopKind.FCVT_F2I, (rax, rax)),
             Microop(MicroopKind.FCVT_F2I, (rax, xmm16)),
             Microop(MicroopKind.FCVT_F2I, (gpr_neg, xmm0)),
-            Microop(MicroopKind.FCVT_F2I, (gpr20, xmm0)),
+            Microop(MicroopKind.FCVT_F2I, (gpr21, xmm0)),
             Microop(MicroopKind.FCVT_F2I, (rax, Operand.imm(1))),
         ]
         for mop in bad_ops:
@@ -558,7 +558,7 @@ class TestMicroopInterpreterFloatF64:
         xmm_neg = Operand.reg(PhysReg(RegClass.XMM, -1))
         xmm16 = Operand.reg(PhysReg(RegClass.XMM, 16))
         gpr_neg = Operand.reg(PhysReg(RegClass.GPR, -1))
-        gpr20 = Operand.reg(PhysReg(RegClass.GPR, 20))
+        gpr21 = Operand.reg(PhysReg(RegClass.GPR, 21))
         stk0 = Operand.reg(PhysReg(RegClass.STACK, 0))
         rax = Operand.reg(RAX)
         bad_ops = [
@@ -570,7 +570,7 @@ class TestMicroopInterpreterFloatF64:
             Microop(MicroopKind.MOVQ_TO_XMM, (xmm_neg, rax)),
             Microop(MicroopKind.MOVQ_TO_XMM, (xmm16, rax)),
             Microop(MicroopKind.MOVQ_TO_XMM, (xmm0, gpr_neg)),
-            Microop(MicroopKind.MOVQ_TO_XMM, (xmm0, gpr20)),
+            Microop(MicroopKind.MOVQ_TO_XMM, (xmm0, gpr21)),
             Microop(MicroopKind.MOVQ_TO_XMM, (xmm0, Operand.imm(1))),
             Microop(MicroopKind.MOVQ_TO_XMM, (xmm0, Operand.mem(RAX, 0))),
             Microop(MicroopKind.MOVQ_FROM_XMM, (rax,)),
@@ -579,7 +579,7 @@ class TestMicroopInterpreterFloatF64:
             Microop(MicroopKind.MOVQ_FROM_XMM, (rax, rax)),
             Microop(MicroopKind.MOVQ_FROM_XMM, (stk0, xmm0)),
             Microop(MicroopKind.MOVQ_FROM_XMM, (gpr_neg, xmm0)),
-            Microop(MicroopKind.MOVQ_FROM_XMM, (gpr20, xmm0)),
+            Microop(MicroopKind.MOVQ_FROM_XMM, (gpr21, xmm0)),
             Microop(MicroopKind.MOVQ_FROM_XMM, (rax, xmm_neg)),
             Microop(MicroopKind.MOVQ_FROM_XMM, (rax, xmm16)),
             Microop(MicroopKind.MOVQ_FROM_XMM, (rax, Operand.imm(1))),
@@ -817,6 +817,81 @@ class TestMicroopInterpreterFloatF64:
                 crate = self._make_fn([mop, Microop(MicroopKind.RET, ())])
                 with pytest.raises(MicroopRuntimeError):
                     MicroopInterpreter().run(crate, "main")
+
+    def test_gpr20_fp_spill_roundtrip_noninterference_fcmp_flags_and_mem_base_reject(self):
+        """A6b-core: dedicated virtual GPR20 supports MOVQ round-trip, preserves live
+        GPR16..19 intermediates and FCMP flags across restore, and rejects GPR20 as a mem base."""
+        import pytest
+        import struct
+        from ubeloer_primitives.self_compiler.mom.microop import PhysReg, RegClass, RDI, RSI, CC_EQ, CC_ULT
+        from ubeloer_primitives.self_compiler.mom.interpreter import MicroopRuntimeError
+
+        rax = Operand.reg(RAX)
+        rdi = Operand.reg(RDI)
+        rsi = Operand.reg(RSI)
+        g16 = Operand.reg(PhysReg(RegClass.GPR, 16))
+        g17 = Operand.reg(PhysReg(RegClass.GPR, 17))
+        g18 = Operand.reg(PhysReg(RegClass.GPR, 18))
+        g19 = Operand.reg(PhysReg(RegClass.GPR, 19))
+        g20 = Operand.reg(PhysReg(RegClass.GPR, 20))
+        xmm0 = Operand.reg(PhysReg(RegClass.XMM, 0))
+        xmm1 = Operand.reg(PhysReg(RegClass.XMM, 1))
+
+        # 1. Bit-exact MOVQ round-trip via GPR20 + live GPR16..19 non-interference
+        crate_rt = self._make_fn([
+            Microop(MicroopKind.LOAD_IMM, (g16, Operand.imm(0x1111))),
+            Microop(MicroopKind.LOAD_IMM, (g17, Operand.imm(0x2222))),
+            Microop(MicroopKind.LOAD_IMM, (g18, Operand.imm(0x4444))),
+            Microop(MicroopKind.LOAD_IMM, (g19, Operand.imm(0x8888))),
+            Microop(MicroopKind.MOVQ_TO_XMM, (xmm0, rdi)),
+            Microop(MicroopKind.MOVQ_FROM_XMM, (g20, xmm0)),
+            Microop(MicroopKind.MOVQ_TO_XMM, (xmm0, rsi)),
+            Microop(MicroopKind.MOVQ_TO_XMM, (xmm0, g20)),
+            Microop(MicroopKind.MOVQ_FROM_XMM, (rax, xmm0)),
+            Microop(MicroopKind.XOR_R, (rax, g16)),
+            Microop(MicroopKind.XOR_R, (rax, g17)),
+            Microop(MicroopKind.XOR_R, (rax, g18)),
+            Microop(MicroopKind.XOR_R, (rax, g19)),
+            Microop(MicroopKind.RET, ()),
+        ])
+        mask = 0x1111 ^ 0x2222 ^ 0x4444 ^ 0x8888
+        for bits in (0x8000000000000000, 0x7FF8000000000123, 0x7FF0000000000001, 0x4045000000000000):
+            s_in = struct.unpack("<q", struct.pack("<Q", bits))[0]
+            got = MicroopInterpreter().run(crate_rt, "main", [s_in, 0]) & 0xFFFFFFFFFFFFFFFF
+            assert got == (bits ^ mask)
+
+        # 2. FCMP flags survive MOVQ_TO_XMM restore from GPR20 before BR_IF
+        crate_fcmp = self._make_fn([
+            Microop(MicroopKind.MOVQ_TO_XMM, (xmm0, rdi)),
+            Microop(MicroopKind.MOVQ_TO_XMM, (xmm1, rsi)),
+            Microop(MicroopKind.MOVQ_FROM_XMM, (g20, xmm0)),
+            Microop(MicroopKind.FCMP, (xmm1, xmm0)),
+            Microop(MicroopKind.MOVQ_TO_XMM, (xmm0, g20)),
+            Microop(MicroopKind.BR_IF, (Operand.label(8), Operand.cond(CC_ULT))),
+            Microop(MicroopKind.LOAD_IMM, (rax, Operand.imm(10))),
+            Microop(MicroopKind.RET, ()),
+            Microop(MicroopKind.LOAD_IMM, (rax, Operand.imm(20))),
+            Microop(MicroopKind.RET, ()),
+        ])
+        two = struct.unpack("<q", struct.pack("<d", 2.0))[0]
+        five = struct.unpack("<q", struct.pack("<d", 5.0))[0]
+        assert MicroopInterpreter().run(crate_fcmp, "main", [five, two]) == 20   # 2.0 < 5.0 -> CF=1
+        assert MicroopInterpreter().run(crate_fcmp, "main", [two, five]) == 10   # 5.0 > 2.0 -> CF=0
+
+        # 3. Fail-closed: GPR20 rejected as a memory base across memory-operand microops
+        gpr20_phys = PhysReg(RegClass.GPR, 20)
+        bad_mem_mops = [
+            Microop(MicroopKind.LOAD_R, (rax, Operand.mem(gpr20_phys, 0), Operand.imm(8))),
+            Microop(MicroopKind.LOAD_BYTE_R, (rax, Operand.mem(gpr20_phys, 0))),
+            Microop(MicroopKind.STORE_R, (Operand.mem(gpr20_phys, 0), rax, Operand.imm(8))),
+            Microop(MicroopKind.STORE_BYTE_R, (Operand.mem(gpr20_phys, 0), rax)),
+            Microop(MicroopKind.LEA, (rax, Operand.mem(gpr20_phys, 8))),
+            Microop(MicroopKind.ATOMIC_STORE, (Operand.mem(gpr20_phys, 0), rax, Operand.imm(8))),
+        ]
+        for mop in bad_mem_mops:
+            crate_bad = self._make_fn([mop, Microop(MicroopKind.RET, ())])
+            with pytest.raises(MicroopRuntimeError, match="GPR20"):
+                MicroopInterpreter().run(crate_bad, "main")
 
 
 # =============================================================================

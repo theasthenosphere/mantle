@@ -114,9 +114,14 @@ class _MaterializeLayout:
     load_limit: Optional[int]
 
     def scratch_addr(self, idx: int) -> int:
-        if not (16 <= idx <= 19):
-            raise MaterializeError(f"Unsupported virtual GPR index {idx}")
-        return self.scratch_base + (idx - 16) * 8
+        if 16 <= idx <= 19:
+            return self.scratch_base + (idx - 16) * 8
+        if idx == 20:
+            # Dedicated FP-spill virtual GPR20 mapped explicitly into unused slot +96..103
+            # (disjoint from vreg16..19 at +0..31, save_vreg0..save_cf_tmp1 at +32..95,
+            # flags_slot at +120, and flags_cf_slot at +128 in both Linux & MantleOS layouts).
+            return self.scratch_base + 96
+        raise MaterializeError(f"Unsupported virtual GPR index {idx}")
 
     @property
     def save_vreg0_addr(self) -> int:
@@ -258,9 +263,11 @@ def _u64(val: int) -> int:
 
 
 def _scratch_addr(idx: int) -> int:
-    if not (16 <= idx <= 19):
-        raise MaterializeError(f"Unsupported virtual scratch register index GPR{idx}")
-    return SCRATCH_BASE + (idx - 16) * 8
+    if 16 <= idx <= 19:
+        return SCRATCH_BASE + (idx - 16) * 8
+    if idx == 20:
+        return SCRATCH_BASE + 96
+    raise MaterializeError(f"Unsupported virtual scratch register index GPR{idx}")
 
 
 def _emit_mov_abs32_store(buf: bytearray, addr32: int, hw_reg: int) -> None:
@@ -321,9 +328,19 @@ def _check_gpr(op: Operand) -> int:
     if op.tag != "reg" or not isinstance(op.value, PhysReg) or op.value.cls is not RegClass.GPR:
         raise MaterializeError(f"Expected GPR operand, got {op!r}")
     idx = op.value.idx
-    if not (0 <= idx <= 19):
+    if not (0 <= idx <= 20):
         raise MaterializeError(f"GPR index out of range: {idx}")
     return idx
+
+
+def _check_mem_base(base: object, ctx: str) -> int:
+    if not isinstance(base, PhysReg) or base.cls is not RegClass.GPR:
+        raise MaterializeError(f"{ctx}: memory base must be GPR0..GPR19, got {base!r}")
+    if not (0 <= base.idx <= 19):
+        raise MaterializeError(
+            f"{ctx}: memory base GPR{base.idx} out of range (GPR20 is reserved for FP spill scratch)"
+        )
+    return base.idx
 
 
 def _check_xmm(op: Operand) -> int:
@@ -1304,7 +1321,7 @@ def _encode_function(
             if mem.tag != "mem":
                 raise MaterializeError(f"{fn.name}@{mop_idx}: LOAD_R requires mem operand")
             base, disp = mem.value
-            base_idx = base.idx
+            base_idx = _check_mem_base(base, f"{fn.name}@{mop_idx} LOAD_R")
             width = int(ops[2].value) if len(ops) >= 3 and ops[2].tag == "imm" else 8
             vmap, rplan = _resolve_regs(buf, [base_idx], [dst])
             hd, hb = vmap.get(dst, dst), vmap.get(base_idx, base_idx)
@@ -1336,7 +1353,7 @@ def _encode_function(
             if mem.tag != "mem":
                 raise MaterializeError(f"{fn.name}@{mop_idx}: LOAD_BYTE_R requires mem operand")
             base, disp = mem.value
-            base_idx = base.idx
+            base_idx = _check_mem_base(base, f"{fn.name}@{mop_idx} LOAD_BYTE_R")
             vmap, rplan = _resolve_regs(buf, [base_idx], [dst])
             hd, hb = vmap.get(dst, dst), vmap.get(base_idx, base_idx)
             buf.append(_rex(w=1, r=(hd >> 3), b=(hb >> 3)))
@@ -1350,7 +1367,7 @@ def _encode_function(
             if mem.tag != "mem":
                 raise MaterializeError(f"{fn.name}@{mop_idx}: STORE_R requires mem operand")
             base, disp = mem.value
-            base_idx = base.idx
+            base_idx = _check_mem_base(base, f"{fn.name}@{mop_idx} STORE_R")
             src = _check_gpr(ops[1])
             width = int(ops[2].value) if len(ops) >= 3 and ops[2].tag == "imm" else 8
             vmap, rplan = _resolve_regs(buf, [base_idx, src], [])
@@ -1385,7 +1402,7 @@ def _encode_function(
             if mem.tag != "mem":
                 raise MaterializeError(f"{fn.name}@{mop_idx}: STORE_BYTE_R requires mem operand")
             base, disp = mem.value
-            base_idx = base.idx
+            base_idx = _check_mem_base(base, f"{fn.name}@{mop_idx} STORE_BYTE_R")
             src = _check_gpr(ops[1])
             vmap, rplan = _resolve_regs(buf, [base_idx, src], [])
             hb, hs = vmap.get(base_idx, base_idx), vmap.get(src, src)
@@ -1402,7 +1419,7 @@ def _encode_function(
             if mem.tag != "mem":
                 raise MaterializeError(f"{fn.name}@{mop_idx}: LEA requires mem operand")
             base, disp = mem.value
-            base_idx = base.idx
+            base_idx = _check_mem_base(base, f"{fn.name}@{mop_idx} LEA")
             vmap, rplan = _resolve_regs(buf, [base_idx], [dst])
             hd, hb = vmap.get(dst, dst), vmap.get(base_idx, base_idx)
             buf.append(_rex(w=1, r=(hd >> 3), b=(hb >> 3)))

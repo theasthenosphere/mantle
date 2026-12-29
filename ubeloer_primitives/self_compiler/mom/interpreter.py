@@ -90,8 +90,8 @@ class MicroopInterpreter:
     DATA_STRIDE = 0x01000000
 
     def __init__(self) -> None:
-        # What: 16 architectural GPRs (0..15) + 4 lifter scratch GPRs (16..19) + 16 XMM registers.
-        self._gprs: List[int] = [0] * 20
+        # What: 16 architectural GPRs (0..15) + 4 lifter scratch GPRs (16..19) + 1 FP-spill GPR (20) + 16 XMM registers.
+        self._gprs: List[int] = [0] * 21
         self._xmms: List[float] = [0.0] * 16
         # What: Condition flags: (zero, sign, overflow, carry).
         self._flags_zero: bool = False
@@ -164,7 +164,7 @@ class MicroopInterpreter:
 
     def _reset(self) -> None:
         """What: Reset interpreter state."""
-        self._gprs = [0] * 20
+        self._gprs = [0] * 21
         self._xmms = [0.0] * 16
         self._flags_zero = False
         self._flags_sign = False
@@ -254,6 +254,15 @@ class MicroopInterpreter:
         # What: No-op.
         if k == MicroopKind.NOP:
             return None
+
+        # Reject reserved FP-spill virtual GPR20 as a memory base across all memory-operand microops.
+        for op in ops:
+            if op.tag == "mem" and isinstance(op.value, tuple) and len(op.value) >= 1:
+                mem_base = op.value[0]
+                if isinstance(mem_base, PhysReg) and mem_base.cls == RegClass.GPR and mem_base.idx == 20:
+                    raise MicroopRuntimeError(
+                        "GPR20 is reserved for FP spill scratch and cannot be used as a memory base"
+                    )
 
         # What: Register-to-register move.
         if k == MicroopKind.MOV_R:
@@ -630,7 +639,7 @@ class MicroopInterpreter:
             if dst.cls != RegClass.XMM or not (0 <= dst.idx < len(self._xmms)):
                 raise MicroopRuntimeError(f"MOVQ_TO_XMM destination must be XMM0..XMM15, got {dst!r}")
             if src.cls != RegClass.GPR or not (0 <= src.idx < len(self._gprs)):
-                raise MicroopRuntimeError(f"MOVQ_TO_XMM source must be GPR0..GPR19, got {src!r}")
+                raise MicroopRuntimeError(f"MOVQ_TO_XMM source must be GPR0..GPR20, got {src!r}")
             bits = self._read_gpr(src) & _MASK64
             self._xmms[dst.idx] = struct.unpack("<d", struct.pack("<Q", bits))[0]
             return None
@@ -647,7 +656,7 @@ class MicroopInterpreter:
             dst = self._resolve_reg(ops[0])
             src = self._resolve_reg(ops[1])
             if dst.cls != RegClass.GPR or not (0 <= dst.idx < len(self._gprs)):
-                raise MicroopRuntimeError(f"MOVQ_FROM_XMM destination must be GPR0..GPR19, got {dst!r}")
+                raise MicroopRuntimeError(f"MOVQ_FROM_XMM destination must be GPR0..GPR20, got {dst!r}")
             if src.cls != RegClass.XMM or not (0 <= src.idx < len(self._xmms)):
                 raise MicroopRuntimeError(f"MOVQ_FROM_XMM source must be XMM0..XMM15, got {src!r}")
             val = struct.unpack("<q", struct.pack("<d", self._xmms[src.idx]))[0]

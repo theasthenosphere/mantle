@@ -3789,7 +3789,7 @@ int64_t qdot_table(uint64_t x_pack, int64_t bias) {
         g16 = Operand.reg(PhysReg(RegClass.GPR, 16))
         g19 = Operand.reg(PhysReg(RegClass.GPR, 19))
         gpr_neg = Operand.reg(PhysReg(RegClass.GPR, -1))
-        gpr20 = Operand.reg(PhysReg(RegClass.GPR, 20))
+        gpr21 = Operand.reg(PhysReg(RegClass.GPR, 21))
         stk0 = Operand.reg(PhysReg(RegClass.STACK, 0))
         xmm0 = Operand.reg(PhysReg(RegClass.XMM, 0))
         xmm8 = Operand.reg(PhysReg(RegClass.XMM, 8))
@@ -3878,7 +3878,7 @@ int64_t qdot_table(uint64_t x_pack, int64_t bias) {
             ("to_xmm_neg", [Microop(MicroopKind.MOVQ_TO_XMM, [xmm_neg, rax]), Microop(MicroopKind.RET, [])], "XMM index out of range"),
             ("to_xmm16", [Microop(MicroopKind.MOVQ_TO_XMM, [xmm16, rax]), Microop(MicroopKind.RET, [])], "XMM index out of range"),
             ("to_gpr_neg", [Microop(MicroopKind.MOVQ_TO_XMM, [xmm0, gpr_neg]), Microop(MicroopKind.RET, [])], "GPR index out of range"),
-            ("to_gpr20", [Microop(MicroopKind.MOVQ_TO_XMM, [xmm0, gpr20]), Microop(MicroopKind.RET, [])], "GPR index out of range"),
+            ("to_gpr21", [Microop(MicroopKind.MOVQ_TO_XMM, [xmm0, gpr21]), Microop(MicroopKind.RET, [])], "GPR index out of range"),
             ("from_arity1", [Microop(MicroopKind.MOVQ_FROM_XMM, [rax]), Microop(MicroopKind.RET, [])], "expects 2 operands"),
             ("from_arity3", [Microop(MicroopKind.MOVQ_FROM_XMM, [rax, xmm0, xmm8]), Microop(MicroopKind.RET, [])], "expects 2 operands"),
             ("from_bad_dst_xmm", [Microop(MicroopKind.MOVQ_FROM_XMM, [xmm0, xmm8]), Microop(MicroopKind.RET, [])], "Expected GPR operand"),
@@ -3887,7 +3887,7 @@ int64_t qdot_table(uint64_t x_pack, int64_t bias) {
             ("from_bad_src_imm", [Microop(MicroopKind.MOVQ_FROM_XMM, [rax, Operand.imm(1)]), Microop(MicroopKind.RET, [])], "Expected XMM operand"),
             ("from_bad_dst_mem", [Microop(MicroopKind.MOVQ_FROM_XMM, [Operand.mem(PhysReg(RegClass.GPR, 0), 0), xmm0]), Microop(MicroopKind.RET, [])], "Expected GPR operand"),
             ("from_gpr_neg", [Microop(MicroopKind.MOVQ_FROM_XMM, [gpr_neg, xmm0]), Microop(MicroopKind.RET, [])], "GPR index out of range"),
-            ("from_gpr20", [Microop(MicroopKind.MOVQ_FROM_XMM, [gpr20, xmm0]), Microop(MicroopKind.RET, [])], "GPR index out of range"),
+            ("from_gpr21", [Microop(MicroopKind.MOVQ_FROM_XMM, [gpr21, xmm0]), Microop(MicroopKind.RET, [])], "GPR index out of range"),
             ("from_xmm_neg", [Microop(MicroopKind.MOVQ_FROM_XMM, [rax, xmm_neg]), Microop(MicroopKind.RET, [])], "XMM index out of range"),
             ("from_xmm16", [Microop(MicroopKind.MOVQ_FROM_XMM, [rax, xmm16]), Microop(MicroopKind.RET, [])], "XMM index out of range"),
         ]
@@ -4162,6 +4162,151 @@ int64_t qdot_table(uint64_t x_pack, int64_t bias) {
                     crate = _make_crate(bname, mops)
                     with self.assertRaisesRegex(MaterializeError, regex):
                         materialize_crate_to_elf64(crate, bname)
+
+    def test_gpr20_dedicated_fp_spill_layout_parity_and_fail_closed(self) -> None:
+        """A6b-core: dedicated virtual GPR20 at scratch_base+96 is disjoint in Linux and
+        MantleOS layouts, preserves GPR16..19 intermediates, red-zone [RSP-8], and FCMP
+        flags across MOVQ spill/restore, and fails closed on GPR21/-1/mem-base/>2 virtuals."""
+        from ubeloer_primitives.self_compiler.mom.native_materialize import (
+            MANTLEOS_SCRATCH_BASE,
+            SCRATCH_BASE,
+            _PROFILE_LAYOUTS,
+            _resolve_regs_with_layout,
+            _scratch_addr,
+        )
+
+        # 1. Disjoint scratch_base+96 slot in both Linux and MantleOS layouts
+        for profile, expected_base in (("linux", SCRATCH_BASE), ("mantleos", MANTLEOS_SCRATCH_BASE)):
+            layout = _PROFILE_LAYOUTS[profile]
+            self.assertEqual(layout.scratch_base, expected_base)
+            g20_addr = layout.scratch_addr(20)
+            self.assertEqual(g20_addr, expected_base + 96)
+            other_slots = [
+                layout.scratch_addr(16),
+                layout.scratch_addr(17),
+                layout.scratch_addr(18),
+                layout.scratch_addr(19),
+                layout.save_vreg0_addr,
+                layout.save_vreg1_addr,
+                layout.save_imm_tmp_addr,
+                layout.result_addr,
+                layout.save_rsp_addr,
+                layout.save_rcx_addr,
+                layout.save_cf_tmp0_addr,
+                layout.save_cf_tmp1_addr,
+                layout.flags_slot_addr,
+                layout.flags_cf_slot_addr,
+            ]
+            for s in other_slots:
+                self.assertGreaterEqual(
+                    abs(g20_addr - s), 8,
+                    f"{profile}: GPR20 slot {hex(g20_addr)} overlaps {hex(s)}",
+                )
+        self.assertEqual(_scratch_addr(20), SCRATCH_BASE + 96)
+        with self.assertRaises(MaterializeError):
+            _scratch_addr(21)
+
+        def _make_crate(name: str, mops: list[Microop]) -> MicroopCrate:
+            return MicroopCrate(
+                name=name,
+                target=Target.X86_64Linux,
+                modules=[MicroopModule(name="m", functions=[MicroopFn(name=name, microops=mops)], data_segment=DataSegment(data=b""))],
+            )
+
+        rax = Operand.reg(PhysReg(RegClass.GPR, 0))
+        rdi = Operand.reg(PhysReg(RegClass.GPR, 7))
+        rsi = Operand.reg(PhysReg(RegClass.GPR, 6))
+        rsp_phys = PhysReg(RegClass.GPR, 4)
+        g16 = Operand.reg(PhysReg(RegClass.GPR, 16))
+        g17 = Operand.reg(PhysReg(RegClass.GPR, 17))
+        g18 = Operand.reg(PhysReg(RegClass.GPR, 18))
+        g19 = Operand.reg(PhysReg(RegClass.GPR, 19))
+        g20 = Operand.reg(PhysReg(RegClass.GPR, 20))
+        gpr20_phys = PhysReg(RegClass.GPR, 20)
+        gpr21 = Operand.reg(PhysReg(RegClass.GPR, 21))
+        gpr_neg = Operand.reg(PhysReg(RegClass.GPR, -1))
+        xmm0 = Operand.reg(PhysReg(RegClass.XMM, 0))
+        xmm1 = Operand.reg(PhysReg(RegClass.XMM, 1))
+        xmm6 = Operand.reg(PhysReg(RegClass.XMM, 6))
+
+        # 2. Native vs interpreter parity: GPR20 MOVQ spill/restore preserves live GPR16..19,
+        #    nonvolatile XMM6, and SysV red-zone [RSP-8] across exact bit patterns (-0.0, qNaN, sNaN).
+        rt_crate = _make_crate("gpr20_spill_rt", [
+            Microop(MicroopKind.LOAD_IMM, [g16, Operand.imm(0x1111)]),
+            Microop(MicroopKind.LOAD_IMM, [g17, Operand.imm(0x2222)]),
+            Microop(MicroopKind.LOAD_IMM, [g18, Operand.imm(0x4444)]),
+            Microop(MicroopKind.LOAD_IMM, [g19, Operand.imm(0x8888)]),
+            Microop(MicroopKind.STORE_R, [Operand.mem(rsp_phys, -8), g19, Operand.imm(8)]),
+            Microop(MicroopKind.MOVQ_TO_XMM, [xmm6, g17]),
+            Microop(MicroopKind.MOVQ_TO_XMM, [xmm0, rdi]),
+            Microop(MicroopKind.MOVQ_FROM_XMM, [g20, xmm0]),
+            Microop(MicroopKind.MOVQ_TO_XMM, [xmm0, rsi]),
+            Microop(MicroopKind.MOVQ_TO_XMM, [xmm0, g20]),
+            Microop(MicroopKind.MOVQ_FROM_XMM, [rax, xmm0]),
+            Microop(MicroopKind.XOR_R, [rax, g16]),
+            Microop(MicroopKind.XOR_R, [rax, g17]),
+            Microop(MicroopKind.XOR_R, [rax, g18]),
+            Microop(MicroopKind.XOR_R, [rax, g19]),
+            Microop(MicroopKind.LOAD_R, [g18, Operand.mem(rsp_phys, -8), Operand.imm(8)]),
+            Microop(MicroopKind.XOR_R, [rax, g18]),
+            Microop(MicroopKind.MOVQ_FROM_XMM, [g18, xmm6]),
+            Microop(MicroopKind.XOR_R, [rax, g18]),
+            Microop(MicroopKind.RET, []),
+        ])
+        for label, bits in (
+            ("neg_zero", 0x8000000000000000),
+            ("qnan", 0x7FF8000000000123),
+            ("snan", 0x7FF0000000000001),
+            ("forty_two", 0x4045000000000000),
+        ):
+            s_in = struct.unpack("<q", struct.pack("<Q", bits))[0]
+            with self.subTest(gpr20_rt=label):
+                oracle = run_dropin_crate(rt_crate, "gpr20_spill_rt", [s_in, 0])
+                native = _run_materialized_native(rt_crate, "gpr20_spill_rt", [s_in, 0])
+                self.assertEqual(native & 0xFFFFFFFFFFFFFFFF, oracle & 0xFFFFFFFFFFFFFFFF)
+
+        # 3. FCMP flags survive MOVQ_TO_XMM restore from GPR20 before BR_IF
+        fcmp_crate = _make_crate("gpr20_fcmp_flags", [
+            Microop(MicroopKind.MOVQ_TO_XMM, [xmm0, rdi]),
+            Microop(MicroopKind.MOVQ_TO_XMM, [xmm1, rsi]),
+            Microop(MicroopKind.MOVQ_FROM_XMM, [g20, xmm0]),
+            Microop(MicroopKind.FCMP, [xmm1, xmm0]),
+            Microop(MicroopKind.MOVQ_TO_XMM, [xmm0, g20]),
+            Microop(MicroopKind.BR_IF, [Operand.label(8), Operand.cond(CC_ULT)]),
+            Microop(MicroopKind.LOAD_IMM, [rax, Operand.imm(10)]),
+            Microop(MicroopKind.RET, []),
+            Microop(MicroopKind.LOAD_IMM, [rax, Operand.imm(20)]),
+            Microop(MicroopKind.RET, []),
+        ])
+        two = struct.unpack("<q", struct.pack("<d", 2.0))[0]
+        five = struct.unpack("<q", struct.pack("<d", 5.0))[0]
+        for label, a_i, b_i, expected in (("lt", five, two, 20), ("gt", two, five, 10), ("eq", five, five, 10)):
+            with self.subTest(gpr20_fcmp=label):
+                oracle = run_dropin_crate(fcmp_crate, "gpr20_fcmp_flags", [a_i, b_i])
+                native = _run_materialized_native(fcmp_crate, "gpr20_fcmp_flags", [a_i, b_i])
+                self.assertEqual(oracle, expected)
+                self.assertEqual(native, oracle)
+
+        # 4. Fail-closed: GPR20 as memory base, GPR21/-1 out of range, and >2 virtual GPRs per mop
+        bad_gpr20 = [
+            ("load_base_gpr20", [Microop(MicroopKind.LOAD_R, [rax, Operand.mem(gpr20_phys, 0), Operand.imm(8)]), Microop(MicroopKind.RET, [])], "GPR20"),
+            ("load_byte_base_gpr20", [Microop(MicroopKind.LOAD_BYTE_R, [rax, Operand.mem(gpr20_phys, 0)]), Microop(MicroopKind.RET, [])], "GPR20"),
+            ("store_base_gpr20", [Microop(MicroopKind.STORE_R, [Operand.mem(gpr20_phys, 0), rax, Operand.imm(8)]), Microop(MicroopKind.RET, [])], "GPR20"),
+            ("store_byte_base_gpr20", [Microop(MicroopKind.STORE_BYTE_R, [Operand.mem(gpr20_phys, 0), rax]), Microop(MicroopKind.RET, [])], "GPR20"),
+            ("lea_base_gpr20", [Microop(MicroopKind.LEA, [rax, Operand.mem(gpr20_phys, 8)]), Microop(MicroopKind.RET, [])], "GPR20"),
+            ("atomic_base_gpr20", [Microop(MicroopKind.ATOMIC_STORE, [Operand.mem(gpr20_phys, 0), rax, Operand.imm(8)]), Microop(MicroopKind.RET, [])], "base"),
+            ("mov_gpr21", [Microop(MicroopKind.MOV_R, [gpr21, rax]), Microop(MicroopKind.RET, [])], "GPR index out of range"),
+            ("mov_gpr_neg", [Microop(MicroopKind.MOV_R, [gpr_neg, rax]), Microop(MicroopKind.RET, [])], "GPR index out of range"),
+        ]
+        for bname, mops, regex in bad_gpr20:
+            with self.subTest(bad_gpr20=bname):
+                crate = _make_crate(bname, mops)
+                with self.assertRaisesRegex(MaterializeError, regex):
+                    materialize_crate_to_elf64(crate, bname)
+
+        # Max-2-virtual-GPRs-per-microop exhaustion remains fail-closed with GPR20
+        with self.assertRaisesRegex(MaterializeError, "Scratch register exhaustion"):
+            _resolve_regs_with_layout(bytearray(), [16, 17, 20], [], _PROFILE_LAYOUTS["linux"])
 
 
 if __name__ == "__main__":
