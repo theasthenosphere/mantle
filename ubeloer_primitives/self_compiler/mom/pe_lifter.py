@@ -1079,6 +1079,26 @@ def lift_pe32plus_to_mom(
     split_check_bytes = 0
     discovered_callees = 0
 
+    def _charge_scanned_bytes(amount: int) -> None:
+        nonlocal scanned_bytes
+        scanned_bytes += amount
+        if scanned_bytes > _MAX_DISCOVERY_SCANNED_BYTES:
+            raise PeLiftError(
+                f"Excessive PE32+ internal callee discovery scanned bytes budget "
+                f"({scanned_bytes} > {_MAX_DISCOVERY_SCANNED_BYTES}; "
+                f"overlapping scans counted; INT3 trim bytes counted)"
+            )
+
+    def _trimmed_scan_end(lo: int, hi: int) -> int:
+        """Same semantics as _trim_pe_padding(text_bytes[lo:hi]) without suffix copy."""
+        end = hi
+        while end > lo:
+            end -= 1
+            _charge_scanned_bytes(1)
+            if text_bytes[end] != 0xCC:
+                return end + 1
+        return hi if hi > lo else lo
+
     while worklist:
         fn_off = heapq.heappop(worklist)
         if fn_off in scanned_starts:
@@ -1096,18 +1116,11 @@ def lift_pe32plus_to_mom(
         else:
             next_idx = bisect.bisect_right(known_starts, fn_off)
             raw_end = known_starts[next_idx] if next_idx < len(known_starts) else text_limit
-            scan_end = fn_off + len(_trim_pe_padding(text_bytes[fn_off:raw_end]))
+            scan_end = _trimmed_scan_end(fn_off, raw_end)
             is_pdata_bounded = False
         if scan_end <= fn_off:
             continue
-        scan_len = scan_end - fn_off
-        scanned_bytes += scan_len
-        if scanned_bytes > _MAX_DISCOVERY_SCANNED_BYTES:
-            raise PeLiftError(
-                f"Excessive PE32+ internal callee discovery scanned bytes budget "
-                f"({scanned_bytes} > {_MAX_DISCOVERY_SCANNED_BYTES}; "
-                f"overlapping scans counted)"
-            )
+        _charge_scanned_bytes(scan_end - fn_off)
 
         max_branch_target = 0
         for event in _walk_pe_x86_64(text_bytes[fn_off:scan_end]):

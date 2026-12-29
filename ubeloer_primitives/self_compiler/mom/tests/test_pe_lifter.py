@@ -1547,11 +1547,28 @@ __attribute__((ms_abi)) uint64_t pop_weight(uint64_t x, uint64_t idx) {
         )
         with mock.patch.object(pe_lifter, "_MAX_DISCOVERY_SCANNED_BYTES", 40):
             with self.assertRaisesRegex(
-                PeLiftError, r"scanned bytes budget \(48 > 40; overlapping scans counted\)"
+                PeLiftError,
+                r"scanned bytes budget \(50 > 40; overlapping scans counted; INT3 trim bytes counted\)",
             ):
                 lift_pe32plus_to_mom(overlap_pe, module_name="pe_overlap_budget")
 
-        # 3. Split-validation work is also bounded fail-closed.
+        # 3. Repeated forward-call chain + large INT3 tail: every suffix trim
+        #    pass is charged, so the second trim scan trips the bounded budget
+        #    instead of repeatedly copying/scanning the 0xCC tail outside it.
+        chain_fn = bytes.fromhex("e8 0b 00 00 00 c3").ljust(16, b"\x90")
+        chain_text = chain_fn * 8 + bytes.fromhex("b8 2a 00 00 00 c3") + (b"\xcc" * 4096)
+        chain_pe = build_minimal_pe32plus(
+            chain_text, exports={"f0": 0x00}, entry_offset=0,
+        )
+        crate_chain = lift_pe32plus_to_mom(chain_pe, module_name="pe_int3_chain_ok")
+        self.assertGreaterEqual(len(crate_chain.modules[0].functions), 2)
+        with mock.patch.object(pe_lifter, "_MAX_DISCOVERY_SCANNED_BYTES", 8192):
+            with self.assertRaisesRegex(
+                PeLiftError, r"scanned bytes budget.*INT3 trim bytes counted"
+            ):
+                lift_pe32plus_to_mom(chain_pe, module_name="pe_int3_trim_budget")
+
+        # 4. Split-validation work is also bounded fail-closed.
         with mock.patch.object(pe_lifter, "_MAX_DISCOVERY_SPLIT_CHECK_BYTES", 8):
             with self.assertRaisesRegex(
                 PeLiftError, r"split-validation bytes budget"
