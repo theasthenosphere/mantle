@@ -590,6 +590,110 @@ class TestMicroopInterpreterFloatF64:
             with pytest.raises(MicroopRuntimeError):
                 MicroopInterpreter().run(crate, "main")
 
+    def test_fsqrt_ieee754_semantics_and_rflags_inert(self):
+        import math
+        import struct
+        from ubeloer_primitives.self_compiler.mom.microop import PhysReg, RegClass, RDI, CC_EQ
+
+        xmm0 = Operand.reg(PhysReg(RegClass.XMM, 0))
+        xmm8 = Operand.reg(PhysReg(RegClass.XMM, 8))
+        xmm15 = Operand.reg(PhysReg(RegClass.XMM, 15))
+        rax = Operand.reg(RAX)
+        rdi = Operand.reg(RDI)
+
+        # dst == src (XMM0) and dst != src (XMM15, XMM8)
+        same_crate = self._make_fn([
+            Microop(MicroopKind.MOVQ_TO_XMM, (xmm0, rdi)),
+            Microop(MicroopKind.FSQRT, (xmm0, xmm0)),
+            Microop(MicroopKind.MOVQ_FROM_XMM, (rax, xmm0)),
+            Microop(MicroopKind.RET, ()),
+        ])
+        diff_crate = self._make_fn([
+            Microop(MicroopKind.MOVQ_TO_XMM, (xmm8, rdi)),
+            Microop(MicroopKind.FSQRT, (xmm15, xmm8)),
+            Microop(MicroopKind.MOVQ_FROM_XMM, (rax, xmm15)),
+            Microop(MicroopKind.RET, ()),
+        ])
+
+        def _f64_bits(v: float) -> int:
+            return struct.unpack("<Q", struct.pack("<d", v))[0]
+
+        exact_cases = [
+            (_f64_bits(0.25), _f64_bits(0.5)),
+            (_f64_bits(2.0), _f64_bits(math.sqrt(2.0))),
+            (_f64_bits(9.0), _f64_bits(3.0)),
+            (_f64_bits(169.0), _f64_bits(13.0)),
+            (0x0000000000000001, _f64_bits(math.sqrt(struct.unpack("<d", struct.pack("<Q", 1))[0]))),
+            (0x0000000000000000, 0x0000000000000000),  # +0.0 -> +0.0
+            (0x8000000000000000, 0x8000000000000000),  # -0.0 -> -0.0
+            (0x7FF0000000000000, 0x7FF0000000000000),  # +inf -> +inf
+        ]
+        for in_bits, exp_bits in exact_cases:
+            s_in = struct.unpack("<q", struct.pack("<Q", in_bits))[0]
+            assert (MicroopInterpreter().run(same_crate, "main", [s_in]) & 0xFFFFFFFFFFFFFFFF) == exp_bits
+            interp = MicroopInterpreter()
+            assert (interp.run(diff_crate, "main", [s_in]) & 0xFFFFFFFFFFFFFFFF) == exp_bits
+            # Verify src XMM8 was not clobbered when dst != src
+            assert _f64_bits(interp._xmms[8]) == in_bits
+
+        nan_inputs = [
+            _f64_bits(-1.0),
+            _f64_bits(-0.25),
+            0xFFF0000000000000,  # -inf
+            0x7FF8000000000001,  # qNaN
+            0x7FF0000000000001,  # sNaN
+        ]
+        for in_bits in nan_inputs:
+            s_in = struct.unpack("<q", struct.pack("<Q", in_bits))[0]
+            for cr in (same_crate, diff_crate):
+                got_bits = MicroopInterpreter().run(cr, "main", [s_in]) & 0xFFFFFFFFFFFFFFFF
+                got_f = struct.unpack("<d", struct.pack("<Q", got_bits))[0]
+                assert math.isnan(got_f)
+
+        # RFLAGS-inert across FSQRT (MXCSR exception state not modeled)
+        flag_crate = self._make_fn([
+            Microop(MicroopKind.MOVQ_TO_XMM, (xmm8, Operand.reg(RDI))),
+            Microop(MicroopKind.CMP_R, (rdi, Operand.imm(9), Operand.imm(64))),
+            Microop(MicroopKind.FSQRT, (xmm15, xmm8)),
+            Microop(MicroopKind.BR_IF, (Operand.label(6), Operand.cond(CC_EQ))),
+            Microop(MicroopKind.LOAD_IMM, (rax, Operand.imm(11))),
+            Microop(MicroopKind.RET, ()),
+            Microop(MicroopKind.LOAD_IMM, (rax, Operand.imm(22))),
+            Microop(MicroopKind.RET, ()),
+        ])
+        assert MicroopInterpreter().run(flag_crate, "main", [9]) == 22
+        assert MicroopInterpreter().run(flag_crate, "main", [10]) == 11
+
+    def test_fsqrt_fail_closed_malformed_operands(self):
+        import pytest
+        from ubeloer_primitives.self_compiler.mom.microop import PhysReg, RegClass
+        from ubeloer_primitives.self_compiler.mom.interpreter import MicroopRuntimeError
+
+        xmm0 = Operand.reg(PhysReg(RegClass.XMM, 0))
+        xmm_neg = Operand.reg(PhysReg(RegClass.XMM, -1))
+        xmm16 = Operand.reg(PhysReg(RegClass.XMM, 16))
+        stk0 = Operand.reg(PhysReg(RegClass.STACK, 0))
+        rax = Operand.reg(RAX)
+        bad_ops = [
+            Microop(MicroopKind.FSQRT, ()),
+            Microop(MicroopKind.FSQRT, (xmm0,)),
+            Microop(MicroopKind.FSQRT, (xmm0, xmm0, xmm0)),
+            Microop(MicroopKind.FSQRT, (rax, xmm0)),
+            Microop(MicroopKind.FSQRT, (xmm0, rax)),
+            Microop(MicroopKind.FSQRT, (stk0, xmm0)),
+            Microop(MicroopKind.FSQRT, (xmm0, stk0)),
+            Microop(MicroopKind.FSQRT, (xmm_neg, xmm0)),
+            Microop(MicroopKind.FSQRT, (xmm16, xmm0)),
+            Microop(MicroopKind.FSQRT, (xmm0, xmm_neg)),
+            Microop(MicroopKind.FSQRT, (xmm0, xmm16)),
+            Microop(MicroopKind.FSQRT, (xmm0, Operand.imm(4))),
+            Microop(MicroopKind.FSQRT, (xmm0, Operand.mem(RAX, 0))),
+        ]
+        for mop in bad_ops:
+            crate = self._make_fn([mop, Microop(MicroopKind.RET, ())])
+            with pytest.raises(MicroopRuntimeError):
+                MicroopInterpreter().run(crate, "main")
+
 
 # =============================================================================
 # FOOTER

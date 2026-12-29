@@ -3897,6 +3897,129 @@ int64_t qdot_table(uint64_t x_pack, int64_t bias) {
                 with self.assertRaisesRegex(MaterializeError, regex):
                     materialize_crate_to_elf64(crate, bname)
 
+    def test_fsqrt_native_differential_and_fail_closed(self) -> None:
+        """Native FSQRT (SQRTSD: F2 [REX.RB] 0F 51 /r) matches MicroopInterpreter across
+        dst==src and dst!=src, XMM0 and extended XMM8..15, finite/subnormal/+/-0/+inf bitwise,
+        negative/-inf/NaN by NaN classification, RFLAGS preservation, and fail-closed negatives."""
+        import math
+        from ubeloer_primitives.self_compiler.mom.dropin_runner import run_dropin_crate
+        from ubeloer_primitives.self_compiler.mom.microop import CC_EQ
+
+        def _make_crate(name: str, mops: list[Microop]) -> MicroopCrate:
+            return MicroopCrate(
+                name=name,
+                target=Target.X86_64Linux,
+                modules=[
+                    MicroopModule(
+                        name=name,
+                        functions=[MicroopFn(name=name, microops=mops)],
+                        data_segment=DataSegment(data=b""),
+                    )
+                ],
+            )
+
+        rax = Operand.reg(PhysReg(RegClass.GPR, 0))
+        rdi = Operand.reg(PhysReg(RegClass.GPR, 7))
+        rsi = Operand.reg(PhysReg(RegClass.GPR, 6))
+        stk0 = Operand.reg(PhysReg(RegClass.STACK, 0))
+        xmm0 = Operand.reg(PhysReg(RegClass.XMM, 0))
+        xmm8 = Operand.reg(PhysReg(RegClass.XMM, 8))
+        xmm15 = Operand.reg(PhysReg(RegClass.XMM, 15))
+        xmm_neg = Operand.reg(PhysReg(RegClass.XMM, -1))
+        xmm16 = Operand.reg(PhysReg(RegClass.XMM, 16))
+
+        same_crate = _make_crate("fsqrt_same", [
+            Microop(MicroopKind.MOVQ_TO_XMM, [xmm0, rdi]),
+            Microop(MicroopKind.FSQRT, [xmm0, xmm0]),
+            Microop(MicroopKind.MOVQ_FROM_XMM, [rax, xmm0]),
+            Microop(MicroopKind.RET, []),
+        ])
+        diff_crate = _make_crate("fsqrt_diff", [
+            Microop(MicroopKind.MOVQ_TO_XMM, [xmm8, rdi]),
+            Microop(MicroopKind.FSQRT, [xmm15, xmm8]),
+            Microop(MicroopKind.MOVQ_FROM_XMM, [rax, xmm15]),
+            Microop(MicroopKind.RET, []),
+        ])
+
+        def _f64_bits(v: float) -> int:
+            return struct.unpack("<Q", struct.pack("<d", v))[0]
+
+        # 1. Bitwise-exact finite, subnormal, +0.0, -0.0, and +inf
+        exact_cases = [
+            ("quarter", _f64_bits(0.25)),
+            ("two", _f64_bits(2.0)),
+            ("nine", _f64_bits(9.0)),
+            ("169", _f64_bits(169.0)),
+            ("min_subnormal", 0x0000000000000001),
+            ("pos_zero", 0x0000000000000000),
+            ("neg_zero", 0x8000000000000000),
+            ("pos_inf", 0x7FF0000000000000),
+        ]
+        for label, bits in exact_cases:
+            s_in = struct.unpack("<q", struct.pack("<Q", bits))[0]
+            for fn_name, crate in (("fsqrt_same", same_crate), ("fsqrt_diff", diff_crate)):
+                with self.subTest(mode=fn_name, case=label):
+                    oracle = run_dropin_crate(crate, fn_name, [s_in])
+                    native = _run_materialized_native(crate, fn_name, [s_in])
+                    self.assertEqual(native & 0xFFFFFFFFFFFFFFFF, oracle & 0xFFFFFFFFFFFFFFFF)
+
+        # 2. NaN-producing cases compared by NaN classification (not payload identity)
+        nan_cases = [
+            ("neg_one", _f64_bits(-1.0)),
+            ("neg_sixteen", _f64_bits(-16.0)),
+            ("neg_inf", 0xFFF0000000000000),
+            ("qnan", 0x7FF8000000000001),
+            ("snan", 0x7FF0000000000001),
+        ]
+        for label, bits in nan_cases:
+            s_in = struct.unpack("<q", struct.pack("<Q", bits))[0]
+            for fn_name, crate in (("fsqrt_same", same_crate), ("fsqrt_diff", diff_crate)):
+                with self.subTest(mode=fn_name, nan_case=label):
+                    oracle = run_dropin_crate(crate, fn_name, [s_in]) & 0xFFFFFFFFFFFFFFFF
+                    native = _run_materialized_native(crate, fn_name, [s_in]) & 0xFFFFFFFFFFFFFFFF
+                    self.assertTrue(math.isnan(struct.unpack("<d", struct.pack("<Q", oracle))[0]))
+                    self.assertTrue(math.isnan(struct.unpack("<d", struct.pack("<Q", native))[0]))
+
+        # 3. Live-RFLAGS preservation across FSQRT (MXCSR exception state not modeled)
+        flag_crate = _make_crate("fsqrt_live_flags", [
+            Microop(MicroopKind.MOVQ_TO_XMM, [xmm8, rsi]),
+            Microop(MicroopKind.CMP_R, [rdi, Operand.imm(9), Operand.imm(64)]),
+            Microop(MicroopKind.FSQRT, [xmm15, xmm8]),
+            Microop(MicroopKind.BR_IF, [Operand.label(6), Operand.cond(CC_EQ)]),
+            Microop(MicroopKind.LOAD_IMM, [rax, Operand.imm(11)]),
+            Microop(MicroopKind.RET, []),
+            Microop(MicroopKind.LOAD_IMM, [rax, Operand.imm(22)]),
+            Microop(MicroopKind.RET, []),
+        ])
+        nine_bits = struct.unpack("<q", struct.pack("<d", 9.0))[0]
+        for arg, expected in ((9, 22), (10, 11)):
+            with self.subTest(live_flag_arg=arg):
+                oracle = run_dropin_crate(flag_crate, "fsqrt_live_flags", [arg, nine_bits])
+                native = _run_materialized_native(flag_crate, "fsqrt_live_flags", [arg, nine_bits])
+                self.assertEqual(oracle, expected)
+                self.assertEqual(native, oracle)
+
+        # 4. Fail-closed malformed operands for FSQRT
+        bad_fsqrt = [
+            ("fsqrt_arity0", [Microop(MicroopKind.FSQRT, []), Microop(MicroopKind.RET, [])], "expects 2 operands"),
+            ("fsqrt_arity1", [Microop(MicroopKind.FSQRT, [xmm0]), Microop(MicroopKind.RET, [])], "expects 2 operands"),
+            ("fsqrt_arity3", [Microop(MicroopKind.FSQRT, [xmm0, xmm8, xmm15]), Microop(MicroopKind.RET, [])], "expects 2 operands"),
+            ("fsqrt_dst_gpr", [Microop(MicroopKind.FSQRT, [rax, xmm0]), Microop(MicroopKind.RET, [])], "Expected XMM operand"),
+            ("fsqrt_src_gpr", [Microop(MicroopKind.FSQRT, [xmm0, rax]), Microop(MicroopKind.RET, [])], "Expected XMM operand"),
+            ("fsqrt_dst_stk", [Microop(MicroopKind.FSQRT, [stk0, xmm0]), Microop(MicroopKind.RET, [])], "Expected XMM operand"),
+            ("fsqrt_src_imm", [Microop(MicroopKind.FSQRT, [xmm0, Operand.imm(4)]), Microop(MicroopKind.RET, [])], "Expected XMM operand"),
+            ("fsqrt_src_mem", [Microop(MicroopKind.FSQRT, [xmm0, Operand.mem(PhysReg(RegClass.GPR, 0), 0)]), Microop(MicroopKind.RET, [])], "Expected XMM operand"),
+            ("fsqrt_dst_neg", [Microop(MicroopKind.FSQRT, [xmm_neg, xmm0]), Microop(MicroopKind.RET, [])], "XMM index out of range"),
+            ("fsqrt_dst_16", [Microop(MicroopKind.FSQRT, [xmm16, xmm0]), Microop(MicroopKind.RET, [])], "XMM index out of range"),
+            ("fsqrt_src_neg", [Microop(MicroopKind.FSQRT, [xmm0, xmm_neg]), Microop(MicroopKind.RET, [])], "XMM index out of range"),
+            ("fsqrt_src_16", [Microop(MicroopKind.FSQRT, [xmm0, xmm16]), Microop(MicroopKind.RET, [])], "XMM index out of range"),
+        ]
+        for bname, mops, regex in bad_fsqrt:
+            with self.subTest(bad=bname):
+                crate = _make_crate(bname, mops)
+                with self.assertRaisesRegex(MaterializeError, regex):
+                    materialize_crate_to_elf64(crate, bname)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -653,6 +653,33 @@ class MicroopInterpreter:
             val = struct.unpack("<q", struct.pack("<d", self._xmms[src.idx]))[0]
             self._write_gpr(dst, val)
             return None
+        if k == MicroopKind.FSQRT:
+            if len(ops) != 2:
+                raise MicroopRuntimeError(f"FSQRT expects 2 operands, got {len(ops)}")
+            if (
+                ops[0].tag != "reg"
+                or ops[1].tag != "reg"
+                or not isinstance(ops[0].value, PhysReg)
+                or not isinstance(ops[1].value, PhysReg)
+            ):
+                raise MicroopRuntimeError(f"FSQRT requires register operands, got {ops!r}")
+            dst = self._resolve_reg(ops[0])
+            src = self._resolve_reg(ops[1])
+            if dst.cls != RegClass.XMM or not (0 <= dst.idx < len(self._xmms)):
+                raise MicroopRuntimeError(f"FSQRT destination must be XMM0..XMM15, got {dst!r}")
+            if src.cls != RegClass.XMM or not (0 <= src.idx < len(self._xmms)):
+                raise MicroopRuntimeError(f"FSQRT source must be XMM0..XMM15, got {src!r}")
+            val = self._xmms[src.idx]
+            if math.isnan(val):
+                self._xmms[dst.idx] = val
+            elif val < 0.0:
+                self._xmms[dst.idx] = math.nan
+            elif val == 0.0 or math.isinf(val):
+                # Preserves +0.0, -0.0, and +inf bitwise.
+                self._xmms[dst.idx] = val
+            else:
+                self._xmms[dst.idx] = math.sqrt(val)
+            return None
         if k == MicroopKind.FNEG:
             dst = self._resolve_reg(ops[0])
             if dst.cls == RegClass.XMM:

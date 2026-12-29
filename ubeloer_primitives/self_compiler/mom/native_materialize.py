@@ -1477,6 +1477,7 @@ def _encode_function(
             MicroopKind.FSUB,
             MicroopKind.FMUL,
             MicroopKind.FDIV,
+            MicroopKind.FSQRT,
             MicroopKind.FMOV,
             MicroopKind.FCMP,
         ):
@@ -1491,11 +1492,12 @@ def _encode_function(
                 _emit_sse2_rr(buf, 0x66, 0x2E, dst_x, src_x)
             else:
                 op2 = {
-                    MicroopKind.FADD: 0x58,  # ADDSD
-                    MicroopKind.FSUB: 0x5C,  # SUBSD
-                    MicroopKind.FMUL: 0x59,  # MULSD
-                    MicroopKind.FDIV: 0x5E,  # DIVSD
-                    MicroopKind.FMOV: 0x10,  # MOVSD xmm1, xmm2
+                    MicroopKind.FADD: 0x58,   # ADDSD
+                    MicroopKind.FSUB: 0x5C,   # SUBSD
+                    MicroopKind.FMUL: 0x59,   # MULSD
+                    MicroopKind.FDIV: 0x5E,   # DIVSD
+                    MicroopKind.FSQRT: 0x51,  # SQRTSD
+                    MicroopKind.FMOV: 0x10,   # MOVSD xmm1, xmm2
                 }[k]
                 _emit_sse2_rr(buf, 0xF2, op2, dst_x, src_x)
             continue
