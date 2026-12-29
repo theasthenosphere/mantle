@@ -1,0 +1,562 @@
+# MantleOS binary vertical: inventory and bounded proposal
+
+Date: 2026-12-29
+
+Status: read-only inventory and implementation proposal. No kernel, loader,
+ABI, materializer, or CLI code was changed by this document.
+
+This document answers one narrow question: what is the smallest end-to-end
+path for loading and running a MOM-native ELF artifact in MantleOS? It records
+what already exists, what is missing, and the shared-interface proposal to
+approve before implementation. It deliberately does not claim a boot from
+host ELF execution.
+
+## 1. Provenance and exact bases inspected
+
+- Public Mantle repository: `https://github.com/theasthenosphere/mantle.git`.
+- Public `main` at inventory time: `369e166df6bd3d2323f4033ae8805a09918e63fc`
+  (verified with `git ls-remote origin refs/heads/main`).
+  The original assignment base was `39831cecd9d010d6e520a44d7043efcd3262dd4c`;
+  public `main` advanced through `0d47d1e9302201ea3e380b7d066f74dbf77ed6e3` and
+  `a33d6cc9b6f70969a88f8f2fbd4c1bbe02f7e3d6` to `369e166...` before this
+  document was committed. This document is a new file and does not depend on
+  those intervening changes.
+- MantleOS kernel checkout: the consolidated `os/` tree in the local Mantle
+  checkout. `os/` is **untracked** in that checkout: the parent clone's local
+  `main` is `8ea13327d15183850fa20a94979eb58525d021c0`, 213 commits behind
+  public `main`, and `git status --porcelain os` reports `?? os/`. The tree is
+  identified here by its pinned input hashes rather than by a commit on which
+  `os/` is tracked:
+  - `os/kernel/inputs.sha256.json` SHA-256:
+    `3344a2094c8f4bad3ac75b1bec185114a872e602a8b37004ce0fc919368de957`
+  - Pinned inputs, all verified against that manifest:
+    - `os/kernel/kern_v22j/kernel_sigil_v22j.ub`:
+      `829f5fdaec4f843a317700cc2fe51227ef8bec284e84564240889f5407492577`
+    - `os/kernel/kern_v22j/ring0_v22j.s`:
+      `257806cf80d65ac25d3fb60b5c4527467f035dc25dd4fb2c71b4d3fe683cf5bb`
+    - `os/kernel/kern_v22k/make_v22k.py`:
+      `657c7c79377a3b18f2a4b19beab12060de1f542a89000754035a36c1e6c6b6c8`
+    - `os/kernel/kern_v22k/build_inputs/krt_v3.obj`:
+      `f1dc702e8b137c82b4547fd8c260701d5fa52cae74b335a37ea2e22b1870acfc`
+    - `os/kernel/kern_v22k/build_inputs/link64_v3.ld`:
+      `76e5fb2459ebc72d3a75f868a0663d8a1f37cbe0990478872e0446612f2a34ff`
+    - `os/kernel/kern_v22k/testapp/app_ub.fixture`:
+      `587c730058cb75ec171cf9b5b703f492b81b9577f0bc7d6586284becb2706e3d`
+    - `os/kernel/kern_v22k/elf_preflight.ub`:
+      `dc3bf1a2799a7e2d5890e80c6c58f144727208c61cdd9321e437926d8d0654c8`
+  - Boot/tooling files:
+    - `os/tools/build_kernel.py`:
+      `9bf153be48ac9a3f04e17c47bbc80f1736b5f906f072b606fd45f501305ecdbc`
+    - `os/tools/build_release.py`:
+      `6769f3e1ec2e5a6f6eace562dfa69275cffc15d6a21bc2a6b551309db58f1d12`
+    - `os/tools/run_qemu.py`:
+      `7c30c7c4ec3fe1bb90002891b7ae298b15f5d90f85bddd4f0f840803945cf189`
+- The older `~/ubeloer_pxe/kernel_lineage/kern_v22k` directory is an earlier
+  lineage (its `make_v22k.py` SHA-256 is
+  `991ff3d9f14eb5b9ab50d763f8abe27652d76274cee9834a4187a737a7fa7b27` and is
+  not the consolidated `os/` checkout).
+
+The existing kernel and docs use the names **AsthenOS** and **UBELoER**; this
+document uses **MantleOS** for the same `os/` kernel target, matching the
+current assignment.
+
+## 2. Current boot evidence and its limits
+
+### 2.1 Recorded RC1 evidence (`os/evidence/`, 2026-12-17)
+
+`os/evidence/rc1-release-manifest.json`
+(`cce42ee018bdabb9bebecb8ba57fae03ef99d7882d279dfc11e9a63891bee1e6`)
+records the RC1 kernel SHA-256
+`4f3866a536765f855721f16a51e99e21d808c2584daa987787a22393f972d892` and
+compiler SHA-256
+`7356b2d67425494f53b99e793bcd33a94f0fd8b63970a136be9aefa9a5a5da45`.
+The recorded QEMU gates are:
+
+- `rc1-qemu-fuzz.txt`: 6 checks, 0 failed. Serial showed `SY T=0000006D ...`,
+  `FZ N=00000013 B=00000000 K=1`, and zero `F V=` fault lines.
+- `rc1-qemu-network.txt`: `M6.4 GATE: PASS` for the UDP/TFTP socket path,
+  including `HELLO-UD` payload and net configuration, with no kernel faults.
+- `rc1-qemu-desktop.txt`: `M5-DESKTOP-ORACLE: PASS` (PS/2 focus, close and
+  reopen); serial showed `SP E=04002000 X=00000000 K=1` and 0 faults.
+- `rc1-qemu-browser.txt`: `M7-BROWSER-PIXEL-ORACLE: PASS` for HTTP `GET /` and
+  `/about`, with `BROWSER-HTTP-OK`, `SP E=04002000 X=00000000 K=1`, and 0
+  faults.
+- `rc1-platform.txt`: unsupported RTL8139 was rejected and the kernel
+  self-test completed under TCG.
+- `rc1-crucible.txt` records the compiler deep gate (1,561 corpus programs, no
+  differences, fixpoint, 111 invalid rejections).
+
+These are real recorded QEMU results, but they are **historical**: the file
+timestamps are 2026-12-17, before the 2026-12-26 agent/syscall additions in the
+current `os/` tree (`make_v22k.py` has comments through `v22k.150`). The
+documented regression driver is `python3 os/tools/run_qemu.py --compiler
+<compiler> --kernel <kernel.elf> --out <new-log-dir> --tests fuzz network
+desktop browser`; the saved outputs are in `os/evidence/rc1-qemu-*.txt`.
+Physical hardware release gates remain open in
+`os/docs/RELEASE_CANDIDATE.md`, including physical cold/warm boot, firmware,
+USB/storage/NIC coverage, and review of the kernel's RWX load segment.
+
+### 2.1a Fresh control guest boot on current pinned kernel inputs (2026-12-29)
+
+`tools/test_mantleos_binary_vertical.py` was added for the guest gate. A
+fresh run on the exact pinned `os/kernel/inputs.sha256.json` inputs produced:
+
+- kernel SHA-256
+  `d27d205f964f9c8c66f5802186c04ecf9cb6110baeddf3fb06d9b86c467ab80b`
+  (build manifest records the same inputs hashes as §1 and generated Sigil
+  SHA-256 `a53e7f79454930e729a221250c51eeae8cd5a73b507ed43c1c0a420b52bd609b`);
+- compiler SHA-256
+  `0dfb371b64ad1d0cf1fc03c94fb417f0f821db15951b869c9a65d1bee4e16a92`
+  (the Dec-19 compiler provenance used by the recorded
+  `linux_compat` evidence; see the boot blocker below);
+- control native ELF built with `--os` SHA-256
+  `bf9b3bcf0cab9da9fdffc909c03dd350dd08114926cbed27de98108baf46734b`;
+- QEMU q35/KVM boot with `-kernel <built kernel> -initrd <SIDE sidecar>`,
+  typing `spawn` through QMP, produced serial `LNX_OK` and
+  `SP E=04002000 X=0000002A K=1`, with 0 `F V=` fault lines and observed
+  entry `0x04002000`.
+
+**Boot blocker for current public seed**: building the same pinned kernel
+inputs with the current public `rc2.seed`
+(`8496df30c6aee917f71a17cd4ddb761a73620c23d771c4fb118b001c862b0299`) fails
+during kernel compilation with exit status 67:
+`ubeloer: error[E0308]: mismatched types: a condition must be `bool``.
+The generated kernel source contains legacy integer-valued conditions such as
+`(bitand ...)`/`(bitor ...)`; the current seed enforces boolean conditions,
+while the older provenance compiler `0dfb371b...` accepts them and builds the
+kernel above. No kernel source edits were made (out of scope per assignment),
+so reproducible kernel builds with the current public seed remain blocked.
+The fresh control boot therefore establishes the guest gate and existing
+loader/ABI path for the pinned kernel inputs with documented old compiler
+provenance, not a current-public-seed kernel build.
+
+### 2.2 Recorded Linux-compat admission experiment (local untracked, 2026-12-18)
+
+The local Mantle checkout also contains an untracked
+`language_release/linux_compat/` experiment (not present in public `main`
+`369e166...`; public `language_release/` tracks only `annotated/` and `antt/`).
+Its README and evidence are directly relevant to the binary vertical:
+
+- Translator: `language_release/linux_compat/translate.py` SHA-256
+  `a034a4b26635f009680d1c37d0854b2fe3a67d9a945c8531a43e0a78343ba153`.
+- QEMU test: `language_release/linux_compat/qemu_test.py` SHA-256
+  `a87261c9439df12bd301ea5b070f5c41e65c5cbc125cd6c160305196ddd6ab84`.
+- Fixture `hello.S` SHA-256
+  `4437e53fa15ecabf8a9affb14ed1ae559c1b97dfe08ae301cb6f4f6a99f8c5b5`,
+  linker script `user.ld` SHA-256
+  `087d5b87276ad6fff109d6badb835554beef2f1641e0a5fb73694a78881b8803`.
+- Reproduce with
+  `python3 language_release/linux_compat/qemu_test.py --out <new-dir>`
+  (or `--kernel <kernel.elf>` to test an existing build). The test builds the
+  `os/` kernel when no kernel is supplied, creates a FAT32 image, boots
+  `qemu-system-x86_64 -machine q35 -accel tcg -m 512 -kernel <kernel.elf>`,
+  types `ataid`, `gptsel`, `fatinit`, and `run <name>.elf` via QMP, and saves
+  per-boot serial logs and `report.json`/`provenance.json` in the output
+  directory. The recorded evidence directory is
+  `language_release/evidence/linux_compat_admission_rc2/`.
+- `language_release/evidence/linux_compat_admission_rc2/report.json`
+  (`a99de84db41924554bd871482c1776d4974ddf1495afd837a18989ac0bc3039a`)
+  records a kernel SHA-256 of
+  `ea0c9bca123e0c606f7a721b6da23ef8a95003679cf0bed1a8882d2f8bec1950`
+  (a different build from both the RC1 manifest and the current pinned kernel
+  source) and records:
+  - raw Linux ELF without the `.note.ubmeta` ABI note: rejected with `NUB`;
+    the eight destination bytes at `0x04000000` remained zero after rejection;
+  - altered ELF with first PT_LOAD at `0x041e0000`: rejected with `ELBAD`; the
+    eight destination bytes at `0x041e0000` remained zero after rejection;
+  - translated ELF (built by the compiler with `--os` from the translated
+    Sigil): run through the FAT `run native.elf` path, printed `LNX_OK` and
+    `SP E=04002000 X=0000002A K=1`, with 0 faults;
+  - desktop and browser QEMU regression logs passed on that same kernel
+    (`os-regression.json`), and repeat translation/build produced
+    byte-identical output.
+
+The experiment translates a tiny static Linux `write`/`exit` ELF into MOM
+`Microop` records (trace SHA-256
+`dc0ddfcd32ebd93f4cc47dec410d0ac70c8ea7c2905c5cd86d17b007a613c34d`), then
+emits Sigil source and compiles it with `--os`. It is **not** the MOM native
+materializer: it goes through the compiler and only supports constant register
+loads, one RIP-relative address, one 1–7 byte stdout write, and a constant
+exit status. It rejects dynamic executables, branches, general memory access,
+and other syscalls.
+
+The repository's tracked `docs/` also references this experiment in
+`os/docs/LANGUAGE_NORTH_STARS.md` when viewed from the local consolidated
+checkout; the experiment and its evidence are local untracked material, not a
+public-`main` commit.
+
+### 2.3 What this proves and does not prove
+
+Proven today, for the recorded compiler `--os` ELFs and the recorded kernel:
+
+1. The kernel has an ELF admission path, user-window mapping, ring-3 entry,
+   ABI v1 `int 0x80` dispatch, serial write, and exit-status recording.
+2. A compiler-emitted OS ELF with the native ABI note and in-window W^X loads
+   runs via the FAT `run` path (and via the sidecar `spawn` path in RC1
+   desktop/browser tests).
+3. Missing ABI note and out-of-range loads are rejected before segment copy,
+   at least for the tested fixtures.
+
+Not proven by those runs:
+
+1. That an ELF emitted by `ubeloer_primitives/self_compiler/mom/native_materialize.py`
+   is loadable or runnable in MantleOS. Its current layout, missing ABI note,
+   and Linux-host syscall harness are incompatible (see §4).
+2. That the current 2026-12-26 `os/` kernel source builds with the current
+   public seed. It builds and control-boots with the older recorded compiler
+   provenance `0dfb371b...` (§2.1a), but current public seed `8496df30...`
+   rejects generated kernel conditions with exit 67 (`E0308`). No matching
+   recorded evidence files for `os/tests/opencode_agent_smoke.py` or
+   `os/tests/agent_desktop_smoke.py` were found in `os/evidence/`.
+3. Physical hardware behavior. A host-side Linux execution test (including
+   `tools/mantle_dropin.py run` or `native_materialize` tests) is not a
+   MantleOS boot test.
+
+## 3. Existing contracts
+
+### 3.1 Compiler `--os` producer (the working reference producer)
+
+In the public Mantle tree at `369e166...`:
+
+- `ubeloer_primitives/self_compiler/emit/elf/crate_to_elf.ub` switches the ELF
+  writer to `os_mode`; `emit/x86_64/encoder.ub` encodes `MicroopKind::Syscall`
+  as `CD 80` (`int 0x80`) when `os_mode` is true instead of Linux `0F 05`.
+- `ubeloer_primitives/self_compiler/emit/elf/writer.ub` uses an execution base
+  of `0x04000000` in OS mode, reserves a program header for `PT_NOTE`, and
+  emits `.note.ubmeta` via `add_ubmeta_note_default`.
+- `emit/elf/section_builder.ub` defines the 36-byte ABI v1 note:
+  - `namesz = 8`, `descsz = 16`, `type = 1`;
+  - name bytes `"UBELoER\0"` (`55 42 45 4c 6f 45 52 00`);
+  - descriptor `(abi_major=1, abi_minor=0, min_kernel=23, flags=0)`.
+- OS-mode code uses a fixed in-window heap seed at `0x04500000` with size
+  `0x00A00000`; its `_start` stub terminates with `xor eax,eax; int 0x80; hlt`
+  (native ABI v1 exit number 0).
+- Syscall numbers in `--os` programs are already MantleOS ABI v1 numbers, not
+  a translation of arbitrary Linux syscall numbers. The kernel ABI v1 table
+  (`syscall_native_dispatch` in `make_v22k.py`) provides: 0 exit, 1 write
+  (serial and optional capture; window-validated), 2 open, 3 read, 4 close,
+  5 sbrk, 6 ticks, 7 kget, 15 info, 16 count, 17–19 framebuffer, 20–25 network
+  sockets, 26–29 FAT32/exec. Unknown numbers return `-EINVAL` (`0xFFFFFFEA`).
+- `tools/build_release.py::validate_app` checks the produced app ELF and
+  emits the sidecar header used by `spawn`.
+
+### 3.2 Kernel loader and runtime ABI
+
+In `os/kernel/kern_v22k/make_v22k.py` and
+`os/kernel/kern_v22k/elf_preflight.ub` (hashes in §1):
+
+- **Sidecar/staging layout**: sidecar header begins with `SIDE` (`0x45444953`
+  LE), version `2` at `+4`, image offset `32` at `+24`, and image length at
+  `+28`; the ELF image starts at `0x05000020`. `os/tools/build_release.py`
+  writes `b"SIDE" + struct.pack("<7I", 2, 32, 0, 32, 0, 32, len(payload)) +
+  payload`.
+- **Admission (`elf_admit`)**:
+  - sidecar image offset `ao` in `[32, 6291392]`, image length `size` in
+    `[64, 6291456 - ao]`;
+  - ELF64 little-endian, ET_EXEC (`e_type == 2`), EM_X86_64 (`e_machine ==
+    62`), `e_version == 1`, `e_ehsize == 64`, `e_phentsize == 56`, `phoff >=
+    64`, `phoff <= size`, `1 <= phnum <= 64`, `phnum * 56 <= size - phoff`;
+  - reject `PT_DYNAMIC` (2) and `PT_INTERP` (3);
+  - `PT_LOAD` (1): `filesz <= memsz`, `va >= 0x04000000`, `va <= 0x041e0000`,
+    `memsz <= 0x041e0000 - va`, reject W+X (`(flags & 3) == 3`), no overlap
+    with earlier `PT_LOAD`s, and `e_entry` must lie in an executable segment;
+  - `PT_NOTE` (4): requires a 36-byte note with `namesz=8`, `descsz=16`,
+    `type=1`, name `"UBELoER\0"`, and descriptor first u32 `abi_major == 1`
+    (it does not check minor/min_kernel/flags); note is read from the staged
+    image at `ea + p_offset`;
+  - returns `0` admit, `1` for valid ELF structure without the native ABI note
+    (`do_spawn` prints `NUB`), `2` for malformed/out-of-range loads (`ELBAD`).
+  - The preflight reads only the low 32 bits of 64-bit ELF fields (offsets,
+    VAs, file/mem sizes); all current OS window addresses are below 4 GiB.
+- **Entry paths**:
+  - `do_spawn` wraps `do_spawn_unchecked`: arms the parent user window with
+    `arm16` (16 MiB at `0x04000000..0x05000000`), calls `elf_admit`, copies
+    each `PT_LOAD` to its VA, zeroes BSS, and enters ring 3 at `e_entry` with
+    user stack top `0x041f0000` (the top 64 KiB `0x041e0000..0x041f0000` is
+    reserved below the stack pointer). `run <file>` reads a FAT file into the
+    staging window and calls `do_spawn`.
+  - `sys_fat_exec` (ABI v1 syscall 29: `name_ptr, out_buf, out_cap`) reads a
+    FAT file into the same staging area, calls `elf_admit`, temporarily
+    switches `PD[32..39]` to isolated child physical RAM
+    `0x10000000..0x11000000` (same VA window `0x04000000..0x05000000`), copies
+    `PT_LOAD`s, sets `RSP0=0x228000`, child stack top `0x041f0000`, enables up
+    to 4 KiB stdout capture, and runs ring 3 until ABI v1 syscall 0 exits and
+    returns the child exit status to the caller.
+  - The IDT installs DPL=3 gates for vectors `0x80..0x86` only; there is no
+    handler/gate for the x86-64 `syscall` instruction (`0F 05`) and no EFER.SCE
+    setup in the kernel. `int 0x80` is dispatch through `isr_sys80`:
+    `rax=nr`, `rdi/rsi/rdx` arguments, result in `rax`; process personality
+    (0 = native ABI v1, 1 = legacy Doom write/exit ABI) is selected from the
+    PCB byte at `+28` when a task is current, otherwise the global
+    `CUR_PERS` cell. `do_spawn` sets native personality 0 before entering
+    ring 3; `sys_fat_exec` does not explicitly set it and currently inherits
+    the parent/global value.
+  - The kernel loads no dynamic linker/relocations (ET_DYN/PT_DYNAMIC/PT_INTERP
+    rejected) and does not construct an `argc/argv` stack frame. Compiler
+    `--os` start stubs read `argc/argv/envp` from the initial stack; tests use
+    zeroed maps/stack assumptions. An OS harness should not rely on
+    uninitialized stack contents.
+
+### 3.3 MOM native materializer today
+
+In public `main` `369e166...`:
+
+- `ubeloer_primitives/self_compiler/mom/native_materialize.py`
+  (`materialize_crate_to_elf64`, `native_dropin.py`, `tools/mantle_dropin.py`):
+  - accepts a single-module `MicroopCrate` with target `X86_64Linux` or
+    `X86_64Windows`, an entry function, and up to 64 validated entry args;
+  - emits a standalone Linux x86-64 ELF64 for host execution; unsupported
+    microops fail closed (`MaterializeError`); `MicroopKind.SYSCALL`
+    (`0x90`) is lifted by `elf_lifter.py` but is not handled by
+    `_encode_function` and is rejected as unsupported;
+  - hardcodes `CODE_VADDR = 0x10000000`, default
+    `GLOBAL_DATA_BASE = 0x20000000`, `SCRATCH_BASE = 0x21000000`,
+    `FS_TLS_BASE = 0x30000000`, `GS_TLS_BASE = 0x30100000` (4 KiB TLS region);
+  - emits 4 PT_LOADs for a data-less crate (RX code at `0x10000000`, RW NOBITS
+    scratch at `0x21000000`, RW NOBITS FS and GS TLS at `0x30000000` and
+    `0x30100000`), or 5 if a data segment exists (RW at `data_base`);
+  - `_emit_start_harness` aligns `rsp`, loads entry args in the crate target
+    ABI (SysV or Win64), calls entry, stores 64-bit `RAX` to `_RESULT_ADDR`,
+    then emits two Linux x86-64 `syscall` instructions (`0F 05`): `rax=1`
+    write(1, result_slot, 8) and `rax=60` exit(0). It emits no `PT_NOTE` and no
+    `.note.ubmeta`.
+- Observation from a read-only materialization of a trivial `main() -> 42`
+  crate on `369e166...` (host-side check, not a MantleOS boot):
+  - output size 395 bytes; entry `0x0000000010000120`; `phnum=4`;
+  - all PT_LOADs at `0x10000000`, `0x21000000`, `0x30000000`, `0x30100000`;
+  - two occurrences of `0F 05`; zero `CD 80`; no `UBELoER\0` note bytes.
+- The materializer's own tests (`test_native_materialize.py`) exercise host
+  Linux execution and parity only. On `369e166...`,
+  `PYTHONDONTWRITEBYTECODE=1 python3 -m unittest
+  ubeloer_primitives.self_compiler.mom.tests.test_native_materialize -q`
+  ran 52 tests and exited 0; that result is host-side evidence, not MantleOS
+  boot evidence.
+- `elf_lifter.py` lifts linked ELF segments and may set
+  `DataSegment.data_base` to the original virtual address. That is useful for
+  host/relocated execution but can place data outside the MantleOS user window.
+
+### 3.4 Validator inconsistency (needs one shared contract test)
+
+Three different validators currently describe app ELF acceptance differently:
+
+| Validator | Window | Dynamic/Interp | Overlap | Note checks | Other |
+| --- | --- | --- | --- | --- | --- |
+| Kernel `elf_admit` | `[0x04000000, 0x041e0000]` for `va+memsz` | rejects `PT_DYNAMIC`/`PT_INTERP` | rejects PT_LOAD overlap | exact 36-byte note, name/type, `abi_major==1` | phnum <= 64; reads low 32 bits of 64-bit fields; W+X reject |
+| `os/tools/build_release.py::validate_app` | `[0x04000000, 0x05000000)` | ignores dynamic/interp | no check | parses note sequence; requires `(1,0)` descriptor | no phnum cap; W+X reject; entry in executable `memsz` |
+| `tools/ubeloer_compile.py::validate_linux_elf` | unbounded | ignores dynamic/interp/note | no check | none | only header/load/entry-in-filesz; used for generic Linux ELF output invariant |
+
+A future OS-profile test should validate against a Python mirror of the kernel
+admission rules in addition to existing validators; aligning the validator
+implementations is a separate bounded follow-up unless the first slice owns
+those files.
+
+## 4. Missing ABI and loader contracts for a MOM-native ELF
+
+The mismatch between current `materialize_crate_to_elf64` output and the
+`os/` loader is concrete:
+
+1. **ABI note missing.** No `PT_NOTE` and no 36-byte `.note.ubmeta`; `elf_admit`
+   returns `1` (`NUB`) and `build_release.validate_app` raises
+   `missing executable entry or ABI v1 note`. The note must name
+   `"UBELoER\0"` type 1 with 16-byte descriptor `(1, 0, 23, 0)`.
+2. **Load address window.** `0x10000000` (code), `0x20000000` (data),
+   `0x21000000` (scratch), `0x30000000`, `0x30100000` (TLS) are all outside
+   the kernel's `[0x04000000, 0x041e0000)` admitted load range and outside the
+   `0x04000000..0x05000000` user mapping. `elf_admit` returns `2` (`ELBAD`).
+   Stack area `0x041e0000..0x041f0000` must remain reserved.
+3. **Syscall instruction and ABI.** The host harness emits `0F 05` (`syscall`),
+   while MantleOS only gates `int 0x80` (`CD 80`) and expects native ABI v1
+   numbers/register windows. Even after replacing the opcode, Linux exit
+   number 60 is not ABI v1 exit number 0, and the result buffer at
+   `0x21000000` fails ABI v1's write window check. The OS harness needs
+   `int 0x80` with in-window result storage and ABI v1 nr 0/1 semantics.
+4. **Personality selection.** Native ABI v1 requires personality 0. `do_spawn`
+   sets it, but `sys_fat_exec` relies on inherited state. For a contract that
+   allows both `spawn`/`run` and syscall-29 execution, either the loader entry
+   path must set native personality explicitly or the test scope must state
+   only `do_spawn`/`run` is supported until fixed.
+5. **Data and relocation scope.** Absolute data addresses in a lifted crate
+   can point outside the user window; moving `DataSegment` without rewriting
+   embedded absolute references is unsound. The first slice must fail closed
+   when a non-empty data segment has no explicit in-window `data_base`, and
+   reject ET_DYN/dynamic inputs (kernel already rejects PT_DYNAMIC/PT_INTERP;
+   only ET_EXEC is admitted). General foreign binaries need later relocation
+   work.
+6. **Stack/argv contract.** The kernel provides `RSP=0x041f0000` and zeroed
+   pages in the `arm16`/sidecar path, but does not initialize an
+   `argc/argv/envp` frame; `sys_fat_exec` maps child RAM without an explicit
+   stack-zeroing step. The MOM OS harness should define entry args itself
+   (call entry with the existing register/stack ABI) and not parse `[rsp]`.
+7. **Unsupported lifted syscalls.** `MicroopKind.SYSCALL` is lifted but
+   rejected by the native materializer. Minimal function-return artifacts can
+   avoid it; foreign binaries with syscalls need a later explicit ABI-v1
+   syscall lowering (or interpreter path) and cannot be claimed yet.
+8. **Provenance.** The `os/` kernel tree is untracked in the parent Mantle
+   checkout and absent from public `main` `369e166...`. Before kernel or test
+   patches are requested, a canonical tracked home/base for MantleOS must be
+   chosen; otherwise changes cannot be handed off through the public Mantle
+   branch process.
+
+## 5. Bounded implementation proposal (approval before shared mutations)
+
+### 5.1 Smallest end-to-end vertical
+
+Keep the kernel unchanged for the first vertical and reuse the already
+verified loader path:
+
+`MOM MicroopCrate -> OS-profile native ELF bytes -> sidecar /
+FAT run -> existing elf_admit -> ring 3 -> ABI v1 int 0x80 write+exit -> QEMU`.
+
+The only new shared-interface change needed for this vertical is in the
+materializer API; all verification uses the existing kernel admission and
+`do_spawn`/`run` paths. This avoids touching the untracked OS tree for the
+first slice and gives a direct QEMU comparison against the recorded
+`linux_compat` experiment.
+
+### 5.2 Proposed shared interface (requires Codex approval)
+
+- Add an explicit OS profile parameter to
+  `ubeloer_primitives/self_compiler/mom/native_materialize.py`:
+  - `materialize_crate_to_elf64(crate, entry, args=None, *, os_profile="linux")`
+  - `native_dropin.materialize_dropin_binary(..., os_profile="linux")` pass-through.
+  - Allowed values: `"linux"` (default) and `"mantleos"`. Unknown values raise
+    `MaterializeError`.
+  - Keep `Target` enum unchanged: `X86_64Linux`/`X86_64Windows` remains the
+    crate's calling convention; `os_profile` selects ELF layout/harness only.
+  - Default `"linux"` must remain byte-identical for existing host callers.
+  - Alternative if keyword-signature churn is undesirable: a dedicated
+    `materialize_crate_to_mantleos_elf64(crate, entry, args=None)` wrapper
+    around an internal profile-aware builder; default functions remain
+    untouched.
+- Do not expose `--os-profile` in `tools/mantle_dropin.py` CLI in the first
+  slice unless approved; the CLI/API surface can follow after the materializer
+  tests and QEMU gate pass.
+
+### 5.3 `mantleos` profile contract
+
+Constants/profile values (proposal):
+
+- `MANTLEOS_CODE_VADDR = 0x04000000`;
+- `MANTLEOS_LOAD_LIMIT = 0x041e0000` (exclusive upper bound for `va + memsz`);
+- `MANTLEOS_STACK_TOP = 0x041f0000` (documentation/reference; kernel supplies);
+- core scratch, result, FS TLS, and GS TLS pages placed inside
+  `[0x04000000, MANTLEOS_LOAD_LIMIT)`, page-aligned after code/data, all RW
+  and non-overlapping with code (code RX). A 4 KiB scratch page plus 4 KiB
+  FS/GS TLS pages fits comfortably for small artifacts; total layout over the
+  limit fails closed with `MaterializeError`.
+- Refactor module-level scratch/TLS layout constants used by
+  `_encode_function` (`_scratch_addr`, `_SAVE_*`, `_RESULT_ADDR`, flag-save
+  slots) into a profile/layout object passed to the encoder so Linux defaults
+  stay unchanged while MantleOS encodes in-window scratch addresses. Do not
+  mutate global `GLOBAL_DATA_BASE`/`SCRATCH_BASE` constants used by host tests.
+- Data segment: for `mantleos`, reject if `data_segment.data` is non-empty and
+  `data_segment.data_base` is absent or outside `[0x04000000, 0x041e0000)`;
+  if present and in-window, emit RW PT_LOAD at that base with the existing
+  overlap/risk checks. A crate with no data emits no data segment (or an empty
+  one omitted, matching current behavior).
+- Emit `PT_NOTE` with the exact 36-byte `.note.ubmeta` note: namesz 8,
+  descsz 16, type 1, `"UBELoER\0"`, descriptor `(1, 0, 23, 0)`. Put the note
+  bytes in the ELF file within `p_offset/p_filesz` such that both
+  `elf_admit` (reads `ea + p_offset`) and `build_release.validate_app` accept
+  it; the compiler writer's in-file layout is the reference. Reject/never emit
+  `PT_DYNAMIC`/`PT_INTERP`.
+- Emit OS harness instead of host Linux harness:
+  1. keep existing entry-argument setup per crate target (SysV or Win64),
+     with `and rsp,-16` and the kernel's initial `rsp=0x041f0000`;
+  2. `call entry`; store 64-bit `RAX` to the in-window result slot;
+  3. write the 8-byte result using ABI v1 nr 1 via `CD 80`:
+     `rax=1`, `rdi=1`, `rsi=result_addr`, `rdx=8` (buffer in window, length
+     <= 512);
+  4. exit using ABI v1 nr 0 via `CD 80`: load `rdi = low 32 bits of result`
+     (MantleOS exit-status cell is 32-bit), `rax=0`, `int 0x80`, then `hlt`;
+  5. no `0F 05` bytes anywhere in the OS profile; no dependence on
+     `argc/argv` stack contents.
+- Fail closed for: `MicroopKind.SYSCALL`, unsupported target, multi-module,
+  duplicate function names, unknown entry, invalid args, out-of-window data,
+  layout overflow, note/segment overlap, or any encoding error.
+
+### 5.4 Files and verification for the future implementation slice
+
+The guest gate is `tools/test_mantleos_binary_vertical.py` in this repository.
+It verifies pinned kernel inputs, builds or accepts a kernel, validates a
+guest ELF against the kernel admission mirror plus `build_release.validate_app`,
+wraps the ELF in the existing SIDE sidecar, boots QEMU, invokes `spawn` over
+QMP, and writes `serial.log`, `report.json`, and artifacts into a new `--out`
+directory. It accepts `--artifact` for the Antigravity OS-profile producer
+output and defaults to a built-in control `--os` app when omitted. It does not
+edit `native_materialize.py`/`native_dropin.py`. A fresh control run passed
+with the old compiler provenance and pinned kernel inputs as recorded in
+§2.1a.
+
+Producer files (Antigravity ownership after current JSON slice; not changed
+here):
+
+- `ubeloer_primitives/self_compiler/mom/native_materialize.py`
+- `ubeloer_primitives/self_compiler/mom/native_dropin.py` (pass-through only,
+  if keyword is added)
+- `ubeloer_primitives/self_compiler/mom/tests/test_native_materialize.py`
+  (OS-profile layout/note/harness/fail-closed tests and default-byte-parity
+  regression)
+
+Consumer/contract files (OpenCode ownership): this document,
+`tools/test_mantleos_binary_vertical.py`, and isolated scratch boot outputs;
+kernel source edits require a separate canonical-base decision.
+
+Acceptance tests:
+
+1. Existing host materializer suite remains green and default `"linux"`
+   output stays byte-identical; on base `369e166...` the baseline is 52 tests
+   passed (reported in this inventory).
+2. New tests materialize a small crate (constant `42`, and one argument/ALU
+   case) with `os_profile="mantleos"`; assert:
+   - every PT_LOAD is within `[0x04000000, 0x041e0000)`, non-overlapping,
+     W^X-clean, with `e_entry` in an executable segment;
+   - exact `.note.ubmeta` 36-byte contents and PT_NOTE range;
+   - all bytes contain `CD 80` harness instructions and no `0F 05`;
+   - a Python mirror of `elf_admit` returns 0, and
+     `os/tools/build_release.py::validate_app` accepts the bytes;
+   - fail-closed cases: out-of-window data base, layout overflow, missing
+     entry, `MicroopKind.SYSCALL`, and unmodified default stays Linux-layout.
+3. QEMU integration against the pinned local kernel build:
+   - build with `os/tools/build_kernel.py --compiler <rc2.seed> --out <new>`
+     from the pinned `os/` tree;
+   - wrap the OS-profile ELF as the existing sidecar (`SIDE` + fw=2 + image
+     offset 32 + length at +28) or place on FAT and use `run`/`spawn`;
+   - boot QEMU, assert `SP E=0400.... X=0000002A K=1` (or the chosen harness
+     exit-status contract), result bytes/console capture, and zero `F V=`
+     fault lines;
+   - repeat negative tests (raw Linux ELF -> `NUB`; out-of-window ELF ->
+     `ELBAD`; destination bytes remain zero) to preserve admission behavior.
+   - Do not record a boot claim until the fresh QEMU log is attached; do not
+     substitute host Linux execution for this gate.
+
+### 5.5 Follow-ups after the first vertical
+
+- Set native personality explicitly in `sys_fat_exec` and define/zero the child
+  stack area if syscall-29 execution of MOM artifacts becomes a supported path.
+- Align kernel `elf_admit`, `build_release.validate_app`, and the generic
+  compile validator; add shared fixture/parity tests and consider 64-bit PHDR
+  field reads if the window ever grows beyond 4 GiB.
+- Support a bounded set of ABI v1 syscalls in the MOM materializer/OS profile
+  or keep the interpreter as the reference, then extend the local
+  `language_release/linux_compat` translator into a direct MOM-native path for
+  dropped-in Linux binaries.
+- Establish a canonical tracked repository/base for `os/` before any kernel
+  patches or OS-side tests are handed off through public Mantle branches.
+
+## 6. Decisions needed before implementation
+
+1. Approve the materializer OS-profile API shape (`os_profile` keyword vs. a
+   dedicated `materialize_crate_to_mantleos_elf64` function).
+2. Confirm that the first slice owns only the materializer and its tests in
+   public Mantle `main`, with the untracked hashed `os/` tree used read-only
+   for QEMU verification.
+3. Confirm the OS-profile output contract: write 8-byte `RAX` via ABI v1 write
+   plus 32-bit exit status, and initially reject out-of-window data segments
+   and `MicroopKind.SYSCALL`.
+4. Decide the canonical tracked home/base for the MantleOS kernel tree before
+   requesting kernel loader/ABI changes.
+5. Decide how to handle the current-public-seed kernel build blocker (`E0308`
+   on legacy integer conditions in generated kernel source): use the older
+   provenance compiler for guest tests while kernel-source migration is
+   scheduled, or authorize a bounded kernel-source update separately.
