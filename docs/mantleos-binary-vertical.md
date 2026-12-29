@@ -204,14 +204,30 @@ shell liveness, while still treating the post-launch serial tail as untrusted:
    ring-3 guest that never exits cannot service the REPL.
 3. Only then apply post-launch-tail output/entry/exit parsing and pass.
 
-Evidence on this gate commit: the adversarial forged fixture
-`forged_sp_loop.elf` (SHA-256
-`3db0ce7dfdd63fbd7cb6b5439427599974e52938b76aea18607ee2f463f9df38`, writing
-the expected raw result and forged `SP` marker then `jmp $`) exits 1 with
-`passed=false`, `kernel_resumed=false`, CPU state `CPL=3`, `CS=0x23`, `RIP=
-0x04000126`; the honest control ELF and all five producer artifacts above pass
-with `kernel_resumed=true`, shell challenge accepted, exit 42, and 0 faults.
-The synthetic self-test remains 10/10 passing.
+The gate re-reads the complete post-launch serial log after the out-of-band
+completion and shell-liveness checks and evaluates that final snapshot, never
+freezing on an early marker. A guest that prints forged `X=0000002A` and then
+delays to `exit(1)` therefore has the authentic later `SP` line
+(`X=00000001`) as the last marker, and a guest that later faults has `F V=`
+in the final tail.
+
+Evidence on this gate commit:
+
+- `forged_sp_loop.elf` (SHA-256
+  `3db0ce7dfdd63fbd7cb6b5439427599974e52938b76aea18607ee2f463f9df38`):
+  exits 1, `passed=false`, `kernel_resumed=false`, CPU `CPL=3`, `CS=0x23`,
+  `RIP=0x04000126`.
+- `forged_sp_delay_exit1.elf` (SHA-256
+  `d4e5c72c6c358652685bc9cf18253282b6a87bbc653bf6cb8897529f9b017a7e`):
+  exits 1, `passed=false`, authentic final observed exit `1`.
+- `forged_sp_delay_fault.elf` (SHA-256
+  `ba0fdacefc0c45c2a2beb55b457f8b8eba75b65c35d2af8303c3c7da8b3c05f9`):
+  exits 1, `passed=false`, final `faults=1`/rejected.
+- Honest control ELF and all five producer artifacts above: `passed=true`,
+  `kernel_resumed=true`, shell challenge accepted (nonce output line plus
+  fresh `RDY>`), exit 42, and 0 faults.
+- Synthetic self-test: 12/12 passing, including forged-marker-then-authentic-
+  wrong-exit and forged-marker-then-later-fault cases.
 
 This is a bounded gate hardening, not a blanket kernel-authentication claim.
 A future kernel slice should make the completion mailbox genuinely protected
