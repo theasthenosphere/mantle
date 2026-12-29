@@ -922,8 +922,15 @@ def lift_pe32plus_to_mom(
         return None
 
     # Apply supported DIR64 base relocations strictly within mapped PE data sections.
-    # Code relocations (.text) or relocations targeting unmapped/non-data RVAs fail closed.
-    for slot_rva in (image.dir64_relocs or []):
+    # Duplicate or overlapping 8-byte slots, code relocations (.text), or relocations
+    # targeting unmapped/non-data RVAs fail closed.
+    sorted_dir64 = sorted(image.dir64_relocs or [])
+    for prev_rva, curr_rva in zip(sorted_dir64, sorted_dir64[1:]):
+        if curr_rva < prev_rva + 8:
+            raise PeLiftError(
+                f"Overlapping PE32+ base relocations DIR64 slots at RVA 0x{prev_rva:x} and 0x{curr_rva:x}"
+            )
+    for slot_rva in sorted_dir64:
         blob_off = _map_rva_to_blob_off(slot_rva, 8)
         if blob_off is None:
             raise PeLiftError(

@@ -935,6 +935,113 @@ __attribute__((ms_abi)) uint64_t pop_weight(uint64_t x, uint64_t idx) {
                     self.assertEqual(proc.returncode, 0, proc.stderr)
                     self.assertEqual(struct.unpack("<q", proc.stdout)[0], expected)
 
+    def test_pe32plus_dir64_multiblock_and_bss_target_native_parity(self) -> None:
+        """Multi-block .reloc with IMAGE_REL_BASED_ABSOLUTE padding and DIR64 pointers
+        targeting .bss (NOBITS) and .rdata match interpreter and native ELF64 execution."""
+        import struct
+        import subprocess
+        import tempfile
+        from pathlib import Path
+
+        from ubeloer_primitives.self_compiler.mom.native_dropin import materialize_dropin_binary
+
+        image_base = 0x140000000
+        text_rva = 0x1000
+        rdata_rva = 0x3000  # .text=0x1000, .edata=0x2000, .rdata=0x3000
+        data_rva = 0x4000
+        bss_rva = 0x5000
+
+        # .rdata[0:8]  = ptr -> .bss[0:8] (0x5000)
+        # .rdata[8:16] = constant 400
+        rdata = struct.pack("<QQ", image_base + bss_rva, 400)
+        # .data[0:8]   = ptr -> .rdata[8:16] (0x3008)
+        data = struct.pack("<Q", image_base + rdata_rva + 8)
+
+        # reloc_bss_sum(rcx):
+        #   mov rax, [rip + rdata_rva]   (7B: 48 8b 05 <disp>, next_ip=7)   -> rax = &bss[0]
+        #   add rcx, [rax]               (3B: 48 03 08)                     -> rcx = a + 0 (verifies NOBITS zero-init)
+        #   mov [rax], rcx               (3B: 48 89 08)                     -> bss[0] = a
+        #   mov rdx, [rax]               (3B: 48 8b 10)                     -> rdx = a
+        #   mov r8,  [rip + data_rva]    (7B: 4c 8b 05 <disp>, next_ip=23)  -> r8 = &rdata[8]
+        #   mov rax, [r8]                (3B: 49 8b 00)                     -> rax = 400
+        #   add rax, rdx                 (3B: 48 01 d0)                     -> rax = a + 400
+        #   ret                          (1B: c3)
+        disp1 = struct.pack("<i", rdata_rva - (text_rva + 7))
+        disp2 = struct.pack("<i", data_rva - (text_rva + 23))
+        code = (
+            bytes.fromhex("48 8b 05") + disp1
+            + bytes.fromhex("48 03 08 48 89 08 48 8b 10")
+            + bytes.fromhex("4c 8b 05") + disp2
+            + bytes.fromhex("49 8b 00 48 01 d0 c3")
+        )
+        pe_bytes = build_minimal_pe32plus(
+            code,
+            exports={"reloc_bss_sum": 0},
+            rdata_bytes=rdata,
+            data_bytes=data,
+            bss_size=32,
+            reloc_dir64_rvas=[rdata_rva, data_rva],
+        )
+        img = parse_pe32plus(pe_bytes)
+        self.assertEqual(img.dir64_relocs, [rdata_rva, data_rva])
+        crate = lift_pe32plus_to_mom(pe_bytes, module_name="pe_dir64_bss")
+
+        with tempfile.TemporaryDirectory(prefix="pe-dir64-bss-") as td:
+            td_path = Path(td)
+            for idx, arg in enumerate([0, 42, -100]):
+                expected = arg + 400
+                with self.subTest(arg=arg):
+                    self.assertEqual(run_lifted_pe_function(crate, "reloc_bss_sum", [arg]), expected)
+                    elf_bytes = materialize_dropin_binary(
+                        pe_bytes, "reloc_bss_sum", [arg], module_name="pe_dir64_bss_nat"
+                    )
+                    exe_p = td_path / f"bss_{idx}"
+                    exe_p.write_bytes(elf_bytes)
+                    exe_p.chmod(0o755)
+                    proc = subprocess.run([str(exe_p)], capture_output=True, timeout=10)
+                    self.assertEqual(proc.returncode, 0, proc.stderr)
+                    self.assertEqual(struct.unpack("<q", proc.stdout)[0], expected)
+
+    def test_pe32plus_dir64_overlap_straddle_and_text_target_fail_closed(self) -> None:
+        """Duplicate/overlapping DIR64 slots, section-straddling DIR64 slots, and DIR64
+        relocations targeting .text must fail closed with PeLiftError."""
+        import struct
+
+        image_base = 0x140000000
+        text_rva = 0x1000
+        rdata_rva = 0x3000
+        fn0 = bytes.fromhex("48 89 c8 c3")  # mov rax, rcx; ret
+        rdata = struct.pack("<QQ", image_base + rdata_rva + 8, 99)
+
+        # 1. Duplicate DIR64 slot RVA
+        pe_dup = build_minimal_pe32plus(
+            fn0, exports={"f": 0}, rdata_bytes=rdata, reloc_dir64_rvas=[rdata_rva, rdata_rva]
+        )
+        with self.assertRaisesRegex(PeLiftError, "Overlapping PE32\\+ base relocations DIR64 slots"):
+            lift_pe32plus_to_mom(pe_dup, module_name="pe_dir64_dup")
+
+        # 2. 4-byte-overlapping DIR64 slots [0x3000, 0x3008) and [0x3004, 0x300C)
+        pe_ov = build_minimal_pe32plus(
+            fn0, exports={"f": 0}, rdata_bytes=rdata, reloc_dir64_rvas=[rdata_rva, rdata_rva + 4]
+        )
+        with self.assertRaisesRegex(PeLiftError, "Overlapping PE32\\+ base relocations DIR64 slots"):
+            lift_pe32plus_to_mom(pe_ov, module_name="pe_dir64_ov")
+
+        # 3. DIR64 slot straddling end of 0x200-byte .rdata ([0x31FC, 0x3204) overflows [0x3000, 0x3200))
+        pe_straddle = build_minimal_pe32plus(
+            fn0, exports={"f": 0}, rdata_bytes=rdata, reloc_dir64_rvas=[rdata_rva + 0x1FC]
+        )
+        with self.assertRaisesRegex(PeLiftError, "outside mapped data sections"):
+            lift_pe32plus_to_mom(pe_straddle, module_name="pe_dir64_straddle")
+
+        # 4. DIR64 pointer targeting .text (code pointer, outside mapped data sections)
+        rdata_text_ptr = struct.pack("<QQ", image_base + text_rva, 0)
+        pe_text_ptr = build_minimal_pe32plus(
+            fn0, exports={"f": 0}, rdata_bytes=rdata_text_ptr, reloc_dir64_rvas=[rdata_rva]
+        )
+        with self.assertRaisesRegex(PeLiftError, "target RVA 0x1000 is outside mapped data sections"):
+            lift_pe32plus_to_mom(pe_text_ptr, module_name="pe_dir64_text")
+
 
 if __name__ == "__main__":
     unittest.main()
