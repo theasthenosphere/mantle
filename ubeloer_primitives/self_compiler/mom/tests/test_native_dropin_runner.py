@@ -135,17 +135,17 @@ class NativeDropinRunnerTests(unittest.TestCase):
         with self.assertRaisesRegex(MaterializeError, "Entry function 'missing' not found"):
             materialize_dropin_binary(ret_pe, "missing")
 
-        # Liftable SHLD instruction is not supported by the native materializer.
-        shld_pe = build_minimal_pe32plus(
-            bytes.fromhex("48 0f a4 f7 04 c3"),  # shld $4, %rsi, %rdi; ret
+        # Liftable LOCK XADD instruction is not supported by the native materializer.
+        atomic_pe = build_minimal_pe32plus(
+            bytes.fromhex("f0 48 0f c1 37 c3"),  # lock xadd %rsi, (%rdi); ret
             exports={"_entry": 0},
             entry_offset=0,
         )
-        fmt, crate = lift_dropin_binary(shld_pe)
+        fmt, crate = lift_dropin_binary(atomic_pe)
         self.assertIsNotNone(fmt)
         self.assertTrue(crate.modules[0].functions)
-        with self.assertRaisesRegex(MaterializeError, "unsupported MicroopKind SHLD_R"):
-            materialize_dropin_binary(shld_pe, "_entry")
+        with self.assertRaisesRegex(MaterializeError, "unsupported MicroopKind ATOMIC_FADD"):
+            materialize_dropin_binary(atomic_pe, "_entry")
 
 
 if __name__ == "__main__":

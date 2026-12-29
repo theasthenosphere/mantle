@@ -681,6 +681,80 @@ def _encode_function(
                 _emit_restore_flags_redzone_safe(buf)
             continue
 
+        if k in (MicroopKind.SHLD_R, MicroopKind.SHRD_R):
+            if len(ops) < 3 or len(ops) > 4:
+                raise MaterializeError(
+                    f"{fn.name}@{mop_idx}: {k.name} expects 3 or 4 operands, got {len(ops)}"
+                )
+            dst = _check_gpr(ops[0])
+            src = _check_gpr(ops[1])
+            if len(ops) == 4:
+                if ops[3].tag != "imm":
+                    raise MaterializeError(
+                        f"{fn.name}@{mop_idx}: {k.name} width operand must be imm, got {ops[3]!r}"
+                    )
+                width = int(ops[3].value)
+            else:
+                width = 8
+            if width not in (4, 8):
+                raise MaterializeError(
+                    f"{fn.name}@{mop_idx}: unsupported {k.name} width {width}"
+                )
+            if ops[2].tag == "imm":
+                cnt = int(ops[2].value) & 0xFF
+                eff_cnt = cnt & (0x3F if width == 8 else 0x1F)
+                if eff_cnt == 0:
+                    # Match MicroopInterpreter: effective count 0 is a complete no-op
+                    # (preserves upper 32 bits on width=4 and preserves all flags).
+                    continue
+                op2 = 0xA4 if k is MicroopKind.SHLD_R else 0xAC
+                vmap, rplan = _resolve_regs(buf, [dst, src], [dst])
+                hd, hs = vmap.get(dst, dst), vmap.get(src, src)
+                if width == 8:
+                    buf.append(_rex(w=1, r=(hs >> 3), b=(hd >> 3)))
+                elif hd >= 8 or hs >= 8:
+                    buf.append(_rex(w=0, r=(hs >> 3), b=(hd >> 3)))
+                buf.extend((0x0F, op2, _modrm(3, hs & 7, hd & 7), cnt))
+                _finish_regs(buf, rplan)
+            elif ops[2].tag == "reg":
+                cnt_reg = _check_gpr(ops[2])
+                if cnt_reg != 1:  # RCX/CL
+                    raise MaterializeError(
+                        f"{fn.name}@{mop_idx}: {k.name} register count must be RCX/CL"
+                    )
+                op2 = 0xA5 if k is MicroopKind.SHLD_R else 0xAD
+                shift_buf = bytearray()
+                vmap, rplan = _resolve_regs(shift_buf, [dst, src, 1], [dst])
+                hd, hs = vmap.get(dst, dst), vmap.get(src, src)
+                if width == 8:
+                    shift_buf.append(_rex(w=1, r=(hs >> 3), b=(hd >> 3)))
+                elif hd >= 8 or hs >= 8:
+                    shift_buf.append(_rex(w=0, r=(hs >> 3), b=(hd >> 3)))
+                shift_buf.extend((0x0F, op2, _modrm(3, hs & 7, hd & 7)))
+                _finish_regs(shift_buf, rplan)
+                if width == 4:
+                    # Hardware 32-bit SHLD/SHRD zero-extends dst even when (CL & 31) == 0,
+                    # whereas MicroopInterpreter returns early without modifying dst or flags.
+                    zero_path = bytearray()
+                    if flags_live_after[mop_idx]:
+                        _emit_save_flags_redzone_safe(buf)
+                        _emit_restore_flags_redzone_safe(zero_path)
+                    # jmp rel32 over shift_buf
+                    zero_path.append(0xE9)
+                    zero_path.extend(struct.pack("<i", len(shift_buf)))
+                    buf.extend((0xF6, 0xC1, 0x1F))  # test cl, 0x1f
+                    buf.extend((0x0F, 0x85))        # jnz rel32 -> shift_buf
+                    buf.extend(struct.pack("<i", len(zero_path)))
+                    buf.extend(zero_path)
+                    buf.extend(shift_buf)
+                else:
+                    buf.extend(shift_buf)
+            else:
+                raise MaterializeError(
+                    f"{fn.name}@{mop_idx}: unsupported {k.name} count operand {ops[2]!r}"
+                )
+            continue
+
         if k in (MicroopKind.ROL_R, MicroopKind.ROR_R):
             if len(ops) < 2 or len(ops) > 3:
                 raise MaterializeError(
