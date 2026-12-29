@@ -498,6 +498,51 @@ def _switch_intervening_span_ok(code: bytes, start: int, end: int, index_idx: in
     return dst != index_idx
 
 
+def _switch_add_flag_cmp_operands(
+    base_value: int, rel_s: int,
+) -> Optional[Tuple[int, int]]:
+    """Find 64-bit CMP_R operands whose flags match a 64-bit ADD result.
+
+    MOM exposes ZF/SF/CF(<-below)/signed-less (SF xor OF) through CMP_R.
+    We know base and signed rel32 at lift time, so pick x,y such that
+    CMP x,y reproduces the architectural ADD flags for the MOM flag model.
+    Returns None if the flag combination is not representable (fail closed).
+    """
+    mask = 0xFFFFFFFFFFFFFFFF
+    sign_bit = 1 << 63
+    a = base_value & mask
+    b = rel_s & mask
+    full = a + b
+    r = full & mask
+    carry = full > mask
+    sign_a = bool(a & sign_bit)
+    sign_b = bool(b & sign_bit)
+    sign_r = bool(r & sign_bit)
+    overflow = (sign_a == sign_b) and (sign_r != sign_a)
+    want_zero = r == 0
+    want_sign = sign_r
+    want_below = carry
+    want_less = sign_r != overflow
+    threshold = ((1 << 64) - r) & mask if r else 0
+    candidates = {0, mask, 1 << 63, (1 << 63) - 1}
+    if r:
+        candidates.update({threshold, (threshold - 1) & mask, (threshold + 1) & mask})
+    for y in sorted(candidates):
+        x = (r + y) & mask
+        if (x == y) != want_zero:
+            continue
+        if ((((x - y) & mask) & sign_bit) != 0) != want_sign:
+            continue
+        if (x < y) != want_below:
+            continue
+        sx = x - (1 << 64) if x >= sign_bit else x
+        sy = y - (1 << 64) if y >= sign_bit else y
+        if (sx < sy) != want_less:
+            continue
+        return x, y
+    return None
+
+
 def _lookup_readonly_range(
     ranges: Optional[List[Tuple[int, int, bytes]]], addr: int, size: int,
 ) -> Optional[bytes]:
@@ -2570,7 +2615,7 @@ def lift_function_bytes(
                                 f"{fn_name}+0x{insn_off:x}: switch jump table at 0x{table_va:x} "
                                 f"({entries * 4} bytes) is outside supplied read-only data ranges"
                             )
-                        targets: List[Tuple[int, int]] = []
+                        targets: List[Tuple[int, int, int, int]] = []
                         for i in range(entries):
                             (raw_rel,) = struct.unpack_from("<i", table_bytes, i * 4)
                             rel_s = _s32(raw_rel)
@@ -2582,7 +2627,14 @@ def lift_function_bytes(
                                     f"target 0x{target_va:x} is outside the function"
                                 )
                             dst_value = (lea_value + rel_s) & 0xFFFFFFFFFFFFFFFF
-                            targets.append((target_off, dst_value))
+                            flag_ops = _switch_add_flag_cmp_operands(lea_value, rel_s)
+                            if flag_ops is None:
+                                raise ElfLiftError(
+                                    f"{fn_name}+0x{insn_off:x}: switch jump table entry {i} "
+                                    f"ADD target-entry flags (base=0x{lea_value:x}, "
+                                    f"rel32={rel_s}) cannot be modeled fail-closed"
+                                )
+                            targets.append((target_off, dst_value, flag_ops[0], flag_ops[1]))
                         base_reg = _GPRS[_sw.base_reg_idx]
                         dst_reg = _GPRS[_sw.dst_reg_idx]
                         mops.append(Microop(
@@ -2609,7 +2661,7 @@ def lift_function_bytes(
                         mop_idx = len(mops)
                         mops.append(Microop(MicroopKind.BR, [Operand.label(0)]))
                         branch_fixups.append((mop_idx, 0, ja_target, insn_off))
-                        for (target_off, dst_value), br_idx in zip(
+                        for (target_off, dst_value, cmp_x, cmp_y), br_idx in zip(
                             targets, dispatch_br_indices
                         ):
                             stub_idx = len(mops)
@@ -2618,9 +2670,25 @@ def lift_function_bytes(
                                 MicroopKind.LOAD_IMM,
                                 [Operand.reg(dst_reg), Operand.imm(dst_value)],
                             ))
-                            # Original ADD dst,base sets result flags before JMP; expose
-                            # the same modeled result flags on target entry.
-                            _emit_alu_flags_cmp(mops, dst_reg, 64)
+                            # Original ADD dst,base sets result flags before JMP; use
+                            # statically chosen CMP operands that reproduce CF/ZF/SF/LT
+                            # (including CF=1 for negative sign-extended rel32 offsets).
+                            mops.append(Microop(
+                                MicroopKind.LOAD_IMM,
+                                [Operand.reg(_SCRATCH_TMP1), Operand.imm(cmp_x)],
+                            ))
+                            mops.append(Microop(
+                                MicroopKind.LOAD_IMM,
+                                [Operand.reg(_SCRATCH_TMP2), Operand.imm(cmp_y)],
+                            ))
+                            mops.append(Microop(
+                                MicroopKind.CMP_R,
+                                [
+                                    Operand.reg(_SCRATCH_TMP1),
+                                    Operand.reg(_SCRATCH_TMP2),
+                                    Operand.imm(64),
+                                ],
+                            ))
                             mop_idx = len(mops)
                             mops.append(Microop(MicroopKind.BR, [Operand.label(0)]))
                             branch_fixups.append((mop_idx, 0, target_off, insn_off))

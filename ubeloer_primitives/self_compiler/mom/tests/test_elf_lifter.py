@@ -4752,12 +4752,16 @@ data_table:
 
 def test_switch_live_register_and_flag_effects() -> None:
     """Lowered switch suffix must preserve LEA base, MOVSXD/ADD dst, index-alias, and ADD flags."""
+    import ctypes
     from ubeloer_primitives.self_compiler.mom.microop import MicroopCrate, MicroopModule
     from ubeloer_primitives.self_compiler.mom.native_materialize import (
         materialize_crate_to_elf64,
     )
 
-    def _build_and_lift(name: str, case0: bytes, case1: bytes, alias_index: bool = False):
+    def _build_and_lift(
+        name: str, case0: bytes, case1: bytes, alias_index: bool = False,
+        table_va: int = 0x402000,
+    ):
         code = bytearray()
         code += bytes.fromhex("48 83 ff 01")           # cmp rdi, 1
         code += bytes.fromhex("77 00")                 # ja default (patched)
@@ -4780,21 +4784,21 @@ def test_switch_live_register_and_flag_effects() -> None:
         code += bytes.fromhex("48 c7 c0 ff ff ff ff c3")  # mov rax, -1; ret
         code[5] = default_off - 6
         code_vaddr = 0x401000
-        table_va = 0x402000
         struct.pack_into("<i", code, lea_off + 3, table_va - (code_vaddr + lea_off + 7))
-        table = struct.pack(
-            "<ii",
+        rels = [
             code_vaddr + case0_off - table_va,
             code_vaddr + case1_off - table_va,
-        )
+        ]
+        table = struct.pack("<ii", rels[0], rels[1])
         fn = lift_function_bytes(
             name, bytes(code), 0, {}, {}, {},
             code_vaddr_base=code_vaddr,
             readonly_data_ranges=[(table_va, table_va + len(table), table)],
         )
-        return MicroopCrate(
+        crate = MicroopCrate(
             name=name, modules=[MicroopModule(name=name, functions=[fn])],
         )
+        return crate, table_va, rels
 
     def _check(crate, name: str, expected_by_op: dict[int, int], tmp_root: pathlib.Path) -> None:
         for op, exp in expected_by_op.items():
@@ -4811,15 +4815,14 @@ def test_switch_live_register_and_flag_effects() -> None:
 
     # 1. Live LEA base register (rcx) must be the relocated table address (nonzero).
     test_base = bytes.fromhex("48 85 c9 0f 94 c0 0f b6 c0 c3")  # test rcx,rcx; sete al; movzx eax,al; ret
-    crate_base = _build_and_lift("live_base", test_base, test_base)
+    crate_base, _, _ = _build_and_lift("live_base", test_base, test_base)
     # 2. Live destination register (rdx) must be the ADD result (nonzero).
     test_dst = bytes.fromhex("48 85 d2 0f 94 c0 0f b6 c0 c3")   # test rdx,rdx; sete al; movzx eax,al; ret
-    crate_dst = _build_and_lift("live_dst", test_dst, test_dst)
+    crate_dst, _, _ = _build_and_lift("live_dst", test_dst, test_dst)
     # 3. MOVSXD destination aliasing index (rdi) must overwrite index with ADD result.
     test_idx = bytes.fromhex("48 85 ff 0f 94 c0 0f b6 c0 c3")   # test rdi,rdi; sete al; movzx eax,al; ret
-    crate_idx = _build_and_lift("live_idx_alias", test_idx, test_idx, alias_index=True)
-    # 4. Target-entry flags from ADD dst,base: ZF=CF=SF=LT=0 for positive nonzero address.
-    #    sete al; setb cl; sets dl; setl bl; combine bits into eax: 0 expected.
+    crate_idx, _, _ = _build_and_lift("live_idx_alias", test_idx, test_idx, alias_index=True)
+    # 4. Target-entry flags from ADD dst,base: ZF/CF/SF/LT bitmask from SETcc.
     flag_case = bytes.fromhex(
         "0f 94 c0"        # sete al
         "0f 92 c1"        # setb cl
@@ -4837,14 +4840,97 @@ def test_switch_live_register_and_flag_effects() -> None:
         "09 d8"           # or eax, ebx
         "c3"              # ret
     )
-    crate_flags = _build_and_lift("live_flags", flag_case, flag_case)
+    # Negative rel32 table offsets (table after code) -> ADD CF=1; nonnegative (table before code) -> CF=0.
+    crate_flags_neg, base_neg, rels_neg = _build_and_lift(
+        "live_flags_neg", flag_case, flag_case, table_va=0x402000,
+    )
+    crate_flags_pos, base_pos, rels_pos = _build_and_lift(
+        "live_flags_pos", flag_case, flag_case, table_va=0x400000,
+    )
+    assert all(r < 0 for r in rels_neg) and all(r > 0 for r in rels_pos)
 
+    native_asm = r"""
+.intel_syntax noprefix
+.text
+.globl add_cf, add_zf, add_sf, add_lt
+.type add_cf,@function
+add_cf:
+    movsxd rax, esi
+    add rax, rdi
+    setb al
+    movzx eax, al
+    ret
+.size add_cf,.-add_cf
+.type add_zf,@function
+add_zf:
+    movsxd rax, esi
+    add rax, rdi
+    setz al
+    movzx eax, al
+    ret
+.size add_zf,.-add_zf
+.type add_sf,@function
+add_sf:
+    movsxd rax, esi
+    add rax, rdi
+    sets al
+    movzx eax, al
+    ret
+.size add_sf,.-add_sf
+.type add_lt,@function
+add_lt:
+    movsxd rax, esi
+    add rax, rdi
+    setl al
+    movzx eax, al
+    ret
+.size add_lt,.-add_lt
+.section .note.GNU-stack,"",@progbits
+"""
     with tempfile.TemporaryDirectory(prefix="mom_switch_live_") as td:
         root = pathlib.Path(td)
+        asm = root / "add_flags.s"
+        so = root / "add_flags.so"
+        asm.write_text(native_asm)
+        subprocess.run(["gcc", "-c", str(asm), "-o", str(root / "add_flags.o")], check=True)
+        subprocess.run(["gcc", "-shared", str(root / "add_flags.o"), "-o", str(so)], check=True)
+        lib = ctypes.CDLL(str(so))
+        helpers = {}
+        for label in ("cf", "zf", "sf", "lt"):
+            fn = getattr(lib, f"add_{label}")
+            fn.argtypes = [ctypes.c_uint64, ctypes.c_int32]
+            fn.restype = ctypes.c_uint64
+            helpers[label] = fn
+
+        def native_mask(base: int, rel: int) -> int:
+            return (
+                int(helpers["zf"](base, rel))
+                | (int(helpers["cf"](base, rel)) << 1)
+                | (int(helpers["sf"](base, rel)) << 2)
+                | (int(helpers["lt"](base, rel)) << 3)
+            )
+
         _check(crate_base, "live_base", {0: 0, 1: 0, 2: -1}, root)
         _check(crate_dst, "live_dst", {0: 0, 1: 0, 2: -1}, root)
         _check(crate_idx, "live_idx_alias", {0: 0, 1: 0, 2: -1}, root)
-        _check(crate_flags, "live_flags", {0: 0, 1: 0, 2: -1}, root)
+        _check(
+            crate_flags_neg, "live_flags_neg",
+            {
+                0: native_mask(base_neg, rels_neg[0]),
+                1: native_mask(base_neg, rels_neg[1]),
+                2: -1,
+            },
+            root,
+        )
+        _check(
+            crate_flags_pos, "live_flags_pos",
+            {
+                0: native_mask(base_pos, rels_pos[0]),
+                1: native_mask(base_pos, rels_pos[1]),
+                2: -1,
+            },
+            root,
+        )
 
     # 5. Negative: base==index canonical suffix shape is not recognized/lowered (fail closed).
     bad_code = bytearray()
