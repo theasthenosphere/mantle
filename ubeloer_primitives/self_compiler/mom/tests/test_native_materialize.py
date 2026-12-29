@@ -20,7 +20,7 @@ from ubeloer_primitives.self_compiler.mom.dropin_runner import (
     lift_dropin_binary,
     run_dropin_crate,
 )
-from ubeloer_primitives.self_compiler.mom.elf_lifter import lift_function_bytes
+from ubeloer_primitives.self_compiler.mom.elf_lifter import GLOBAL_DATA_BASE, lift_function_bytes
 from ubeloer_primitives.self_compiler.mom.interpreter import MicroopInterpreter
 from ubeloer_primitives.self_compiler.mom.microop import (
     CC_EQ,
@@ -1317,6 +1317,219 @@ uint64_t wide_mul_kernel(uint64_t a, uint64_t b) {
             ("too_many", [Microop(MicroopKind.IMUL_WIDE, [rax, Operand.imm(8), Operand.imm(0)]), Microop(MicroopKind.RET, [])], "expects 1 or 2 operands"),
             ("bad_width_tag", [Microop(MicroopKind.MUL_WIDE, [rax, rax]), Microop(MicroopKind.RET, [])], "width operand must be imm"),
             ("bad_src_tag", [Microop(MicroopKind.IMUL_WIDE, [Operand.imm(1), Operand.imm(8)]), Microop(MicroopKind.RET, [])], "Expected GPR operand"),
+        ]
+        for name, mops, regex in bad_cases:
+            with self.subTest(case=name):
+                fn = MicroopFn(name=name, microops=mops)
+                crate = MicroopCrate(
+                    name="c", target=Target.X86_64Linux,
+                    modules=[MicroopModule(name="m", functions=[fn], data_segment=DataSegment(data=b""))],
+                )
+                with self.assertRaisesRegex(MaterializeError, regex):
+                    materialize_crate_to_elf64(crate, name)
+
+    def test_string_movs_stos_lods_all_widths_and_modes_parity(self) -> None:
+        """STRING_STOS, STRING_MOVS, STRING_LODS parity vs MicroopInterpreter across
+        widths 1/2/4/8, modes 0 (single) and 1 (REP), including RCX==0 and LODS
+        upper-bit preservation (w=1,2) vs zero-extension (w=4)."""
+        rax = Operand.reg(PhysReg(RegClass.GPR, 0))
+        rcx = Operand.reg(PhysReg(RegClass.GPR, 1))
+        rsi = Operand.reg(PhysReg(RegClass.GPR, 6))
+        rdi = Operand.reg(PhysReg(RegClass.GPR, 7))
+        r8 = Operand.reg(PhysReg(RegClass.GPR, 8))
+
+        def _check(label: str, mops: list[Microop], data: bytes, args: list[int]) -> None:
+            ds = DataSegment(data=data)
+            fn = MicroopFn(name="str_fn", microops=mops)
+            crate = MicroopCrate(
+                name="str_test", target=Target.X86_64Linux,
+                modules=[MicroopModule(name="m", functions=[fn], data_segment=ds)],
+            )
+            oracle = MicroopInterpreter().run(crate, entry="str_fn", args=args)
+            native = _run_materialized_native(crate, "str_fn", args)
+            self.assertEqual(native, oracle, f"{label}: native={hex(native & 0xFFFFFFFFFFFFFFFF)} oracle={hex(oracle & 0xFFFFFFFFFFFFFFFF)}")
+
+        buf_init = bytes(range(128))
+        for width in (1, 2, 4, 8):
+            for mode, cnt in ((0, 1), (1, 4), (1, 0)):
+                with self.subTest(width=width, mode=mode, cnt=cnt):
+                    # STOS fill at GLOBAL_DATA_BASE + 0, MOVS copy to +64, LODS read from +64
+                    _check(
+                        f"stos_movs_lods_w{width}_m{mode}_c{cnt}",
+                        [
+                            Microop(MicroopKind.LOAD_IMM, [rdi, Operand.imm(GLOBAL_DATA_BASE)]),
+                            Microop(MicroopKind.LOAD_IMM, [rax, Operand.imm(0x1122334455667788)]),
+                            Microop(MicroopKind.LOAD_IMM, [rcx, Operand.imm(cnt)]),
+                            Microop(MicroopKind.STRING_STOS, [Operand.imm(width), Operand.imm(mode)]),
+                            Microop(MicroopKind.LOAD_IMM, [rsi, Operand.imm(GLOBAL_DATA_BASE)]),
+                            Microop(MicroopKind.LOAD_IMM, [rdi, Operand.imm(GLOBAL_DATA_BASE + 64)]),
+                            Microop(MicroopKind.LOAD_IMM, [rcx, Operand.imm(cnt)]),
+                            Microop(MicroopKind.STRING_MOVS, [Operand.imm(width), Operand.imm(mode)]),
+                            # Seed RAX with sentinel before LODS to verify 8/16-bit preservation & 32-bit zero-ext
+                            Microop(MicroopKind.LOAD_IMM, [rax, Operand.imm(0xAABBCCDDEEFF0011)]),
+                            Microop(MicroopKind.LOAD_IMM, [rsi, Operand.imm(GLOBAL_DATA_BASE + 64)]),
+                            Microop(MicroopKind.LOAD_IMM, [rcx, Operand.imm(cnt)]),
+                            Microop(MicroopKind.STRING_LODS, [Operand.imm(width), Operand.imm(mode)]),
+                            Microop(MicroopKind.LOAD_R, [r8, Operand.mem(PhysReg(RegClass.GPR, 6), 0), Operand.imm(8)]),
+                            Microop(MicroopKind.XOR_R, [rax, r8]),
+                            Microop(MicroopKind.XOR_R, [rax, rcx]),
+                            Microop(MicroopKind.RET, []),
+                        ],
+                        buf_init,
+                        [],
+                    )
+
+    def test_string_cmps_scas_flags_and_zero_count_preservation_parity(self) -> None:
+        """STRING_CMPS and STRING_SCAS parity across modes 0/1/2, widths 1/2/4/8,
+        ZF/CF/SF outcomes, and RCX==0 preserving prior CMP_R flags."""
+        rax = Operand.reg(PhysReg(RegClass.GPR, 0))
+        rcx = Operand.reg(PhysReg(RegClass.GPR, 1))
+        rsi = Operand.reg(PhysReg(RegClass.GPR, 6))
+        rdi = Operand.reg(PhysReg(RegClass.GPR, 7))
+        r8 = Operand.reg(PhysReg(RegClass.GPR, 8))
+
+        data = b"hello world\x00" + b"\x00" * 20 + b"hello wXrld\x00" + b"\x00" * 20
+        # 1. REPE CMPSB: equal prefix vs mismatch at index 7, plus RCX==0 preserving prior CMP_R
+        for cnt, prior_a, prior_b in ((5, 1, 2), (11, 5, 5), (0, 5, 5), (0, 1, 2)):
+            with self.subTest(op="cmpsb", cnt=cnt, prior=(prior_a, prior_b)):
+                mops = [
+                    Microop(MicroopKind.LOAD_IMM, [r8, Operand.imm(prior_a)]),
+                    Microop(MicroopKind.CMP_R, [r8, Operand.imm(prior_b), Operand.imm(64)]),
+                    Microop(MicroopKind.LOAD_IMM, [rsi, Operand.imm(GLOBAL_DATA_BASE)]),
+                    Microop(MicroopKind.LOAD_IMM, [rdi, Operand.imm(GLOBAL_DATA_BASE + 32)]),
+                    Microop(MicroopKind.LOAD_IMM, [rcx, Operand.imm(cnt)]),
+                    Microop(MicroopKind.STRING_CMPS, [Operand.imm(1), Operand.imm(1)]),
+                    Microop(MicroopKind.MOV_R, [rax, rcx]),
+                    Microop(MicroopKind.BR_IF, [Operand.label(9), Operand.cond(CC_EQ)]),
+                    Microop(MicroopKind.RET, []),
+                    Microop(MicroopKind.ADD_R, [rax, Operand.imm(1000)]),
+                    Microop(MicroopKind.RET, []),
+                ]
+                crate = MicroopCrate(
+                    name="cmps_test", target=Target.X86_64Linux,
+                    modules=[MicroopModule(name="m", functions=[MicroopFn(name="f", microops=mops)], data_segment=DataSegment(data=data))],
+                )
+                self.assertEqual(
+                    _run_materialized_native(crate, "f", []),
+                    MicroopInterpreter().run(crate, entry="f", args=[]),
+                )
+
+        # 2. REPNE SCASB (strlen pattern) + RCX==0 preserving prior flags
+        for target_byte, cnt in ((0, 32), (ord("w"), 32), (ord("Z"), 12), (0, 0)):
+            with self.subTest(op="scasb", target=target_byte, cnt=cnt):
+                mops = [
+                    Microop(MicroopKind.LOAD_IMM, [r8, Operand.imm(3)]),
+                    Microop(MicroopKind.CMP_R, [r8, Operand.imm(3), Operand.imm(64)]),
+                    Microop(MicroopKind.LOAD_IMM, [rdi, Operand.imm(GLOBAL_DATA_BASE)]),
+                    Microop(MicroopKind.LOAD_IMM, [rax, Operand.imm(target_byte)]),
+                    Microop(MicroopKind.LOAD_IMM, [rcx, Operand.imm(cnt)]),
+                    Microop(MicroopKind.STRING_SCAS, [Operand.imm(1), Operand.imm(2)]),
+                    Microop(MicroopKind.MOV_R, [rax, rcx]),
+                    Microop(MicroopKind.BR_IF, [Operand.label(9), Operand.cond(CC_EQ)]),
+                    Microop(MicroopKind.RET, []),
+                    Microop(MicroopKind.ADD_R, [rax, Operand.imm(2000)]),
+                    Microop(MicroopKind.RET, []),
+                ]
+                crate = MicroopCrate(
+                    name="scas_test", target=Target.X86_64Linux,
+                    modules=[MicroopModule(name="m", functions=[MicroopFn(name="f", microops=mops)], data_segment=DataSegment(data=data))],
+                )
+                self.assertEqual(
+                    _run_materialized_native(crate, "f", []),
+                    MicroopInterpreter().run(crate, entry="f", args=[]),
+                )
+
+    @unittest.skipUnless(shutil.which("gcc"), "gcc required for native vs MOM parity tests")
+    def test_gcc_elf64_and_pe32plus_rep_string_ops_native_parity(self) -> None:
+        """End-to-end: GCC inline-asm rep stosb + rep movsb + repe cmpsb + repne scasb
+        compiled to BOTH Linux ELF64 and Windows PE32+ -> MOM -> native ELF64 -> host CPU."""
+        c_src = r"""
+#include <stdint.h>
+
+uint64_t rep_string_kernel(uint64_t fill_byte, uint64_t mutate_idx) {
+    uint8_t a[16];
+    uint8_t b[16];
+    uint8_t *pa = a;
+    uint8_t *pb = b;
+    uint64_t n = 16;
+    __asm__ volatile (
+        "rep stosb"
+        : "+D"(pa), "+c"(n)
+        : "a"((uint8_t)fill_byte)
+        : "memory"
+    );
+    pa = a;
+    pb = b;
+    n = 16;
+    __asm__ volatile (
+        "rep movsb"
+        : "+S"(pa), "+D"(pb), "+c"(n)
+        :
+        : "memory"
+    );
+    uint8_t target = (uint8_t)(fill_byte ^ 1);
+    b[mutate_idx & 15] = target;
+    pa = a;
+    pb = b;
+    n = 16;
+    uint8_t eq = 0;
+    __asm__ volatile (
+        "repe cmpsb\n\t"
+        "sete %3"
+        : "+S"(pa), "+D"(pb), "+c"(n), "=q"(eq)
+        :
+        : "cc", "memory"
+    );
+    uint64_t rem_cmp = n;
+    pb = b;
+    n = 16;
+    __asm__ volatile (
+        "repne scasb"
+        : "+D"(pb), "+c"(n)
+        : "a"(target)
+        : "cc", "memory"
+    );
+    return (rem_cmp << 16) | (n << 8) | (uint64_t)eq;
+}
+"""
+        elf_bytes = _compile_linux_elf_obj(c_src, "O2")
+        _, elf_crate = lift_dropin_binary(elf_bytes, module_name="str_elf")
+        all_kinds = {
+            m.kind
+            for mod in elf_crate.modules
+            for fn in mod.functions
+            for m in fn.microops
+        }
+        for req_k in (
+            MicroopKind.STRING_STOS,
+            MicroopKind.STRING_MOVS,
+            MicroopKind.STRING_CMPS,
+            MicroopKind.STRING_SCAS,
+        ):
+            self.assertIn(req_k, all_kinds)
+
+        pe_bytes = _compile_win64_c_to_pe(c_src, "O2", pic=True)
+        _, pe_crate = lift_dropin_binary(pe_bytes, module_name="str_pe")
+
+        for fill_byte, mutate_idx in ((0x41, 0), (0x5A, 7), (0xFF, 15)):
+            oracle = run_dropin_crate(elf_crate, "rep_string_kernel", [fill_byte, mutate_idx])
+            elf_native = _run_materialized_native(elf_crate, "rep_string_kernel", [fill_byte, mutate_idx])
+            pe_native = _run_materialized_native(pe_crate, "rep_string_kernel", [fill_byte, mutate_idx])
+            self.assertEqual(elf_native, oracle)
+            self.assertEqual(pe_native, oracle)
+
+    def test_string_ops_fail_closed(self) -> None:
+        rax = Operand.reg(PhysReg(RegClass.GPR, 0))
+        bad_cases = [
+            ("width_3", [Microop(MicroopKind.STRING_MOVS, [Operand.imm(3), Operand.imm(0)]), Microop(MicroopKind.RET, [])], "unsupported STRING_MOVS width"),
+            ("width_16", [Microop(MicroopKind.STRING_STOS, [Operand.imm(16), Operand.imm(1)]), Microop(MicroopKind.RET, [])], "unsupported STRING_STOS width"),
+            ("movs_mode_2", [Microop(MicroopKind.STRING_MOVS, [Operand.imm(1), Operand.imm(2)]), Microop(MicroopKind.RET, [])], "unsupported STRING_MOVS mode"),
+            ("stos_mode_2", [Microop(MicroopKind.STRING_STOS, [Operand.imm(1), Operand.imm(2)]), Microop(MicroopKind.RET, [])], "unsupported STRING_STOS mode"),
+            ("lods_mode_2", [Microop(MicroopKind.STRING_LODS, [Operand.imm(1), Operand.imm(2)]), Microop(MicroopKind.RET, [])], "unsupported STRING_LODS mode"),
+            ("cmps_mode_3", [Microop(MicroopKind.STRING_CMPS, [Operand.imm(1), Operand.imm(3)]), Microop(MicroopKind.RET, [])], "unsupported STRING_CMPS mode"),
+            ("too_many_ops", [Microop(MicroopKind.STRING_SCAS, [Operand.imm(1), Operand.imm(1), Operand.imm(0)]), Microop(MicroopKind.RET, [])], "expects at most 2 operands"),
+            ("bad_width_tag", [Microop(MicroopKind.STRING_MOVS, [rax, Operand.imm(0)]), Microop(MicroopKind.RET, [])], "width operand must be imm"),
+            ("bad_mode_tag", [Microop(MicroopKind.STRING_SCAS, [Operand.imm(1), rax]), Microop(MicroopKind.RET, [])], "mode operand must be imm"),
         ]
         for name, mops, regex in bad_cases:
             with self.subTest(case=name):

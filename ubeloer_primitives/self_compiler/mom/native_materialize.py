@@ -779,6 +779,61 @@ def _encode_function(
                 )
             continue
 
+        if k in (
+            MicroopKind.STRING_MOVS,
+            MicroopKind.STRING_STOS,
+            MicroopKind.STRING_LODS,
+            MicroopKind.STRING_CMPS,
+            MicroopKind.STRING_SCAS,
+        ):
+            if len(ops) > 2:
+                raise MaterializeError(
+                    f"{fn.name}@{mop_idx}: {k.name} expects at most 2 operands, got {len(ops)}"
+                )
+            if len(ops) >= 1:
+                if ops[0].tag != "imm":
+                    raise MaterializeError(
+                        f"{fn.name}@{mop_idx}: {k.name} width operand must be imm, got {ops[0]!r}"
+                    )
+                width = int(ops[0].value)
+            else:
+                width = 1
+            if len(ops) == 2:
+                if ops[1].tag != "imm":
+                    raise MaterializeError(
+                        f"{fn.name}@{mop_idx}: {k.name} mode operand must be imm, got {ops[1]!r}"
+                    )
+                mode = int(ops[1].value)
+            else:
+                mode = 0
+            if width not in (1, 2, 4, 8):
+                raise MaterializeError(
+                    f"{fn.name}@{mop_idx}: unsupported {k.name} width {width}"
+                )
+            valid_modes = (0, 1, 2) if k in (MicroopKind.STRING_CMPS, MicroopKind.STRING_SCAS) else (0, 1)
+            if mode not in valid_modes:
+                raise MaterializeError(
+                    f"{fn.name}@{mop_idx}: unsupported {k.name} mode {mode}"
+                )
+            op_pair = {
+                MicroopKind.STRING_MOVS: (0xA4, 0xA5),
+                MicroopKind.STRING_STOS: (0xAA, 0xAB),
+                MicroopKind.STRING_LODS: (0xAC, 0xAD),
+                MicroopKind.STRING_CMPS: (0xA6, 0xA7),
+                MicroopKind.STRING_SCAS: (0xAE, 0xAF),
+            }[k]
+            buf.append(0xFC)  # CLD: guarantee DF=0 without modifying condition flags
+            if mode == 1:
+                buf.append(0xF3)  # REP / REPE
+            elif mode == 2:
+                buf.append(0xF2)  # REPNE
+            if width == 2:
+                buf.append(0x66)
+            elif width == 8:
+                buf.append(_rex(w=1))
+            buf.append(op_pair[0] if width == 1 else op_pair[1])
+            continue
+
         if k in (MicroopKind.NEG_R, MicroopKind.BIT_NOT_R):
             ext = 3 if k is MicroopKind.NEG_R else 2
             dst = _check_gpr(ops[0])
