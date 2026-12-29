@@ -586,6 +586,8 @@ class MicroopInterpreter:
                 raise MicroopRuntimeError(f"FCVT_I2F destination must be XMM0..XMM15, got {dst!r}")
             if src.cls not in (RegClass.GPR, RegClass.STACK):
                 raise MicroopRuntimeError(f"FCVT_I2F source must be GPR/STACK, got {src!r}")
+            if src.cls == RegClass.GPR and not (0 <= src.idx < len(self._gprs)):
+                raise MicroopRuntimeError(f"FCVT_I2F source GPR index out of range: {src.idx}")
             self._xmms[dst.idx] = float(self._read_gpr(src))
             return None
         if k == MicroopKind.FCVT_F2I:
@@ -597,6 +599,8 @@ class MicroopInterpreter:
             src = self._resolve_reg(ops[1])
             if dst.cls not in (RegClass.GPR, RegClass.STACK):
                 raise MicroopRuntimeError(f"FCVT_F2I destination must be GPR/STACK, got {dst!r}")
+            if dst.cls == RegClass.GPR and not (0 <= dst.idx < len(self._gprs)):
+                raise MicroopRuntimeError(f"FCVT_F2I destination GPR index out of range: {dst.idx}")
             if src.cls != RegClass.XMM or not (0 <= src.idx < len(self._xmms)):
                 raise MicroopRuntimeError(f"FCVT_F2I source must be XMM0..XMM15, got {src!r}")
             val = self._xmms[src.idx]

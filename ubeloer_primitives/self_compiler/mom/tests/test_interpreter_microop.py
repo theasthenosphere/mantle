@@ -458,17 +458,23 @@ class TestMicroopInterpreterFloatF64:
 
         xmm0 = Operand.reg(PhysReg(RegClass.XMM, 0))
         xmm16 = Operand.reg(PhysReg(RegClass.XMM, 16))
+        gpr_neg = Operand.reg(PhysReg(RegClass.GPR, -1))
+        gpr20 = Operand.reg(PhysReg(RegClass.GPR, 20))
         rax = Operand.reg(RAX)
         bad_ops = [
             Microop(MicroopKind.FCVT_I2F, (xmm0,)),
             Microop(MicroopKind.FCVT_I2F, (rax, rax)),
             Microop(MicroopKind.FCVT_I2F, (xmm0, xmm0)),
             Microop(MicroopKind.FCVT_I2F, (xmm16, rax)),
+            Microop(MicroopKind.FCVT_I2F, (xmm0, gpr_neg)),
+            Microop(MicroopKind.FCVT_I2F, (xmm0, gpr20)),
             Microop(MicroopKind.FCVT_I2F, (xmm0, Operand.imm(1))),
             Microop(MicroopKind.FCVT_F2I, (rax,)),
             Microop(MicroopKind.FCVT_F2I, (xmm0, xmm0)),
             Microop(MicroopKind.FCVT_F2I, (rax, rax)),
             Microop(MicroopKind.FCVT_F2I, (rax, xmm16)),
+            Microop(MicroopKind.FCVT_F2I, (gpr_neg, xmm0)),
+            Microop(MicroopKind.FCVT_F2I, (gpr20, xmm0)),
             Microop(MicroopKind.FCVT_F2I, (rax, Operand.imm(1))),
         ]
         for mop in bad_ops:
