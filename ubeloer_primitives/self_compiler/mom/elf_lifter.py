@@ -1629,7 +1629,9 @@ def lift_function_bytes(
             _f64_f2 = (
                 has_f2
                 and not has_66
-                and _f64_op2 in (0x10, 0x11, 0x51, 0x58, 0x59, 0x5C, 0x5E, 0x2A, 0x2C)
+                and _f64_op2 in (
+                    0x10, 0x11, 0x51, 0x58, 0x59, 0x5C, 0x5E, 0x5F, 0x5D, 0x2A, 0x2C,
+                )
             )
             _f64_66 = (
                 has_66
@@ -1853,12 +1855,14 @@ def lift_function_bytes(
                         ]))
                     continue
 
-                if _f64_op2 in (0x58, 0x59, 0x5C, 0x5E):
+                if _f64_op2 in (0x58, 0x59, 0x5C, 0x5E, 0x5F, 0x5D):
                     kind = {
                         0x58: MicroopKind.FADD,
                         0x59: MicroopKind.FMUL,
                         0x5C: MicroopKind.FSUB,
                         0x5E: MicroopKind.FDIV,
+                        0x5F: MicroopKind.FMAX,
+                        0x5D: MicroopKind.FMIN,
                     }[_f64_op2]
                     if mod == 3:
                         mops.append(Microop(kind, [

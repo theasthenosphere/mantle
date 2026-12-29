@@ -5829,6 +5829,445 @@ sqrtsd_flags_preserved:
     print("sqrtsd_sse2_lift_matrix_and_parity: PASS (reg/m64 + no-temp lowering + reject matrix + ET_REL/native/materialized parity)")
 
 
+def test_maxsd_minsd_sse2_lift_matrix_and_parity() -> None:
+    """A5b bounded ELF64 MAXSD/MINSD decoder: F2 [REX] 0F 5F/5D reg/m64
+    forms, target-aware temp-XMM memory lowering, fail-closed matrix, and
+    differential interpreter/native/materialized parity."""
+    import ctypes
+    import shutil
+    from ubeloer_primitives.self_compiler.mom.microop import MicroopKind, RegClass, Target
+    from ubeloer_primitives.self_compiler.mom.native_materialize import (
+        materialize_crate_to_elf64,
+    )
+
+    def _norm(op):
+        if op.tag == "reg":
+            return ("reg", op.value.cls, op.value.idx)
+        if op.tag == "mem":
+            return ("mem", op.value[0].cls, op.value[0].idx, op.value[1])
+        return (op.tag, op.value)
+
+    GPR = RegClass.GPR
+    XMM = RegClass.XMM
+    RET = (MicroopKind.RET, ())
+
+    # 1. Register-direct exact shapes: MAXSD/MINSD, low/high XMM via REX.R/B,
+    #    empty REX, mod=3 rm=4 is XMM4 (not SIB), dst==src accepted.
+    reg_cases = (
+        ("maxsd_rr", "f2 0f 5f c1 c3",
+         [(MicroopKind.FMAX, (("reg", XMM, 0), ("reg", XMM, 1))), RET]),
+        ("minsd_rr", "f2 0f 5d c1 c3",
+         [(MicroopKind.FMIN, (("reg", XMM, 0), ("reg", XMM, 1))), RET]),
+        ("maxsd_hi_r", "f2 44 0f 5f c1 c3",
+         [(MicroopKind.FMAX, (("reg", XMM, 8), ("reg", XMM, 1))), RET]),
+        ("maxsd_hi_rb", "f2 45 0f 5f c1 c3",
+         [(MicroopKind.FMAX, (("reg", XMM, 8), ("reg", XMM, 9))), RET]),
+        ("minsd_hi_b", "f2 41 0f 5d c1 c3",
+         [(MicroopKind.FMIN, (("reg", XMM, 0), ("reg", XMM, 9))), RET]),
+        ("maxsd_empty_rex", "f2 40 0f 5f c1 c3",
+         [(MicroopKind.FMAX, (("reg", XMM, 0), ("reg", XMM, 1))), RET]),
+        ("maxsd_rm4", "f2 0f 5f e0 c3",
+         [(MicroopKind.FMAX, (("reg", XMM, 4), ("reg", XMM, 0))), RET]),
+        ("minsd_self", "f2 0f 5d e4 c3",
+         [(MicroopKind.FMIN, (("reg", XMM, 4), ("reg", XMM, 4))), RET]),
+    )
+    for name, hex_code, expected in reg_cases:
+        fn = lift_function_bytes(name, bytes.fromhex(hex_code), 0, {}, {}, {})
+        got = [(m.kind, tuple(_norm(op) for op in m.operands)) for m in fn.microops]
+        assert got == expected, (name, got, expected)
+
+    # 2. Memory shapes: target-aware unused XMM temp (Windows volatile XMM0..5;
+    #    SysV XMM0..15) with exact LOAD_R(8) -> MOVQ_TO_XMM(temp) -> FMAX/FMIN
+    #    [dst, temp]. Used XMM0 -> temp XMM1; used XMM8 -> temp XMM0.
+    def _suffix_mem(raw_hex: str, name: str, kind, dst_xmm: int, temp_xmm: int, mem_desc):
+        fn = lift_function_bytes(name, bytes.fromhex(raw_hex), 0, {}, {}, {})
+        ops = [(m.kind, tuple(_norm(op) for op in m.operands)) for m in fn.microops]
+        assert ops[-4] == (
+            MicroopKind.LOAD_R,
+            (("reg", GPR, 18), mem_desc, ("imm", 8)),
+        ), (name, ops)
+        assert ops[-3] == (
+            MicroopKind.MOVQ_TO_XMM, (("reg", XMM, temp_xmm), ("reg", GPR, 18)),
+        ), (name, ops)
+        assert ops[-2] == (
+            kind, (("reg", XMM, dst_xmm), ("reg", XMM, temp_xmm)),
+        ), (name, ops)
+        assert ops[-1] == RET
+        for mop in fn.microops:
+            for op in mop.operands:
+                if op.tag == "reg" and op.value.cls is XMM:
+                    assert op.value.idx != 16, (name, "temp placeholder leaked", mop)
+        return fn
+
+    _suffix_mem("f2 0f 5f 07 c3", "maxsd_mem_base", MicroopKind.FMAX,
+                0, 1, ("mem", GPR, 7, 0))
+    _suffix_mem("f2 0f 5d 47 08 c3", "minsd_mem_disp8", MicroopKind.FMIN,
+                0, 1, ("mem", GPR, 7, 8))
+    _suffix_mem("f2 44 0f 5f 07 c3", "maxsd_mem_hi_dst", MicroopKind.FMAX,
+                8, 0, ("mem", GPR, 7, 0))
+    _suffix_mem("f2 41 0f 5d 00 c3", "minsd_mem_hi_base", MicroopKind.FMIN,
+                0, 1, ("mem", GPR, 8, 0))
+    _suffix_mem("f2 0f 5d 84 8f 78 56 34 12 c3", "minsd_mem_sib_disp32",
+                MicroopKind.FMIN, 0, 1, ("mem", GPR, 16, 0))
+    _suffix_mem("f2 42 0f 5f 04 4f c3", "maxsd_mem_rexx_sib", MicroopKind.FMAX,
+                0, 1, ("mem", GPR, 16, 0))
+    # REX.X ignored for memory operands without SIB (no synthesized index).
+    _suffix_mem("f2 42 0f 5f 07 c3", "maxsd_mem_rexx_nosib", MicroopKind.FMAX,
+                0, 1, ("mem", GPR, 7, 0))
+    _suffix_mem("f2 42 0f 5d 47 08 c3", "minsd_mem_rexx_nosib_disp8",
+                MicroopKind.FMIN, 0, 1, ("mem", GPR, 7, 8))
+
+    # 3. Target-aware temp-XMM ABI policy for memory MAXSD/MINSD.
+    def _fmov_self(n: int) -> bytes:
+        modrm = 0xC0 | ((n & 7) << 3) | (n & 7)
+        if n >= 8:
+            return bytes((0xF2, 0x45, 0x0F, 0x10, modrm))
+        return bytes((0xF2, 0x0F, 0x10, modrm))
+
+    refs_0_4 = b"".join(_fmov_self(i) for i in range(5)) + bytes.fromhex(
+        "f2 0f 5f 07 c3"  # maxsd xmm0, [rdi]
+    )
+    for kwargs in ({}, {"target": Target.X86_64Windows}):
+        fn_win = lift_function_bytes(
+            "win_maxsd_refs04", refs_0_4, 0, {}, {}, {}, **kwargs,
+        )
+        assert fn_win.microops[-2].kind is MicroopKind.FMAX
+        assert [op.value.idx for op in fn_win.microops[-2].operands] == [0, 5]
+        for mop in fn_win.microops:
+            for op in mop.operands:
+                if op.tag == "reg" and op.value.cls is XMM:
+                    assert 0 <= op.value.idx <= 5, (op, mop)
+
+    refs_0_5 = b"".join(_fmov_self(i) for i in range(6)) + bytes.fromhex(
+        "f2 0f 5f 07 c3"
+    )
+    for kwargs in ({}, {"target": Target.X86_64Windows}):
+        try:
+            lift_function_bytes("win_maxsd_refs05", refs_0_5, 0, {}, {}, {}, **kwargs)
+        except ElfLiftError as exc:
+            msg = str(exc)
+            assert "no unused volatile XMM register" in msg, msg
+            assert "XMM6..XMM15 are nonvolatile" in msg, msg
+        else:
+            raise AssertionError("Win64 MAXSD memory must fail closed when XMM0..5 all referenced")
+
+    fn_sysv = lift_function_bytes(
+        "sysv_maxsd_refs05", refs_0_5, 0, {}, {}, {}, target=Target.X86_64Linux,
+    )
+    assert [op.value.idx for op in fn_sysv.microops[-2].operands] == [0, 6]
+
+    refs_6_15 = b"".join(_fmov_self(i) for i in range(6, 16)) + bytes.fromhex(
+        "f2 0f 5d 07 c3"  # minsd xmm0, [rdi]
+    )
+    fn_hi = lift_function_bytes(
+        "win_minsd_refs615", refs_6_15, 0, {}, {}, {},
+        target=Target.X86_64Windows,
+    )
+    assert fn_hi.microops[-2].kind is MicroopKind.FMIN
+    assert [op.value.idx for op in fn_hi.microops[-2].operands] == [0, 1]
+
+    # 4. Fail-closed reject matrix: packed/single variants, duplicate/extra
+    #    prefixes, REX ordering/W/X, truncation, unrelocated RIP, VEX/EVEX.
+    rejected = (
+        ("maxps_no_f2", "0f 5f c1 c3", "unsupported"),
+        ("minps_no_f2", "0f 5d c1 c3", "unsupported"),
+        ("maxpd_66", "66 0f 5f c1 c3", "unsupported"),
+        ("minpd_66", "66 0f 5d c1 c3", "unsupported"),
+        ("maxss_f3", "f3 0f 5f c1 c3", "unsupported"),
+        ("minss_f3", "f3 0f 5d c1 c3", "unsupported"),
+        ("maxsd_dup_f2", "f2 f2 0f 5f c1 c3", "duplicate mandatory F2"),
+        ("minsd_triple_f2", "f2 f2 f2 0f 5d c1 c3", "duplicate mandatory F2"),
+        ("maxsd_66_conflict", "f2 66 0f 5f c1 c3", "unsupported"),
+        ("minsd_f3_conflict", "f2 f3 0f 5d c1 c3", "unsupported"),
+        ("maxsd_lock", "f2 f0 0f 5f c1 c3", "unsupported"),
+        ("minsd_cs", "f2 2e 0f 5d c1 c3", "unsupported"),
+        ("maxsd_ds", "f2 26 0f 5f c1 c3", "unsupported"),
+        ("minsd_es", "f2 36 0f 5d c1 c3", "unsupported"),
+        ("maxsd_ss", "f2 3e 0f 5f c1 c3", "unsupported"),
+        ("minsd_fs", "f2 64 0f 5d c1 c3", "unsupported"),
+        ("maxsd_gs", "f2 65 0f 5f c1 c3", "unsupported"),
+        ("minsd_addr", "f2 67 0f 5d c1 c3", "unsupported"),
+        ("maxsd_66_f2_conflict", "66 f2 0f 5f c1 c3", "unsupported"),
+        ("rex_before_f2", "48 f2 0f 5d c1 c3", "unsupported"),
+        ("dup_rex", "f2 48 48 0f 5f c1 c3", "unsupported"),
+        ("maxsd_rexw_reg", "f2 48 0f 5f c1 c3", "REX.W"),
+        ("minsd_rexw_mem", "f2 48 0f 5d 07 c3", "REX.W"),
+        ("maxsd_rexx_reg", "f2 42 0f 5f c1 c3", "REX.X"),
+        ("minsd_rexx_reg", "f2 42 0f 5d c0 c3", "REX.X"),
+        ("maxsd_trunc_prefix", "f2", "truncated"),
+        ("minsd_trunc_0f", "f2 0f", "unsupported"),
+        ("maxsd_trunc_modrm", "f2 0f 5f", "truncated"),
+        ("minsd_trunc_modrm", "f2 0f 5d", "truncated"),
+        ("maxsd_trunc_disp8", "f2 0f 5f 47", "truncated"),
+        ("minsd_trunc_disp32", "f2 0f 5d 87 00 00", "truncated"),
+        ("maxsd_trunc_sib", "f2 0f 5f 04", "truncated"),
+        ("minsd_trunc_sib_disp8", "f2 0f 5d 44", "truncated"),
+        ("maxsd_trunc_sib_base5", "f2 0f 5f 04 25 00 00", "truncated"),
+        ("minsd_trunc_riprel", "f2 0f 5d 05 00", "truncated"),
+        ("maxsd_trunc_sib_disp32", "f2 0f 5f 84 8f 00", "truncated"),
+        ("maxsd_unreloc_riprel", "f2 0f 5f 05 00 00 00 00 c3",
+         "RIP-relative memory operand has no data relocation"),
+        ("minsd_unreloc_riprel", "f2 0f 5d 05 00 00 00 00 c3",
+         "RIP-relative memory operand has no data relocation"),
+        ("maxsd_vex", "c5 f2 5f c1 c3", "unsupported"),
+        ("minsd_evex", "62 f2 5d c1 c3", "unsupported"),
+    )
+    for name, hex_code, needle in rejected:
+        try:
+            lift_function_bytes(name, bytes.fromhex(hex_code), 0, {}, {}, {})
+        except ElfLiftError as exc:
+            msg = str(exc)
+            assert needle in msg, (name, msg)
+        else:
+            raise AssertionError(f"{name}: expected fail-closed ElfLiftError")
+
+    # 5. Differential ET_REL fixture: reg/dst!=src/high-XMM/memory RIP/
+    #    base+disp/SIB REX.X/flags vs native .so and materialized ELF64.
+    if not shutil.which("gcc"):
+        raise unittest.SkipTest("gcc required for MAXSD/MINSD ELF fixture")
+    src = r"""
+.intel_syntax noprefix
+.section .rodata
+.align 8
+d_b: .quad 0x4008000000000000
+d_nan: .quad 0x7ff0000000000001
+d_arr: .quad 0x4010000000000000, 0x3ff0000000000000, 0x4000000000000000
+.text
+.globl fmax_reg_bits
+.type fmax_reg_bits,@function
+fmax_reg_bits:
+  movq xmm0, rdi
+  movq xmm8, rsi
+  maxsd xmm0, xmm8
+  movq rax, xmm0
+  ret
+.size fmax_reg_bits,.-fmax_reg_bits
+.globl fmin_reg_bits
+.type fmin_reg_bits,@function
+fmin_reg_bits:
+  movq xmm15, rdi
+  movq xmm8, rsi
+  minsd xmm15, xmm8
+  movq rax, xmm15
+  ret
+.size fmin_reg_bits,.-fmin_reg_bits
+.globl fmax_mem_riprel_bits
+.type fmax_mem_riprel_bits,@function
+fmax_mem_riprel_bits:
+  movq xmm0, rdi
+  maxsd xmm0, QWORD PTR [rip + d_b]
+  movq rax, xmm0
+  ret
+.size fmax_mem_riprel_bits,.-fmax_mem_riprel_bits
+.globl fmin_mem_riprel_bits
+.type fmin_mem_riprel_bits,@function
+fmin_mem_riprel_bits:
+  movq xmm1, rdi
+  minsd xmm1, QWORD PTR [rip + d_b]
+  movq rax, xmm1
+  ret
+.size fmin_mem_riprel_bits,.-fmin_mem_riprel_bits
+.globl fmax_mem_nan_src_bits
+.type fmax_mem_nan_src_bits,@function
+fmax_mem_nan_src_bits:
+  movq xmm0, rdi
+  maxsd xmm0, QWORD PTR [rip + d_nan]
+  movq rax, xmm0
+  ret
+.size fmax_mem_nan_src_bits,.-fmax_mem_nan_src_bits
+.globl fmax_mem_base_disp_bits
+.type fmax_mem_base_disp_bits,@function
+fmax_mem_base_disp_bits:
+  lea rdx, [rip + d_arr]
+  movq xmm0, rdi
+  maxsd xmm0, QWORD PTR [rdx + 8]
+  movq rax, xmm0
+  ret
+.size fmax_mem_base_disp_bits,.-fmax_mem_base_disp_bits
+.globl fmin_mem_sib_rexx_bits
+.type fmin_mem_sib_rexx_bits,@function
+fmin_mem_sib_rexx_bits:
+  lea rdx, [rip + d_arr]
+  mov r8, 2
+  movq xmm8, rdi
+  minsd xmm8, QWORD PTR [rdx + r8*8]
+  movq rax, xmm8
+  ret
+.size fmin_mem_sib_rexx_bits,.-fmin_mem_sib_rexx_bits
+.globl fmax_flags_preserved
+.type fmax_flags_preserved,@function
+fmax_flags_preserved:
+  cmp rdi, 5
+  movq xmm0, rsi
+  movq xmm1, rdx
+  maxsd xmm0, xmm1
+  sete al
+  movzx eax, al
+  ret
+.size fmax_flags_preserved,.-fmax_flags_preserved
+.globl fmin_flags_preserved
+.type fmin_flags_preserved,@function
+fmin_flags_preserved:
+  cmp rdi, 5
+  movq xmm0, rsi
+  movq xmm1, rdx
+  minsd xmm0, xmm1
+  sete al
+  movzx eax, al
+  ret
+.size fmin_flags_preserved,.-fmin_flags_preserved
+.section .note.GNU-stack,"",@progbits
+"""
+    mask = (1 << 64) - 1
+
+    def _s64(v: int) -> int:
+        v &= mask
+        return v - (1 << 64) if v >= (1 << 63) else v
+
+    pos0 = 0x0000000000000000
+    neg0 = 0x8000000000000000
+    pos1 = 0x3ff0000000000000
+    pos2 = 0x4000000000000000
+    pos3 = 0x4008000000000000
+    pos4 = 0x4010000000000000
+    neg2 = 0xc000000000000000
+    qnan = 0x7ff8000000000001
+    snan = 0x7ff0000000000001
+    neg_qnan = 0xfff8000012345678
+
+    # (a, b, fmax expected, fmin expected) exact selection with source1=dsrc,
+    # source2=src: FMAX picks a iff a>b, FMIN picks a iff a<b, otherwise b.
+    pair_cases = (
+        (pos2, pos3, pos3, pos2),
+        (pos3, pos2, pos3, pos2),
+        (pos2, pos2, pos2, pos2),
+        (pos0, neg0, neg0, neg0),       # +0/-0 tie selects source2 exact bits
+        (neg0, pos0, pos0, pos0),       # -0/+0 tie selects source2 exact bits
+        (neg2, pos2, pos2, neg2),
+        (pos2, neg2, pos2, neg2),
+        (pos2, qnan, qnan, qnan),       # NaN source2 selected verbatim
+        (qnan, pos2, pos2, pos2),       # NaN source1 -> source2
+        (pos2, snan, snan, snan),       # sNaN source2 exact bits, no quieting
+        (snan, pos2, pos2, pos2),       # sNaN source1 -> source2
+        (neg_qnan, pos1, pos1, pos1),
+        (pos1, neg_qnan, neg_qnan, neg_qnan),
+    )
+    with tempfile.TemporaryDirectory(prefix="mom_maxsd_minsd_") as td:
+        root = pathlib.Path(td)
+        asm_s = root / "maxsd_minsd.s"
+        asm_o = root / "maxsd_minsd.o"
+        asm_so = root / "maxsd_minsd.so"
+        asm_s.write_text(src)
+        subprocess.run(["gcc", "-c", str(asm_s), "-o", str(asm_o)], check=True, capture_output=True)
+        subprocess.run(["gcc", "-shared", str(asm_o), "-o", str(asm_so)], check=True, capture_output=True)
+        crate = lift_elf64_to_mom(asm_o.read_bytes(), module_name="maxsd_minsd_fixture")
+        funcs = {fn.name: fn for fn in crate.modules[0].functions}
+        expected_funcs = (
+            "fmax_reg_bits", "fmin_reg_bits", "fmax_mem_riprel_bits",
+            "fmin_mem_riprel_bits", "fmax_mem_nan_src_bits",
+            "fmax_mem_base_disp_bits", "fmin_mem_sib_rexx_bits",
+            "fmax_flags_preserved", "fmin_flags_preserved",
+        )
+        assert set(expected_funcs).issubset(funcs), (set(expected_funcs), set(funcs))
+        for fn in crate.modules[0].functions:
+            for mop in fn.microops:
+                for op in mop.operands:
+                    if op.tag == "reg" and op.value.cls is XMM:
+                        assert op.value.idx != 16, (fn.name, mop)
+            if "_mem_" in fn.name:
+                kinds = [m.kind for m in fn.microops]
+                assert any(
+                    kinds[i] is MicroopKind.LOAD_R
+                    and kinds[i + 1] is MicroopKind.MOVQ_TO_XMM
+                    and kinds[i + 2] in (MicroopKind.FMAX, MicroopKind.FMIN)
+                    for i in range(len(kinds) - 2)
+                ), fn.name
+        assert any(
+            m.kind is MicroopKind.LOAD_R and len(m.operands) == 3
+            and m.operands[2].tag == "imm" and m.operands[2].value == 8
+            for fn in crate.modules[0].functions for m in fn.microops
+        )
+
+        lib = ctypes.CDLL(str(asm_so))
+
+        def _mat(fname, args):
+            elf = materialize_crate_to_elf64(crate, fname, args)
+            exe = root / f"mat_{fname}_{len(args)}_{abs(hash(tuple(args))) & 0xffff}"
+            exe.write_bytes(elf)
+            exe.chmod(0o755)
+            proc = subprocess.run([str(exe)], capture_output=True, timeout=10)
+            assert proc.returncode == 0, (fname, proc.stderr)
+            return struct.unpack("<q", proc.stdout)[0] & mask
+
+        for fname, exp_idx in (("fmax_reg_bits", 2), ("fmin_reg_bits", 3)):
+            native_fn = getattr(lib, fname)
+            native_fn.argtypes = [ctypes.c_int64, ctypes.c_int64]
+            native_fn.restype = ctypes.c_int64
+            for idx, pair in enumerate(pair_cases):
+                a, b = pair[0], pair[1]
+                exp_bits = pair[exp_idx]
+                args = [_s64(a), _s64(b)]
+                nat = int(native_fn(*args)) & mask
+                mom = MicroopInterpreter().run(crate, fname, args) & mask
+                assert nat == exp_bits, (fname, hex(a), hex(b), hex(nat), hex(exp_bits))
+                assert mom == exp_bits, (fname, hex(a), hex(b), hex(mom), hex(exp_bits))
+                if idx in (0, 1, 3, 4, 7, 8, 9, 10, 12):
+                    assert _mat(fname, args) == exp_bits, (fname, hex(a), hex(b))
+
+        # Memory forms: source1 = argument bits, source2 = .rodata constant
+        # (d_b=3.0, arr[1]=1.0, arr[2]=2.0 via REX.X SIB).
+        mem_cases = {
+            "fmax_mem_riprel_bits": (
+                (pos2, pos3), (pos3, pos3), (pos4, pos4),
+                (neg2, pos3), (qnan, pos3), (snan, pos3),
+            ),
+            "fmin_mem_riprel_bits": (
+                (pos2, pos2), (pos3, pos3), (pos4, pos3),
+                (neg2, neg2), (qnan, pos3), (snan, pos3),
+            ),
+            "fmax_mem_nan_src_bits": ((pos2, snan), (pos4, snan), (qnan, snan)),
+            "fmax_mem_base_disp_bits": (
+                (pos0, pos1), (pos1, pos1), (pos2, pos2),
+                (qnan, pos1), (snan, pos1),
+            ),
+            "fmin_mem_sib_rexx_bits": (
+                (pos1, pos1), (pos2, pos2), (pos3, pos2),
+                (qnan, pos2), (snan, pos2),
+            ),
+        }
+        for fname, cases in mem_cases.items():
+            native_fn = getattr(lib, fname)
+            native_fn.argtypes = [ctypes.c_int64]
+            native_fn.restype = ctypes.c_int64
+            for idx, (a, exp_bits) in enumerate(cases):
+                args = [_s64(a)]
+                nat = int(native_fn(*args)) & mask
+                mom = MicroopInterpreter().run(crate, fname, args) & mask
+                assert nat == exp_bits, (fname, hex(a), hex(nat), hex(exp_bits))
+                assert mom == exp_bits, (fname, hex(a), hex(mom), hex(exp_bits))
+                if idx in (0, min(4, len(cases) - 1)):
+                    assert _mat(fname, args) == exp_bits, (fname, hex(a))
+
+        # Flags preserved across FMAX/FMIN (CMP flags survive).
+        for fname in ("fmax_flags_preserved", "fmin_flags_preserved"):
+            native_fn = getattr(lib, fname)
+            native_fn.argtypes = [ctypes.c_int64, ctypes.c_int64, ctypes.c_int64]
+            native_fn.restype = ctypes.c_int64
+            for cmpv, a, b, expected in (
+                (5, pos2, pos3, 1),
+                (6, pos2, pos3, 0),
+                (4, pos2, pos3, 0),
+                (5, qnan, snan, 1),  # NaN selection still flag-inert
+            ):
+                args = [cmpv, _s64(a), _s64(b)]
+                nat = int(native_fn(*args))
+                mom = MicroopInterpreter().run(crate, fname, args)
+                mat = _mat(fname, args)
+                assert nat == mom == mat == expected, (fname, cmpv, hex(a), hex(b), nat, mom, mat, expected)
+
+    print("maxsd_minsd_sse2_lift_matrix_and_parity: PASS (reg/m64 + temp-XMM ABI + reject matrix + ET_REL/native/materialized parity)")
+
+
 def test_switch_jump_table_dispatch_parity() -> None:
     """Canonical RIP-relative int32[] switch tables lower to a verified CMP/BR_IF ladder."""
     import shutil
@@ -6723,6 +7162,7 @@ if __name__ == "__main__":
     test_scalar_f64_memory_movq_xor_parity()
     test_scalar_f64_windows_temp_xmm_abi_policy()
     test_sqrtsd_sse2_lift_matrix_and_parity()
+    test_maxsd_minsd_sse2_lift_matrix_and_parity()
     test_relocatable_object_plt_overlap_local_call_parity()
     test_relocatable_object_switch_jump_table_parity()
     test_switch_expansion_and_span_tracking_bounds()
