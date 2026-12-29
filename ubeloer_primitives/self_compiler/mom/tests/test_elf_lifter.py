@@ -5454,6 +5454,381 @@ def test_scalar_f64_windows_temp_xmm_abi_policy() -> None:
     print("scalar_f64_windows_temp_xmm_abi_policy: PASS (Win64 volatile-only temp + fail-closed + live XMM6 nested call + SysV policy)")
 
 
+def test_sqrtsd_sse2_lift_matrix_and_parity() -> None:
+    """A4b bounded ELF64 SQRTSD decoder: accepted F2 0F 51 reg/m64 forms,
+    no-temp-XMM memory lowering, exact reject matrix, and differential
+    interpreter/native/materialized parity including NaN/zero/domain cases."""
+    import ctypes
+    import math
+    import shutil
+    from ubeloer_primitives.self_compiler.mom.microop import MicroopKind, RegClass, Target
+    from ubeloer_primitives.self_compiler.mom.native_materialize import (
+        materialize_crate_to_elf64,
+    )
+
+    def _norm(op):
+        if op.tag == "reg":
+            return ("reg", op.value.cls, op.value.idx)
+        if op.tag == "mem":
+            return ("mem", op.value[0].cls, op.value[0].idx, op.value[1])
+        return (op.tag, op.value)
+
+    GPR = RegClass.GPR
+    XMM = RegClass.XMM
+    RET = (MicroopKind.RET, ())
+
+    # 1. Register-direct exact shapes: low/high XMM, REX.R/B/X rules, rm=4 is
+    #    XMM4 (not SIB) in mod=3.
+    reg_cases = (
+        ("sqrtsd_rr", "f2 0f 51 c1 c3",
+         [((MicroopKind.FSQRT), (("reg", XMM, 0), ("reg", XMM, 1))), RET]),
+        ("sqrtsd_hi_r", "f2 44 0f 51 c1 c3",
+         [((MicroopKind.FSQRT), (("reg", XMM, 8), ("reg", XMM, 1))), RET]),
+        ("sqrtsd_hi_rb", "f2 45 0f 51 c1 c3",
+         [((MicroopKind.FSQRT), (("reg", XMM, 8), ("reg", XMM, 9))), RET]),
+        ("sqrtsd_hi_b", "f2 41 0f 51 c1 c3",
+         [((MicroopKind.FSQRT), (("reg", XMM, 0), ("reg", XMM, 9))), RET]),
+        ("sqrtsd_empty_rex", "f2 40 0f 51 c1 c3",
+         [((MicroopKind.FSQRT), (("reg", XMM, 0), ("reg", XMM, 1))), RET]),
+        ("sqrtsd_rm4_xmm", "f2 0f 51 e0 c3",
+         [((MicroopKind.FSQRT), (("reg", XMM, 4), ("reg", XMM, 0))), RET]),
+        ("sqrtsd_rm4_self", "f2 0f 51 e4 c3",
+         [((MicroopKind.FSQRT), (("reg", XMM, 4), ("reg", XMM, 4))), RET]),
+    )
+    for name, hex_code, expected in reg_cases:
+        fn = lift_function_bytes(name, bytes.fromhex(hex_code), 0, {}, {}, {})
+        got = [(m.kind, tuple(_norm(op) for op in m.operands)) for m in fn.microops]
+        assert got == expected, (name, got, expected)
+
+    # 2. Memory shapes: exact LOAD_R(8) -> MOVQ_TO_XMM(dst,scratch) ->
+    #    FSQRT(dst,dst), no XMM temporary/placeholder.
+    def _suffix_mem(raw_hex: str, name: str, dst_xmm: int, mem_desc):
+        fn = lift_function_bytes(name, bytes.fromhex(raw_hex), 0, {}, {}, {})
+        ops = [(m.kind, tuple(_norm(op) for op in m.operands)) for m in fn.microops]
+        assert ops[-4] == (
+            MicroopKind.LOAD_R,
+            (("reg", GPR, 18), mem_desc, ("imm", 8)),
+        ), (name, ops)
+        assert ops[-3] == (
+            MicroopKind.MOVQ_TO_XMM, (("reg", XMM, dst_xmm), ("reg", GPR, 18)),
+        ), (name, ops)
+        assert ops[-2] == (
+            MicroopKind.FSQRT, (("reg", XMM, dst_xmm), ("reg", XMM, dst_xmm)),
+        ), (name, ops)
+        assert ops[-1] == RET
+        for mop in fn.microops:
+            for op in mop.operands:
+                if op.tag == "reg" and op.value.cls is XMM:
+                    assert op.value.idx != 16, (name, "temp placeholder leaked", mop)
+        return fn
+
+    _suffix_mem("f2 0f 51 07 c3", "sqrtsd_mem_base", 0, ("mem", GPR, 7, 0))
+    _suffix_mem("f2 0f 51 47 08 c3", "sqrtsd_mem_disp8", 0, ("mem", GPR, 7, 8))
+    _suffix_mem("f2 44 0f 51 07 c3", "sqrtsd_mem_hi_dst", 8, ("mem", GPR, 7, 0))
+    _suffix_mem("f2 41 0f 51 00 c3", "sqrtsd_mem_hi_base", 0, ("mem", GPR, 8, 0))
+    # REX.X is ignored for memory operands without SIB (no synthesized index),
+    # matching existing ELF _decode_modrm_mem and shared A4b contract.
+    _suffix_mem("f2 42 0f 51 07 c3", "sqrtsd_mem_rexx_nosib", 0, ("mem", GPR, 7, 0))
+    _suffix_mem("f2 42 0f 51 47 08 c3", "sqrtsd_mem_rexx_nosib_disp8", 0,
+                ("mem", GPR, 7, 8))
+    # Memory with SIB/disp32 and REX.X high-index: suffix 4 mops still match;
+    # address calc microops precede them.
+    _suffix_mem(
+        "f2 0f 51 84 8f 78 56 34 12 c3", "sqrtsd_mem_sib_disp32", 0,
+        ("mem", GPR, 16, 0),  # _emit_mem_addr_begin materializes SIB into GPR16
+    )
+    _suffix_mem(
+        "f2 42 0f 51 04 4f c3", "sqrtsd_mem_rexx_sib", 0,
+        ("mem", GPR, 16, 0),
+    )
+
+    # Windows target SQRTSD memory needs no temp XMM: succeeds even when all
+    # Win64 volatile XMM0..5 are referenced, and explicit nonvolatile dst is
+    # allowed as architectural operand.
+    def _fmov_self(n: int) -> bytes:
+        modrm = 0xC0 | ((n & 7) << 3) | (n & 7)
+        if n >= 8:
+            return bytes((0xF2, 0x45, 0x0F, 0x10, modrm))
+        return bytes((0xF2, 0x0F, 0x10, modrm))
+
+    all_volatile = b"".join(_fmov_self(i) for i in range(6)) + bytes.fromhex(
+        "f2 0f 51 07 c3"  # sqrtsd xmm0, [rdi]
+    )
+    fn_win = lift_function_bytes(
+        "win_sqrtsd_all_volatile", all_volatile, 0, {}, {}, {},
+        target=Target.X86_64Windows,
+    )
+    assert fn_win.microops[-2].kind is MicroopKind.FSQRT
+    assert [op.value.idx for op in fn_win.microops[-2].operands] == [0, 0]
+    fn_win6 = lift_function_bytes(
+        "win_sqrtsd_xmm6", bytes.fromhex("f2 0f 51 37 c3"), 0, {}, {}, {},
+        target=Target.X86_64Windows,
+    )
+    assert [op.value.idx for op in fn_win6.microops[-2].operands] == [6, 6]
+
+    # 3. Fail-closed reject matrix per accepted shared contract.
+    rejected = (
+        ("no_f2_sqrtpd", "0f 51 c1 c3", "unsupported"),
+        ("66_sqrtpd", "66 0f 51 c1 c3", "unsupported"),
+        ("f3_sqrtss", "f3 0f 51 c1 c3", "unsupported"),
+        ("dup_f2", "f2 f2 0f 51 c1 c3", "duplicate mandatory F2"),
+        ("triple_f2", "f2 f2 f2 0f 51 c1 c3", "duplicate mandatory F2"),
+        ("f2_66_conflict", "f2 66 0f 51 c1 c3", "unsupported"),
+        ("f2_f3_conflict", "f2 f3 0f 51 c1 c3", "unsupported"),
+        ("f2_f0_lock", "f2 f0 0f 51 c1 c3", "unsupported"),
+        ("f2_2e_cs", "f2 2e 0f 51 c1 c3", "unsupported"),
+        ("f2_26_ds", "f2 26 0f 51 c1 c3", "unsupported"),
+        ("f2_36_ss", "f2 36 0f 51 c1 c3", "unsupported"),
+        ("f2_3e_ds", "f2 3e 0f 51 c1 c3", "unsupported"),
+        ("f2_64_fs", "f2 64 0f 51 c1 c3", "unsupported"),
+        ("f2_65_gs", "f2 65 0f 51 c1 c3", "unsupported"),
+        ("f2_67_addr", "f2 67 0f 51 c1 c3", "unsupported"),
+        ("66_f2_conflict", "66 f2 0f 51 c1 c3", "unsupported"),
+        ("rex_before_f2", "48 f2 0f 51 c1 c3", "unsupported"),
+        ("dup_rex", "f2 48 48 0f 51 c1 c3", "unsupported"),
+        ("rexw_reg", "f2 48 0f 51 c1 c3", "REX.W"),
+        ("rexw_mem", "f2 48 0f 51 07 c3", "REX.W"),
+        ("rexx_reg", "f2 42 0f 51 c1 c3", "REX.X"),
+        ("rexx_reg_c0", "f2 42 0f 51 c0 c3", "REX.X"),
+        ("trunc_after_prefix", "f2", "truncated"),
+        ("trunc_0f", "f2 0f", "unsupported"),
+        ("trunc_modrm", "f2 0f 51", "truncated"),
+        ("trunc_disp8", "f2 0f 51 47", "truncated"),
+        ("trunc_disp32", "f2 0f 51 87 00 00", "truncated"),
+        ("trunc_sib", "f2 0f 51 04", "truncated"),
+        ("trunc_sib_disp8", "f2 0f 51 44", "truncated"),
+        ("trunc_sib_base5_disp32", "f2 0f 51 04 25 00 00", "truncated"),
+        ("trunc_riprel_disp32", "f2 0f 51 05 00", "truncated"),
+        ("trunc_sib_disp32", "f2 0f 51 84 8f 00", "truncated"),
+        ("unreloc_riprel", "f2 0f 51 05 00 00 00 00 c3",
+         "RIP-relative memory operand has no data relocation"),
+        ("vex_opcode", "c5 f2 51 c1 c3", "unsupported"),
+        ("evex_opcode", "62 f2 51 c1 c3", "unsupported"),
+    )
+    for name, hex_code, needle in rejected:
+        try:
+            lift_function_bytes(name, bytes.fromhex(hex_code), 0, {}, {}, {})
+        except ElfLiftError as exc:
+            msg = str(exc)
+            assert needle in msg, (name, msg)
+        else:
+            raise AssertionError(f"{name}: expected fail-closed ElfLiftError")
+
+    # 4. Differential ET_REL fixture: register/dst!=src/high-XMM/memory RIP/
+    #    base+disp/SIB REX.X/negative domain/flags-preserved vs native .so and
+    #    materialized native ELF64.
+    if not shutil.which("gcc"):
+        raise unittest.SkipTest("gcc required for SQRTSD ELF fixture")
+    src = r"""
+.intel_syntax noprefix
+.section .rodata
+.align 8
+d_four: .quad 0x4010000000000000
+d_neg: .quad 0xbff0000000000000
+d_arr: .double 4.0, 9.0, 16.0
+.text
+.globl sqrtsd_reg_bits
+.type sqrtsd_reg_bits,@function
+sqrtsd_reg_bits:
+  movq xmm0, rdi
+  sqrtsd xmm1, xmm0
+  movq rax, xmm1
+  ret
+.size sqrtsd_reg_bits,.-sqrtsd_reg_bits
+.globl sqrtsd_hi_bits
+.type sqrtsd_hi_bits,@function
+sqrtsd_hi_bits:
+  movq xmm8, rdi
+  sqrtsd xmm15, xmm8
+  movq rax, xmm15
+  ret
+.size sqrtsd_hi_bits,.-sqrtsd_hi_bits
+.globl sqrtsd_mem_riprel
+.type sqrtsd_mem_riprel,@function
+sqrtsd_mem_riprel:
+  sqrtsd xmm0, QWORD PTR [rip + d_four]
+  movq rax, xmm0
+  ret
+.size sqrtsd_mem_riprel,.-sqrtsd_mem_riprel
+.globl sqrtsd_mem_neg
+.type sqrtsd_mem_neg,@function
+sqrtsd_mem_neg:
+  sqrtsd xmm0, QWORD PTR [rip + d_neg]
+  movq rax, xmm0
+  ret
+.size sqrtsd_mem_neg,.-sqrtsd_mem_neg
+.globl sqrtsd_mem_base_disp
+.type sqrtsd_mem_base_disp,@function
+sqrtsd_mem_base_disp:
+  lea rdi, [rip + d_arr]
+  sqrtsd xmm0, QWORD PTR [rdi + 8]
+  movq rax, xmm0
+  ret
+.size sqrtsd_mem_base_disp,.-sqrtsd_mem_base_disp
+.globl sqrtsd_mem_sib_rexx
+.type sqrtsd_mem_sib_rexx,@function
+sqrtsd_mem_sib_rexx:
+  lea rdi, [rip + d_arr]
+  mov r8, 1
+  sqrtsd xmm8, QWORD PTR [rdi + r8*8]
+  movq rax, xmm8
+  ret
+.size sqrtsd_mem_sib_rexx,.-sqrtsd_mem_sib_rexx
+.globl sqrtsd_flags_preserved
+.type sqrtsd_flags_preserved,@function
+sqrtsd_flags_preserved:
+  cmp rdi, 5
+  movq xmm0, rsi
+  sqrtsd xmm0, xmm0
+  sete al
+  movzx eax, al
+  ret
+.size sqrtsd_flags_preserved,.-sqrtsd_flags_preserved
+.section .note.GNU-stack,"",@progbits
+"""
+    mask = (1 << 64) - 1
+
+    def _s64(v: int) -> int:
+        v &= mask
+        return v - (1 << 64) if v >= (1 << 63) else v
+
+    def _bits(v: float) -> int:
+        return struct.unpack("<Q", struct.pack("<d", v))[0]
+
+    exact_inputs = (
+        (0x0000000000000000, 0x0000000000000000),       # +0 -> +0
+        (0x8000000000000000, 0x8000000000000000),       # -0 -> -0
+        (0x4010000000000000, 0x4000000000000000),       # 4 -> 2
+        (0x4022000000000000, 0x4008000000000000),       # 9 -> 3
+        (0x4000000000000000, _bits(math.sqrt(2.0))),    # 2 -> sqrt(2)
+        (0x0000000000000001, _bits(math.sqrt(5e-324))), # min subnormal
+        (0x7ff0000000000000, 0x7ff0000000000000),       # +inf
+        (0x7ff0000000000001, 0x7ff8000000000001),       # +sNaN quieted
+        (0xfff0000012345678, 0xfff8000012345678),       # -sNaN quieted exact
+        (0x7ff8000000000001, 0x7ff8000000000001),       # +qNaN preserved
+        (0xfff8000000000000, 0xfff8000000000000),       # -qNaN preserved
+    )
+    nan_domain_inputs = (
+        0xbff0000000000000,  # -1.0
+        0x8000000000000001,  # -min subnormal
+        0xfff0000000000000,  # -inf
+    )
+    with tempfile.TemporaryDirectory(prefix="mom_sqrtsd_") as td:
+        root = pathlib.Path(td)
+        asm_s = root / "sqrtsd.s"
+        asm_o = root / "sqrtsd.o"
+        asm_so = root / "sqrtsd.so"
+        asm_s.write_text(src)
+        subprocess.run(["gcc", "-c", str(asm_s), "-o", str(asm_o)], check=True, capture_output=True)
+        subprocess.run(["gcc", "-shared", str(asm_o), "-o", str(asm_so)], check=True, capture_output=True)
+        crate = lift_elf64_to_mom(asm_o.read_bytes(), module_name="sqrtsd_fixture")
+        funcs = {fn.name: fn for fn in crate.modules[0].functions}
+        assert set((
+            "sqrtsd_reg_bits", "sqrtsd_hi_bits", "sqrtsd_mem_riprel",
+            "sqrtsd_mem_neg", "sqrtsd_mem_base_disp", "sqrtsd_mem_sib_rexx",
+            "sqrtsd_flags_preserved",
+        )).issubset(funcs)
+        assert any(
+            m.kind is MicroopKind.LOAD_R and len(m.operands) == 3
+            and m.operands[2].tag == "imm" and m.operands[2].value == 8
+            for fn in crate.modules[0].functions for m in fn.microops
+        )
+        # No XMM temporary/placeholder selected for SQRTSD anywhere in fixture.
+        for fn in crate.modules[0].functions:
+            for mop in fn.microops:
+                for op in mop.operands:
+                    if op.tag == "reg" and op.value.cls is XMM:
+                        assert op.value.idx != 16, (fn.name, mop)
+                # Every memory SQRTSD sequence in fixture retains the shared
+                # LOAD_R(8) -> MOVQ_TO_XMM -> FSQRT shape without extra XMM.
+        for fn in crate.modules[0].functions:
+            if fn.name.startswith("sqrtsd_mem_"):
+                kinds = [m.kind for m in fn.microops]
+                assert any(
+                    kinds[i] is MicroopKind.LOAD_R
+                    and kinds[i + 1] is MicroopKind.MOVQ_TO_XMM
+                    and kinds[i + 2] is MicroopKind.FSQRT
+                    for i in range(len(kinds) - 2)
+                ), fn.name
+
+        lib = ctypes.CDLL(str(asm_so))
+
+        def _mat_bits(fname, args):
+            elf = materialize_crate_to_elf64(crate, fname, args)
+            exe = root / f"mat_{fname}_{len(args)}_{abs(hash(tuple(args))) & 0xffff}"
+            exe.write_bytes(elf)
+            exe.chmod(0o755)
+            proc = subprocess.run([str(exe)], capture_output=True, timeout=10)
+            assert proc.returncode == 0, (fname, proc.stderr)
+            assert len(proc.stdout) == 8, (fname, proc.stdout)
+            return struct.unpack("<Q", proc.stdout)[0]
+
+        for fname in ("sqrtsd_reg_bits", "sqrtsd_hi_bits"):
+            native_fn = getattr(lib, fname)
+            native_fn.argtypes = [ctypes.c_int64]
+            native_fn.restype = ctypes.c_int64
+            for idx, (in_bits, exp_bits) in enumerate(exact_inputs):
+                s_in = _s64(in_bits)
+                nat = int(native_fn(s_in)) & mask
+                mom = MicroopInterpreter().run(crate, fname, [s_in]) & mask
+                assert nat == exp_bits, (fname, hex(in_bits), hex(nat), hex(exp_bits))
+                assert mom == exp_bits, (fname, hex(in_bits), hex(mom), hex(exp_bits))
+                if idx in (0, 1, 2, 3, 7, 8, 9):
+                    mat = _mat_bits(fname, [s_in])
+                    assert mat == exp_bits, (fname, hex(in_bits), hex(mat), hex(exp_bits))
+            for in_bits in nan_domain_inputs:
+                s_in = _s64(in_bits)
+                nat = int(native_fn(s_in)) & mask
+                mom = MicroopInterpreter().run(crate, fname, [s_in]) & mask
+                mat = _mat_bits(fname, [s_in])
+                assert math.isnan(struct.unpack("<d", struct.pack("<Q", nat))[0])
+                assert math.isnan(struct.unpack("<d", struct.pack("<Q", mom))[0])
+                assert math.isnan(struct.unpack("<d", struct.pack("<Q", mat))[0])
+                assert mat == nat
+
+        # Memory-form RIP/base+disp/SIB REX.X exact results.
+        mem_expected = {
+            "sqrtsd_mem_riprel": 0x4000000000000000,   # sqrt(4)=2
+            "sqrtsd_mem_base_disp": 0x4008000000000000,  # sqrt(9)=3 via [rdi+8]
+            "sqrtsd_mem_sib_rexx": 0x4008000000000000,   # sqrt(9)=3 via REX.X SIB
+        }
+        for fname, exp_bits in mem_expected.items():
+            native_fn = getattr(lib, fname)
+            native_fn.argtypes = []
+            native_fn.restype = ctypes.c_int64
+            nat = int(native_fn()) & mask
+            mom = MicroopInterpreter().run(crate, fname, []) & mask
+            mat = _mat_bits(fname, [])
+            assert nat == mom == mat == exp_bits, (fname, hex(mom), hex(nat), hex(exp_bits))
+        native_neg = lib.sqrtsd_mem_neg
+        native_neg.argtypes = []
+        native_neg.restype = ctypes.c_int64
+        for bits in (
+            int(native_neg()) & mask,
+            MicroopInterpreter().run(crate, "sqrtsd_mem_neg", []) & mask,
+            _mat_bits("sqrtsd_mem_neg", []),
+        ):
+            assert math.isnan(struct.unpack("<d", struct.pack("<Q", bits))[0]), hex(bits)
+
+        # Flags preserved across SQRTSD (CMP flags survive FSQRT).
+        flags_fn = lib.sqrtsd_flags_preserved
+        flags_fn.argtypes = [ctypes.c_int64, ctypes.c_int64]
+        flags_fn.restype = ctypes.c_int64
+        for cmpv, bits_in, expected in (
+            (5, 0x4010000000000000, 1),
+            (6, 0x4010000000000000, 0),
+            (4, 0x4010000000000000, 0),
+            (5, 0xbff0000000000000, 1),  # NaN domain still flag-inert
+        ):
+            args = [cmpv, _s64(bits_in)]
+            nat = int(flags_fn(*args))
+            mom = MicroopInterpreter().run(crate, "sqrtsd_flags_preserved", args)
+            mat = _mat_bits("sqrtsd_flags_preserved", args)
+            assert nat == mom == mat == expected, (cmpv, hex(bits_in), nat, mom, mat)
+
+    print("sqrtsd_sse2_lift_matrix_and_parity: PASS (reg/m64 + no-temp lowering + reject matrix + ET_REL/native/materialized parity)")
+
+
 def test_switch_jump_table_dispatch_parity() -> None:
     """Canonical RIP-relative int32[] switch tables lower to a verified CMP/BR_IF ladder."""
     import shutil
@@ -6347,6 +6722,7 @@ if __name__ == "__main__":
     test_scalar_f64_sse2_lift_matrix_and_parity()
     test_scalar_f64_memory_movq_xor_parity()
     test_scalar_f64_windows_temp_xmm_abi_policy()
+    test_sqrtsd_sse2_lift_matrix_and_parity()
     test_relocatable_object_plt_overlap_local_call_parity()
     test_relocatable_object_switch_jump_table_parity()
     test_switch_expansion_and_span_tracking_bounds()

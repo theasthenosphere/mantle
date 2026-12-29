@@ -1629,7 +1629,7 @@ def lift_function_bytes(
             _f64_f2 = (
                 has_f2
                 and not has_66
-                and _f64_op2 in (0x10, 0x11, 0x58, 0x59, 0x5C, 0x5E, 0x2A, 0x2C)
+                and _f64_op2 in (0x10, 0x11, 0x51, 0x58, 0x59, 0x5C, 0x5E, 0x2A, 0x2C)
             )
             _f64_66 = (
                 has_66
@@ -1818,6 +1818,38 @@ def lift_function_bytes(
                         ]))
                         mops.append(Microop(MicroopKind.MOVQ_TO_XMM, [
                             Operand.reg(_XMMS[xmm_reg]), Operand.reg(_SCRATCH_TMP1),
+                        ]))
+                    continue
+
+                if _f64_op2 == 0x51:
+                    # SQRTSD xmm, xmm/m64: register-direct FSQRT or memory
+                    # LOAD_R(8) -> MOVQ_TO_XMM(dst,scratch) -> FSQRT(dst,dst)
+                    # with no XMM temporary (destination is the architectural
+                    # load target; no unused-XMM/ABI temp selection needed).
+                    if mod == 3:
+                        mops.append(Microop(MicroopKind.FSQRT, [
+                            Operand.reg(_XMMS[xmm_reg]),
+                            Operand.reg(_XMMS[xmm_rm]),
+                        ]))
+                    else:
+                        base, index, scale, disp, pos = _decode_mem(
+                            pos, mod, rm, rex_b, rex_x, insn_off,
+                        )
+                        eff_base, eff_disp = _emit_mem_addr_begin(
+                            mops, base, index, scale, disp,
+                        )
+                        mops.append(Microop(MicroopKind.LOAD_R, [
+                            Operand.reg(_SCRATCH_TMP1),
+                            Operand.mem(eff_base, eff_disp),
+                            Operand.imm(8),
+                        ]))
+                        mops.append(Microop(MicroopKind.MOVQ_TO_XMM, [
+                            Operand.reg(_XMMS[xmm_reg]),
+                            Operand.reg(_SCRATCH_TMP1),
+                        ]))
+                        mops.append(Microop(MicroopKind.FSQRT, [
+                            Operand.reg(_XMMS[xmm_reg]),
+                            Operand.reg(_XMMS[xmm_reg]),
                         ]))
                     continue
 
