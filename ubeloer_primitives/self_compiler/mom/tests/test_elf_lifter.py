@@ -4844,7 +4844,7 @@ def test_scalar_f64_memory_movq_xor_parity() -> None:
     fail-closed matrix, differential native .so and materialized native parity."""
     import ctypes
     import shutil
-    from ubeloer_primitives.self_compiler.mom.microop import MicroopKind, RegClass
+    from ubeloer_primitives.self_compiler.mom.microop import MicroopKind, RegClass, Target
     from ubeloer_primitives.self_compiler.mom.native_materialize import (
         materialize_crate_to_elf64,
     )
@@ -5029,16 +5029,20 @@ def test_scalar_f64_memory_movq_xor_parity() -> None:
     assert fn_later.microops[1].operands[0].value.idx == 3  # xmm0,xmm1,xmm2 used
 
     one_free_code = b"".join(_fmov_self(i) for i in range(15)) + bytes.fromhex("f2 0f 58 07 c3")
-    fn_one_free = lift_function_bytes("one_free", one_free_code, 0, {}, {}, {})
+    fn_one_free = lift_function_bytes(
+        "one_free", one_free_code, 0, {}, {}, {}, target=Target.X86_64Linux,
+    )
     assert fn_one_free.microops[-2].operands[1].value.idx == 15
 
     all_used_code = b"".join(_fmov_self(i) for i in range(16)) + bytes.fromhex("f2 0f 58 07 c3")
     try:
-        lift_function_bytes("all_used", all_used_code, 0, {}, {}, {})
+        lift_function_bytes(
+            "all_used", all_used_code, 0, {}, {}, {}, target=Target.X86_64Linux,
+        )
     except ElfLiftError as exc:
         assert "no unused XMM register" in str(exc), str(exc)
     else:
-        raise AssertionError("all-16-XMM-referenced function must fail closed")
+        raise AssertionError("all-16-XMM-referenced SysV function must fail closed")
 
     # 3. Fail-closed matrix for new A3b forms (prefix/width/duplicate/memory/
     #    non-self/malformed/truncated).
@@ -5311,6 +5315,143 @@ f64_xorpd_zero:
             assert kind in kinds, f"fixture did not lift {kind.name}"
 
     print("scalar_f64_memory_movq_xor_parity: PASS (memory/MOVQ/XOR + temp-XMM bounds + reject matrix + ET_REL/native/materialized parity)")
+
+
+def test_scalar_f64_windows_temp_xmm_abi_policy() -> None:
+    """Win64 target temp selection must use only volatile XMM0..XMM5, fail closed
+    when all volatile XMMs are referenced, preserve live XMM6 across nested calls,
+    and keep SysV's all-XMM0..15 volatile policy separate."""
+    from ubeloer_primitives.self_compiler.mom.microop import MicroopKind, RegClass, Target
+    from ubeloer_primitives.self_compiler.mom.pe_lifter import (
+        PeLiftError, build_minimal_pe32plus, lift_pe32plus_to_mom, run_lifted_pe_function,
+    )
+
+    def _fmov_self(n: int) -> bytes:
+        modrm = 0xC0 | ((n & 7) << 3) | (n & 7)
+        if n >= 8:
+            return bytes((0xF2, 0x45, 0x0F, 0x10, modrm))
+        return bytes((0xF2, 0x0F, 0x10, modrm))
+
+    def _temp_xmm(fn) -> int:
+        for mop in fn.microops:
+            if (
+                mop.kind is MicroopKind.MOVQ_TO_XMM
+                and mop.operands[0].tag == "reg"
+                and mop.operands[0].value.cls is RegClass.XMM
+            ):
+                return mop.operands[0].value.idx
+        raise AssertionError("no MOVQ_TO_XMM temp found")
+
+    mem_addsd_rdi = bytes.fromhex("f2 0f 58 07 c3")  # addsd xmm0, [rdi]
+    # 1. Windows/default target: XMM0..4 referenced -> temp XMM5 (volatile).
+    refs_0_4 = b"".join(_fmov_self(i) for i in range(5)) + mem_addsd_rdi
+    for kwargs in ({}, {"target": Target.X86_64Windows}):
+        fn = lift_function_bytes("win_refs04", refs_0_4, 0, {}, {}, {}, **kwargs)
+        assert _temp_xmm(fn) == 5
+        for mop in fn.microops:
+            for op in mop.operands:
+                if op.tag == "reg" and op.value.cls is RegClass.XMM:
+                    assert 0 <= op.value.idx <= 5, (op, mop)
+
+    # 2. Windows/default target: all volatile XMM0..5 referenced -> fail closed
+    #    instead of selecting nonvolatile XMM6..15.
+    refs_0_5 = b"".join(_fmov_self(i) for i in range(6)) + mem_addsd_rdi
+    for kwargs in ({}, {"target": Target.X86_64Windows}):
+        try:
+            lift_function_bytes("win_refs05", refs_0_5, 0, {}, {}, {}, **kwargs)
+        except ElfLiftError as exc:
+            msg = str(exc)
+            assert "no unused volatile XMM register" in msg, msg
+            assert "XMM6..XMM15 are nonvolatile" in msg, msg
+        else:
+            raise AssertionError("Win64 target must fail closed when XMM0..5 are all referenced")
+
+    # 3. SysV target preserves full XMM0..15 volatile policy: same XMM0..5
+    #    referenced function selects XMM6.
+    fn_sysv = lift_function_bytes(
+        "sysv_refs05", refs_0_5, 0, {}, {}, {}, target=Target.X86_64Linux,
+    )
+    assert _temp_xmm(fn_sysv) == 6
+
+    # 4. Windows target referencing only XMM6..15 (nonvolatile) selects a
+    #    volatile temp (lowest unused volatile XMM1) and never XMM6..15.
+    refs_6_15 = b"".join(_fmov_self(i) for i in range(6, 16)) + mem_addsd_rdi
+    fn_hi = lift_function_bytes(
+        "win_refs615", refs_6_15, 0, {}, {}, {}, target=Target.X86_64Windows,
+    )
+    assert _temp_xmm(fn_hi) == 1
+    # Only the memory temp is XMM1; XMM6..15 are only read/written by their
+    # exact self-move instructions (FMOV xmmN, xmmN), never as a temp source.
+    assert all(
+        op.value.idx <= 5
+        for mop in fn_hi.microops
+        if mop.kind in (MicroopKind.LOAD_R, MicroopKind.MOVQ_TO_XMM, MicroopKind.FADD)
+        for op in mop.operands
+        if op.tag == "reg" and op.value.cls is RegClass.XMM
+    )
+
+    # 5. Actual PE/Windows-target lift: minimal PE memory scalar f64 uses only
+    #    volatile XMM temp; PE function referencing XMM0..5 fails closed.
+    pe_ok = build_minimal_pe32plus(
+        bytes.fromhex("f2 0f 58 00 c3"), exports={"mem_addsd": 0},
+    )
+    crate_pe = lift_pe32plus_to_mom(pe_ok, module_name="pe_win_temp")
+    assert crate_pe.target is Target.X86_64Windows
+    fn_pe = crate_pe.modules[0].functions[0]
+    assert fn_pe.name == "mem_addsd"
+    assert _temp_xmm(fn_pe) <= 5
+
+    pe_bad_code = b"".join(_fmov_self(i) for i in range(6)) + bytes.fromhex("f2 0f 58 00 c3")
+    pe_bad = build_minimal_pe32plus(pe_bad_code, exports={"bad_fn": 0})
+    try:
+        lift_pe32plus_to_mom(pe_bad, module_name="pe_win_no_volatile")
+    except PeLiftError as exc:
+        assert "no unused volatile XMM register" in str(exc), str(exc)
+    else:
+        raise AssertionError("PE function referencing all Win64 volatile XMMs must fail closed")
+
+    # 6. Nested PE call with live nonvolatile XMM6: callee memory temp is
+    #    volatile and XMM6 bit pattern survives the call.
+    caller = bytes.fromhex(
+        "66 48 0f 6e f1"        # movq xmm6, rcx (live nonvolatile arg0 bits)
+        "e8 06 00 00 00"        # call callee (callee at offset 16)
+        "66 48 0f 7e f0"        # movq rax, xmm6
+        "c3"                    # ret
+    )
+    callee = bytes.fromhex(
+        "f2 0f 58 44 24 08"     # addsd xmm0, [rsp+8] (memory temp)
+        "c3"                    # ret
+    )
+    pe_nested = build_minimal_pe32plus(
+        caller + callee, exports={"caller": 0, "callee": len(caller)},
+    )
+    crate_nested = lift_pe32plus_to_mom(pe_nested, module_name="pe_nested_xmm6")
+    fn_callee = next(f for f in crate_nested.modules[0].functions if f.name == "callee")
+    assert _temp_xmm(fn_callee) <= 5
+    indef = -(1 << 63)
+    nan_bits = 0xfff8000000000001
+    nan_signed = nan_bits - (1 << 64)
+    for arg in (0, 1, -1, 0x123456789ABC, indef, nan_signed):
+        got = run_lifted_pe_function(crate_nested, "caller", [arg])
+        assert got == arg, f"live XMM6 arg={arg} -> {got}"
+
+    # 7. Nested PE call where callee references all volatile XMM0..5 plus a
+    #    memory temp must fail closed (never select nonvolatile live XMM6).
+    callee_bad = (
+        b"".join(_fmov_self(i) for i in range(6))
+        + bytes.fromhex("f2 0f 58 44 24 08 c3")
+    )
+    pe_nested_bad = build_minimal_pe32plus(
+        caller + callee_bad, exports={"caller": 0, "callee": len(caller)},
+    )
+    try:
+        lift_pe32plus_to_mom(pe_nested_bad, module_name="pe_nested_xmm6_bad")
+    except PeLiftError as exc:
+        assert "no unused volatile XMM register" in str(exc), str(exc)
+    else:
+        raise AssertionError("nested PE callee with all volatile XMMs referenced must fail closed")
+
+    print("scalar_f64_windows_temp_xmm_abi_policy: PASS (Win64 volatile-only temp + fail-closed + live XMM6 nested call + SysV policy)")
 
 
 def test_switch_jump_table_dispatch_parity() -> None:
@@ -6205,6 +6346,7 @@ if __name__ == "__main__":
     test_shift_result_flags_and_count_zero_preservation()
     test_scalar_f64_sse2_lift_matrix_and_parity()
     test_scalar_f64_memory_movq_xor_parity()
+    test_scalar_f64_windows_temp_xmm_abi_policy()
     test_relocatable_object_plt_overlap_local_call_parity()
     test_relocatable_object_switch_jump_table_parity()
     test_switch_expansion_and_span_tracking_bounds()

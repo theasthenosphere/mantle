@@ -1307,8 +1307,26 @@ def _load_mem_ops(dst: PhysReg, base: PhysReg, disp: int, width_bytes: int) -> L
 _XMM_TEMP_PLACEHOLDER = PhysReg(RegClass.XMM, 16)
 
 
-def _resolve_xmm_temp_placeholders(mops: List[Microop], fn_name: str) -> List[Microop]:
-    """Replace XMM temp placeholders with one unused architectural XMM register."""
+def _xmm_temp_candidates(target: Target, fn_name: str) -> Tuple[int, ...]:
+    """Return the ABI-volatile XMM indices allowed for scalar f64 memory temporaries.
+
+    Windows x64 marks XMM6..XMM15 nonvolatile; lifting Windows-target code must
+    only temporarily use volatile XMM0..XMM5 and fail closed if all six are
+    referenced. SysV x86-64 makes all XMM0..XMM15 caller-saved/volatile.
+    """
+    if target is Target.X86_64Linux:
+        return tuple(range(16))
+    if target is Target.X86_64Windows:
+        return tuple(range(6))
+    raise ElfLiftError(
+        f"{fn_name}: unsupported target {target!r} for scalar f64 XMM temporary selection"
+    )
+
+
+def _resolve_xmm_temp_placeholders(
+    mops: List[Microop], fn_name: str, target: Target,
+) -> List[Microop]:
+    """Replace XMM temp placeholders with one unused ABI-volatile XMM register."""
     used_xmm: set = set()
     has_placeholder = False
     for mop in mops:
@@ -1325,8 +1343,15 @@ def _resolve_xmm_temp_placeholders(mops: List[Microop], fn_name: str) -> List[Mi
                     used_xmm.add(idx)
     if not has_placeholder:
         return mops
-    free_idx = next((i for i in range(len(_XMMS)) if i not in used_xmm), None)
+    candidates = _xmm_temp_candidates(target, fn_name)
+    free_idx = next((i for i in candidates if i not in used_xmm), None)
     if free_idx is None:
+        if target is Target.X86_64Windows:
+            raise ElfLiftError(
+                f"{fn_name}: no unused volatile XMM register available for scalar f64 "
+                f"memory temporary (Win64 XMM0..XMM5 all referenced; XMM6..XMM15 are "
+                f"nonvolatile); fail-closed"
+            )
         raise ElfLiftError(
             f"{fn_name}: no unused XMM register available for scalar f64 memory temporary "
             f"(all XMM0..XMM15 are referenced); fail-closed"
@@ -1376,8 +1401,16 @@ def lift_function_bytes(
     switch_code_vaddr_base: Optional[int] = None,
     switch_expansion_budget: Optional[SwitchExpansionBudget] = None,
     relocatable_switch_tables: bool = False,
+    target: Target = Target.X86_64Windows,
 ) -> MicroopFn:
-    """Decode x86-64 machine code for one function into a MOM MicroopFn. Fail-closed."""
+    """Decode x86-64 machine code for one function into a MOM MicroopFn. Fail-closed.
+
+    `target` controls scalar f64 memory temporary XMM selection. The conservative
+    Win64 default (volatile XMM0..XMM5 only) ensures shared callers such as
+    pe_lifter.lift_pe32plus_to_mom never clobber nonvolatile XMM6..XMM15;
+    lift_elf64_to_mom explicitly passes Target.X86_64Linux for SysV policy
+    (all XMM0..XMM15 volatile).
+    """
     mops: List[Microop] = []
     # Map byte offset within `code` -> starting microop index
     off_to_mop: Dict[int, int] = {}
@@ -3630,7 +3663,7 @@ def lift_function_bytes(
         mops[mop_idx].operands[op_idx] = Operand.label(off_to_mop[target_off])
 
     mops = _prune_dead_alu_flag_cmps(mops)
-    mops = _resolve_xmm_temp_placeholders(mops, fn_name)
+    mops = _resolve_xmm_temp_placeholders(mops, fn_name, target)
 
     return MicroopFn(name=fn_name, microops=mops)
 
@@ -3960,6 +3993,7 @@ def lift_elf64_to_mom(
                     import_got_by_vaddr=import_got_by_vaddr,
                     readonly_data_ranges=readonly_data_ranges,
                     relocatable_switch_tables=not linked,
+                    target=Target.X86_64Linux,
                 )
             except ElfLiftError as exc:
                 raise ElfLiftError(
@@ -4019,6 +4053,7 @@ def lift_elf64_to_mom(
             readonly_data_ranges=readonly_data_ranges,
             switch_expansion_budget=switch_expansion_budget,
             relocatable_switch_tables=not linked,
+            target=Target.X86_64Linux,
         )
         functions.append(fn)
 
