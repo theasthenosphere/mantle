@@ -130,6 +130,37 @@ The fresh control boot therefore establishes the guest gate and existing
 loader/ABI path for the pinned kernel inputs with documented old compiler
 provenance, not a current-public-seed kernel build.
 
+### 2.1b First dropped-in ELF64/PE32+ producer artifacts run in MantleOS guest
+
+Antigravity's `os_profile="mantleos"` producer handoff commit
+`6b1855712708b0b66aa86e155f62f5692e68b87a` materialized MantleOS guest ELFs
+from real GCC-compiled inputs:
+
+- `input_elf64.o` (ET_REL, 1024B) SHA-256
+  `c5f129f05f38323ab4bb32fbac35212e982e5aee3d00eb8aa4a357366ba7aa4d`;
+- `input_pe32plus.dll` (PE32+, 2048B) SHA-256
+  `c16f6a4a6c608ca2e37e23245ec9528f57feeb4fa95bcda8a3b9f273205645b2`.
+
+The corrected guest gate (post-launch-tail attribution, entry equality against
+the admitted ELF entry, raw byte output check) ran the four staged artifacts
+plus Codex's independent ret42 materialization through the existing SIDE
+`spawn` path on pinned kernel `d27d205f...` with QEMU q35/KVM:
+
+| Artifact | SHA-256 | Guest result |
+| --- | --- | --- |
+| ELF64 `ret42` | `d5b2c85cb7edeab4e87eeee69d20fca280d4d382c3fd0fb6733477999040c08b` | entry `0x04000110`, raw LE result `2a00000000000000`, exit `42`, 0 faults |
+| PE32+ `ret42` | `b75a3470fdd5bb3b0ab000b168f5d53668d93d243dc173b9bdeb682c15123f05` | entry `0x04000110`, raw LE result `2a00000000000000`, exit `42`, 0 faults |
+| ELF64 `add_mul(10,12)` | `9a9b192d884cc2a6b9ef77898d6522e61d43d687b12218deefb97b79be0a34bc` | entry `0x04000110`, raw LE result `2a00000000000000`, exit `42`, 0 faults |
+| PE32+ `add_mul(10,12)` | `6fd54b5396136e8552fd3ce948b115f71ef5d2b422620111e6e49973569abac8` | entry `0x04000110`, raw LE result `2a00000000000000`, exit `42`, 0 faults |
+| Codex ELF64 `ret42` | `2d1334ef65eb052343d0c2784fcbf41aee4ece65471686ee00576edd2b3336e5` | entry `0x04000110`, raw LE result `2a00000000000000`, exit `42`, 0 faults |
+
+A negative admission run with raw `input_elf64.o` was rejected before boot
+(`expected x86-64 ET_EXEC version 1`). The guest gate also passed 10 synthetic
+attribution tests covering stale pre-launch success text, missing/wrong current
+output, wrong/unattributed entry, raw payload preservation, and pre-launch
+faults. Producer artifacts were generated from the reviewed producer commit;
+the producer commit was not yet integrated into public `main` at evidence time.
+
 ### 2.2 Recorded Linux-compat admission experiment (local untracked, 2026-12-18)
 
 The local Mantle checkout also contains an untracked
@@ -187,21 +218,26 @@ public-`main` commit.
 
 ### 2.3 What this proves and does not prove
 
-Proven today, for the recorded compiler `--os` ELFs and the recorded kernel:
+Proven today, for the recorded compiler `--os` ELFs and the recorded kernel,
+and for the first OS-profile producer artifacts in §2.1b:
 
 1. The kernel has an ELF admission path, user-window mapping, ring-3 entry,
    ABI v1 `int 0x80` dispatch, serial write, and exit-status recording.
 2. A compiler-emitted OS ELF with the native ABI note and in-window W^X loads
-   runs via the FAT `run` path (and via the sidecar `spawn` path in RC1
-   desktop/browser tests).
-3. Missing ABI note and out-of-range loads are rejected before segment copy,
-   at least for the tested fixtures.
+   runs via the FAT `run` path and the sidecar `spawn` path.
+3. The first dropped-in GCC ELF64 and Win64 PE32+ `ret42`/`add_mul` MOM
+   materializations with `os_profile="mantleos"` run in the MantleOS guest via
+   the existing `spawn` path and produce exact raw 8-byte result output and
+   exit 42 (§2.1b).
+4. Missing ABI note, raw non-executable input, and out-of-range loads are
+   rejected before segment copy, at least for the tested fixtures.
 
 Not proven by those runs:
 
-1. That an ELF emitted by `ubeloer_primitives/self_compiler/mom/native_materialize.py`
-   is loadable or runnable in MantleOS. Its current layout, missing ABI note,
-   and Linux-host syscall harness are incompatible (see §4).
+1. That the default Linux-profile `native_materialize.py` output is loadable
+   in MantleOS; its layout, missing ABI note, and Linux-host syscall harness
+   remain incompatible (see §4). The `mantleos` profile artifacts work for the
+   narrow no-data/no-TLS/no-foreign-syscall ret42/add_mul scope only.
 2. That the current 2026-12-26 `os/` kernel source builds with the current
    public seed. It builds and control-boots with the older recorded compiler
    provenance `0dfb371b...` (§2.1a), but current public seed `8496df30...`
