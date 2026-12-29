@@ -123,6 +123,8 @@ _JCC_OP2: Dict[int, int] = {
     CC_UGT: 0x87,  # JA
     CC_P: 0x8A,    # JP
     CC_NP: 0x8B,   # JNP
+    14: 0x88,      # JS  (_CC_S,  SF=1)
+    15: 0x89,      # JNS (_CC_NS, SF=0)
 }
 
 

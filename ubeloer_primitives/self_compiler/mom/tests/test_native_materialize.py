@@ -2539,6 +2539,202 @@ uint64_t atomic_ops_kernel(uint64_t init64, uint64_t delta64, uint64_t exp64, ui
                 with self.assertRaisesRegex(MaterializeError, regex):
                     materialize_crate_to_elf64(crate, name)
 
+    def test_cc_sign_js_jns_all_widths_and_invalid_cc_fail_closed(self) -> None:
+        """BR_IF with cc=14 (CC_S/JS) and cc=15 (CC_NS/JNS) after CMP_R and TEST_R
+        at widths 8, 16, 32, and 64, including signed overflow where SF != OF."""
+        rax = Operand.reg(PhysReg(RegClass.GPR, 0))
+        rdi = Operand.reg(PhysReg(RegClass.GPR, 7))
+        rsi = Operand.reg(PhysReg(RegClass.GPR, 6))
+        interp = MicroopInterpreter()
+
+        width_cases = {
+            8: (
+                (0x1100, 0x2200),
+                (0x007F, 0x00FF),  # 127 - (-1) = 128 -> SF=1, OF=1 (JS != JL!)
+                (0x0080, 0x0001),  # -128 - 1 = 127 -> SF=0, OF=1 (JNS != JGE!)
+                (0x0080, 0x0080),
+                (0x00FF, 0x0080),
+            ),
+            16: (
+                (0x0000, 0x0000),
+                (0x7FFF, 0xFFFF),  # SF=1, OF=1
+                (0x8000, 0x0001),  # SF=0, OF=1
+                (0x8000, 0x8000),
+                (0xFFFF, 0x8000),
+            ),
+            32: (
+                (0, 0),
+                (0x7FFFFFFF, 0xFFFFFFFF),  # SF=1, OF=1
+                (0x80000000, 1),           # SF=0, OF=1
+                (0x80000000, 0x80000000),
+                (0xFFFFFFFF, 0x80000000),
+            ),
+            64: (
+                (0, 0),
+                (0x7FFFFFFFFFFFFFFF, -1),   # SF=1, OF=1
+                (-0x8000000000000000, 1),   # SF=0, OF=1
+                (-0x8000000000000000, -0x8000000000000000),
+                (-1, -0x8000000000000000),
+            ),
+        }
+
+        for width, pairs in width_cases.items():
+            for kind in (MicroopKind.CMP_R, MicroopKind.TEST_R):
+                for cc in (14, 15):
+                    mops = [
+                        Microop(kind, [rdi, rsi, Operand.imm(width)]),
+                        Microop(MicroopKind.BR_IF, [Operand.label(4), Operand.cond(cc)]),
+                        Microop(MicroopKind.LOAD_IMM, [rax, Operand.imm(0)]),
+                        Microop(MicroopKind.RET, []),
+                        Microop(MicroopKind.LOAD_IMM, [rax, Operand.imm(1)]),
+                        Microop(MicroopKind.RET, []),
+                    ]
+                    crate = MicroopCrate(
+                        name=f"cc{cc}_{kind.name}_w{width}",
+                        target=Target.X86_64Linux,
+                        modules=[MicroopModule(name="m", functions=[MicroopFn(name="f", microops=mops)], data_segment=DataSegment(data=b""))],
+                    )
+                    for a, b in pairs:
+                        with self.subTest(width=width, kind=kind.name, cc=cc, a=a, b=b):
+                            self.assertEqual(
+                                _run_materialized_native(crate, "f", [a, b]),
+                                interp.run(crate, entry="f", args=[a, b]),
+                            )
+
+        # Invalid condition codes must remain fail-closed.
+        for bad_cc in (-1, 16, 99):
+            with self.subTest(bad_cc=bad_cc):
+                mops = [
+                    Microop(MicroopKind.CMP_R, [rdi, rsi, Operand.imm(64)]),
+                    Microop(MicroopKind.BR_IF, [Operand.label(2), Operand.cond(bad_cc)]),
+                    Microop(MicroopKind.RET, []),
+                ]
+                crate = MicroopCrate(
+                    name=f"bad_cc_{bad_cc}",
+                    target=Target.X86_64Linux,
+                    modules=[MicroopModule(name="m", functions=[MicroopFn(name="f", microops=mops)], data_segment=DataSegment(data=b""))],
+                )
+                with self.assertRaisesRegex(MaterializeError, f"unsupported BR_IF cc {bad_cc}"):
+                    materialize_crate_to_elf64(crate, "f")
+
+    @unittest.skipUnless(shutil.which("gcc"), "gcc required for native vs MOM parity tests")
+    def test_three_north_stars_elf64_and_pe32plus_native_parity(self) -> None:
+        """End-to-end 3-North-Star (OS, Blockchain, Inference) GCC -O2 kernels compiled to
+        BOTH Linux ELF64 and Windows PE32+ -> MOM -> native ELF64 -> host CPU parity."""
+        os_src = r"""
+#include <stdint.h>
+
+uint64_t os_alloc_page(uint64_t bitmap, uint64_t lock_init) {
+    uint64_t lock = lock_init;
+    uint64_t exp = 0;
+    if (!__atomic_compare_exchange_n(&lock, &exp, 1, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
+        return ~0ULL;
+    uint64_t free_mask = ~bitmap;
+    uint64_t slot = free_mask ? (uint64_t)__builtin_ctzll(free_mask) : 64ULL;
+    uint64_t updated = bitmap | (slot < 64ULL ? (1ULL << slot) : 0ULL);
+    __atomic_exchange_n(&lock, 0, __ATOMIC_RELEASE);
+    return (slot << 56) ^ updated;
+}
+"""
+        blockchain_src = r"""
+#include <stdint.h>
+
+static inline uint32_t rotr32(uint32_t x, unsigned n) {
+    return (x >> n) | (x << (32 - n));
+}
+
+uint64_t sha256_round(uint64_t a_b, uint64_t c_d, uint64_t e_f, uint64_t g_h, uint64_t kw) {
+    uint32_t a = (uint32_t)a_b, b = (uint32_t)(a_b >> 32);
+    uint32_t c = (uint32_t)c_d, d = (uint32_t)(c_d >> 32);
+    uint32_t e = (uint32_t)e_f, f = (uint32_t)(e_f >> 32);
+    uint32_t g = (uint32_t)g_h, h = (uint32_t)(g_h >> 32);
+    uint32_t S1 = rotr32(e, 6) ^ rotr32(e, 11) ^ rotr32(e, 25);
+    uint32_t ch = (e & f) ^ ((~e) & g);
+    uint32_t temp1 = h + S1 + ch + (uint32_t)kw;
+    uint32_t S0 = rotr32(a, 2) ^ rotr32(a, 13) ^ rotr32(a, 22);
+    uint32_t maj = (a & b) ^ (a & c) ^ (b & c);
+    uint32_t temp2 = S0 + maj;
+    uint32_t new_a = temp1 + temp2;
+    uint32_t new_e = d + temp1;
+    return ((uint64_t)new_e << 32) | new_a;
+}
+"""
+        inference_src = r"""
+#include <stdint.h>
+
+int64_t qdot_relu_packed(uint64_t w_pack, uint64_t x_pack, int64_t bias) {
+    int64_t acc = bias;
+    for (int i = 0; i < 8; i++) {
+        int8_t w = (int8_t)((w_pack >> (i * 8)) & 0xFF);
+        int8_t x = (int8_t)((x_pack >> (i * 8)) & 0xFF);
+        acc += (int64_t)w * (int64_t)x;
+    }
+    return acc > 0 ? acc : 0;
+}
+"""
+        stars = (
+            (
+                "os",
+                "os_alloc_page",
+                os_src,
+                {MicroopKind.ATOMIC_CAS, MicroopKind.ATOMIC_STORE, MicroopKind.BTS_R},
+                False,
+                (
+                    [0x000000000000000F, 0],
+                    [0xFFFFFFFFFFFFFFFF, 0],
+                    [0x000000000000000F, 1],
+                ),
+            ),
+            (
+                "blockchain",
+                "sha256_round",
+                blockchain_src,
+                {MicroopKind.ROR_R, MicroopKind.NOT_R},
+                False,
+                (
+                    [0x6A09E667BB67AE85, 0x3C6EF372A54FF53A, 0x510E527F9B05688C, 0x1F83D9AB5BE0CD19, 0x428A2F98],
+                    [0x0123456789ABCDEF, 0xFEDCBA9876543210, 0x1111222233334444, 0x5555666677778888, 0x71374491],
+                ),
+            ),
+            (
+                "inference",
+                "qdot_relu_packed",
+                inference_src,
+                {MicroopKind.MUL_R, MicroopKind.BR_IF},
+                True,
+                (
+                    [0x0102030405060708, 0x0101010101010101, 10],
+                    [0xFFFEFCF8F0E0C080, 0x0202020202020202, 5],
+                    [0x7F7F7F7F7F7F7F7F, 0x8080808080808080, 100000],
+                ),
+            ),
+        )
+
+        for star, entry, src, req_kinds, require_sign_cc, arg_sets in stars:
+            elf_bytes = _compile_linux_elf_obj(src, "O2")
+            pe_bytes = _compile_win64_c_to_pe(src, "O2", pic=True)
+            _, elf_crate = lift_dropin_binary(elf_bytes, module_name=f"{star}_elf")
+            _, pe_crate = lift_dropin_binary(pe_bytes, module_name=f"{star}_pe")
+
+            for fmt_name, crate in (("elf64", elf_crate), ("pe32+", pe_crate)):
+                mops = [m for mod in crate.modules for fn in mod.functions for m in fn.microops]
+                kinds = {m.kind for m in mops}
+                for rk in req_kinds:
+                    self.assertIn(rk, kinds, f"{star}[{fmt_name}] missing expected {rk.name}")
+                if require_sign_cc:
+                    sign_ccs = {
+                        int(m.operands[1].value)
+                        for m in mops
+                        if m.kind is MicroopKind.BR_IF and len(m.operands) >= 2 and int(m.operands[1].value) in (14, 15)
+                    }
+                    self.assertTrue(sign_ccs, f"{star}[{fmt_name}] expected lifted BR_IF CC_S/CC_NS (14/15)")
+
+            for args in arg_sets:
+                with self.subTest(star=star, args=args):
+                    oracle = run_dropin_crate(elf_crate, entry, args)
+                    self.assertEqual(_run_materialized_native(elf_crate, entry, args), oracle)
+                    self.assertEqual(_run_materialized_native(pe_crate, entry, args), oracle)
+
 
 if __name__ == "__main__":
     unittest.main()
