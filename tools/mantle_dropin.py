@@ -337,6 +337,206 @@ def _cmd_run(args: argparse.Namespace) -> int:
     return 0
 
 
+_VERIFY_CASE_KEYS = frozenset({"entry", "args", "expected"})
+_MIN_I64 = -(1 << 63)
+
+
+def _validate_int64_value(val: Any, label: str) -> int:
+    if isinstance(val, bool) or not isinstance(val, int):
+        raise ValueError(f"{label} must be an integer, got {type(val).__name__}")
+    if val < _MIN_I64 or val > _MASK64:
+        raise ValueError(f"{label} out of 64-bit integer range: {val}")
+    return val
+
+
+def _load_verify_cases(cases_path_str: str, verify_mom: bool) -> List[Dict[str, Any]]:
+    path = Path(cases_path_str)
+    if not path.exists():
+        raise FileNotFoundError(f"cases file not found: {path}")
+    if path.is_dir():
+        raise IsADirectoryError(f"cases path is a directory: {path}")
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"invalid cases JSON: {exc}") from exc
+    if not isinstance(raw, list) or not raw:
+        raise ValueError("cases JSON must be a non-empty list of case objects")
+    parsed: List[Dict[str, Any]] = []
+    for idx, item in enumerate(raw):
+        if not isinstance(item, dict):
+            raise ValueError(f"case[{idx}]: expected object, got {type(item).__name__}")
+        unknown = set(item) - _VERIFY_CASE_KEYS
+        if unknown:
+            raise ValueError(f"case[{idx}]: unknown keys {sorted(unknown)}")
+        entry = item.get("entry")
+        if not isinstance(entry, str) or not entry.strip():
+            raise ValueError(f"case[{idx}]: 'entry' must be a non-empty string")
+        raw_args = item.get("args", [])
+        if not isinstance(raw_args, list):
+            raise ValueError(f"case[{idx}]: 'args' must be a list of integers")
+        int_args = [_validate_int64_value(v, f"case[{idx}].args[{j}]") for j, v in enumerate(raw_args)]
+        has_expected = "expected" in item
+        expected_val: Optional[int] = None
+        if has_expected:
+            expected_val = _validate_int64_value(item["expected"], f"case[{idx}].expected")
+        elif not verify_mom:
+            raise ValueError(f"case[{idx}]: must provide 'expected' or pass --verify-mom")
+        parsed.append({
+            "case_index": idx,
+            "entry": entry,
+            "args": int_args,
+            "has_expected": has_expected,
+            "expected": expected_val,
+        })
+    return parsed
+
+
+def _cmd_verify(args: argparse.Namespace) -> int:
+    timeout = _parse_timeout(args.timeout)
+    cases = _load_verify_cases(args.cases, verify_mom=bool(args.verify_mom))
+    data = _read_binary(args.binary)
+    fmt = detect_binary_format(data)
+    if fmt is None:
+        raise DropinError("Unsupported dropped-in binary format (expected ELF64 or PE32+)")
+    fmt_name = _fmt_str(fmt)
+    mod_name = Path(args.binary).stem or "dropin"
+
+    results: List[Dict[str, Any]] = []
+    with tempfile.TemporaryDirectory(prefix="mantle-dropin-verify-") as td:
+        td_path = Path(td)
+        for case in cases:
+            idx = case["case_index"]
+            entry = case["entry"]
+            int_args = case["args"]
+            elf_bytes = materialize_dropin_binary(
+                data,
+                entry=entry,
+                args=int_args,
+                module_name=mod_name,
+            )
+            bin_path = td_path / f"case_{idx}"
+            bin_path.write_bytes(elf_bytes)
+            os.chmod(bin_path, 0o755)
+            validate_linux_elf(bin_path)
+            try:
+                proc = subprocess.run([str(bin_path)], capture_output=True, timeout=timeout)
+            except subprocess.TimeoutExpired:
+                return _emit_error(
+                    args,
+                    EXIT_TIMEOUT,
+                    f"case[{idx}] (entry={entry!r}): materialized native process timed out after {timeout:.3g}s",
+                    "TimeoutError",
+                    extra={
+                        "format": fmt_name,
+                        "case_index": idx,
+                        "entry": entry,
+                        "timeout_seconds": timeout,
+                    },
+                )
+            if proc.returncode != 0:
+                return _emit_error(
+                    args,
+                    EXIT_PROC_FAIL,
+                    f"case[{idx}] (entry={entry!r}): materialized native process failed with exit code "
+                    f"{proc.returncode} (stderr={proc.stderr!r})",
+                    "ProcessError",
+                    extra={
+                        "format": fmt_name,
+                        "case_index": idx,
+                        "entry": entry,
+                        "returncode": proc.returncode,
+                    },
+                )
+            if len(proc.stdout) != 8:
+                return _emit_error(
+                    args,
+                    EXIT_PROC_FAIL,
+                    f"case[{idx}] (entry={entry!r}): materialized native process wrote {len(proc.stdout)} "
+                    f"bytes on stdout (expected 8-byte RAX)",
+                    "ProcessOutputError",
+                    extra={
+                        "format": fmt_name,
+                        "case_index": idx,
+                        "entry": entry,
+                        "stdout_bytes": len(proc.stdout),
+                    },
+                )
+            native_u64 = struct.unpack("<Q", proc.stdout)[0]
+            native_i64 = _to_i64(native_u64)
+
+            row: Dict[str, Any] = {
+                "case_index": idx,
+                "entry": entry,
+                "args": int_args,
+                "rax_u64": native_u64,
+                "rax_i64": native_i64,
+                "rax_hex": f"0x{native_u64:016x}",
+            }
+            if case["has_expected"]:
+                exp_u64 = case["expected"] & _MASK64
+                if native_u64 != exp_u64:
+                    return _emit_error(
+                        args,
+                        EXIT_PARITY_FAIL,
+                        f"case[{idx}] (entry={entry!r}): oracle mismatch: "
+                        f"native=0x{native_u64:016x} ({native_i64}) != "
+                        f"expected=0x{exp_u64:016x} ({case['expected']})",
+                        "OracleMismatchError",
+                        extra={
+                            "format": fmt_name,
+                            "case_index": idx,
+                            "entry": entry,
+                            "native_u64": native_u64,
+                            "expected_u64": exp_u64,
+                        },
+                    )
+                row["expected_u64"] = exp_u64
+            if args.verify_mom:
+                _, mom_raw = run_dropin_binary(
+                    data,
+                    entry=entry,
+                    args=int_args,
+                    module_name=mod_name,
+                )
+                mom_u64 = mom_raw & _MASK64
+                if native_u64 != mom_u64:
+                    return _emit_error(
+                        args,
+                        EXIT_PARITY_FAIL,
+                        f"case[{idx}] (entry={entry!r}): MOM parity mismatch: "
+                        f"native=0x{native_u64:016x} ({native_i64}) != "
+                        f"mom=0x{mom_u64:016x} ({_to_i64(mom_u64)})",
+                        "ParityMismatchError",
+                        extra={
+                            "format": fmt_name,
+                            "case_index": idx,
+                            "entry": entry,
+                            "native_u64": native_u64,
+                            "mom_u64": mom_u64,
+                        },
+                    )
+                row["mom_u64"] = mom_u64
+            results.append(row)
+
+    payload = {
+        "status": "ok",
+        "command": "verify",
+        "binary": str(args.binary),
+        "format": fmt_name,
+        "total_cases": len(results),
+        "passed_cases": len(results),
+        "mom_verified": bool(args.verify_mom),
+        "cases": results,
+    }
+    lines = [
+        f"format: {fmt_name}",
+        f"verified: {len(results)}/{len(results)} cases passed"
+        + (" (with --verify-mom)" if args.verify_mom else ""),
+    ]
+    _emit(payload, args.json, lines)
+    return 0
+
+
 def _build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         prog="mantle_dropin.py",
@@ -366,6 +566,14 @@ def _build_parser() -> argparse.ArgumentParser:
     p_run.add_argument("--timeout", default="10", help="Native execution timeout in seconds (default: 10).")
     p_run.add_argument("--json", action="store_true", help="Emit JSON output.")
     p_run.set_defaults(func=_cmd_run)
+
+    p_ver = sub.add_parser("verify", help="Verify a JSON batch of test vectors natively against expected oracles and/or MOM.")
+    p_ver.add_argument("binary", help="Path to dropped-in ELF64 or PE32+ binary.")
+    p_ver.add_argument("--cases", required=True, help="Path to JSON file containing a non-empty list of case objects.")
+    p_ver.add_argument("--verify-mom", action="store_true", help="Cross-check each case's 64-bit RAX against MicroopInterpreter.")
+    p_ver.add_argument("--timeout", default="10", help="Per-case native execution timeout in seconds (default: 10).")
+    p_ver.add_argument("--json", action="store_true", help="Emit JSON output.")
+    p_ver.set_defaults(func=_cmd_verify)
 
     return p
 

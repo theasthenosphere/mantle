@@ -336,6 +336,144 @@ class MantleDropinCliTests(unittest.TestCase):
             self.assertEqual(d124["error_type"], "TimeoutError")
             self.assertEqual(d124["timeout_seconds"], 0.2)
 
+    @unittest.skipUnless(shutil.which("gcc"), "gcc required for ELF64/PE32+ CLI verify tests")
+    def test_verify_batch_elf64_and_pe32plus_oracle_and_mom_parity(self) -> None:
+        """Batch verify subcommand runs multi-case oracle + --verify-mom parity on both ELF64 and PE32+."""
+        elf_bytes = _compile_linux_elf_obj(_KERNEL_SRC, "O2")
+        pe_bytes = _compile_win64_c_to_pe(_KERNEL_SRC, "O2", pic=True)
+
+        vectors = [
+            (0x10, -7, 123),
+            (0, 0, 0),
+            (-42, 1000, -999),
+        ]
+        cases_with_exp = [
+            {"entry": "dropin_mix", "args": [a, b, c], "expected": _expected_mix(a, b, c)}
+            for a, b, c in vectors
+        ]
+        cases_mom_only = [{"entry": "dropin_mix", "args": [a, b, c]} for a, b, c in vectors]
+
+        with tempfile.TemporaryDirectory(prefix="test-mantle-dropin-ver-") as td:
+            td_path = Path(td)
+            cases_exp_p = td_path / "cases_exp.json"
+            cases_exp_p.write_text(json.dumps(cases_with_exp), encoding="utf-8")
+            cases_mom_p = td_path / "cases_mom.json"
+            cases_mom_p.write_text(json.dumps(cases_mom_only), encoding="utf-8")
+
+            for expected_fmt, fname, raw in [
+                ("elf64-linux", "kernel.o", elf_bytes),
+                ("pe32plus-windows", "kernel.dll", pe_bytes),
+            ]:
+                bin_p = td_path / fname
+                bin_p.write_bytes(raw)
+                with self.subTest(fmt=expected_fmt):
+                    r = _run_cli("verify", str(bin_p), "--cases", str(cases_exp_p), "--verify-mom", "--json")
+                    self.assertEqual(r.returncode, 0, r.stderr or r.stdout)
+                    d = json.loads(r.stdout)
+                    self.assertEqual(d["status"], "ok")
+                    self.assertEqual(d["command"], "verify")
+                    self.assertEqual(d["format"], expected_fmt)
+                    self.assertEqual(d["total_cases"], 3)
+                    self.assertEqual(d["passed_cases"], 3)
+                    self.assertTrue(d["mom_verified"])
+                    for idx, (a, b, c) in enumerate(vectors):
+                        self.assertEqual(d["cases"][idx]["case_index"], idx)
+                        self.assertEqual(d["cases"][idx]["rax_u64"], _expected_mix(a, b, c))
+                        self.assertEqual(d["cases"][idx]["mom_u64"], _expected_mix(a, b, c))
+
+                    # Omitting expected succeeds when --verify-mom supplies the oracle
+                    r_mom = _run_cli("verify", str(bin_p), "--cases", str(cases_mom_p), "--verify-mom", "--json")
+                    self.assertEqual(r_mom.returncode, 0, r_mom.stderr or r_mom.stdout)
+                    d_mom = json.loads(r_mom.stdout)
+                    self.assertEqual(d_mom["passed_cases"], 3)
+
+    def test_verify_batch_fail_closed_schema_oracle_mismatch_and_timeout(self) -> None:
+        """Batch verify rejects malformed/no-oracle/bool/out-of-range cases (exit 1) and
+        reports stable case_index on oracle mismatch (exit 3), MOM mismatch (exit 3), and timeout (exit 124)."""
+        import contextlib
+        import io
+
+        with tempfile.TemporaryDirectory(prefix="test-mantle-dropin-verneg-") as td:
+            td_path = Path(td)
+            # mov eax, 42; ret
+            ret_pe = td_path / "ret42.dll"
+            ret_pe.write_bytes(
+                build_minimal_pe32plus(bytes.fromhex("b8 2a 00 00 00 c3"), exports={"_entry": 0}, entry_offset=0)
+            )
+
+            # 1. Fail-closed schema / oracle / bool / range cases (all exit 1)
+            bad_cases = [
+                ("malformed_json", "{not json"),
+                ("empty_list", json.dumps([])),
+                ("unknown_key", json.dumps([{"entry": "_entry", "expected": 42, "extra": 1}])),
+                ("bool_arg", json.dumps([{"entry": "_entry", "args": [True], "expected": 42}])),
+                ("bool_expected", json.dumps([{"entry": "_entry", "expected": False}])),
+                ("arg_overflow", json.dumps([{"entry": "_entry", "args": [1 << 64], "expected": 42}])),
+                ("expected_underflow", json.dumps([{"entry": "_entry", "expected": -(1 << 63) - 1}])),
+                ("no_oracle_source", json.dumps([{"entry": "_entry", "args": []}])),
+            ]
+            for label, payload in bad_cases:
+                with self.subTest(bad_case=label):
+                    cp = td_path / f"{label}.json"
+                    cp.write_text(payload, encoding="utf-8")
+                    r = _run_cli("verify", str(ret_pe), "--cases", str(cp), "--json")
+                    self.assertEqual(r.returncode, mantle_dropin.EXIT_ERROR)
+                    self.assertEqual(r.stderr, "")
+                    d = json.loads(r.stdout)
+                    self.assertEqual(d["status"], "error")
+                    self.assertEqual(d["command"], "verify")
+                    self.assertEqual(d["exit_code"], mantle_dropin.EXIT_ERROR)
+                    self.assertEqual(d["error_type"], "ValueError")
+
+            # 2. Oracle mismatch at case_index == 1 (case 0 passes, case 1 fails)
+            mm_p = td_path / "mismatch.json"
+            mm_p.write_text(
+                json.dumps([
+                    {"entry": "_entry", "expected": 42},
+                    {"entry": "_entry", "expected": 99},
+                ]),
+                encoding="utf-8",
+            )
+            r_mm = _run_cli("verify", str(ret_pe), "--cases", str(mm_p), "--json")
+            self.assertEqual(r_mm.returncode, mantle_dropin.EXIT_PARITY_FAIL)
+            self.assertEqual(r_mm.stderr, "")
+            d_mm = json.loads(r_mm.stdout)
+            self.assertEqual(d_mm["error_type"], "OracleMismatchError")
+            self.assertEqual(d_mm["case_index"], 1)
+            self.assertEqual(d_mm["native_u64"], 42)
+            self.assertEqual(d_mm["expected_u64"], 99)
+
+            # 3. --verify-mom mismatch at case_index == 0
+            mom_p = td_path / "mom_mm.json"
+            mom_p.write_text(json.dumps([{"entry": "_entry", "expected": 42}]), encoding="utf-8")
+            buf = io.StringIO()
+            with mock.patch.object(mantle_dropin, "run_dropin_binary", return_value=("pe32plus-windows", 99)):
+                with contextlib.redirect_stdout(buf):
+                    rc_mom = mantle_dropin.main(
+                        ["verify", str(ret_pe), "--cases", str(mom_p), "--verify-mom", "--json"]
+                    )
+            self.assertEqual(rc_mom, mantle_dropin.EXIT_PARITY_FAIL)
+            d_mom = json.loads(buf.getvalue())
+            self.assertEqual(d_mom["error_type"], "ParityMismatchError")
+            self.assertEqual(d_mom["case_index"], 0)
+            self.assertEqual(d_mom["native_u64"], 42)
+            self.assertEqual(d_mom["mom_u64"], 99)
+
+            # 4. Timeout at case_index == 0
+            loop_pe = td_path / "loop.dll"
+            loop_pe.write_bytes(
+                build_minimal_pe32plus(bytes.fromhex("eb fe"), exports={"_entry": 0}, entry_offset=0)
+            )
+            to_p = td_path / "timeout.json"
+            to_p.write_text(json.dumps([{"entry": "_entry", "expected": 0}]), encoding="utf-8")
+            r_to = _run_cli("verify", str(loop_pe), "--cases", str(to_p), "--timeout", "0.2", "--json")
+            self.assertEqual(r_to.returncode, mantle_dropin.EXIT_TIMEOUT)
+            self.assertEqual(r_to.stderr, "")
+            d_to = json.loads(r_to.stdout)
+            self.assertEqual(d_to["error_type"], "TimeoutError")
+            self.assertEqual(d_to["case_index"], 0)
+            self.assertEqual(d_to["timeout_seconds"], 0.2)
+
 
 if __name__ == "__main__":
     unittest.main()
