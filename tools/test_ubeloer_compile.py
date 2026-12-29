@@ -194,6 +194,297 @@ class CompileTests(unittest.TestCase):
         self.assertEqual(diag["code"], "E0101")
         self.assertNotIn("span", diag)
 
+    def test_cache_dir_hit_miss_parity_and_invalidation(self):
+        import argparse
+        import hashlib
+
+        # Uncached baseline: JSON report must omit "cache" key
+        uncached = self.cli("--diagnostics-format", "json")
+        self.assertEqual(uncached.returncode, 0, uncached.stderr)
+        uncached_report = json.loads(uncached.stdout)
+        self.assertNotIn("cache", uncached_report)
+        uncached_sha = hashlib.sha256(self.output.read_bytes()).hexdigest()
+        self.assertEqual(subprocess.run([str(self.output)]).returncode, 42)
+
+        cache_dir = self.root / "cache"
+        out_cold = self.root / "prog_cold"
+        cold = subprocess.run(
+            [sys.executable, str(Path(compiler.__file__)), str(self.source),
+             "-o", str(out_cold), "--cache-dir", str(cache_dir), "--diagnostics-format", "json"],
+            capture_output=True, text=True, timeout=30,
+        )
+        self.assertEqual(cold.returncode, 0, cold.stderr)
+        self.assertEqual(json.loads(cold.stdout)["cache"], "miss")
+        self.assertEqual(hashlib.sha256(out_cold.read_bytes()).hexdigest(), uncached_sha)
+        entries = [p for p in cache_dir.iterdir() if p.is_dir() and not p.name.startswith(".")]
+        self.assertEqual(len(entries), 1)
+        self.assertTrue(entries[0].name.startswith("compile-"))
+
+        # Warm hit in-process must not invoke subprocess.run
+        out_warm = self.root / "prog_warm"
+        args = argparse.Namespace(
+            source=self.source, output=out_warm, check=False, timings=False,
+            compiler=None, cache_dir=cache_dir, force=False, timeout=180,
+        )
+        out_info = {"stdout": "", "stderr": "", "exit_code": None}
+        cache_info = {}
+        with patch.object(compiler.subprocess, "run", side_effect=AssertionError("should not invoke compiler")):
+            res = compiler.build(args, out_info, cache_info=cache_info)
+        self.assertEqual(res, out_warm)
+        self.assertEqual(cache_info["status"], "hit")
+        self.assertEqual(out_info["exit_code"], 0)
+        self.assertEqual(hashlib.sha256(out_warm.read_bytes()).hexdigest(), uncached_sha)
+        self.assertEqual(subprocess.run([str(out_warm)]).returncode, 42)
+
+        # Wrapper digest change invalidates cache
+        out_wrap = self.root / "prog_wrap"
+        args_wrap = argparse.Namespace(
+            source=self.source, output=out_wrap, check=False, timings=False,
+            compiler=None, cache_dir=cache_dir, force=False, timeout=180,
+        )
+        cache_info_wrap = {}
+        with patch.object(compiler, "_wrapper_digest", return_value="f" * 64):
+            compiler.build(args_wrap, {"stdout": "", "stderr": "", "exit_code": None}, cache_info=cache_info_wrap)
+        self.assertEqual(cache_info_wrap["status"], "miss")
+        self.assertEqual(hashlib.sha256(out_wrap.read_bytes()).hexdigest(), uncached_sha)
+
+        # Source content change invalidates cache
+        self.source.write_text("fn main() -> i32 { 77 }\n")
+        out_changed = self.root / "prog_changed"
+        changed = subprocess.run(
+            [sys.executable, str(Path(compiler.__file__)), str(self.source),
+             "-o", str(out_changed), "--cache-dir", str(cache_dir), "--diagnostics-format", "json"],
+            capture_output=True, text=True, timeout=30,
+        )
+        self.assertEqual(changed.returncode, 0, changed.stderr)
+        self.assertEqual(json.loads(changed.stdout)["cache"], "miss")
+        self.assertEqual(subprocess.run([str(out_changed)]).returncode, 77)
+
+        # Distinct compiler binary invalidates cache
+        alt_compiler = self.root / "alt_compiler.sh"
+        alt_compiler.write_text(
+            f"#!/bin/sh\nexec {compiler.default_compiler()} \"$@\"\n"
+        )
+        alt_compiler.chmod(0o755)
+        out_alt = self.root / "prog_alt"
+        alt = subprocess.run(
+            [sys.executable, str(Path(compiler.__file__)), str(self.source),
+             "-o", str(out_alt), "--compiler", str(alt_compiler),
+             "--cache-dir", str(cache_dir), "--diagnostics-format", "json"],
+            capture_output=True, text=True, timeout=30,
+        )
+        self.assertEqual(alt.returncode, 0, alt.stderr)
+        self.assertEqual(json.loads(alt.stdout)["cache"], "miss")
+        self.assertEqual(subprocess.run([str(out_alt)]).returncode, 77)
+
+    def test_cache_dir_bypass_on_check_and_timings(self):
+        cache_dir = self.root / "cache"
+        # Populate cache first
+        warm = self.cli("--cache-dir", cache_dir, "--diagnostics-format", "json")
+        self.assertEqual(warm.returncode, 0, warm.stderr)
+        self.assertEqual(json.loads(warm.stdout)["cache"], "miss")
+
+        # --check bypasses cache
+        chk = subprocess.run(
+            [sys.executable, str(Path(compiler.__file__)), str(self.source),
+             "--check", "--cache-dir", str(cache_dir), "--diagnostics-format", "json"],
+            capture_output=True, text=True, timeout=30,
+        )
+        self.assertEqual(chk.returncode, 0, chk.stderr)
+        chk_report = json.loads(chk.stdout)
+        self.assertEqual(chk_report["output"], "check-ok")
+        self.assertEqual(chk_report["cache"], "bypass")
+
+        # --timings bypasses warm cache and preserves real compiler stderr output
+        out_t = self.root / "prog_timings"
+        timed = subprocess.run(
+            [sys.executable, str(Path(compiler.__file__)), str(self.source),
+             "-o", str(out_t), "--timings", "--cache-dir", str(cache_dir), "--diagnostics-format", "json"],
+            capture_output=True, text=True, timeout=30,
+        )
+        self.assertEqual(timed.returncode, 0, timed.stderr)
+        timed_report = json.loads(timed.stdout)
+        self.assertEqual(timed_report["cache"], "bypass")
+        self.assertTrue(timed_report["compiler_output"]["stderr"].strip())
+
+    def test_cache_dir_preflight_guard_parity_on_warm_hit(self):
+        import argparse
+
+        cache_dir = self.root / "cache"
+        warm = self.cli("--cache-dir", cache_dir, "--diagnostics-format", "json")
+        self.assertEqual(warm.returncode, 0, warm.stderr)
+
+        # Existing output without --force still rejected on warm cache hit
+        self.output.write_bytes(b"keep-me")
+        no_force = self.cli("--cache-dir", cache_dir, "--diagnostics-format", "json")
+        self.assertNotEqual(no_force.returncode, 0)
+        self.assertEqual(json.loads(no_force.stdout)["diagnostics"][0]["code"], "U1004")
+        self.assertEqual(self.output.read_bytes(), b"keep-me")
+
+        # Non-Linux platform fails closed before cache lookup
+        args_plat = argparse.Namespace(
+            source=self.source, output=self.root / "out_plat", check=False, timings=False,
+            compiler=None, cache_dir=cache_dir, force=False, timeout=180,
+        )
+        with patch.object(compiler.platform, "system", return_value="Darwin"):
+            with self.assertRaises(compiler.BuildError) as ctx:
+                compiler.build(args_plat, {"stdout": "", "stderr": "", "exit_code": None})
+        self.assertEqual(ctx.exception.code, "U1001")
+
+        # Non-executable compiler fails closed before cache lookup
+        bad_comp = self.root / "nonexec"
+        bad_comp.write_bytes(b"#!/bin/sh\n")
+        bad_comp.chmod(0o644)
+        res_comp = subprocess.run(
+            [sys.executable, str(Path(compiler.__file__)), str(self.source),
+             "-o", str(self.root / "out_badcomp"), "--compiler", str(bad_comp),
+             "--cache-dir", str(cache_dir), "--diagnostics-format", "json"],
+            capture_output=True, text=True, timeout=30,
+        )
+        self.assertNotEqual(res_comp.returncode, 0)
+        self.assertEqual(json.loads(res_comp.stdout)["diagnostics"][0]["code"], "U1005")
+
+        # Cache path pointing to a regular file fails closed with U1006
+        bad_cache = self.root / "cache_is_file"
+        bad_cache.write_text("not a dir")
+        res_cdir = subprocess.run(
+            [sys.executable, str(Path(compiler.__file__)), str(self.source),
+             "-o", str(self.root / "out_badcdir"), "--cache-dir", str(bad_cache),
+             "--diagnostics-format", "json"],
+            capture_output=True, text=True, timeout=30,
+        )
+        self.assertNotEqual(res_cdir.returncode, 0)
+        self.assertEqual(json.loads(res_cdir.stdout)["diagnostics"][0]["code"], "U1006")
+
+    def test_cache_dir_corrupt_artifact_and_meta_recovery(self):
+        cache_dir = self.root / "cache"
+        first = self.cli("--cache-dir", cache_dir, "--diagnostics-format", "json")
+        self.assertEqual(first.returncode, 0, first.stderr)
+        entry_dir = next(p for p in cache_dir.iterdir() if p.is_dir() and p.name.startswith("compile-"))
+
+        # Corrupt cached binary -> quarantine + recompile + heal
+        (entry_dir / "program").write_bytes(b"corrupted-elf")
+        out2 = self.root / "prog2"
+        rec1 = subprocess.run(
+            [sys.executable, str(Path(compiler.__file__)), str(self.source),
+             "-o", str(out2), "--cache-dir", str(cache_dir), "--diagnostics-format", "json"],
+            capture_output=True, text=True, timeout=30,
+        )
+        self.assertEqual(rec1.returncode, 0, rec1.stderr)
+        self.assertEqual(json.loads(rec1.stdout)["cache"], "miss")
+        self.assertEqual(subprocess.run([str(out2)]).returncode, 42)
+
+        # Corrupt meta.json -> quarantine + recompile + heal -> subsequent hit
+        entry_dir = next(p for p in cache_dir.iterdir() if p.is_dir() and p.name.startswith("compile-"))
+        (entry_dir / "meta.json").write_text('{"bad": true}\n')
+        out3 = self.root / "prog3"
+        rec2 = subprocess.run(
+            [sys.executable, str(Path(compiler.__file__)), str(self.source),
+             "-o", str(out3), "--cache-dir", str(cache_dir), "--diagnostics-format", "json"],
+            capture_output=True, text=True, timeout=30,
+        )
+        self.assertEqual(rec2.returncode, 0, rec2.stderr)
+        self.assertEqual(json.loads(rec2.stdout)["cache"], "miss")
+
+        out4 = self.root / "prog4"
+        healed = subprocess.run(
+            [sys.executable, str(Path(compiler.__file__)), str(self.source),
+             "-o", str(out4), "--cache-dir", str(cache_dir), "--diagnostics-format", "json"],
+            capture_output=True, text=True, timeout=30,
+        )
+        self.assertEqual(healed.returncode, 0, healed.stderr)
+        self.assertEqual(json.loads(healed.stdout)["cache"], "hit")
+        self.assertEqual(subprocess.run([str(out4)]).returncode, 42)
+
+    def test_cache_dir_forced_swap_quarantine_preserves_valid_replacement(self):
+        import argparse
+        import os
+        import shutil
+
+        cache_dir = self.root / "cache"
+        first = self.cli("--cache-dir", cache_dir, "--diagnostics-format", "json")
+        self.assertEqual(first.returncode, 0, first.stderr)
+        entry_dir = next(p for p in cache_dir.iterdir() if p.is_dir() and p.name.startswith("compile-"))
+        entry_name = entry_dir.name
+
+        # Save a valid copy outside cache_dir
+        valid_backup = self.root / "valid_entry_backup"
+        shutil.copytree(entry_dir, valid_backup)
+        seed = compiler.default_compiler()
+        identity = compiler._cache_identity(
+            compiler._digest(self.source), compiler._digest(seed), compiler._wrapper_digest()
+        )
+
+        # 1. Forced swap on load quarantine: replace corrupt entry with valid_replacement before quarantine executes
+        (entry_dir / "program").write_bytes(b"corrupt")
+        bad_ino = os.lstat(entry_dir).st_ino
+        replacement = cache_dir / ".replacement_load"
+        shutil.copytree(valid_backup, replacement)
+        good_ino = os.lstat(replacement).st_ino
+        shutil.rmtree(entry_dir)
+        replacement.rename(entry_dir)
+        compiler._quarantine_corrupt_entry(cache_dir.resolve(), entry_name, bad_ino, identity)
+        self.assertTrue(entry_dir.is_dir())
+        self.assertEqual(os.lstat(entry_dir).st_ino, good_ino)
+        self.assertTrue(compiler._is_valid_cached_entry(cache_dir.resolve(), entry_dir, identity))
+
+        # 2. Forced swap on staged post-copy failure: simulate copy corruption + concurrent valid swap
+        real_copy2 = compiler.shutil.copy2
+        swapped_ino = None
+
+        def corrupting_copy2(src_p, dst_p, *a, **kw):
+            nonlocal swapped_ino
+            if Path(dst_p).name == "program" and Path(src_p).parent == entry_dir.resolve():
+                # Simulate another writer replacing entry_dir with a fresh valid inode during copy
+                repl = cache_dir / ".replacement_stage"
+                shutil.copytree(valid_backup, repl)
+                swapped_ino = os.lstat(repl).st_ino
+                shutil.rmtree(entry_dir)
+                repl.rename(entry_dir)
+                Path(dst_p).write_bytes(b"corrupted-during-copy")
+                return dst_p
+            return real_copy2(src_p, dst_p, *a, **kw)
+
+        out_stage = self.root / "prog_stage_swap"
+        args_stage = argparse.Namespace(
+            source=self.source, output=out_stage, check=False, timings=False,
+            compiler=None, cache_dir=cache_dir, force=False, timeout=180,
+        )
+        cache_info_stage = {}
+        with patch.object(compiler.shutil, "copy2", side_effect=corrupting_copy2):
+            compiler.build(args_stage, {"stdout": "", "stderr": "", "exit_code": None}, cache_info=cache_info_stage)
+        self.assertIsNotNone(swapped_ino)
+        self.assertEqual(cache_info_stage["status"], "miss")
+        self.assertEqual(os.lstat(entry_dir).st_ino, swapped_ino)
+        self.assertEqual(subprocess.run([str(out_stage)]).returncode, 42)
+
+    def test_cache_dir_concurrent_multi_writer_race(self):
+        import concurrent.futures
+        import hashlib
+
+        cache_dir = self.root / "concurrent_cache"
+
+        def worker(idx):
+            out_p = self.root / f"conc_{idx}"
+            proc = subprocess.run(
+                [sys.executable, str(Path(compiler.__file__)), str(self.source),
+                 "-o", str(out_p), "--cache-dir", str(cache_dir), "--diagnostics-format", "json"],
+                capture_output=True, text=True, timeout=30,
+            )
+            return proc.returncode, proc.stdout, proc.stderr, out_p
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=6) as pool:
+            results = list(pool.map(worker, range(6)))
+
+        hashes = set()
+        for rc, stdout, stderr, out_p in results:
+            self.assertEqual(rc, 0, stderr)
+            rep = json.loads(stdout)
+            self.assertIn(rep["cache"], ("hit", "miss"))
+            hashes.add(hashlib.sha256(out_p.read_bytes()).hexdigest())
+            self.assertEqual(subprocess.run([str(out_p)]).returncode, 42)
+        self.assertEqual(len(hashes), 1)
+
 
 if __name__ == "__main__":
     unittest.main()

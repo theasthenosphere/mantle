@@ -1,12 +1,15 @@
 #!/usr/bin/env python3
 """Compile a trusted UBELoER source file with source-size and output guards."""
 import argparse
+from contextlib import contextmanager
+import fcntl
 import hashlib
 import json
 import os
 from pathlib import Path
 import platform
 import re
+import shutil
 import struct
 import subprocess
 import sys
@@ -15,6 +18,17 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 COMPILER_ROOT = ROOT / "ubeloer_primitives/self_compiler"
 MAX_SOURCE_BYTES = 16777212
+_CACHE_SCHEMA_VERSION = "ubeloer-compile-cache-v1"
+_SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
+_CACHE_META_KEYS = frozenset({
+    "cache_schema_version",
+    "wrapper_sha256",
+    "compiler_sha256",
+    "source_sha256",
+    "platform_system",
+    "platform_machine",
+    "artifact_sha256",
+})
 
 
 def default_compiler():
@@ -104,12 +118,178 @@ class BuildError(Exception):
         self.span = span
 
 
-def build(a, compiler_output):
+def _digest(path):
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def _wrapper_digest():
+    return _digest(Path(__file__))
+
+
+def _cache_identity(source_sha256, compiler_sha256, wrapper_sha256):
+    return {
+        "cache_schema_version": _CACHE_SCHEMA_VERSION,
+        "wrapper_sha256": wrapper_sha256,
+        "compiler_sha256": compiler_sha256,
+        "source_sha256": source_sha256,
+        "platform_system": platform.system(),
+        "platform_machine": platform.machine(),
+    }
+
+
+def _cache_entry_name(identity):
+    raw = json.dumps(identity, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    return f"compile-{hashlib.sha256(raw).hexdigest()}"
+
+
+def _prepare_cache_root(cache_dir):
+    if cache_dir is None:
+        return None
+    cache_path = Path(cache_dir)
+    if cache_path.exists() and not cache_path.is_dir():
+        raise ValueError(f"Cache directory path is not a directory: {cache_path}")
+    try:
+        cache_path.mkdir(parents=True, exist_ok=True)
+    except OSError as e:
+        raise ValueError(f"Invalid cache directory: {e}") from e
+    return cache_path.resolve()
+
+
+@contextmanager
+def _cache_key_lock(cache_root, entry_name):
+    lock_path = cache_root / f".{entry_name}.lock"
+    with lock_path.open("a+b") as lock_file:
+        fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
+
+
+def _lstat_ino(path):
+    try:
+        return os.lstat(path).st_ino
+    except OSError:
+        return None
+
+
+def _verify_cached_entry(cache_root, cache_entry, expected_identity):
+    if cache_entry.is_symlink():
+        raise ValueError("Cached entry cannot be a symlink")
+    resolved = cache_entry.resolve()
+    if not resolved.is_relative_to(cache_root) or not resolved.is_dir():
+        raise ValueError("Cached entry is not a directory inside cache root")
+    meta_path = resolved / "meta.json"
+    prog_path = resolved / "program"
+    for p in (meta_path, prog_path):
+        if p.is_symlink() or not p.is_file():
+            raise ValueError(f"Cached file missing or invalid: {p.name}")
+    meta = json.loads(meta_path.read_text(encoding="utf-8"))
+    if not isinstance(meta, dict) or set(meta.keys()) != _CACHE_META_KEYS:
+        raise ValueError("Invalid cached metadata schema")
+    for k, v in expected_identity.items():
+        if meta.get(k) != v:
+            raise ValueError(f"Cached metadata mismatch for {k}")
+    artifact_sha256 = meta["artifact_sha256"]
+    if not isinstance(artifact_sha256, str) or not _SHA256_RE.match(artifact_sha256):
+        raise ValueError("Invalid cached artifact_sha256")
+    if _digest(prog_path) != artifact_sha256:
+        raise ValueError("Cached artifact checksum mismatch")
+    validate_linux_elf(prog_path)
+    return prog_path, artifact_sha256
+
+
+def _is_valid_cached_entry(cache_root, cache_entry, expected_identity):
+    try:
+        _verify_cached_entry(cache_root, cache_entry, expected_identity)
+        return True
+    except (OSError, ValueError, TypeError):
+        return False
+
+
+def _quarantine_corrupt_entry(cache_root, entry_name, expected_bad_ino, expected_identity, _locked=False):
+    """Atomically quarantine ONLY the exact inode verified corrupt; never delete a valid replacement."""
+    cache_entry = cache_root / entry_name
+
+    def _do_quarantine():
+        cur_ino = _lstat_ino(cache_entry)
+        if cur_ino is None:
+            return
+        if expected_bad_ino is not None and cur_ino != expected_bad_ino:
+            return
+        if _is_valid_cached_entry(cache_root, cache_entry, expected_identity):
+            return
+        with tempfile.TemporaryDirectory(prefix=".ubeloer-compile-corrupt-", dir=cache_root) as qtmp:
+            quarantine = Path(qtmp) / "entry"
+            try:
+                cache_entry.rename(quarantine)
+            except OSError:
+                return
+            if _is_valid_cached_entry(cache_root, quarantine, expected_identity):
+                try:
+                    quarantine.rename(cache_entry)
+                except OSError:
+                    pass
+
+    if _locked:
+        _do_quarantine()
+    else:
+        with _cache_key_lock(cache_root, entry_name):
+            _do_quarantine()
+
+
+def _try_load_cached_compile(cache_root, entry_name, expected_identity):
+    cache_entry = cache_root / entry_name
+    ino = _lstat_ino(cache_entry)
+    if ino is None:
+        return None
+    try:
+        prog_path, artifact_sha256 = _verify_cached_entry(cache_root, cache_entry, expected_identity)
+        return prog_path, artifact_sha256, ino
+    except (OSError, ValueError, TypeError):
+        _quarantine_corrupt_entry(cache_root, entry_name, ino, expected_identity)
+        return None
+
+
+def _store_cached_compile(cache_root, entry_name, binary, artifact_sha256, expected_identity):
+    """Atomically publish a compile cache entry without pre-deleting valid existing entries."""
+    cache_entry = cache_root / entry_name
+    meta = dict(expected_identity)
+    meta["artifact_sha256"] = artifact_sha256
+    with _cache_key_lock(cache_root, entry_name):
+        with tempfile.TemporaryDirectory(prefix=".ubeloer-compile-cache-", dir=cache_root) as ctmp:
+            stage = Path(ctmp) / "entry"
+            stage.mkdir()
+            cached_prog = stage / "program"
+            shutil.copy2(binary, cached_prog)
+            cached_prog.chmod(0o755)
+            (stage / "meta.json").write_text(
+                json.dumps(meta, indent=2, sort_keys=True) + "\n", encoding="utf-8"
+            )
+            try:
+                stage.rename(cache_entry)
+                return
+            except OSError:
+                pass
+            cur_ino = _lstat_ino(cache_entry)
+            if _is_valid_cached_entry(cache_root, cache_entry, expected_identity):
+                return
+            _quarantine_corrupt_entry(
+                cache_root, entry_name, cur_ino, expected_identity, _locked=True
+            )
+            try:
+                stage.rename(cache_entry)
+            except OSError:
+                pass
+
+
+def build(a, compiler_output, cache_info=None):
     if platform.system() != "Linux" or platform.machine() not in ("x86_64", "AMD64"):
         raise BuildError("U1001", "platform", "The bundled native compiler requires Linux x86-64")
     src = a.source.resolve()
     check_only = bool(getattr(a, "check", False))
     timings = bool(getattr(a, "timings", False))
+    cache_dir = getattr(a, "cache_dir", None)
     if not src.is_file():
         raise BuildError("U1002", "input", "Source file does not exist")
     if not check_only:
@@ -135,7 +315,13 @@ def build(a, compiler_output):
             raise ValueError("Compiler is missing or not executable")
     except (OSError, ValueError) as e:
         raise BuildError("U1005", "compiler-configuration", str(e)) from e
+    try:
+        cache_root = _prepare_cache_root(cache_dir)
+    except ValueError as e:
+        raise BuildError("U1006", "configuration", str(e)) from e
     if check_only:
+        if cache_root is not None and cache_info is not None:
+            cache_info["status"] = "bypass"
         cmd = [str(compiler), "--check"]
         if timings:
             cmd.append("--timings")
@@ -150,8 +336,39 @@ def build(a, compiler_output):
         if result.returncode:
             raise _classify_compiler_failure(result.stderr, result.returncode, "check")
         return "check-ok"
+    use_cache = cache_root is not None and not timings
+    if cache_root is not None and timings and cache_info is not None:
+        cache_info["status"] = "bypass"
+    expected_identity = None
+    entry_name = None
+    if use_cache:
+        expected_identity = _cache_identity(_digest(src), _digest(compiler), _wrapper_digest())
+        entry_name = _cache_entry_name(expected_identity)
     with tempfile.TemporaryDirectory(prefix=".ubeloer-build-", dir=out.parent) as tmp:
         binary = Path(tmp) / "program"
+        if use_cache:
+            loaded = _try_load_cached_compile(cache_root, entry_name, expected_identity)
+            if loaded is not None:
+                cached_prog, expected_artifact_sha256, cached_ino = loaded
+                try:
+                    shutil.copy2(cached_prog, binary)
+                    if _digest(binary) != expected_artifact_sha256:
+                        raise ValueError("Staged cached artifact checksum mismatch")
+                    validate_linux_elf(binary)
+                except (OSError, ValueError):
+                    if binary.exists():
+                        binary.unlink()
+                    _quarantine_corrupt_entry(cache_root, entry_name, cached_ino, expected_identity)
+                else:
+                    binary.chmod(0o755)
+                    if a.force:
+                        os.replace(binary, out)
+                    else:
+                        os.link(binary, out)
+                    compiler_output.update(stdout="", stderr="", exit_code=0)
+                    if cache_info is not None:
+                        cache_info["status"] = "hit"
+                    return out
         cmd = [str(compiler)]
         if timings:
             cmd.append("--timings")
@@ -173,6 +390,11 @@ def build(a, compiler_output):
         except ValueError as e:
             raise BuildError("U2003", "artifact", str(e)) from e
         binary.chmod(0o755)
+        if use_cache:
+            artifact_sha256 = _digest(binary)
+            _store_cached_compile(cache_root, entry_name, binary, artifact_sha256, expected_identity)
+            if cache_info is not None:
+                cache_info["status"] = "miss"
         if a.force:
             os.replace(binary, out)
         else:
@@ -187,16 +409,19 @@ def main():
     p.add_argument("--check", action="store_true", help="Run front-end + MIR/ownership check only (skip codegen/ELF)")
     p.add_argument("--timings", action="store_true", help="Print per-phase monotonic compiler timings to stderr")
     p.add_argument("--compiler", type=Path, help="Use a separately trusted compiler")
+    p.add_argument("--cache-dir", type=Path, default=None,
+                   help="Opt-in content-addressed directory for caching compiled ELF64 outputs")
     p.add_argument("--force", action="store_true", help="Replace an existing output")
     p.add_argument("--timeout", type=int, default=180, help="Compiler timeout in seconds")
     p.add_argument("--diagnostics-format", choices=("human", "json"), default="human",
                    help="Format for build results and diagnostics (default: human)")
     a = p.parse_args()
     compiler_output = {"stdout": "", "stderr": "", "exit_code": None}
+    cache_info = {}
     report = {"schema_version": 1, "status": "error", "output": None,
               "diagnostics": [], "compiler_output": compiler_output}
     try:
-        out = build(a, compiler_output)
+        out = build(a, compiler_output, cache_info=cache_info)
         report.update(status="ok", output=str(out))
         exit_code = 0
     except BuildError as e:
@@ -210,6 +435,8 @@ def main():
         report["diagnostics"].append({"code": "U3001", "severity": "error",
                                       "phase": "io", "message": str(e)})
         exit_code = 1
+    if a.cache_dir is not None and "status" in cache_info:
+        report["cache"] = cache_info["status"]
     if a.diagnostics_format == "json":
         print(json.dumps(report, ensure_ascii=True))
     else:
