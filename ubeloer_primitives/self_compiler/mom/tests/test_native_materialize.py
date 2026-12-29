@@ -17,6 +17,7 @@ if str(TOOLS_DIR) not in sys.path:
 from ubeloer_compile import validate_linux_elf
 
 from ubeloer_primitives.self_compiler.mom.dropin_runner import (
+    DropinError,
     lift_dropin_binary,
     run_dropin_crate,
 )
@@ -48,6 +49,7 @@ from ubeloer_primitives.self_compiler.mom.native_materialize import (
     FS_TLS_BASE,
     GS_TLS_BASE,
     MANTLEOS_CODE_VADDR,
+    MANTLEOS_DATA_BASE,
     MANTLEOS_LOAD_LIMIT,
     MANTLEOS_SCRATCH_BASE,
     MANTLEOS_UBMETA_NOTE,
@@ -3093,16 +3095,42 @@ int64_t add_mul(int64_t a, int64_t b) { return a * 3 + b; }
         with self.assertRaisesRegex(MaterializeError, "unsupported MicroopKind SYSCALL"):
             materialize_crate_to_elf64(syscall_crate, "f", os_profile="mantleos")
 
-        # 5. Real dropped-in ELF64 and PE32+ with global data (lifted outside MantleOS window) fail closed
+        # 5. Explicit out-of-window data_base and malformed data_base values fail closed
         if shutil.which("gcc"):
             c_global = "#include <stdint.h>\nstatic int64_t g_val = 7;\nint64_t read_g(int64_t x) { g_val += x; return g_val; }\n"
             for fmt_name, bin_bytes in (
                 ("elf64", _compile_linux_elf_obj(c_global, "O2")),
                 ("pe32+", _compile_win64_c_to_pe(c_global, "O2", pic=True)),
             ):
-                with self.subTest(dropin_global=fmt_name):
-                    with self.assertRaisesRegex(MaterializeError, "outside MantleOS load window|without explicit in-window data_base"):
-                        materialize_dropin_binary(bin_bytes, "read_g", [1], os_profile="mantleos")
+                with self.subTest(dropin_global_oob=fmt_name):
+                    with self.assertRaisesRegex(MaterializeError, "outside MantleOS load window"):
+                        materialize_dropin_binary(
+                            bin_bytes, "read_g", [1], os_profile="mantleos", data_base=GLOBAL_DATA_BASE
+                        )
+                for bad_db in (True, 0x04100001, 0x100, 1 << 50):
+                    with self.subTest(dropin_bad_data_base=(fmt_name, bad_db)):
+                        with self.assertRaisesRegex(DropinError, "data_base"):
+                            materialize_dropin_binary(
+                                bin_bytes, "read_g", [1], os_profile="mantleos", data_base=bad_db  # type: ignore[arg-type]
+                            )
+            # Linked non-PIE ET_EXEC with fixed data address cannot be relocated to MANTLEOS_DATA_BASE
+            with tempfile.TemporaryDirectory(prefix="mantleos-etexec-") as td:
+                src_p = Path(td) / "g.c"
+                exe_p = Path(td) / "g.elf"
+                src_p.write_text(
+                    "#include <stdint.h>\nstatic int64_t g_val = 7;\n"
+                    "int64_t read_g(int64_t x) { g_val += x; return g_val; }\n"
+                    "int main(void) { return (int)read_g(1); }\n"
+                )
+                subprocess.run(
+                    ["gcc", "-O2", "-no-pie", "-fno-PIE", str(src_p), "-o", str(exe_p)],
+                    check=True,
+                    capture_output=True,
+                )
+                with self.assertRaisesRegex(DropinError, "Cannot relocate fixed-address linked ET_EXEC"):
+                    materialize_dropin_binary(
+                        exe_p.read_bytes(), "read_g", [1], fn_filter=["read_g"], os_profile="mantleos"
+                    )
 
         # 6. Code overflow past MANTLEOS_SCRATCH_BASE fails closed
         huge_nops = [Microop(MicroopKind.NOP, [])] * ((MANTLEOS_SCRATCH_BASE - MANTLEOS_CODE_VADDR) + 16)
@@ -3239,6 +3267,83 @@ uint64_t gs_neg1(void) {
                     _run_materialized_native(crate, "imm_ok", []),
                     interp.run(crate, entry="imm_ok", args=[]),
                 )
+
+    @unittest.skipUnless(shutil.which("gcc"), "gcc required for real drop-in ELF64/PE32+ global data tests")
+    def test_mantleos_profile_dropin_with_globals_and_north_star_tables(self) -> None:
+        """Real GCC-compiled Linux ELF64 and Windows PE32+ binaries with mutable .data globals
+        and .rdata lookup tables (including Blockchain SHA-256 K-table and Inference INT8 weights)
+        relocate cleanly into MANTLEOS_DATA_BASE (0x04100000), pass MantleOS elf_admit, and
+        maintain exact oracle + Linux host parity."""
+        c_src = r"""
+#include <stdint.h>
+
+static int64_t g_accum = 10;
+static const int64_t k_lut[4] = { 3, 5, 7, 11 };
+
+int64_t read_and_bump_table(int64_t idx, int64_t delta) {
+    g_accum += delta;
+    return g_accum + k_lut[idx & 3];
+}
+
+static const uint32_t SHA256_K[8] = {
+    0x428a2f98u, 0x71374491u, 0xb5c0fbcfu, 0xe9b5dba5u,
+    0x3956c25bu, 0x59f111f1u, 0x923f82a4u, 0xab1c5ed5u
+};
+
+static inline uint32_t rotr32(uint32_t x, unsigned n) {
+    return (x >> n) | (x << (32 - n));
+}
+
+uint64_t sha256_k_step(uint64_t state, uint64_t word, uint64_t round_idx) {
+    uint32_t e = (uint32_t)state;
+    uint32_t h = (uint32_t)(state >> 32);
+    uint32_t s1 = rotr32(e, 6) ^ rotr32(e, 11) ^ rotr32(e, 25);
+    uint32_t k = SHA256_K[round_idx & 7];
+    return (uint64_t)(h + s1 + (uint32_t)word + k);
+}
+
+static const int8_t QDOT_W[8] = { 3, -2, 5, -7, 11, -13, 17, -19 };
+
+int64_t qdot_table(uint64_t x_pack, int64_t bias) {
+    int64_t acc = bias;
+    for (int i = 0; i < 8; i++) {
+        int8_t x = (int8_t)((x_pack >> (i * 8)) & 0xFF);
+        acc += (int64_t)QDOT_W[i] * (int64_t)x;
+    }
+    return acc > 0 ? acc : 0;
+}
+"""
+        elf_obj = _compile_linux_elf_obj(c_src, "O2")
+        pe_bin = _compile_win64_c_to_pe(c_src, "O2", pic=True)
+
+        cases = (
+            ("read_and_bump_table", [2, 25], 42),
+            ("sha256_k_step", [0x510E527F9B05688C, 0x12345678, 3], None),
+            ("qdot_table", [0x0102030405060708, 100], None),
+        )
+        for fmt_name, bin_bytes in (("elf64", elf_obj), ("pe32+", pe_bin)):
+            _, default_crate = lift_dropin_binary(bin_bytes, module_name=f"def_{fmt_name}")
+            _, reloc_crate = lift_dropin_binary(
+                bin_bytes, module_name=f"os_{fmt_name}", data_base=MANTLEOS_DATA_BASE
+            )
+            self.assertEqual(reloc_crate.modules[0].data_segment.data_base, MANTLEOS_DATA_BASE)
+            self.assertGreater(len(reloc_crate.modules[0].data_segment.data), 0)
+
+            for entry, args, expected in cases:
+                with self.subTest(fmt=fmt_name, entry=entry, args=args):
+                    oracle = run_dropin_crate(default_crate, entry, args)
+                    if expected is not None:
+                        self.assertEqual(oracle, expected)
+                    # Relocated crate matches default oracle in interpreter AND Linux native host
+                    self.assertEqual(run_dropin_crate(reloc_crate, entry, args), oracle)
+                    self.assertEqual(_run_materialized_native(reloc_crate, entry, args), oracle)
+                    # Full drop-in pipeline with os_profile="mantleos" admits with data at MANTLEOS_DATA_BASE
+                    mantleos_elf = materialize_dropin_binary(
+                        bin_bytes, entry, args, os_profile="mantleos"
+                    )
+                    self._assert_mantleos_elf_admit(
+                        mantleos_elf, expect_data_vaddr=MANTLEOS_DATA_BASE
+                    )
 
 
 if __name__ == "__main__":

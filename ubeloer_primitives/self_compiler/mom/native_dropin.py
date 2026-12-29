@@ -31,6 +31,7 @@ from ubeloer_primitives.self_compiler.mom.dropin_runner import (
     lift_dropin_binary,
 )
 from ubeloer_primitives.self_compiler.mom.native_materialize import (
+    MANTLEOS_DATA_BASE,
     materialize_crate_to_elf64,
 )
 
@@ -43,19 +44,28 @@ def materialize_dropin_binary(
     fn_filter: Optional[List[str]] = None,
     *,
     os_profile: str = "linux",
+    data_base: Optional[int] = None,
 ) -> bytes:
     """Auto-detect and lift an ELF64/PE32+ binary, then return native ELF64 bytes.
 
     `entry` names the lifted function to invoke; `args` are passed through the
     target-ABI entry harness emitted by the native materializer. `os_profile`
     selects the output ELF64 layout and runtime harness (`"linux"` default or
-    `"mantleos"`). No dropped-in code is executed by this function.
+    `"mantleos"`). When `os_profile == "mantleos"` and `data_base is None`,
+    relocatable binary data sections are lifted into `MANTLEOS_DATA_BASE`
+    (`0x04100000`) inside the MantleOS guest load window; fixed-address linked
+    `ET_EXEC` binaries whose data cannot be relocated still fail closed.
+    No dropped-in code is executed by this function.
     """
     if not isinstance(data, (bytes, bytearray, memoryview)):
         raise DropinError("Dropped-in binary data must be bytes")
+    lift_data_base = (
+        MANTLEOS_DATA_BASE if (os_profile == "mantleos" and data_base is None) else data_base
+    )
     _, crate = lift_dropin_binary(
         bytes(data),
         module_name=module_name,
         fn_filter=fn_filter,
+        data_base=lift_data_base,
     )
     return materialize_crate_to_elf64(crate, entry, args, os_profile=os_profile)

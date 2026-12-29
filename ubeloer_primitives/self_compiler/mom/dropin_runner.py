@@ -60,18 +60,24 @@ def lift_dropin_binary(
     data: bytes,
     module_name: str = "dropin",
     fn_filter: Optional[List[str]] = None,
+    *,
+    data_base: Optional[int] = None,
 ) -> Tuple[BinaryFormat, MicroopCrate]:
     """Auto-detect format and lift a dropped-in binary into a MOM MicroopCrate."""
     fmt = detect_binary_format(data)
     if fmt is BinaryFormat.ELF64_LINUX:
         try:
-            crate = lift_elf64_to_mom(data, module_name=module_name, fn_filter=fn_filter)
+            crate = lift_elf64_to_mom(
+                data, module_name=module_name, fn_filter=fn_filter, data_base=data_base
+            )
         except ElfLiftError as exc:
             raise DropinError(f"ELF64 lift failed: {exc}") from exc
         return fmt, crate
     if fmt is BinaryFormat.PE32PLUS_WINDOWS:
         try:
-            crate = lift_pe32plus_to_mom(data, module_name=module_name, fn_filter=fn_filter)
+            crate = lift_pe32plus_to_mom(
+                data, module_name=module_name, fn_filter=fn_filter, data_base=data_base
+            )
         except PeLiftError as exc:
             raise DropinError(f"PE32+ lift failed: {exc}") from exc
         return fmt, crate

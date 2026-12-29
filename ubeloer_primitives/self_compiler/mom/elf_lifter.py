@@ -2719,8 +2719,18 @@ def lift_elf64_to_mom(
     data: bytes,
     module_name: str = "lifted_elf",
     fn_filter: Optional[List[str]] = None,
+    *,
+    data_base: Optional[int] = None,
 ) -> MicroopCrate:
     """Parse an x86-64 ELF64 object/executable and lift its functions into a MOM MicroopCrate."""
+    if data_base is not None:
+        if isinstance(data_base, bool) or not isinstance(data_base, int):
+            raise ElfLiftError(f"Explicit data_base must be an int (got {type(data_base).__name__})")
+        if data_base < 0x10000 or data_base > 0x7FFF00000000 or (data_base & 0xFFF) != 0:
+            raise ElfLiftError(
+                f"Explicit data_base 0x{data_base:x} must be page-aligned within [0x10000, 0x7fff00000000]"
+            )
+    synth_data_base = GLOBAL_DATA_BASE if data_base is None else data_base
     obj = parse_elf64(data)
     text_sec = obj.sections_by_name.get(".text")
     if text_sec is None:
@@ -2745,7 +2755,7 @@ def lift_elf64_to_mom(
     section_bases: Dict[int, int] = {}
     vaddr_ranges: List[Tuple[int, int, int]] = []
     mapped_sections: List[Tuple[int, int, int]] = []
-    data_base: Optional[int] = None
+    out_data_base: Optional[int] = None
     data_sections = [
         sec for sec in obj.sections
         if sec.index != 0 and sec.sh_size > 0
@@ -2758,11 +2768,16 @@ def lift_elf64_to_mom(
         # initializers already in the image stay valid without heuristic rewriting.
         min_vaddr = min(sec.sh_addr for sec in data_sections)
         max_end = max(sec.sh_addr + sec.sh_size for sec in data_sections)
+        if data_base is not None and min_vaddr != data_base:
+            raise ElfLiftError(
+                f"Cannot relocate fixed-address linked ET_EXEC data (0x{min_vaddr:x}) "
+                f"to explicit data_base 0x{data_base:x}"
+            )
         if min_vaddr < 0x10000 or max_end - min_vaddr > 64 * 1024 * 1024:
             raise ElfLiftError(
                 f"Linked ET_EXEC data range 0x{min_vaddr:x}..0x{max_end:x} cannot be mapped safely"
             )
-        data_base = min_vaddr
+        out_data_base = min_vaddr
         data_blob = bytearray(max_end - min_vaddr)
         for sec in data_sections:
             off = sec.sh_addr - min_vaddr
@@ -2780,11 +2795,13 @@ def lift_elf64_to_mom(
             section_bases[sec.index] = aligned
             mapped_sections.append((sec.sh_addr, sec.sh_addr + sec.sh_size, aligned))
             if linked:
-                vaddr_ranges.append((sec.sh_addr, sec.sh_addr + sec.sh_size, GLOBAL_DATA_BASE + aligned))
+                vaddr_ranges.append((sec.sh_addr, sec.sh_addr + sec.sh_size, synth_data_base + aligned))
             if sec.sh_type == 8:
                 data_blob.extend(b"\x00" * sec.sh_size)
             else:
                 data_blob.extend(sec.data[:sec.sh_size].ljust(sec.sh_size, b"\x00"))
+        if data_base is not None and len(data_blob) > 0:
+            out_data_base = data_base
 
     def _resolve_vaddr(vaddr: int) -> Optional[int]:
         for start, end, synth_base in vaddr_ranges:
@@ -2876,7 +2893,7 @@ def lift_elf64_to_mom(
                 if resolved is not None:
                     data_sym_addrs[sym.index] = resolved
             else:
-                data_sym_addrs[sym.index] = GLOBAL_DATA_BASE + section_bases[sym.st_shndx] + sym.st_value
+                data_sym_addrs[sym.index] = synth_data_base + section_bases[sym.st_shndx] + sym.st_value
 
     # Apply relocations that live in data sections (e.g. global pointer
     # initializers such as `.quad .LC0`). Unresolved symbols (e.g. text labels
@@ -2901,7 +2918,7 @@ def lift_elf64_to_mom(
             elif rl.r_type in (R_X86_64_PC32, R_X86_64_PLT32):
                 if off + 4 > len(data_blob):
                     continue
-                p_addr = GLOBAL_DATA_BASE + off
+                p_addr = synth_data_base + off
                 val = (sym_addr + rl.r_addend - p_addr) & 0xFFFFFFFF
                 struct.pack_into("<I", data_blob, off, val)
 
@@ -3015,6 +3032,6 @@ def lift_elf64_to_mom(
     mod = MicroopModule(
         name=module_name,
         functions=functions,
-        data_segment=DataSegment(data=bytes(data_blob), data_base=data_base),
+        data_segment=DataSegment(data=bytes(data_blob), data_base=out_data_base),
     )
     return MicroopCrate(name=module_name, target=Target.X86_64Linux, modules=[mod])

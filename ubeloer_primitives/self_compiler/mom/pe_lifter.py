@@ -814,8 +814,18 @@ def lift_pe32plus_to_mom(
     module_name: str = "lifted_pe",
     fn_filter: Optional[List[str]] = None,
     fn_sizes: Optional[Dict[str, int]] = None,
+    *,
+    data_base: Optional[int] = None,
 ) -> MicroopCrate:
     """Parse a Windows PE32+ x86-64 image and lift its functions into a MOM MicroopCrate."""
+    if data_base is not None:
+        if isinstance(data_base, bool) or not isinstance(data_base, int):
+            raise PeLiftError(f"Explicit data_base must be an int (got {type(data_base).__name__})")
+        if data_base < 0x10000 or data_base > 0x7FFF00000000 or (data_base & 0xFFF) != 0:
+            raise PeLiftError(
+                f"Explicit data_base 0x{data_base:x} must be page-aligned within [0x10000, 0x7fff00000000]"
+            )
+    synth_data_base = GLOBAL_DATA_BASE if data_base is None else data_base
     image = parse_pe32plus(data)
     if image.imports_present or image.delay_imports_present:
         imports = image.imports or []
@@ -942,7 +952,7 @@ def lift_pe32plus_to_mom(
     def _map_rva_to_data_addr(rva: int) -> Optional[int]:
         for start_rva, end_rva, blob_off in mapped_data_ranges:
             if start_rva <= rva < end_rva:
-                return GLOBAL_DATA_BASE + blob_off + (rva - start_rva)
+                return synth_data_base + blob_off + (rva - start_rva)
         return None
 
     def _map_rva_to_blob_off(rva: int, width: int) -> Optional[int]:
@@ -1041,7 +1051,10 @@ def lift_pe32plus_to_mom(
     mod = MicroopModule(
         name=module_name,
         functions=functions,
-        data_segment=DataSegment(data=bytes(data_blob)),
+        data_segment=DataSegment(
+            data=bytes(data_blob),
+            data_base=data_base if (data_base is not None and len(data_blob) > 0) else None,
+        ),
     )
     return MicroopCrate(name=module_name, target=Target.X86_64Windows, modules=[mod])
 
