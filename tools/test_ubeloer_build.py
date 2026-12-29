@@ -561,6 +561,44 @@ class BuildContracts(unittest.TestCase):
             run_with_timeout(run_swap_bj, timeout=5.0)
         self.assertTrue(os.path.exists(bj_path) and not bj_path.is_file())
 
+    def test_deep_json_build_json_rejected_by_cli_verify_and_quarantined_in_cache(self):
+        import hashlib
+
+        deep_json = "[" * 10000 + "]" * 10000
+
+        # 1. Actual CLI --verify rejects deeply nested build.json cleanly with no traceback
+        rel_dir = build(self.manifest, self.root / "rel_deep_cli")
+        baseline_sha = hashlib.sha256((rel_dir / "program").read_bytes()).hexdigest()
+        (rel_dir / "build.json").write_text(deep_json, encoding="utf-8")
+        res = subprocess.run(
+            [sys.executable, str(Path(ubeloer_build.__file__)), "--verify", str(rel_dir)],
+            capture_output=True, text=True, timeout=30,
+        )
+        self.assertNotEqual(res.returncode, 0)
+        self.assertNotIn("Traceback", res.stderr)
+        self.assertIn("Invalid build.json", res.stderr)
+
+        # 2. Poisoned warm build cache entry with deeply nested build.json quarantines and recovers cleanly
+        cache_dir = self.root / "deep_build_cache"
+        seed_out = build(self.manifest, self.root / "seed_deep", cache_dir=cache_dir)
+        self.assertEqual(hashlib.sha256((seed_out / "program").read_bytes()).hexdigest(), baseline_sha)
+        entry_dir = next(p for p in cache_dir.iterdir() if p.is_dir() and not p.name.startswith("."))
+        (entry_dir / "build.json").write_text(deep_json, encoding="utf-8")
+
+        rec_out = build(self.manifest, self.root / "rec_deep", cache_dir=cache_dir)
+        verify(rec_out, project_root=self.root, check_compiler=True)
+        self.assertEqual(hashlib.sha256((rec_out / "program").read_bytes()).hexdigest(), baseline_sha)
+        self.assertEqual(subprocess.run([str(rec_out / "program")]).returncode, 42)
+
+        # Subsequent run hits the rebuilt cache without invoking subprocess.run
+        hit_out = self.root / "hit_deep"
+        with mock.patch.object(
+            ubeloer_build.subprocess, "run", side_effect=AssertionError("expected warm cache hit")
+        ):
+            build(self.manifest, hit_out, cache_dir=cache_dir)
+        verify(hit_out, project_root=self.root, check_compiler=True)
+        self.assertEqual(hashlib.sha256((hit_out / "program").read_bytes()).hexdigest(), baseline_sha)
+
 
 if __name__ == "__main__":
     unittest.main()

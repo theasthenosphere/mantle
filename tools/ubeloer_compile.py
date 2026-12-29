@@ -264,7 +264,10 @@ def _verify_cached_entry(cache_root, cache_entry, expected_identity):
     for p in (meta_path, prog_path):
         if p.is_symlink() or not p.is_file():
             raise ValueError(f"Cached file missing or invalid: {p.name}")
-    meta = json.loads(_read_regular_text(meta_path))
+    try:
+        meta = json.loads(_read_regular_text(meta_path))
+    except (json.JSONDecodeError, UnicodeDecodeError, RecursionError) as exc:
+        raise ValueError(f"Invalid cached metadata JSON: {exc}") from exc
     if not isinstance(meta, dict) or set(meta.keys()) != _CACHE_META_KEYS:
         raise ValueError("Invalid cached metadata schema")
     for k, v in expected_identity.items():

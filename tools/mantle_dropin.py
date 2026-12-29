@@ -420,7 +420,7 @@ def _load_verify_cases(cases_path_str: str, verify_mom: bool) -> List[Dict[str, 
             object_pairs_hook=_reject_duplicate_json_keys,
             parse_constant=_reject_json_constant,
         )
-    except json.JSONDecodeError as exc:
+    except (json.JSONDecodeError, RecursionError) as exc:
         raise ValueError(f"invalid cases JSON: {exc}") from exc
     if not isinstance(raw, list) or not raw:
         raise ValueError("cases JSON must be a non-empty list of case objects")

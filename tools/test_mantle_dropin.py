@@ -655,6 +655,17 @@ class MantleDropinCliTests(unittest.TestCase):
                     self.assertEqual(d_swap["error_type"], "ValueError")
                     self.assertIn("regular file", d_swap["error"])
 
+            # 10. Deeply nested JSON cases file fails closed via actual CLI with structured JSON error and no traceback
+            deep_p = td_path / "deep.json"
+            deep_p.write_text("[" * 10000 + "]" * 10000, encoding="utf-8")
+            r_deep = _run_cli("verify", str(ret_pe), "--cases", str(deep_p), "--json")
+            self.assertEqual(r_deep.returncode, mantle_dropin.EXIT_ERROR)
+            self.assertEqual(r_deep.stderr, "")
+            d_deep = json.loads(r_deep.stdout)
+            self.assertEqual(d_deep["status"], "error")
+            self.assertEqual(d_deep["error_type"], "ValueError")
+            self.assertIn("invalid cases JSON", d_deep["error"])
+
 
 if __name__ == "__main__":
     unittest.main()

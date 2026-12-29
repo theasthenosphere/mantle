@@ -312,7 +312,7 @@ def verify(release_dir, project_root=None, check_compiler=False):
         raise ValueError("Missing or invalid program artifact in release directory")
     try:
         record = json.loads(ubeloer_compile._read_regular_text(build_json))
-    except (json.JSONDecodeError, UnicodeDecodeError) as e:
+    except (json.JSONDecodeError, UnicodeDecodeError, RecursionError) as e:
         raise ValueError(f"Invalid build.json: {e}") from e
     if not isinstance(record, dict) or set(record) != _RECORD_KEYS:
         raise ValueError("build.json must contain exact provenance schema keys")

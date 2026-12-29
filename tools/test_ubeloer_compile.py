@@ -670,6 +670,41 @@ class CompileTests(unittest.TestCase):
         self.assertEqual(len(opened_fds), 1)
         self.assertEqual(closed_fds, opened_fds)
 
+    def test_cache_dir_deep_json_meta_recovers_cleanly(self):
+        import hashlib
+
+        cache_dir = self.root / "deep_json_cache"
+        first = self.cli("--cache-dir", cache_dir, "--diagnostics-format", "json")
+        self.assertEqual(first.returncode, 0, first.stderr)
+        baseline_sha = hashlib.sha256(self.output.read_bytes()).hexdigest()
+
+        entry_dir = next(p for p in cache_dir.iterdir() if p.is_dir() and p.name.startswith("compile-"))
+        (entry_dir / "meta.json").write_text("[" * 10000 + "]" * 10000, encoding="utf-8")
+
+        out_rec = self.root / "prog_deep_rec"
+        rec = subprocess.run(
+            [sys.executable, str(Path(compiler.__file__)), str(self.source),
+             "-o", str(out_rec), "--cache-dir", str(cache_dir), "--diagnostics-format", "json"],
+            capture_output=True, text=True, timeout=30,
+        )
+        self.assertEqual(rec.returncode, 0, rec.stderr)
+        self.assertNotIn("Traceback", rec.stderr)
+        self.assertEqual(json.loads(rec.stdout)["cache"], "miss")
+        self.assertEqual(hashlib.sha256(out_rec.read_bytes()).hexdigest(), baseline_sha)
+        self.assertEqual(subprocess.run([str(out_rec)]).returncode, 42)
+
+        # Subsequent run hits the rebuilt cache cleanly
+        out_hit = self.root / "prog_deep_hit"
+        hit = subprocess.run(
+            [sys.executable, str(Path(compiler.__file__)), str(self.source),
+             "-o", str(out_hit), "--cache-dir", str(cache_dir), "--diagnostics-format", "json"],
+            capture_output=True, text=True, timeout=30,
+        )
+        self.assertEqual(hit.returncode, 0, hit.stderr)
+        self.assertEqual(json.loads(hit.stdout)["cache"], "hit")
+        self.assertEqual(hashlib.sha256(out_hit.read_bytes()).hexdigest(), baseline_sha)
+        self.assertEqual(subprocess.run([str(out_hit)]).returncode, 42)
+
 
 if __name__ == "__main__":
     unittest.main()
