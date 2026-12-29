@@ -41,13 +41,15 @@ def materialize_dropin_binary(
     args: Optional[List[int]] = None,
     module_name: str = "dropin",
     fn_filter: Optional[List[str]] = None,
+    *,
+    os_profile: str = "linux",
 ) -> bytes:
     """Auto-detect and lift an ELF64/PE32+ binary, then return native ELF64 bytes.
 
     `entry` names the lifted function to invoke; `args` are passed through the
-    target-ABI entry harness emitted by the native materializer. The returned
-    bytes are a standalone Linux x86-64 ELF64 executable image. No dropped-in
-    code is executed by this function.
+    target-ABI entry harness emitted by the native materializer. `os_profile`
+    selects the output ELF64 layout and runtime harness (`"linux"` default or
+    `"mantleos"`). No dropped-in code is executed by this function.
     """
     if not isinstance(data, (bytes, bytearray, memoryview)):
         raise DropinError("Dropped-in binary data must be bytes")
@@ -56,4 +58,4 @@ def materialize_dropin_binary(
         module_name=module_name,
         fn_filter=fn_filter,
     )
-    return materialize_crate_to_elf64(crate, entry, args)
+    return materialize_crate_to_elf64(crate, entry, args, os_profile=os_profile)

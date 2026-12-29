@@ -40,10 +40,18 @@ from ubeloer_primitives.self_compiler.mom.microop import (
     RegClass,
     Target,
 )
+from ubeloer_primitives.self_compiler.mom.native_dropin import (
+    materialize_dropin_binary,
+)
 from ubeloer_primitives.self_compiler.mom.native_materialize import (
     CODE_VADDR,
     FS_TLS_BASE,
     GS_TLS_BASE,
+    MANTLEOS_CODE_VADDR,
+    MANTLEOS_LOAD_LIMIT,
+    MANTLEOS_SCRATCH_BASE,
+    MANTLEOS_UBMETA_NOTE,
+    SCRATCH_BASE,
     MaterializeError,
     materialize_crate_to_elf64,
 )
@@ -2799,6 +2807,298 @@ uint64_t weighted_sum8(
                 self.assertEqual(run_dropin_crate(pe_crate, "weighted_sum8", args), oracle)
                 self.assertEqual(_run_materialized_native(elf_crate, "weighted_sum8", args), oracle)
                 self.assertEqual(_run_materialized_native(pe_crate, "weighted_sum8", args), oracle)
+
+    def _assert_mantleos_elf_admit(
+        self,
+        elf_bytes: bytes,
+        *,
+        expect_data_vaddr: int | None = None,
+    ) -> dict[str, object]:
+        """Strict Python mirror of MantleOS kernel elf_admit + build_release.validate_app."""
+        self.assertGreaterEqual(len(elf_bytes), 64)
+        self.assertEqual(elf_bytes[:6], b"\x7fELF\x02\x01")
+        hdr = struct.unpack_from("<16sHHIQQQIHHHHHH", elf_bytes, 0)
+        e_type, e_machine, e_version, e_entry, e_phoff = hdr[1], hdr[2], hdr[3], hdr[4], hdr[5]
+        e_ehsize, e_phentsize, e_phnum = hdr[8], hdr[9], hdr[10]
+        self.assertEqual(e_type, 2)        # ET_EXEC
+        self.assertEqual(e_machine, 62)    # EM_X86_64
+        self.assertEqual(e_version, 1)
+        self.assertEqual(e_ehsize, 64)
+        self.assertEqual(e_phentsize, 56)
+        self.assertGreaterEqual(e_phoff, 64)
+        self.assertGreaterEqual(e_phnum, 1)
+        self.assertLessEqual(e_phnum, 64)
+        self.assertLessEqual(e_phoff + e_phnum * e_phentsize, len(elf_bytes))
+
+        loads: list[tuple[int, int, int, int, int]] = []  # (va, memsz, filesz, off, flags)
+        note_ok = False
+        entry_ok = False
+        code_seg: tuple[int, int, int] | None = None
+
+        for i in range(e_phnum):
+            p_type, p_flags, p_off, p_vaddr, _p_paddr, p_filesz, p_memsz, _p_align = struct.unpack_from(
+                "<IIQQQQQQ", elf_bytes, e_phoff + i * e_phentsize
+            )
+            self.assertNotIn(p_type, (2, 3), "PT_DYNAMIC and PT_INTERP are forbidden in MantleOS")
+            self.assertLessEqual(p_off + p_filesz, len(elf_bytes))
+            if p_type == 1:  # PT_LOAD
+                self.assertNotEqual(p_flags & 3, 3, "W^X violation in PT_LOAD")
+                self.assertLessEqual(p_filesz, p_memsz)
+                self.assertGreaterEqual(p_vaddr, MANTLEOS_CODE_VADDR)
+                self.assertLessEqual(p_vaddr + p_memsz, MANTLEOS_LOAD_LIMIT)
+                if p_filesz > 0:
+                    self.assertEqual(p_off % 0x1000, p_vaddr % 0x1000)
+                self.assertNotIn(p_vaddr, (FS_TLS_BASE, GS_TLS_BASE))
+                loads.append((p_vaddr, p_memsz, p_filesz, p_off, p_flags))
+                if (p_flags & 1) and (p_vaddr <= e_entry < p_vaddr + p_memsz):
+                    entry_ok = True
+                    code_seg = (p_vaddr, p_off, p_filesz)
+            elif p_type == 4:  # PT_NOTE
+                self.assertEqual(p_filesz, len(MANTLEOS_UBMETA_NOTE))
+                note_raw = elf_bytes[p_off : p_off + p_filesz]
+                self.assertEqual(note_raw, MANTLEOS_UBMETA_NOTE)
+                namesz, descsz, typn = struct.unpack_from("<III", note_raw, 0)
+                self.assertEqual((namesz, descsz, typn), (8, 16, 1))
+                self.assertEqual(note_raw[12:20], b"UBELoER\x00")
+                self.assertEqual(struct.unpack_from("<IIII", note_raw, 20), (1, 0, 23, 0))
+                note_ok = True
+
+        self.assertTrue(entry_ok, "e_entry not inside executable PT_LOAD")
+        self.assertTrue(note_ok, "missing valid .note.ubmeta PT_NOTE")
+        assert code_seg is not None
+
+        # Zero overlap across PT_LOADs (page-level and byte-level)
+        page_ranges: list[tuple[int, int]] = []
+        for va, memsz, _fsz, _off, _flg in loads:
+            p0 = va & ~0xFFF
+            p1 = (va + memsz + 0xFFF) & ~0xFFF
+            for o0, o1 in page_ranges:
+                self.assertFalse(p0 < o1 and o0 < p1, f"overlapping PT_LOADs: 0x{p0:x}..0x{p1:x} vs 0x{o0:x}..0x{o1:x}")
+            page_ranges.append((p0, p1))
+
+        # Scratch PT_LOAD present at MANTLEOS_SCRATCH_BASE
+        scratch_segs = [s for s in loads if s[0] == MANTLEOS_SCRATCH_BASE]
+        self.assertEqual(len(scratch_segs), 1)
+        self.assertEqual(scratch_segs[0][1], 0x1000)
+        self.assertEqual(scratch_segs[0][2], 0)
+        self.assertEqual(scratch_segs[0][4], 6)
+
+        if expect_data_vaddr is not None:
+            data_segs = [s for s in loads if s[0] == expect_data_vaddr]
+            self.assertEqual(len(data_segs), 1)
+            self.assertEqual(data_segs[0][4], 6)
+
+        # Inspect _start harness: ends with int 0x80 (write), int 0x80 (exit), hlt (0xF4)
+        code_va, code_off, code_fsz = code_seg
+        entry_off = code_off + (e_entry - code_va)
+        code_tail = elf_bytes[entry_off : code_off + code_fsz]
+        hlt_idx = code_tail.index(b"\xcd\x80\xf4") + 3
+        harness = code_tail[:hlt_idx]
+        self.assertEqual(harness.count(b"\xcd\x80"), 2, "expected write+exit int 0x80 in MantleOS _start harness")
+        self.assertNotIn(b"\x0f\x05", harness, "Linux syscall opcode 0F 05 must not appear in MantleOS _start harness")
+
+        return {
+            "e_entry": e_entry,
+            "loads": loads,
+            "harness": harness,
+            "code_bytes": code_tail,
+        }
+
+    def test_mantleos_profile_linux_default_byte_identical(self) -> None:
+        """Default os_profile='linux' remains byte-for-byte identical to implicit default."""
+        rax = Operand.reg(PhysReg(RegClass.GPR, 0))
+        rdi = Operand.reg(PhysReg(RegClass.GPR, 7))
+        fn = MicroopFn(
+            name="add1",
+            microops=[
+                Microop(MicroopKind.MOV_R, [rax, rdi]),
+                Microop(MicroopKind.ADD_R, [rax, Operand.imm(1)]),
+                Microop(MicroopKind.RET, []),
+            ],
+        )
+        crate = MicroopCrate(
+            name="id_c",
+            target=Target.X86_64Linux,
+            modules=[MicroopModule(name="id_m", functions=[fn], data_segment=DataSegment(data=b""))],
+        )
+        implicit = materialize_crate_to_elf64(crate, "add1", [41])
+        explicit = materialize_crate_to_elf64(crate, "add1", [41], os_profile="linux")
+        self.assertEqual(implicit, explicit)
+        self.assertEqual(_run_materialized_native(crate, "add1", [41]), 42)
+
+    @unittest.skipUnless(shutil.which("gcc"), "gcc required for real drop-in ELF64/PE32+ MantleOS tests")
+    def test_mantleos_profile_real_elf64_and_pe32plus_dropin_ret42_and_scalar_args(self) -> None:
+        """Real GCC-compiled ELF64 and Win64 PE32+ binaries (ret42 + scalar args) lifted via
+        native_dropin.materialize_dropin_binary(..., os_profile='mantleos') satisfy MantleOS
+        kernel elf_admit + .note.ubmeta + ABI v1 int 0x80 harness invariants."""
+        c_src = """
+#include <stdint.h>
+int64_t ret42(void) { return 42; }
+int64_t add_mul(int64_t a, int64_t b) { return a * 3 + b; }
+"""
+        elf_obj = _compile_linux_elf_obj(c_src, "O2")
+        pe_bin = _compile_win64_c_to_pe(c_src, "O2", pic=True)
+
+        for fmt_name, bin_bytes in (("elf64", elf_obj), ("pe32+", pe_bin)):
+            _, crate = lift_dropin_binary(bin_bytes, module_name=f"mantleos_{fmt_name}")
+            for entry, args, expected in (("ret42", [], 42), ("add_mul", [10, 12], 42)):
+                with self.subTest(fmt=fmt_name, entry=entry, args=args):
+                    # Verify MOM + host Linux native oracle parity on the same lifted crate
+                    self.assertEqual(run_dropin_crate(crate, entry, args), expected)
+                    self.assertEqual(_run_materialized_native(crate, entry, args), expected)
+
+                    # Materialize via real drop-in pipeline with os_profile="mantleos"
+                    mantleos_elf = materialize_dropin_binary(
+                        bin_bytes,
+                        entry,
+                        args,
+                        module_name=f"mantleos_{fmt_name}",
+                        os_profile="mantleos",
+                    )
+                    self._assert_mantleos_elf_admit(mantleos_elf)
+
+    def test_mantleos_profile_scratch_relocation_and_in_window_data_segment(self) -> None:
+        """Virtual GPRs, >i32 imm ALU, flag preservation, BT_R CF merge, ROR_R non-RCX count,
+        and explicit in-window DataSegment emit MantleOS scratch addresses and zero Linux
+        fixed addresses (CODE_VADDR, SCRATCH_BASE, FS_TLS_BASE, GS_TLS_BASE)."""
+        rax = Operand.reg(PhysReg(RegClass.GPR, 0))
+        rdi = Operand.reg(PhysReg(RegClass.GPR, 7))
+        rsi = Operand.reg(PhysReg(RegClass.GPR, 6))
+        g16 = Operand.reg(PhysReg(RegClass.GPR, 16))
+        g17 = Operand.reg(PhysReg(RegClass.GPR, 17))
+        fn = MicroopFn(
+            name="complex_os",
+            microops=[
+                Microop(MicroopKind.MOV_R, [g16, rdi]),
+                Microop(MicroopKind.ADD_R, [g16, Operand.imm(0x1_0000_0001)]),  # >i32 imm temp
+                Microop(MicroopKind.CMP_R, [rdi, rsi, Operand.imm(64)]),
+                Microop(MicroopKind.ADD_R, [g16, Operand.imm(7)]),              # flag-preserving ALU
+                Microop(MicroopKind.BT_R, [g16, Operand.imm(3), Operand.imm(8)]),   # CF-only merge
+                Microop(MicroopKind.BR_IF, [Operand.label(7), Operand.cond(CC_EQ)]),
+                Microop(MicroopKind.ROR_R, [g16, rsi, Operand.imm(8)]),         # non-RCX count save
+                Microop(MicroopKind.MOV_R, [g17, g16]),
+                Microop(MicroopKind.MOV_R, [rax, g17]),
+                Microop(MicroopKind.RET, []),
+            ],
+        )
+        data_base = 0x04100000
+        crate = MicroopCrate(
+            name="os_complex",
+            target=Target.X86_64Linux,
+            modules=[
+                MicroopModule(
+                    name="os_m",
+                    functions=[fn],
+                    data_segment=DataSegment(data=struct.pack("<Q", 42), data_base=data_base),
+                )
+            ],
+        )
+        mantleos_elf = materialize_crate_to_elf64(crate, "complex_os", [10, 3], os_profile="mantleos")
+        info = self._assert_mantleos_elf_admit(mantleos_elf, expect_data_vaddr=data_base)
+        code_bytes = info["code_bytes"]
+        assert isinstance(code_bytes, (bytes, bytearray))
+        # Scratch slots in [0x041D0000, 0x041D1000) must be used
+        self.assertIn(struct.pack("<I", MANTLEOS_SCRATCH_BASE), code_bytes)
+        # No Linux fixed base addresses may leak into emitted code
+        for forbidden in (CODE_VADDR, SCRATCH_BASE, FS_TLS_BASE, GS_TLS_BASE):
+            self.assertNotIn(
+                struct.pack("<I", forbidden),
+                code_bytes,
+                f"Linux fixed address 0x{forbidden:x} leaked into MantleOS code",
+            )
+
+    def test_mantleos_profile_fail_closed_boundaries(self) -> None:
+        """Unknown os_profile, missing/out-of-window/overlapping DataSegment, TLS ops,
+        SYSCALL, and code-window overflow fail closed in os_profile='mantleos'."""
+        rax = Operand.reg(PhysReg(RegClass.GPR, 0))
+        ok_fn = MicroopFn(
+            name="f",
+            microops=[Microop(MicroopKind.LOAD_IMM, [rax, Operand.imm(42)]), Microop(MicroopKind.RET, [])],
+        )
+        ok_crate = MicroopCrate(
+            name="c",
+            target=Target.X86_64Linux,
+            modules=[MicroopModule(name="m", functions=[ok_fn], data_segment=DataSegment(data=b""))],
+        )
+
+        # 1. Unknown os_profile values
+        for bad_profile in ("freebsd", "", "MANTLEOS", 123, None):
+            with self.subTest(bad_profile=bad_profile):
+                with self.assertRaisesRegex(MaterializeError, "Unsupported os_profile"):
+                    materialize_crate_to_elf64(ok_crate, "f", os_profile=bad_profile)  # type: ignore[arg-type]
+
+        # 2. DataSegment boundary rejections
+        data_cases = [
+            ("missing_data_base", DataSegment(data=b"\x01\x02", data_base=None), "without explicit in-window data_base"),
+            ("linux_global_base", DataSegment(data=b"\x01\x02", data_base=GLOBAL_DATA_BASE), "outside MantleOS load window"),
+            ("below_window", DataSegment(data=b"\x01\x02", data_base=MANTLEOS_CODE_VADDR - 0x1000), "outside MantleOS load window"),
+            ("above_window", DataSegment(data=b"\x01" * 0x1000, data_base=MANTLEOS_LOAD_LIMIT - 0x800), "outside MantleOS load window"),
+            ("overlaps_scratch", DataSegment(data=b"\x01\x02", data_base=MANTLEOS_SCRATCH_BASE), "overlaps scratch"),
+            ("overlaps_code", DataSegment(data=b"\x01\x02", data_base=MANTLEOS_CODE_VADDR), "overlaps code"),
+        ]
+        for label, dseg, regex in data_cases:
+            with self.subTest(data_case=label):
+                crate = MicroopCrate(
+                    name=label,
+                    target=Target.X86_64Linux,
+                    modules=[MicroopModule(name="m", functions=[ok_fn], data_segment=dseg)],
+                )
+                with self.assertRaisesRegex(MaterializeError, regex):
+                    materialize_crate_to_elf64(crate, "f", os_profile="mantleos")
+
+        # 3. TLS-dependent ops fail closed in MantleOS
+        tls_cases = [
+            ("fs_imm", [Microop(MicroopKind.LOAD_IMM, [rax, Operand.imm(FS_TLS_BASE + 0x28)]), Microop(MicroopKind.RET, [])]),
+            ("gs_imm", [Microop(MicroopKind.LOAD_IMM, [rax, Operand.imm(GS_TLS_BASE + 0x30)]), Microop(MicroopKind.RET, [])]),
+            ("fs_mem", [Microop(MicroopKind.LOAD_R, [rax, Operand.mem(PhysReg(RegClass.GPR, 7), FS_TLS_BASE + 0x28), Operand.imm(8)]), Microop(MicroopKind.RET, [])]),
+            ("gs_mem", [Microop(MicroopKind.STORE_R, [Operand.mem(PhysReg(RegClass.GPR, 7), GS_TLS_BASE + 0x30), rax, Operand.imm(8)]), Microop(MicroopKind.RET, [])]),
+        ]
+        for label, mops in tls_cases:
+            with self.subTest(tls_case=label):
+                crate = MicroopCrate(
+                    name=label,
+                    target=Target.X86_64Linux,
+                    modules=[MicroopModule(name="m", functions=[MicroopFn(name="f", microops=mops)], data_segment=DataSegment(data=b""))],
+                )
+                with self.assertRaisesRegex(MaterializeError, "TLS-dependent operation"):
+                    materialize_crate_to_elf64(crate, "f", os_profile="mantleos")
+
+        # 4. SYSCALL remains fail closed
+        syscall_crate = MicroopCrate(
+            name="sc",
+            target=Target.X86_64Linux,
+            modules=[
+                MicroopModule(
+                    name="m",
+                    functions=[MicroopFn(name="f", microops=[Microop(MicroopKind.SYSCALL, []), Microop(MicroopKind.RET, [])])],
+                    data_segment=DataSegment(data=b""),
+                )
+            ],
+        )
+        with self.assertRaisesRegex(MaterializeError, "unsupported MicroopKind SYSCALL"):
+            materialize_crate_to_elf64(syscall_crate, "f", os_profile="mantleos")
+
+        # 5. Real dropped-in ELF64 and PE32+ with global data (lifted outside MantleOS window) fail closed
+        if shutil.which("gcc"):
+            c_global = "#include <stdint.h>\nstatic int64_t g_val = 7;\nint64_t read_g(int64_t x) { g_val += x; return g_val; }\n"
+            for fmt_name, bin_bytes in (
+                ("elf64", _compile_linux_elf_obj(c_global, "O2")),
+                ("pe32+", _compile_win64_c_to_pe(c_global, "O2", pic=True)),
+            ):
+                with self.subTest(dropin_global=fmt_name):
+                    with self.assertRaisesRegex(MaterializeError, "outside MantleOS load window|without explicit in-window data_base"):
+                        materialize_dropin_binary(bin_bytes, "read_g", [1], os_profile="mantleos")
+
+        # 6. Code overflow past MANTLEOS_SCRATCH_BASE fails closed
+        huge_nops = [Microop(MicroopKind.NOP, [])] * ((MANTLEOS_SCRATCH_BASE - MANTLEOS_CODE_VADDR) + 16)
+        huge_nops.append(Microop(MicroopKind.RET, []))
+        huge_crate = MicroopCrate(
+            name="huge_code",
+            target=Target.X86_64Linux,
+            modules=[MicroopModule(name="m", functions=[MicroopFn(name="f", microops=huge_nops)], data_segment=DataSegment(data=b""))],
+        )
+        with self.assertRaisesRegex(MaterializeError, "exceeds MantleOS load window"):
+            materialize_crate_to_elf64(huge_crate, "f", os_profile="mantleos")
 
 
 if __name__ == "__main__":

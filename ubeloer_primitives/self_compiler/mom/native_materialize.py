@@ -26,6 +26,7 @@ Scope & boundaries:
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 import struct
 from typing import Dict, List, Optional, Tuple
 
@@ -88,6 +89,105 @@ _FLAGS_CF_STACK_TOP = SCRATCH_BASE + 136
 FS_TLS_BASE = int(getattr(_microop_mod, "FS_TLS_BASE", 0x30000000))
 GS_TLS_BASE = int(getattr(_microop_mod, "GS_TLS_BASE", 0x30100000))
 TLS_REGION_SIZE = int(getattr(_microop_mod, "TLS_REGION_SIZE", 0x1000))
+
+# MantleOS guest admission window and ABI v1 note constants
+MANTLEOS_CODE_VADDR = 0x04000000
+MANTLEOS_LOAD_LIMIT = 0x041E0000
+MANTLEOS_STACK_TOP = 0x041F0000
+MANTLEOS_SCRATCH_BASE = 0x041D0000
+# 36-byte .note.ubmeta: namesz=8, descsz=16, type=1, name="UBELoER\0", desc=(1, 0, 23, 0)
+MANTLEOS_UBMETA_NOTE = (
+    struct.pack("<III", 8, 16, 1)
+    + b"UBELoER\x00"
+    + struct.pack("<IIII", 1, 0, 23, 0)
+)
+
+
+@dataclass(frozen=True)
+class _MaterializeLayout:
+    os_profile: str
+    code_vaddr: int
+    scratch_base: int
+    fs_tls_base: Optional[int]
+    gs_tls_base: Optional[int]
+    load_limit: Optional[int]
+
+    def scratch_addr(self, idx: int) -> int:
+        if not (16 <= idx <= 19):
+            raise MaterializeError(f"Unsupported virtual GPR index {idx}")
+        return self.scratch_base + (idx - 16) * 8
+
+    @property
+    def save_vreg0_addr(self) -> int:
+        return self.scratch_base + 32
+
+    @property
+    def save_vreg1_addr(self) -> int:
+        return self.scratch_base + 40
+
+    @property
+    def save_imm_tmp_addr(self) -> int:
+        return self.scratch_base + 48
+
+    @property
+    def result_addr(self) -> int:
+        return self.scratch_base + 56
+
+    @property
+    def save_rsp_addr(self) -> int:
+        return self.scratch_base + 64
+
+    @property
+    def save_rcx_addr(self) -> int:
+        return self.scratch_base + 72
+
+    @property
+    def save_cf_tmp0_addr(self) -> int:
+        return self.scratch_base + 80
+
+    @property
+    def save_cf_tmp1_addr(self) -> int:
+        return self.scratch_base + 88
+
+    @property
+    def flags_slot_addr(self) -> int:
+        return self.scratch_base + 120
+
+    @property
+    def flags_stack_top(self) -> int:
+        return self.scratch_base + 128
+
+    @property
+    def flags_cf_slot_addr(self) -> int:
+        return self.scratch_base + 128
+
+    @property
+    def flags_cf_stack_top(self) -> int:
+        return self.scratch_base + 136
+
+
+_LINUX_LAYOUT = _MaterializeLayout(
+    os_profile="linux",
+    code_vaddr=CODE_VADDR,
+    scratch_base=SCRATCH_BASE,
+    fs_tls_base=FS_TLS_BASE,
+    gs_tls_base=GS_TLS_BASE,
+    load_limit=None,
+)
+
+_MANTLEOS_LAYOUT = _MaterializeLayout(
+    os_profile="mantleos",
+    code_vaddr=MANTLEOS_CODE_VADDR,
+    scratch_base=MANTLEOS_SCRATCH_BASE,
+    fs_tls_base=None,
+    gs_tls_base=None,
+    load_limit=MANTLEOS_LOAD_LIMIT,
+)
+
+_PROFILE_LAYOUTS: Dict[str, _MaterializeLayout] = {
+    "linux": _LINUX_LAYOUT,
+    "mantleos": _MANTLEOS_LAYOUT,
+}
 
 _FLAG_CLOBBERING_KINDS = frozenset({
     MicroopKind.ADD_R,
@@ -225,13 +325,14 @@ def _check_gpr(op: Operand) -> int:
     return idx
 
 
-def _resolve_regs(
+def _resolve_regs_with_layout(
     buf: bytearray,
     read_regs: List[int],
     write_regs: List[int],
-) -> Tuple[Dict[int, int], List[Tuple[int, int]]]:
+    layout: _MaterializeLayout = _LINUX_LAYOUT,
+) -> Tuple[Dict[int, int], List[Tuple[int, int, int]]]:
     """Map any virtual scratch GPRs (16..19) onto temporary hardware regs (R11/R10),
-    saving/restoring them via SCRATCH_BASE without modifying RSP or RFLAGS.
+    saving/restoring them via layout.scratch_base without modifying RSP or RFLAGS.
 
     Returns (vreg_to_hw, restore_plan) where restore_plan is emitted after the op.
     """
@@ -256,22 +357,26 @@ def _resolve_regs(
     if len(chosen) < len(all_virtual):
         raise MaterializeError("Scratch register exhaustion: no free temporary hardware register")
 
-    save_addrs = [_SAVE_VREG0_ADDR, _SAVE_VREG1_ADDR]
+    save_addrs = [layout.save_vreg0_addr, layout.save_vreg1_addr]
     mapping: Dict[int, int] = {}
     restore_plan: List[Tuple[int, int, int]] = []  # (vreg_or_neg, hw_reg, save_addr)
     for idx_i, (vreg, hw) in enumerate(zip(all_virtual, chosen)):
         mapping[vreg] = hw
         _emit_mov_abs32_store(buf, save_addrs[idx_i], hw)
         if vreg in read_regs:
-            _emit_mov_abs32_load(buf, hw, _scratch_addr(vreg))
+            _emit_mov_abs32_load(buf, hw, layout.scratch_addr(vreg))
         restore_plan.append((vreg if vreg in write_regs else -1, hw, save_addrs[idx_i]))
     return mapping, restore_plan
 
 
-def _finish_regs(buf: bytearray, restore_plan: List[Tuple[int, int, int]]) -> None:
+def _finish_regs_with_layout(
+    buf: bytearray,
+    restore_plan: List[Tuple[int, int, int]],
+    layout: _MaterializeLayout = _LINUX_LAYOUT,
+) -> None:
     for vreg_write, hw, save_addr in reversed(restore_plan):
         if vreg_write >= 16:
-            _emit_mov_abs32_store(buf, _scratch_addr(vreg_write), hw)
+            _emit_mov_abs32_store(buf, layout.scratch_addr(vreg_write), hw)
         _emit_mov_abs32_load(buf, hw, save_addr)
 
 
@@ -281,7 +386,13 @@ def _encode_alu_rr(buf: bytearray, opcode: int, dst: int, src: int) -> None:
     buf.append(_modrm(3, src & 7, dst & 7))
 
 
-def _encode_alu_ri(buf: bytearray, ext: int, dst: int, imm: int) -> None:
+def _encode_alu_ri_with_layout(
+    buf: bytearray,
+    ext: int,
+    dst: int,
+    imm: int,
+    layout: _MaterializeLayout = _LINUX_LAYOUT,
+) -> None:
     if _fits_i8(imm):
         buf.append(_rex(w=1, b=(dst >> 3)))
         buf.append(0x83)
@@ -293,14 +404,14 @@ def _encode_alu_ri(buf: bytearray, ext: int, dst: int, imm: int) -> None:
         buf.append(_modrm(3, ext, dst & 7))
         buf.extend(struct.pack("<i", imm))
     else:
-        # Load 64-bit imm into a temp register saved to the disjoint _SAVE_IMM_TMP_ADDR slot
-        # (never collides with _resolve_regs's _SAVE_VREG0_ADDR / _SAVE_VREG1_ADDR).
+        # Load 64-bit imm into a temp register saved to the disjoint save_imm_tmp_addr slot
+        # (never collides with _resolve_regs's save_vreg0_addr / save_vreg1_addr).
         tmp = 11 if dst != 11 else 10
-        _emit_mov_abs32_store(buf, _SAVE_IMM_TMP_ADDR, tmp)
+        _emit_mov_abs32_store(buf, layout.save_imm_tmp_addr, tmp)
         _emit_mov_r64_imm64(buf, tmp, imm)
         rr_op = {0: 0x01, 4: 0x21, 1: 0x09, 6: 0x31, 5: 0x29, 7: 0x39}[ext]
         _encode_alu_rr(buf, rr_op, dst, tmp)
-        _emit_mov_abs32_load(buf, tmp, _SAVE_IMM_TMP_ADDR)
+        _emit_mov_abs32_load(buf, tmp, layout.save_imm_tmp_addr)
 
 
 def _compute_flags_live_after(mops: List[Microop]) -> List[bool]:
@@ -354,42 +465,42 @@ def _compute_flags_live_after(mops: List[Microop]) -> List[bool]:
     return live_out
 
 
-def _emit_save_flags_redzone_safe(buf: bytearray) -> None:
-    """Save RFLAGS into _FLAGS_SLOT_ADDR without writing to program stack or SysV red zone,
+def _emit_save_flags_with_layout(buf: bytearray, layout: _MaterializeLayout = _LINUX_LAYOUT) -> None:
+    """Save RFLAGS into layout.flags_slot_addr without writing to program stack or SysV red zone,
     and restore original program RSP before the guarded instruction executes."""
-    _emit_mov_abs32_store(buf, _SAVE_RSP_ADDR, 4)        # mov [_SAVE_RSP_ADDR], rsp
-    _emit_mov_r64_imm64(buf, 4, _FLAGS_STACK_TOP)        # mov rsp, _FLAGS_STACK_TOP
-    buf.append(0x9C)                                     # pushfq -> [_FLAGS_SLOT_ADDR]
-    _emit_mov_abs32_load(buf, 4, _SAVE_RSP_ADDR)         # mov rsp, [_SAVE_RSP_ADDR]
+    _emit_mov_abs32_store(buf, layout.save_rsp_addr, 4)
+    _emit_mov_r64_imm64(buf, 4, layout.flags_stack_top)
+    buf.append(0x9C)                                     # pushfq -> [flags_slot_addr]
+    _emit_mov_abs32_load(buf, 4, layout.save_rsp_addr)
 
 
-def _emit_restore_flags_redzone_safe(buf: bytearray) -> None:
-    """Restore RFLAGS from _FLAGS_SLOT_ADDR without touching program stack or SysV red zone."""
-    _emit_mov_abs32_store(buf, _SAVE_RSP_ADDR, 4)        # mov [_SAVE_RSP_ADDR], rsp
-    _emit_mov_r64_imm64(buf, 4, _FLAGS_SLOT_ADDR)        # mov rsp, _FLAGS_SLOT_ADDR
-    buf.append(0x9D)                                     # popfq <- [_FLAGS_SLOT_ADDR]
-    _emit_mov_abs32_load(buf, 4, _SAVE_RSP_ADDR)         # mov rsp, [_SAVE_RSP_ADDR]
+def _emit_restore_flags_with_layout(buf: bytearray, layout: _MaterializeLayout = _LINUX_LAYOUT) -> None:
+    """Restore RFLAGS from layout.flags_slot_addr without touching program stack or SysV red zone."""
+    _emit_mov_abs32_store(buf, layout.save_rsp_addr, 4)
+    _emit_mov_r64_imm64(buf, 4, layout.flags_slot_addr)
+    buf.append(0x9D)                                     # popfq <- [flags_slot_addr]
+    _emit_mov_abs32_load(buf, 4, layout.save_rsp_addr)
 
 
-def _emit_merge_cf_into_saved_flags_redzone_safe(buf: bytearray) -> None:
-    """Merge current hardware CF (bit 0) into saved RFLAGS at _FLAGS_SLOT_ADDR
+def _emit_merge_cf_with_layout(buf: bytearray, layout: _MaterializeLayout = _LINUX_LAYOUT) -> None:
+    """Merge current hardware CF (bit 0) into saved RFLAGS at layout.flags_slot_addr
     and restore RFLAGS, preserving all non-CF flags, registers, and SysV red zone."""
-    _emit_mov_abs32_store(buf, _SAVE_RSP_ADDR, 4)
-    _emit_mov_r64_imm64(buf, 4, _FLAGS_CF_STACK_TOP)
-    buf.append(0x9C)                                     # pushfq -> [_FLAGS_CF_SLOT_ADDR]
-    _emit_mov_abs32_load(buf, 4, _SAVE_RSP_ADDR)
+    _emit_mov_abs32_store(buf, layout.save_rsp_addr, 4)
+    _emit_mov_r64_imm64(buf, 4, layout.flags_cf_stack_top)
+    buf.append(0x9C)                                     # pushfq -> [flags_cf_slot_addr]
+    _emit_mov_abs32_load(buf, 4, layout.save_rsp_addr)
 
-    _emit_mov_abs32_store(buf, _SAVE_CF_TMP0_ADDR, 11)
-    _emit_mov_abs32_store(buf, _SAVE_CF_TMP1_ADDR, 10)
-    _emit_mov_abs32_load(buf, 11, _FLAGS_SLOT_ADDR)
-    _encode_alu_ri(buf, 4, 11, -2)                       # and r11, ~1 (clear old CF)
-    _emit_mov_abs32_load(buf, 10, _FLAGS_CF_SLOT_ADDR)
-    _encode_alu_ri(buf, 4, 10, 1)                        # and r10, 1  (isolate new CF)
-    _encode_alu_rr(buf, 0x09, 11, 10)                    # or  r11, r10
-    _emit_mov_abs32_store(buf, _FLAGS_SLOT_ADDR, 11)
-    _emit_mov_abs32_load(buf, 10, _SAVE_CF_TMP1_ADDR)
-    _emit_mov_abs32_load(buf, 11, _SAVE_CF_TMP0_ADDR)
-    _emit_restore_flags_redzone_safe(buf)
+    _emit_mov_abs32_store(buf, layout.save_cf_tmp0_addr, 11)
+    _emit_mov_abs32_store(buf, layout.save_cf_tmp1_addr, 10)
+    _emit_mov_abs32_load(buf, 11, layout.flags_slot_addr)
+    _encode_alu_ri_with_layout(buf, 4, 11, -2, layout=layout)  # and r11, ~1 (clear old CF)
+    _emit_mov_abs32_load(buf, 10, layout.flags_cf_slot_addr)
+    _encode_alu_ri_with_layout(buf, 4, 10, 1, layout=layout)   # and r10, 1  (isolate new CF)
+    _encode_alu_rr(buf, 0x09, 11, 10)                          # or  r11, r10
+    _emit_mov_abs32_store(buf, layout.flags_slot_addr, 11)
+    _emit_mov_abs32_load(buf, 10, layout.save_cf_tmp1_addr)
+    _emit_mov_abs32_load(buf, 11, layout.save_cf_tmp0_addr)
+    _emit_restore_flags_with_layout(buf, layout=layout)
 
 
 def _emit_rotate_imm(buf: bytearray, ext: int, hd: int, width: int, cnt: int) -> None:
@@ -439,11 +550,51 @@ def _emit_rotate_cl(buf: bytearray, ext: int, hd: int, width: int) -> None:
 def _encode_function(
     fn: MicroopFn,
     fn_ids_to_name: Dict[int, str],
+    layout: _MaterializeLayout = _LINUX_LAYOUT,
 ) -> Tuple[bytes, List[Tuple[int, str]]]:
     """Encode one MOM MicroopFn to native x86-64 bytes.
 
     Returns (code_bytes, call_fixups) where call_fixups are (rel32_offset, callee_name).
     """
+    if layout.os_profile == "mantleos":
+        for mop_idx, mop in enumerate(fn.microops):
+            for op in mop.operands:
+                val: Optional[int] = None
+                if op.tag == "imm":
+                    val = int(op.value)
+                elif op.tag == "mem" and isinstance(op.value, tuple) and len(op.value) >= 2:
+                    val = int(op.value[1])
+                if val is not None and (
+                    FS_TLS_BASE <= val < FS_TLS_BASE + TLS_REGION_SIZE
+                    or GS_TLS_BASE <= val < GS_TLS_BASE + TLS_REGION_SIZE
+                ):
+                    raise MaterializeError(
+                        f"{fn.name}@{mop_idx}: TLS-dependent operation (0x{val:x}) is unsupported "
+                        f"in os_profile='mantleos'"
+                    )
+
+    def _resolve_regs(
+        b: bytearray, r: List[int], w: List[int]
+    ) -> Tuple[Dict[int, int], List[Tuple[int, int, int]]]:
+        return _resolve_regs_with_layout(b, r, w, layout=layout)
+
+    def _finish_regs(b: bytearray, rp: List[Tuple[int, int, int]]) -> None:
+        _finish_regs_with_layout(b, rp, layout=layout)
+
+    def _encode_alu_ri(b: bytearray, ext: int, dst: int, imm: int) -> None:
+        _encode_alu_ri_with_layout(b, ext, dst, imm, layout=layout)
+
+    def _emit_save_flags_redzone_safe(b: bytearray) -> None:
+        _emit_save_flags_with_layout(b, layout=layout)
+
+    def _emit_restore_flags_redzone_safe(b: bytearray) -> None:
+        _emit_restore_flags_with_layout(b, layout=layout)
+
+    def _emit_merge_cf_into_saved_flags_redzone_safe(b: bytearray) -> None:
+        _emit_merge_cf_with_layout(b, layout=layout)
+
+    _SAVE_RCX_ADDR = layout.save_rcx_addr
+
     buf = bytearray()
     mop_offsets: List[int] = []
     # (rel32_pos_in_buf, target_mop_idx)
@@ -1373,6 +1524,7 @@ def _encode_function(
 def _emit_start_harness(
     target: Target,
     args: List[int],
+    layout: _MaterializeLayout = _LINUX_LAYOUT,
 ) -> Tuple[bytes, int]:
     """Emit `_start` ABI harness for Linux SysV or Windows Win64 calling convention.
 
@@ -1418,20 +1570,37 @@ def _emit_start_harness(
     call_rel32_pos = len(buf)
     buf.extend(b"\x00\x00\x00\x00")
 
-    # Store 64-bit RAX result at _RESULT_ADDR
-    _emit_mov_abs32_store(buf, _RESULT_ADDR, 0)
+    # Store 64-bit RAX result at layout.result_addr
+    _emit_mov_abs32_store(buf, layout.result_addr, 0)
 
-    # sys_write(fd=1, buf=_RESULT_ADDR, count=8)
-    _emit_mov_r64_imm64(buf, 0, 1)             # rax = SYS_write
-    _emit_mov_r64_imm64(buf, 7, 1)             # rdi = stdout (1)
-    _emit_mov_r64_imm64(buf, 6, _RESULT_ADDR)  # rsi = &_RESULT_ADDR
-    _emit_mov_r64_imm64(buf, 2, 8)             # rdx = 8 bytes
-    buf.extend((0x0F, 0x05))                   # syscall
+    if layout.os_profile == "linux":
+        # sys_write(fd=1, buf=result_addr, count=8)
+        _emit_mov_r64_imm64(buf, 0, 1)                   # rax = SYS_write
+        _emit_mov_r64_imm64(buf, 7, 1)                   # rdi = stdout (1)
+        _emit_mov_r64_imm64(buf, 6, layout.result_addr)  # rsi = &result_addr
+        _emit_mov_r64_imm64(buf, 2, 8)                   # rdx = 8 bytes
+        buf.extend((0x0F, 0x05))                         # syscall
 
-    # sys_exit(0)
-    _emit_mov_r64_imm64(buf, 0, 60)            # rax = SYS_exit
-    _emit_mov_r64_imm64(buf, 7, 0)             # rdi = 0
-    buf.extend((0x0F, 0x05))                   # syscall
+        # sys_exit(0)
+        _emit_mov_r64_imm64(buf, 0, 60)                  # rax = SYS_exit
+        _emit_mov_r64_imm64(buf, 7, 0)                   # rdi = 0
+        buf.extend((0x0F, 0x05))                         # syscall
+    elif layout.os_profile == "mantleos":
+        # MantleOS ABI v1 write(1, result_addr, 8) via int 0x80
+        _emit_mov_r64_imm64(buf, 0, 1)                   # rax = ABI v1 SYS_write (1)
+        _emit_mov_r64_imm64(buf, 7, 1)                   # rdi = stdout/serial (1)
+        _emit_mov_r64_imm64(buf, 6, layout.result_addr)  # rsi = in-window &result_addr
+        _emit_mov_r64_imm64(buf, 2, 8)                   # rdx = 8 bytes
+        buf.extend((0xCD, 0x80))                         # int 0x80
+
+        # MantleOS ABI v1 exit(low32(result)) via int 0x80
+        _emit_mov_abs32_load(buf, 7, layout.result_addr) # rdi = result
+        buf.extend((0x89, 0xFF))                         # mov edi, edi (zero-extend low 32 bits)
+        _emit_mov_r64_imm64(buf, 0, 0)                   # rax = ABI v1 SYS_exit (0)
+        buf.extend((0xCD, 0x80))                         # int 0x80
+        buf.append(0xF4)                                 # hlt
+    else:
+        raise MaterializeError(f"Unsupported os_profile: {layout.os_profile!r}")
 
     return bytes(buf), call_rel32_pos
 
@@ -1468,8 +1637,22 @@ def materialize_crate_to_elf64(
     crate: MicroopCrate,
     entry: str,
     args: Optional[List[int]] = None,
+    *,
+    os_profile: str = "linux",
 ) -> bytes:
-    """Materialize a supported MOM MicroopCrate into a standalone Linux x86-64 ELF64 binary."""
+    """Materialize a supported MOM MicroopCrate into a standalone x86-64 ELF64 binary.
+
+    `os_profile="linux"` (default) emits a host Linux x86-64 ELF64 executable.
+    `os_profile="mantleos"` emits a MantleOS-admissible ELF64 with `.note.ubmeta`
+    (`PT_NOTE`), in-window loads `[0x04000000, 0x041e0000)`, and ABI v1 `int 0x80`
+    write+exit harness (no Linux `syscall` harness, no TLS setup).
+    """
+    if not isinstance(os_profile, str) or os_profile not in _PROFILE_LAYOUTS:
+        raise MaterializeError(
+            f"Unsupported os_profile {os_profile!r} (expected 'linux' or 'mantleos')"
+        )
+    layout = _PROFILE_LAYOUTS[os_profile]
+
     if not crate.modules:
         raise MaterializeError("MicroopCrate contains no modules")
     if len(crate.modules) != 1:
@@ -1486,7 +1669,7 @@ def materialize_crate_to_elf64(
         raise MaterializeError(f"Entry function '{entry}' not found in crate")
 
     call_args = _validate_entry_args(args)
-    start_stub, start_call_pos = _emit_start_harness(crate.target, call_args)
+    start_stub, start_call_pos = _emit_start_harness(crate.target, call_args, layout=layout)
 
     code_blob = bytearray(start_stub)
     fn_offsets: Dict[str, int] = {}
@@ -1498,7 +1681,7 @@ def materialize_crate_to_elf64(
         code_blob.extend(b"\x90" * pad)
         fn_off = len(code_blob)
         fn_offsets[fn.name] = fn_off
-        fn_bytes, fn_calls = _encode_function(fn, fn_ids_to_name)
+        fn_bytes, fn_calls = _encode_function(fn, fn_ids_to_name, layout=layout)
         for rel_off, callee in fn_calls:
             all_call_fixups.append((fn_off + rel_off, callee))
         code_blob.extend(fn_bytes)
@@ -1516,29 +1699,67 @@ def materialize_crate_to_elf64(
     data_bytes = mod.data_segment.data if mod.data_segment else b""
     has_data = len(data_bytes) > 0
     explicit_base = getattr(mod.data_segment, "data_base", None) if mod.data_segment else None
-    data_vaddr = int(explicit_base) if explicit_base is not None else GLOBAL_DATA_BASE
+    is_mantleos = layout.os_profile == "mantleos"
 
-    # Program headers: Code RX, [optional Data RW], Scratch RW, FS TLS RW, GS TLS RW
-    phnum = 5 if has_data else 4
-    ehdr_size = 64
-    phdr_size = 56
-    code_file_off = (ehdr_size + phnum * phdr_size + 15) & ~15
-    entry_vaddr = CODE_VADDR + code_file_off
+    if is_mantleos:
+        if has_data and explicit_base is None:
+            raise MaterializeError(
+                "Non-empty DataSegment without explicit in-window data_base is unsupported in os_profile='mantleos'"
+            )
+        data_vaddr = int(explicit_base) if explicit_base is not None else 0
+        # Program headers: Code RX, [optional Data RW], Scratch RW, PT_NOTE (.note.ubmeta)
+        phnum = 4 if has_data else 3
+        ehdr_size = 64
+        phdr_size = 56
+        note_file_off = ehdr_size + phnum * phdr_size
+        code_file_off = (note_file_off + len(MANTLEOS_UBMETA_NOTE) + 15) & ~15
+    else:
+        data_vaddr = int(explicit_base) if explicit_base is not None else GLOBAL_DATA_BASE
+        # Program headers: Code RX, [optional Data RW], Scratch RW, FS TLS RW, GS TLS RW
+        phnum = 5 if has_data else 4
+        ehdr_size = 64
+        phdr_size = 56
+        note_file_off = 0
+        code_file_off = (ehdr_size + phnum * phdr_size + 15) & ~15
+
+    entry_vaddr = layout.code_vaddr + code_file_off
     code_filesz = code_file_off + len(code_blob)
-    code_page_end = (CODE_VADDR + code_filesz + 0xFFF) & ~0xFFF
+    code_page_end = (layout.code_vaddr + code_filesz + 0xFFF) & ~0xFFF
+
+    if is_mantleos:
+        assert layout.load_limit is not None
+        if code_page_end > layout.scratch_base or layout.scratch_base + 0x1000 > layout.load_limit:
+            raise MaterializeError(
+                f"Materialized code 0x{layout.code_vaddr:x}..0x{code_page_end:x} exceeds "
+                f"MantleOS load window [0x{MANTLEOS_CODE_VADDR:x}, 0x{MANTLEOS_LOAD_LIMIT:x})"
+            )
 
     # Validate data_vaddr bounds and ensure zero page-level overlap with fixed segments
     if has_data:
-        if data_vaddr < 0x10000 or data_vaddr + len(data_bytes) > 0x7FFF00000000:
-            raise MaterializeError(f"DataSegment.data_base 0x{data_vaddr:x} out of user-space bounds")
+        if is_mantleos:
+            assert layout.load_limit is not None
+            if data_vaddr < MANTLEOS_CODE_VADDR or data_vaddr + len(data_bytes) > layout.load_limit:
+                raise MaterializeError(
+                    f"DataSegment.data_base 0x{data_vaddr:x}..0x{data_vaddr + len(data_bytes):x} "
+                    f"outside MantleOS load window [0x{MANTLEOS_CODE_VADDR:x}, 0x{MANTLEOS_LOAD_LIMIT:x})"
+                )
+        else:
+            if data_vaddr < 0x10000 or data_vaddr + len(data_bytes) > 0x7FFF00000000:
+                raise MaterializeError(f"DataSegment.data_base 0x{data_vaddr:x} out of user-space bounds")
         d_start = data_vaddr & ~0xFFF
         d_end = (data_vaddr + len(data_bytes) + 0xFFF) & ~0xFFF
+        if is_mantleos and d_end > MANTLEOS_LOAD_LIMIT:
+            raise MaterializeError(
+                f"DataSegment page-aligned end 0x{d_end:x} exceeds MantleOS load limit 0x{MANTLEOS_LOAD_LIMIT:x}"
+            )
         reserved = [
-            ("code", CODE_VADDR, code_page_end),
-            ("scratch", SCRATCH_BASE, SCRATCH_BASE + 0x1000),
-            ("fs_tls", FS_TLS_BASE, FS_TLS_BASE + TLS_REGION_SIZE),
-            ("gs_tls", GS_TLS_BASE, GS_TLS_BASE + TLS_REGION_SIZE),
+            ("code", layout.code_vaddr, code_page_end),
+            ("scratch", layout.scratch_base, layout.scratch_base + 0x1000),
         ]
+        if layout.fs_tls_base is not None:
+            reserved.append(("fs_tls", layout.fs_tls_base, layout.fs_tls_base + TLS_REGION_SIZE))
+        if layout.gs_tls_base is not None:
+            reserved.append(("gs_tls", layout.gs_tls_base, layout.gs_tls_base + TLS_REGION_SIZE))
         for seg_name, r_start, r_end in reserved:
             if d_start < r_end and r_start < d_end:
                 raise MaterializeError(
@@ -1571,14 +1792,14 @@ def materialize_crate_to_elf64(
     # PT_LOAD 0: Code segment (R | X)
     elf.extend(struct.pack(
         "<IIQQQQQQ",
-        1,              # PT_LOAD
-        5,              # PF_R | PF_X
-        0,              # p_offset
-        CODE_VADDR,     # p_vaddr
-        CODE_VADDR,     # p_paddr
-        code_filesz,    # p_filesz
-        code_filesz,    # p_memsz
-        0x1000,         # p_align
+        1,                  # PT_LOAD
+        5,                  # PF_R | PF_X
+        0,                  # p_offset
+        layout.code_vaddr,  # p_vaddr
+        layout.code_vaddr,  # p_paddr
+        code_filesz,        # p_filesz
+        code_filesz,        # p_memsz
+        0x1000,             # p_align
     ))
 
     # PT_LOAD 1 (optional): Crate data_segment at data_vaddr (R | W)
@@ -1595,32 +1816,49 @@ def materialize_crate_to_elf64(
             0x1000,            # p_align
         ))
 
-    # PT_LOAD: Scratch bank at SCRATCH_BASE (R | W, zero-filled NOBITS)
+    # PT_LOAD: Scratch bank at layout.scratch_base (R | W, zero-filled NOBITS)
     elf.extend(struct.pack(
         "<IIQQQQQQ",
-        1,              # PT_LOAD
-        6,              # PF_R | PF_W
-        0,              # p_offset
-        SCRATCH_BASE,   # p_vaddr
-        SCRATCH_BASE,   # p_paddr
-        0,              # p_filesz (zero-filled by kernel)
-        0x1000,         # p_memsz (4KB)
-        0x1000,         # p_align
+        1,                    # PT_LOAD
+        6,                    # PF_R | PF_W
+        0,                    # p_offset
+        layout.scratch_base,  # p_vaddr
+        layout.scratch_base,  # p_paddr
+        0,                    # p_filesz (zero-filled by kernel)
+        0x1000,               # p_memsz (4KB)
+        0x1000,               # p_align
     ))
 
-    # PT_LOAD: Synthetic FS_TLS_BASE and GS_TLS_BASE pages (R | W, zero-filled NOBITS)
-    for tls_base in (FS_TLS_BASE, GS_TLS_BASE):
+    if is_mantleos:
+        # PT_NOTE: 36-byte .note.ubmeta ABI v1 descriptor
+        note_vaddr = layout.code_vaddr + note_file_off
         elf.extend(struct.pack(
             "<IIQQQQQQ",
-            1,                # PT_LOAD
-            6,                # PF_R | PF_W
-            0,                # p_offset
-            tls_base,         # p_vaddr
-            tls_base,         # p_paddr
-            0,                # p_filesz (zero-filled by kernel)
-            TLS_REGION_SIZE,  # p_memsz
-            0x1000,           # p_align
+            4,                           # PT_NOTE
+            4,                           # PF_R
+            note_file_off,               # p_offset
+            note_vaddr,                  # p_vaddr
+            note_vaddr,                  # p_paddr
+            len(MANTLEOS_UBMETA_NOTE),   # p_filesz (36)
+            len(MANTLEOS_UBMETA_NOTE),   # p_memsz (36)
+            4,                           # p_align
         ))
+        elf.extend(MANTLEOS_UBMETA_NOTE)
+    else:
+        # PT_LOAD: Synthetic FS_TLS_BASE and GS_TLS_BASE pages (R | W, zero-filled NOBITS)
+        assert layout.fs_tls_base is not None and layout.gs_tls_base is not None
+        for tls_base in (layout.fs_tls_base, layout.gs_tls_base):
+            elf.extend(struct.pack(
+                "<IIQQQQQQ",
+                1,                # PT_LOAD
+                6,                # PF_R | PF_W
+                0,                # p_offset
+                tls_base,         # p_vaddr
+                tls_base,         # p_paddr
+                0,                # p_filesz (zero-filled by kernel)
+                TLS_REGION_SIZE,  # p_memsz
+                0x1000,           # p_align
+            ))
 
     # Pad to code_file_off and append code
     elf.extend(b"\x00" * (code_file_off - len(elf)))
