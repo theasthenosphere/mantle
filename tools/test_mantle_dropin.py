@@ -74,9 +74,15 @@ class MantleDropinCliTests(unittest.TestCase):
                     ins = _run_cli("inspect", str(bin_path), "--json")
                     self.assertEqual(ins.returncode, 0, ins.stderr)
                     ins_data = json.loads(ins.stdout)
+                    self.assertEqual(ins_data["status"], "ok")
                     self.assertEqual(ins_data["format"], expected_fmt)
                     self.assertEqual(ins_data["target"], expected_target)
                     self.assertIn("dropin_mix", ins_data["functions"])
+                    self.assertGreater(ins_data["function_op_counts"]["dropin_mix"], 0)
+                    self.assertEqual(
+                        ins_data["total_ops"],
+                        sum(ins_data["function_op_counts"].values()),
+                    )
 
                     # 2. materialize --json + execute materialized ELF directly
                     out_elf = td_path / f"out_{expected_fmt.replace('+', 'p')}.elf"
@@ -241,6 +247,94 @@ class MantleDropinCliTests(unittest.TestCase):
             r_pf = _run_cli("run", str(div0_pe), "--entry", "_entry")
             self.assertEqual(r_pf.returncode, mantle_dropin.EXIT_PROC_FAIL)
             self.assertIn("failed with exit code", r_pf.stderr)
+
+    def test_structured_json_errors_across_all_exit_codes(self) -> None:
+        """--json emits structured JSON error payloads on stdout for exit codes 1, 2, 3, and 124."""
+        import contextlib
+        import io
+
+        with tempfile.TemporaryDirectory(prefix="test-mantle-dropin-jerr-") as td:
+            td_path = Path(td)
+
+            # Exit 1: inspect bad magic --json
+            bad_bin = td_path / "bad.bin"
+            bad_bin.write_bytes(b"\x00asm\x01\x00\x00\x00")
+            r1 = _run_cli("inspect", str(bad_bin), "--json")
+            self.assertEqual(r1.returncode, mantle_dropin.EXIT_ERROR)
+            self.assertEqual(r1.stderr, "")
+            d1 = json.loads(r1.stdout)
+            self.assertEqual(d1["status"], "error")
+            self.assertEqual(d1["command"], "inspect")
+            self.assertEqual(d1["exit_code"], mantle_dropin.EXIT_ERROR)
+            self.assertEqual(d1["error_type"], "DropinError")
+            self.assertIn("Unsupported", d1["error"])
+
+            # Exit 1: materialize unsupported SYSCALL --json
+            sys_pe = td_path / "syscall.dll"
+            sys_pe.write_bytes(
+                build_minimal_pe32plus(bytes.fromhex("0f 05 c3"), exports={"_entry": 0}, entry_offset=0)
+            )
+            out_sys = td_path / "sys.elf"
+            r1m = _run_cli("materialize", str(sys_pe), "--entry", "_entry", "-o", str(out_sys), "--json")
+            self.assertEqual(r1m.returncode, mantle_dropin.EXIT_ERROR)
+            self.assertEqual(r1m.stderr, "")
+            self.assertFalse(out_sys.exists())
+            d1m = json.loads(r1m.stdout)
+            self.assertEqual(d1m["status"], "error")
+            self.assertEqual(d1m["command"], "materialize")
+            self.assertEqual(d1m["exit_code"], mantle_dropin.EXIT_ERROR)
+            self.assertEqual(d1m["error_type"], "MaterializeError")
+            self.assertIn("SYSCALL", d1m["error"])
+
+            # Exit 2: native process failure (SIGFPE) --json
+            div0_pe = td_path / "div0.dll"
+            div0_pe.write_bytes(
+                build_minimal_pe32plus(bytes.fromhex("31 c0 31 d2 f7 f8 c3"), exports={"_entry": 0}, entry_offset=0)
+            )
+            r2 = _run_cli("run", str(div0_pe), "--entry", "_entry", "--json")
+            self.assertEqual(r2.returncode, mantle_dropin.EXIT_PROC_FAIL)
+            self.assertEqual(r2.stderr, "")
+            d2 = json.loads(r2.stdout)
+            self.assertEqual(d2["status"], "error")
+            self.assertEqual(d2["command"], "run")
+            self.assertEqual(d2["exit_code"], mantle_dropin.EXIT_PROC_FAIL)
+            self.assertEqual(d2["error_type"], "ProcessError")
+            self.assertEqual(d2["format"], "pe32plus-windows")
+            self.assertEqual(d2["entry"], "_entry")
+            self.assertNotEqual(d2["returncode"], 0)
+
+            # Exit 3: --verify-mom parity mismatch --json
+            ret_pe = td_path / "ret42.dll"
+            ret_pe.write_bytes(
+                build_minimal_pe32plus(bytes.fromhex("b8 2a 00 00 00 c3"), exports={"_entry": 0}, entry_offset=0)
+            )
+            buf = io.StringIO()
+            with mock.patch.object(mantle_dropin, "run_dropin_binary", return_value=("pe32plus-windows", 99)):
+                with contextlib.redirect_stdout(buf):
+                    rc3 = mantle_dropin.main(["run", str(ret_pe), "--entry", "_entry", "--verify-mom", "--json"])
+            self.assertEqual(rc3, mantle_dropin.EXIT_PARITY_FAIL)
+            d3 = json.loads(buf.getvalue())
+            self.assertEqual(d3["status"], "error")
+            self.assertEqual(d3["command"], "run")
+            self.assertEqual(d3["exit_code"], mantle_dropin.EXIT_PARITY_FAIL)
+            self.assertEqual(d3["error_type"], "ParityMismatchError")
+            self.assertEqual(d3["native_u64"], 42)
+            self.assertEqual(d3["mom_u64"], 99)
+
+            # Exit 124: timeout --json
+            loop_pe = td_path / "loop.dll"
+            loop_pe.write_bytes(
+                build_minimal_pe32plus(bytes.fromhex("eb fe"), exports={"_entry": 0}, entry_offset=0)
+            )
+            r124 = _run_cli("run", str(loop_pe), "--entry", "_entry", "--timeout", "0.2", "--json")
+            self.assertEqual(r124.returncode, mantle_dropin.EXIT_TIMEOUT)
+            self.assertEqual(r124.stderr, "")
+            d124 = json.loads(r124.stdout)
+            self.assertEqual(d124["status"], "error")
+            self.assertEqual(d124["command"], "run")
+            self.assertEqual(d124["exit_code"], mantle_dropin.EXIT_TIMEOUT)
+            self.assertEqual(d124["error_type"], "TimeoutError")
+            self.assertEqual(d124["timeout_seconds"], 0.2)
 
 
 if __name__ == "__main__":

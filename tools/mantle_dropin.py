@@ -99,6 +99,30 @@ def _emit(payload: Dict[str, Any], as_json: bool, text_lines: Sequence[str]) -> 
             print(line)
 
 
+def _emit_error(
+    args: argparse.Namespace,
+    exit_code: int,
+    message: str,
+    error_type: str,
+    extra: Optional[Dict[str, Any]] = None,
+) -> int:
+    if getattr(args, "json", False):
+        payload: Dict[str, Any] = {
+            "status": "error",
+            "command": getattr(args, "subcmd", None),
+            "binary": str(getattr(args, "binary", "")) if hasattr(args, "binary") else None,
+            "exit_code": exit_code,
+            "error_type": error_type,
+            "error": message,
+        }
+        if extra:
+            payload.update(extra)
+        print(json.dumps(payload, indent=2, sort_keys=True))
+    else:
+        print(f"error: {message}", file=sys.stderr)
+    return exit_code
+
+
 def _fmt_str(fmt: Any) -> str:
     return str(fmt.value) if hasattr(fmt, "value") else str(fmt)
 
@@ -109,15 +133,20 @@ def _cmd_inspect(args: argparse.Namespace) -> int:
     fmt_name = _fmt_str(fmt)
     mod = crate.modules[0]
     fn_names = [fn.name for fn in mod.functions]
+    fn_op_counts = {fn.name: len(fn.microops) for fn in mod.functions}
+    total_ops = sum(fn_op_counts.values())
     data_size = len(mod.data_segment.data) if mod.data_segment is not None else 0
     data_base = mod.data_segment.data_base if mod.data_segment is not None else None
     payload = {
+        "status": "ok",
         "command": "inspect",
         "binary": str(args.binary),
         "format": fmt_name,
         "target": crate.target.name,
         "functions": fn_names,
         "function_count": len(fn_names),
+        "function_op_counts": fn_op_counts,
+        "total_ops": total_ops,
         "data_size": data_size,
         "data_base": f"0x{data_base:x}" if data_base is not None else None,
     }
@@ -125,6 +154,7 @@ def _cmd_inspect(args: argparse.Namespace) -> int:
         f"format: {fmt_name}",
         f"target: {crate.target.name}",
         f"functions ({len(fn_names)}): {', '.join(fn_names) if fn_names else '(none)'}",
+        f"total_ops: {total_ops}",
         f"data_segment: {data_size} bytes" + (f" @ 0x{data_base:x}" if data_base is not None else ""),
     ]
     _emit(payload, args.json, lines)
@@ -178,6 +208,7 @@ def _cmd_materialize(args: argparse.Namespace) -> int:
                 pass
 
     payload = {
+        "status": "ok",
         "command": "materialize",
         "binary": str(args.binary),
         "format": fmt_name,
@@ -223,28 +254,33 @@ def _cmd_run(args: argparse.Namespace) -> int:
                 timeout=timeout,
             )
         except subprocess.TimeoutExpired:
-            print(
-                f"error: materialized native process timed out after {timeout:.3g}s "
-                f"(entry={args.entry!r})",
-                file=sys.stderr,
+            return _emit_error(
+                args,
+                EXIT_TIMEOUT,
+                f"materialized native process timed out after {timeout:.3g}s (entry={args.entry!r})",
+                "TimeoutError",
+                extra={"format": fmt_name, "entry": args.entry, "timeout_seconds": timeout},
             )
-            return EXIT_TIMEOUT
 
     if proc.returncode != 0:
-        print(
-            f"error: materialized native process failed with exit code {proc.returncode} "
+        return _emit_error(
+            args,
+            EXIT_PROC_FAIL,
+            f"materialized native process failed with exit code {proc.returncode} "
             f"(entry={args.entry!r}, stderr={proc.stderr!r})",
-            file=sys.stderr,
+            "ProcessError",
+            extra={"format": fmt_name, "entry": args.entry, "returncode": proc.returncode},
         )
-        return EXIT_PROC_FAIL
 
     if len(proc.stdout) != 8:
-        print(
-            f"error: materialized native process wrote {len(proc.stdout)} bytes on stdout "
+        return _emit_error(
+            args,
+            EXIT_PROC_FAIL,
+            f"materialized native process wrote {len(proc.stdout)} bytes on stdout "
             f"(expected 8-byte RAX)",
-            file=sys.stderr,
+            "ProcessOutputError",
+            extra={"format": fmt_name, "entry": args.entry, "stdout_bytes": len(proc.stdout)},
         )
-        return EXIT_PROC_FAIL
 
     native_u64 = struct.unpack("<Q", proc.stdout)[0]
     native_i64 = _to_i64(native_u64)
@@ -260,16 +296,24 @@ def _cmd_run(args: argparse.Namespace) -> int:
         )
         mom_u64 = mom_raw & _MASK64
         if native_u64 != mom_u64:
-            print(
-                f"error: MOM parity mismatch for entry={args.entry!r}: "
+            return _emit_error(
+                args,
+                EXIT_PARITY_FAIL,
+                f"MOM parity mismatch for entry={args.entry!r}: "
                 f"native=0x{native_u64:016x} ({native_i64}) != "
                 f"mom=0x{mom_u64:016x} ({_to_i64(mom_u64)})",
-                file=sys.stderr,
+                "ParityMismatchError",
+                extra={
+                    "format": fmt_name,
+                    "entry": args.entry,
+                    "native_u64": native_u64,
+                    "mom_u64": mom_u64,
+                },
             )
-            return EXIT_PARITY_FAIL
         mom_verified = True
 
     payload: Dict[str, Any] = {
+        "status": "ok",
         "command": "run",
         "binary": str(args.binary),
         "format": fmt_name,
@@ -332,8 +376,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     try:
         return int(args.func(args))
     except (DropinError, MaterializeError, OSError, ValueError) as exc:
-        print(f"error: {exc}", file=sys.stderr)
-        return EXIT_ERROR
+        return _emit_error(args, EXIT_ERROR, str(exc), type(exc).__name__)
 
 
 if __name__ == "__main__":
