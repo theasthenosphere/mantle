@@ -400,5 +400,4 @@ d27ddbb876989cc9ca791a411c82969f1c61d5ae0f91dac2f80e6452358c8ebc  ./results/ripg
 cb3b1f8413ab65a54f1d9bbc1506b519f60a86e90ad60bef6668e015970c07a1  ./results/tooling-build-cache-parity/20261229T052800Z-dbc9678fd25f.json
 cc5da4515fc50c55d54793c78a217ef14b7f48e58dbebab555ab72ee746aa6fe  ./results/tooling-build-cache-parity/20261229T053058Z-9a330f4a64ba.json
 75404952fe9d1f493aa79919fcac65b51414ce8b154407317b7388f98221e873  ./results/utf8-readonly-and-string-surface/20261229T041200Z-daf813c8b7bd.json
-934da06fb811989ac9ba91c4aa971a1b68207160e35e89817ebc08b64342f94c  ./tests/__pycache__/test_cli.cpython-312.pyc
 9fdc13b5dba67966718f796072bcc1d64da3f7a145c628695484927deaee55c6  ./tests/test_cli.py
