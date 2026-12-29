@@ -16,6 +16,7 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import signal
 import socket
 import struct
@@ -160,6 +161,99 @@ def make_sidecar(elf: bytes) -> bytes:
     return b"SIDE" + struct.pack("<7I", 2, 32, 0, 32, 0, 32, len(elf)) + elf
 
 
+def evaluate_guest_evidence(
+    prelaunch: bytes,
+    tail: bytes,
+    expected_output: bytes,
+    expected_exit: int,
+    admitted_entry: int,
+    expect_entry: Optional[int] = None,
+) -> Dict[str, object]:
+    """Evaluate only post-launch serial bytes for attributed guest success.
+
+    Pre-launch boot/heartbeat/stale text cannot satisfy the exit marker,
+    entry address, output payload, or rejection checks. Output matching is a
+    raw byte check (heartbeat characters are never stripped from payload).
+    """
+    matches = re.findall(rb"SP E=([0-9A-Fa-f]+) X=([0-9A-Fa-f]+) K=1",
+                         tail.replace(b".", b"").replace(b"!", b""))
+    observed_entry = int(matches[-1][0], 16) if matches else None
+    observed_exit = int(matches[-1][1], 16) if matches else None
+    output_ok = (expected_output in tail) if expected_output else True
+    entry_override_conflict = expect_entry is not None and expect_entry != admitted_entry
+    entry_ok = (
+        observed_entry is not None
+        and observed_entry == admitted_entry
+        and not entry_override_conflict
+    )
+    flat_tail = tail.replace(b".", b"").replace(b"!", b"")
+    rejected = b"NUB" in flat_tail or b"ELBAD" in flat_tail
+    faults = (prelaunch + tail).count(b"F V=")
+    passed = (
+        observed_exit == expected_exit
+        and output_ok
+        and entry_ok
+        and faults == 0
+        and not rejected
+    )
+    return {
+        "observed_entry": f"0x{observed_entry:x}" if observed_entry is not None else None,
+        "observed_exit": observed_exit,
+        "expected_exit": expected_exit,
+        "expected_output_hex": expected_output.hex(),
+        "output_observed": output_ok,
+        "admitted_entry": f"0x{admitted_entry:x}",
+        "entry_ok": entry_ok,
+        "entry_override_conflict": entry_override_conflict,
+        "rejected": rejected,
+        "faults": faults,
+        "passed": passed,
+    }
+
+
+def run_self_tests() -> Tuple[bool, List[Dict[str, object]]]:
+    """Synthetic attribution regressions (no QEMU required)."""
+    pre = b"boot\r\nLNX_OK\r\nSP E=04002000 X=0000002A K=1\r\nRDY> ...."
+    good_tail = b"\r\n> spawn\r\nLNX_OK\r\nSP E=04002000 X=0000002A K=1\r\nRDY> ...."
+    cases = [
+        ("stale_prelaunch_only_fails",
+         pre, b"\r\n> spawn\r\n", b"LNX_OK", 42, 0x4002000, None, False),
+        ("stale_prelaunch_plus_valid_current_tail_passes",
+         pre, good_tail, b"LNX_OK", 42, 0x4002000, None, True),
+        ("current_result_missing_fails",
+         pre, b"\r\n> spawn\r\nLNX_OK\r\n", b"LNX_OK", 42, 0x4002000, None, False),
+        ("current_output_wrong_fails",
+         pre, b"\r\n> spawn\r\nBAD\r\nSP E=04002000 X=0000002A K=1\r\n",
+         b"LNX_OK", 42, 0x4002000, None, False),
+        ("current_exit_wrong_fails",
+         pre, b"\r\n> spawn\r\nLNX_OK\r\nSP E=04002000 X=00000001 K=1\r\n",
+         b"LNX_OK", 42, 0x4002000, None, False),
+        ("current_entry_wrong_fails",
+         pre, b"\r\n> spawn\r\nLNX_OK\r\nSP E=04002010 X=0000002A K=1\r\n",
+         b"LNX_OK", 42, 0x4002000, None, False),
+        ("entry_override_cannot_hide_mismatch",
+         pre, good_tail, b"LNX_OK", 42, 0x4002000, 0x4002010, False),
+        ("raw_output_not_normalized",
+         pre, b"\r\n> spawn\r\nx!y.z\r\nSP E=04002000 X=0000002A K=1\r\n",
+         b"!.", 42, 0x4002000, None, False),
+        ("raw_binary_output_exact_passes",
+         pre, b"\r\n> spawn\r\n" + b"\x2a\x00\x00\x00\x00\x00\x00\x00" +
+         b"\r\nSP E=04002000 X=0000002A K=1\r\n",
+         b"\x2a\x00\x00\x00\x00\x00\x00\x00", 42, 0x4002000, None, True),
+        ("fault_in_prelaunch_fails",
+         pre + b"\r\nF V=dead\r\n", good_tail, b"LNX_OK", 42, 0x4002000, None, False),
+    ]
+    results: List[Dict[str, object]] = []
+    all_ok = True
+    for name, prelaunch, tail, output, exit_code, entry, override, want in cases:
+        got = evaluate_guest_evidence(prelaunch, tail, output, exit_code, entry, override)
+        ok = bool(got["passed"]) == want
+        all_ok = all_ok and ok
+        results.append({"name": name, "want_passed": want,
+                        "got_passed": got["passed"], "ok": ok, "detail": got})
+    return all_ok, results
+
+
 class QMP:
     def __init__(self, path: Path, timeout: float = 15.0):
         deadline = time.monotonic() + timeout
@@ -227,16 +321,25 @@ def main() -> int:
                         help="existing kernel.elf; when omitted build pinned inputs into --out/kernel")
     parser.add_argument("--artifact", type=Path, default=None,
                         help="guest ELF to run; when omitted compile the built-in control app")
-    parser.add_argument("--out", type=Path, required=True, help="new output directory for isolated logs")
+    parser.add_argument("--out", type=Path, default=None,
+                        help="new output directory for isolated logs (required unless --self-test)")
     parser.add_argument("--expect-exit", type=lambda x: int(x, 0), default=42)
     parser.add_argument("--expect-output-hex", default="4c4e585f4f4b0a",
-                        help="required serial byte sequence (hex; default LNX_OK\\n for control app)")
+                        help="required raw serial byte sequence in post-launch tail (hex; default LNX_OK\\n)")
     parser.add_argument("--expect-entry", default=None,
-                        help="optional expected SP E= value (hex, e.g. 0x4002000)")
+                        help="optional redundant assertion of admitted entry (must equal admitted entry)")
     parser.add_argument("--boot-timeout", type=float, default=120.0)
     parser.add_argument("--run-timeout", type=float, default=60.0)
+    parser.add_argument("--self-test", action="store_true",
+                        help="run synthetic attribution tests and exit")
     args = parser.parse_args()
 
+    if args.self_test:
+        ok, results = run_self_tests()
+        print(json.dumps({"passed": ok, "tests": results}, indent=2))
+        return 0 if ok else 1
+    if args.out is None:
+        parser.error("--out is required unless --self-test")
     out = args.out.resolve()
     if out.exists():
         fail(f"output directory already exists: {out}")
@@ -247,16 +350,21 @@ def main() -> int:
         fail(f"MantleOS os root not found or missing kernel/: {os_root}")
     manifest, kernel_dir = verify_os_inputs(os_root)
 
-    compiler = args.compiler.resolve(strict=True)
-    if not os.access(compiler, os.X_OK):
-        fail(f"compiler is not executable: {compiler}")
-    compiler_sha = sha256_file(compiler)
+    compiler_needed = args.kernel is None or args.artifact is None
+    compiler: Optional[Path] = None
+    compiler_sha: Optional[str] = None
+    if compiler_needed:
+        compiler = args.compiler.resolve(strict=True)
+        if not os.access(compiler, os.X_OK):
+            fail(f"compiler is not executable: {compiler}")
+        compiler_sha = sha256_file(compiler)
 
     kernel_path: Path
     kernel_manifest: Optional[Dict[str, object]] = None
     if args.kernel is not None:
         kernel_path = args.kernel.resolve(strict=True)
     else:
+        assert compiler is not None
         build_kernel = os_root / "tools/build_kernel.py"
         if not build_kernel.is_file():
             fail(f"missing kernel builder: {build_kernel}")
@@ -284,12 +392,19 @@ def main() -> int:
             fail("built kernel does not match build-manifest.json")
 
     kernel_sha = sha256_file(kernel_path)
+    if kernel_manifest is None:
+        sibling_manifest = kernel_path.parent / "build-manifest.json"
+        if sibling_manifest.is_file():
+            candidate = json.loads(sibling_manifest.read_text())
+            if candidate.get("kernel_sha256") == kernel_sha:
+                kernel_manifest = candidate
 
     artifact_path: Path
     artifact_source: str = "provided"
     if args.artifact is not None:
         artifact_path = args.artifact.resolve(strict=True)
     else:
+        assert compiler is not None
         artifact_source = "built-in control source"
         control_src = out / "control.ub"
         control_src.write_text(CONTROL_SOURCE)
@@ -321,11 +436,26 @@ def main() -> int:
         return report_failure(out, f"guest ELF rejected by admission contract: {exc}",
                               {"artifact_sha256": sha256(elf), "artifact": str(artifact_path)})
 
+    admitted_entry = int(admission["entry"])
+    expect_entry_override = int(args.expect_entry, 0) if args.expect_entry is not None else None
+    if expect_entry_override is not None and expect_entry_override != admitted_entry:
+        return report_failure(
+            out, "--expect-entry conflicts with admitted artifact entry",
+            {"artifact_sha256": sha256(elf), "admitted_entry": f"0x{admitted_entry:x}",
+             "expect_entry": f"0x{expect_entry_override:x}"},
+        )
+
     sidecar = out / "guest.side"
     sidecar.write_bytes(make_sidecar(elf))
 
     serial = out / "serial.log"
-    qmp_path = out / "qemu.qmp"
+    # AF_UNIX socket paths are length-limited; keep the QMP socket in a short
+    # isolated temp directory even when --out is a long workspace path.
+    qmp_parent = Path("/tmp/opencode")
+    if not qmp_parent.is_dir():
+        qmp_parent = Path("/tmp")
+    qmp_dir = Path(tempfile.mkdtemp(prefix="mantleos-qmp-", dir=str(qmp_parent)))
+    qmp_path = qmp_dir / "q.sock"
     qemu_stderr = out / "qemu.err"
     kvm = os.access("/dev/kvm", os.W_OK)
     qemu_cmd = [
@@ -345,16 +475,19 @@ def main() -> int:
 
     report: Dict[str, object] = {
         "schema": "mantleos-binary-vertical-guest-gate-v1",
+        "gate_script_sha256": sha256_file(Path(__file__).resolve()),
         "os_root": str(os_root),
         "kernel_inputs_manifest": manifest,
-        "compiler_path": str(compiler),
+        "compiler_path": str(compiler) if compiler is not None else None,
         "compiler_sha256": compiler_sha,
+        "compiler_used": compiler_needed,
         "kernel_path": str(kernel_path),
         "kernel_sha256": kernel_sha,
         "kernel_build_manifest": kernel_manifest,
         "artifact_source": artifact_source,
         "artifact_path": str(artifact_path),
         "artifact_sha256": sha256(elf),
+        "admitted_entry": f"0x{admitted_entry:x}",
         "admission": admission,
         "sidecar_path": str(sidecar),
         "sidecar_sha256": sha256_file(sidecar),
@@ -388,39 +521,20 @@ def main() -> int:
             report["error"] = str(exc)
             report["passed"] = False
         else:
+            prelaunch = data[:before]
             tail = data[before:]
-            flat_tail = tail.replace(b".", b"").replace(b"!", b"")
             text = data.decode("latin-1", "replace")
-            flat_text = text.replace(".", "").replace("!", "")
-            m = re.search(r"SP E=([0-9A-Fa-f]+) X=([0-9A-Fa-f]+) K=1", flat_text)
-            observed_entry = int(m.group(1), 16) if m else None
-            observed_exit = int(m.group(2), 16) if m else None
-            output_ok = (expected_output in data) if expected_output else True
-            entry_ok = True
-            if args.expect_entry is not None:
-                entry_ok = observed_entry == int(args.expect_entry, 0)
-            faults = data.count(b"F V=")
-            passed = (
-                m is not None
-                and observed_exit == args.expect_exit
-                and output_ok
-                and entry_ok
-                and faults == 0
-                and b"NUB" not in flat_tail
-                and b"ELBAD" not in flat_tail
+            evaluated = evaluate_guest_evidence(
+                prelaunch, tail, expected_output, args.expect_exit,
+                admitted_entry, expect_entry_override,
             )
             report.update({
                 "serial_path": str(serial),
                 "boot_heartbeat_seen": True,
-                "observed_entry": f"0x{observed_entry:x}" if observed_entry is not None else None,
-                "observed_exit": observed_exit,
-                "expected_exit": args.expect_exit,
-                "expected_output_hex": expected_output.hex(),
-                "output_observed": output_ok,
-                "faults": faults,
+                "serial_before_offset": before,
+                **evaluated,
                 "fault_lines": [ln for ln in text.splitlines() if "F V=" in ln][-4:],
                 "serial_tail": tail[-2000:].decode("latin-1", "replace"),
-                "passed": passed,
             })
     finally:
         if client is not None:
@@ -442,6 +556,7 @@ def main() -> int:
                     pass
                 proc.wait(timeout=5)
         qemu_err_handle.close()
+        shutil.rmtree(qmp_dir, ignore_errors=True)
 
     (out / "report.json").write_text(json.dumps(report, indent=2, sort_keys=True) + "\n")
     print(json.dumps({k: report.get(k) for k in (
