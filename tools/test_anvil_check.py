@@ -3,6 +3,7 @@
 
 from pathlib import Path
 import json
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -192,6 +193,165 @@ class AnvilCheckTests(unittest.TestCase):
             r_err = anvil_check.check_sources(files, compiler, cache, rel_root=root, jobs=4)
             self.assertFalse(r_err["ok"])
             self.assertEqual([e["file"] for e in r_err["errors"]], ["m2.sigil"])
+
+    def test_lexical_comment_normalization_preserves_literals(self) -> None:
+        norm = anvil_check._strip_comments_and_norm
+        self.assertEqual(
+            norm('let a = "http://x/*y*/"; // tail\nlet b = 1;'),
+            'let a = "http://x/*y*/"; let b = 1;',
+        )
+        self.assertEqual(
+            norm('let a = "a\\"//b"; /* c */ let b = 2;'),
+            'let a = "a\\"//b"; let b = 2;',
+        )
+        self.assertEqual(
+            norm("let c = '/'; let d = '\\''; // tail\n"),
+            "let c = '/'; let d = '\\'';",
+        )
+        self.assertEqual(
+            norm('let s = r#"http://x /* y */"#; // t\n'),
+            'let s = r#"http://x /* y */"#;',
+        )
+        self.assertEqual(
+            norm('let s = br#"a//b"#; /* nested /* inner */ outer */ x'),
+            'let s = br#"a//b"#; x',
+        )
+        self.assertEqual(
+            norm("fn f<'a>(x: &'a str) -> &'a str { x } // c\n"),
+            "fn f<'a>(x: &'a str) -> &'a str { x }",
+        )
+        self.assertEqual(norm('let a = "a  b"; let b = 1;'), 'let a = "a  b"; let b = 1;')
+
+    def test_comment_marker_inside_string_cannot_hide_invalid_edit_and_old_cache_rejected(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="anvil-check-lex-") as td:
+            root = Path(td)
+            f = root / "app.sigil"
+            cache = root / "cache.json"
+            compiler = default_compiler()
+            valid = 'fn main() -> i32 { let s = "http://example"; let y: i32 = 7; y }\n'
+            bad = 'fn main() -> i32 { let s = "http://example"; let y: i32 = @; y }\n'
+
+            f.write_text(valid, encoding="utf-8")
+            r1 = anvil_check.check_sources([f], compiler, cache, rel_root=root)
+            self.assertTrue(r1["ok"], r1)
+            self.assertEqual(r1["files_checked"], ["app.sigil"])
+            self.assertEqual(r1["total_defs"], 1)
+            valid_cache = json.loads(cache.read_text(encoding="utf-8"))
+
+            # Real warm unchanged-source fast path still skips parse/probe/check.
+            with patch.object(anvil_check, "extract_definitions", side_effect=AssertionError("should skip parse")), \
+                 patch.object(anvil_check, "probe_supports_native_check", side_effect=AssertionError("should skip probe")), \
+                 patch.object(anvil_check, "run_anvil_check_on_file", side_effect=AssertionError("should skip check")):
+                r_warm = anvil_check.check_sources([f], compiler, cache, rel_root=root)
+            self.assertTrue(r_warm["ok"])
+            self.assertEqual(r_warm["files_checked"], [])
+            self.assertEqual(r_warm["files_skipped"], ["app.sigil"])
+            self.assertEqual(r_warm["cached_defs"], 1)
+
+            old_defs = anvil_check.extract_definitions(f, rel_root=root)
+            f.write_text(bad, encoding="utf-8")
+            new_defs = anvil_check.extract_definitions(f, rel_root=root)
+            self.assertNotEqual(old_defs[0].body_hash, new_defs[0].body_hash)
+
+            out = root / "bad.elf"
+            full = subprocess.run(
+                [str(compiler), str(f), str(out)], capture_output=True, text=True
+            )
+            self.assertNotEqual(full.returncode, 0)
+
+            # Incremental path reruns the file and fails like the full compiler.
+            r_bad_inc = anvil_check.check_sources([f], compiler, cache, rel_root=root)
+            self.assertFalse(r_bad_inc["ok"])
+            self.assertEqual(r_bad_inc["files_checked"], ["app.sigil"])
+            self.assertEqual([e["file"] for e in r_bad_inc["errors"]], ["app.sigil"])
+
+            # Simulate a poisoned pre-v3 cache: matching bad-file hash + old defs.
+            # Old schema must fail closed and never hide the invalid source.
+            poisoned = dict(valid_cache)
+            poisoned["schema_version"] = 2
+            poisoned["files"] = {"app.sigil": anvil_check._sha256_file(f)}
+            cache.write_text(json.dumps(poisoned), encoding="utf-8")
+            r_bad = anvil_check.check_sources([f], compiler, cache, rel_root=root)
+            self.assertFalse(r_bad["ok"])
+            self.assertEqual(r_bad["files_checked"], ["app.sigil"])
+            self.assertEqual([e["file"] for e in r_bad["errors"]], ["app.sigil"])
+            r_bad2 = anvil_check.check_sources([f], compiler, cache, rel_root=root)
+            self.assertFalse(r_bad2["ok"])
+            self.assertEqual(r_bad2["files_checked"], ["app.sigil"])
+
+            # Restoring valid source succeeds and refreshes to current schema.
+            f.write_text(valid, encoding="utf-8")
+            r_fixed = anvil_check.check_sources([f], compiler, cache, rel_root=root)
+            self.assertTrue(r_fixed["ok"], r_fixed)
+            self.assertEqual(
+                json.loads(cache.read_text(encoding="utf-8"))["schema_version"],
+                anvil_check.CACHE_SCHEMA_VERSION,
+            )
+
+    def test_fresh_cache_unresolved_call_matches_full_compiler_and_never_hides_failure(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="anvil-check-unresolved-") as td:
+            root = Path(td)
+            f = root / "unresolved.sigil"
+            f.write_text("fn main() -> i32 { missing_fn(1) }\n", encoding="utf-8")
+            compiler = default_compiler()
+            cache = root / "cache.json"
+
+            # Document the native front-end gap: raw --check exits 0, full compile rejects.
+            check_proc = subprocess.run(
+                [str(compiler), "--check", str(f)], capture_output=True, text=True
+            )
+            self.assertEqual(check_proc.returncode, 0)
+            out = root / "unresolved.elf"
+            full_proc = subprocess.run(
+                [str(compiler), str(f), str(out)], capture_output=True, text=True
+            )
+            self.assertNotEqual(full_proc.returncode, 0)
+            self.assertIn("unresolved symbol", full_proc.stderr)
+
+            # Fresh cache: anvil_check must match full compiler and fail closed.
+            r1 = anvil_check.check_sources([f], compiler, cache, rel_root=root)
+            self.assertFalse(r1["ok"])
+            self.assertEqual(r1["files_checked"], ["unresolved.sigil"])
+            self.assertEqual([e["file"] for e in r1["errors"]], ["unresolved.sigil"])
+            self.assertFalse(cache.exists())
+            r2 = anvil_check.check_sources([f], compiler, cache, rel_root=root)
+            self.assertFalse(r2["ok"])
+
+            # Warm unchanged-source skip is preserved after a valid check.
+            good = root / "good.sigil"
+            good.write_text("fn main() -> i32 { 7 }\n", encoding="utf-8")
+            good_cache = root / "good_cache.json"
+            r_good = anvil_check.check_sources([good], compiler, good_cache, rel_root=root)
+            self.assertTrue(r_good["ok"], r_good)
+            with patch.object(anvil_check, "probe_supports_native_check", side_effect=AssertionError("should skip probe")), \
+                 patch.object(anvil_check, "extract_definitions", side_effect=AssertionError("should skip parse")), \
+                 patch.object(anvil_check, "run_anvil_check_on_file", side_effect=AssertionError("should skip check")):
+                r_skip = anvil_check.check_sources([good], compiler, good_cache, rel_root=root)
+            self.assertTrue(r_skip["ok"])
+            self.assertEqual(r_skip["files_checked"], [])
+
+    def test_changed_file_outside_defs_is_rechecked_and_not_laundered(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="anvil-check-changed-") as td:
+            root = Path(td)
+            f = root / "app.sigil"
+            cache = root / "cache.json"
+            compiler = default_compiler()
+            f.write_text("fn main() -> i32 { 7 }\n", encoding="utf-8")
+            r1 = anvil_check.check_sources([f], compiler, cache, rel_root=root)
+            self.assertTrue(r1["ok"], r1)
+            old_hash = json.loads(cache.read_text(encoding="utf-8"))["files"]["app.sigil"]
+
+            # Invalid syntax outside extracted defs still changes file bytes; must recheck.
+            f.write_text("fn main() -> i32 { 7 }\nthis is garbage\n", encoding="utf-8")
+            r2 = anvil_check.check_sources([f], compiler, cache, rel_root=root)
+            self.assertFalse(r2["ok"])
+            self.assertEqual(r2["files_checked"], ["app.sigil"])
+            self.assertEqual(json.loads(cache.read_text(encoding="utf-8"))["files"]["app.sigil"], old_hash)
+
+            # Restoring the previously checked content is a valid warm hit.
+            f.write_text("fn main() -> i32 { 7 }\n", encoding="utf-8")
+            r3 = anvil_check.check_sources([f], compiler, cache, rel_root=root)
+            self.assertTrue(r3["ok"], r3)
 
 
 if __name__ == "__main__":

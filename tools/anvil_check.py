@@ -2,17 +2,21 @@
 """Anvil front-end check mode + definition-level dependency-aware incremental cache.
 
 Two-stage architecture:
-1. Fast front-end checking: invokes Anvil with `--check` (lex -> parse -> typecheck
-   -> ownership/borrow/move check -> MIR lowering), stopping before codegen/ELF emit.
-   Falls back gracefully to full compile-to-temp when given an older seed without `--check`.
+1. Fast front-end checking with authoritative validation: invokes Anvil with
+   `--check` (lex -> parse -> typecheck -> ownership/borrow/move check -> MIR
+   lowering), then full-compiles to temp so codegen/ELF unresolved-symbol errors
+   are caught too. Falls back to full compile-to-temp when given an older seed
+   without `--check`.
 2. Definition-level incremental cache: extracts every top-level definition (`fn`,
    `struct`, `enum`, `const`, `type`, `trait`, `impl` methods) in both Sigil and
-   Rust-surface files, hashes signature (`sig_hash`) and body (`body_hash`) separately,
-   and builds a definition dependency graph:
-   - Unchanged definition -> cache hit (0 work)
-   - Body-only edit -> invalidates ONLY that definition; callers reuse cached checks
+   Rust-surface files, hashes signature (`sig_hash`) and body (`body_hash`) separately
+   after lexically stripping comments only outside string/char/raw literals, and
+   builds a definition dependency graph:
+   - Unchanged files + definitions -> cache hit (0 work)
+   - Body-only edit -> invalidates that definition's file; callers reuse cached checks
    - Signature edit -> invalidates that definition AND all transitive callers
-   - Compiler seed SHA-256 change -> invalidates entire cache (fail-safe)
+   - Any changed file bytes -> rechecked even if normalized definition hashes match
+   - Compiler seed SHA-256 change or old cache schema -> invalidates entire cache (fail-safe)
    - Failed check -> never cached (fail-closed)
 """
 
@@ -39,7 +43,7 @@ if str(Path(__file__).resolve().parent) not in sys.path:
 
 from ubeloer_compile import default_compiler
 
-CACHE_SCHEMA_VERSION = 2
+CACHE_SCHEMA_VERSION = 3
 DEFAULT_CACHE_DIR = ROOT / ".anvil_cache"
 
 _IDENT_RE = re.compile(r"\b[A-Za-z_][A-Za-z0-9_]*\b")
@@ -72,11 +76,157 @@ def _sha256_file(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+def _scan_string_literal(text: str, start: int) -> int:
+    """Return index just past a double-quoted string starting at text[start] == '"'."""
+    i = start + 1
+    n = len(text)
+    while i < n:
+        ch = text[i]
+        if ch == "\\":
+            i += 2
+            continue
+        if ch == '"':
+            return i + 1
+        i += 1
+    return n  # Unterminated: preserve the remainder as literal text.
+
+
+def _char_literal_end(text: str, start: int) -> Optional[int]:
+    """Return index just past a char literal at text[start] == "'", or None for a lifetime."""
+    n = len(text)
+    i = start + 1
+    if i >= n:
+        return None
+    ch = text[i]
+    if ch.isalpha() or ch == "_":
+        j = i
+        while j < n and (text[j].isalnum() or text[j] == "_"):
+            j += 1
+        if j < n and text[j] == "'" and j - i == 1:
+            return j + 1
+        return None  # Lifetime such as 'a, not a char literal.
+    if ch == "\\":
+        i += 2
+        if i < n and text[i - 1] in ("x", "u"):
+            # Consume the remainder of \xHH / \u{...} without skipping a closing quote.
+            if text[i - 1] == "x":
+                i = min(n, i + 2)
+            else:
+                while i < n and text[i] != "'":
+                    i += 1
+    else:
+        i += 1
+    if i < n and text[i] == "'":
+        return i + 1
+    return None
+
+
+def _scan_raw_string_end(text: str, r_pos: int) -> Optional[int]:
+    """Return index just past a raw string (r#"..."# / br#"..."#) starting at r_pos."""
+    n = len(text)
+    i = r_pos + 1
+    hashes = 0
+    while i < n and text[i] == "#":
+        hashes += 1
+        i += 1
+    if i >= n or text[i] != '"':
+        return None
+    i += 1
+    closing = '"' + "#" * hashes
+    end = text.find(closing, i)
+    return n if end == -1 else end + len(closing)
+
+
 def _strip_comments_and_norm(text: str) -> str:
-    """Strip // and /* */ comments and collapse whitespace for stable hashing."""
-    text = re.sub(r"/\*.*?\*/", " ", text, flags=re.S)
-    text = re.sub(r"//[^\n]*", " ", text)
-    return " ".join(text.split())
+    """Strip real // and /* */ comments, normalizing whitespace outside literals.
+
+    Comment markers inside quoted strings, raw strings, char/byte literals are
+    preserved verbatim (escapes respected), and lifetimes are never mistaken
+    for char literals. Block comments nest and unterminated literals/comments
+    are preserved so edits cannot normalize away and hide invalid source.
+    """
+    out: List[str] = []
+    pending_space = False
+
+    def emit(chunk: str) -> None:
+        nonlocal pending_space
+        if pending_space and out:
+            out.append(" ")
+        pending_space = False
+        out.append(chunk)
+
+    i = 0
+    n = len(text)
+    while i < n:
+        ch = text[i]
+        if ch.isspace():
+            pending_space = True
+            i += 1
+            continue
+        if ch == "/" and i + 1 < n:
+            nxt = text[i + 1]
+            if nxt == "/":
+                nl = text.find("\n", i + 2)
+                i = n if nl == -1 else nl
+                pending_space = True
+                continue
+            if nxt == "*":
+                depth = 1
+                j = i + 2
+                while j < n and depth > 0:
+                    if text.startswith("/*", j):
+                        depth += 1
+                        j += 2
+                    elif text.startswith("*/", j):
+                        depth -= 1
+                        j += 2
+                    else:
+                        j += 1
+                if depth > 0:
+                    emit(text[i:])  # Unterminated block comment: preserve fail-closed.
+                    i = n
+                else:
+                    pending_space = True
+                    i = j
+                continue
+        if ch == "b" and i + 1 < n:
+            nxt = text[i + 1]
+            if nxt in ("'", '"'):
+                end = (
+                    _char_literal_end(text, i + 1)
+                    if nxt == "'"
+                    else _scan_string_literal(text, i + 1)
+                )
+                if end is not None:
+                    emit(text[i:end])
+                    i = end
+                    continue
+            if nxt == "r" and i + 2 < n and text[i + 2] in ('"', "#"):
+                end = _scan_raw_string_end(text, i + 1)
+                if end is not None:
+                    emit(text[i:end])
+                    i = end
+                    continue
+        if ch == "r" and i + 1 < n and text[i + 1] in ('"', "#"):
+            end = _scan_raw_string_end(text, i)
+            if end is not None:
+                emit(text[i:end])
+                i = end
+                continue
+        if ch == '"':
+            end = _scan_string_literal(text, i)
+            emit(text[i:end])
+            i = end
+            continue
+        if ch == "'":
+            end = _char_literal_end(text, i)
+            if end is not None:
+                emit(text[i:end])
+                i = end
+                continue
+        emit(ch)
+        i += 1
+    return "".join(out)
 
 
 def _extract_sigil_defs(text: str, rel_file: str) -> List[DefRecord]:
@@ -447,7 +597,12 @@ def probe_supports_native_check(compiler: Path) -> bool:
 def run_anvil_check_on_file(
     compiler: Path, src: Path, use_native_check: bool, timeout: int = 120
 ) -> Tuple[int, str, str]:
-    """Run front-end check on `src`. Uses `--check` when supported, else compile-to-temp."""
+    """Check `src`, using `--check` as a fast preflight when supported.
+
+    A successful `--check` stops before codegen/ELF emit and can miss unresolved
+    function references, so every clean preflight is followed by an authoritative
+    full compile-to-temp validation. Front-end failures return immediately.
+    """
     if use_native_check:
         r = subprocess.run(
             [str(compiler), "--check", str(src)],
@@ -456,7 +611,8 @@ def run_anvil_check_on_file(
             errors="replace",
             timeout=timeout,
         )
-        return r.returncode, r.stdout, r.stderr
+        if r.returncode != 0:
+            return r.returncode, r.stdout, r.stderr
     with tempfile.TemporaryDirectory(prefix="anvil-check-fb-") as td:
         out = Path(td) / "a.out"
         r = subprocess.run(
@@ -504,6 +660,12 @@ def _load_cache_entry(cache_file: Path, compiler_sha: str) -> Optional[dict]:
         if data.get("compiler_sha256") != compiler_sha:
             return None
         if not isinstance(data.get("defs"), dict):
+            return None
+        files = data.get("files")
+        if files is not None and (
+            not isinstance(files, dict)
+            or any(not isinstance(k, str) or not isinstance(v, str) for k, v in files.items())
+        ):
             return None
         return data
     except (OSError, json.JSONDecodeError, ValueError):
@@ -567,6 +729,18 @@ def check_sources(
         for s in sources
     }
     file_hashes = {rel_path: _sha256_file(src_path) for rel_path, src_path in sorted(file_map.items())}
+    prev_files = (
+        cache_entry.get("files")
+        if cache_entry is not None and isinstance(cache_entry.get("files"), dict)
+        else {}
+    )
+    # A changed file must always be rechecked, even if definition hashes
+    # normalize equal (e.g. edits outside extracted defs or literal-adjacent
+    # code). Otherwise the unchecked hash could be laundered into the cache.
+    changed_files = {
+        rel_path for rel_path, digest in file_hashes.items()
+        if prev_files.get(rel_path) != digest
+    }
 
     cached_probe = (
         cache_entry.get("supports_native_check")
@@ -612,14 +786,14 @@ def check_sources(
     body_dirty, sig_dirty, invalidated_callers = compute_invalidation(prev_defs, curr_defs, rev_deps)
     all_dirty = body_dirty | sig_dirty | invalidated_callers
 
-    dirty_files = {d.file for d in curr_defs if d.def_id in all_dirty}
+    dirty_files = {d.file for d in curr_defs if d.def_id in all_dirty} | changed_files
 
     checked_files: List[str] = []
     skipped_files: List[str] = []
     errors: List[dict] = []
 
     if bundle_mode:
-        if all_dirty:
+        if dirty_files:
             from ubeloer_primitives.self_compiler.tools.bundle_sources import collect_bundle
             with tempfile.TemporaryDirectory(prefix="anvil-check-self-") as td:
                 bundle_out = Path(td) / "compiler_check.ub"
