@@ -3761,6 +3761,142 @@ int64_t qdot_table(uint64_t x_pack, int64_t bias) {
                 with self.assertRaisesRegex(MaterializeError, regex):
                     materialize_crate_to_elf64(crate, bname)
 
+    def test_movq_xmm_gpr_native_differential_and_fail_closed(self) -> None:
+        """Native MOVQ_TO_XMM / MOVQ_FROM_XMM (66 REX.W 0F 6E/7E) match MicroopInterpreter
+        bit-for-bit across IEEE-754 edge bit patterns, low/extended/virtual GPRs (0..19),
+        XMM0..15, live-flag preservation, and fail-closed malformed operands."""
+        from ubeloer_primitives.self_compiler.mom.dropin_runner import run_dropin_crate
+        from ubeloer_primitives.self_compiler.mom.microop import CC_EQ
+
+        def _make_crate(name: str, mops: list[Microop]) -> MicroopCrate:
+            return MicroopCrate(
+                name=name,
+                target=Target.X86_64Linux,
+                modules=[
+                    MicroopModule(
+                        name=name,
+                        functions=[MicroopFn(name=name, microops=mops)],
+                        data_segment=DataSegment(data=b""),
+                    )
+                ],
+            )
+
+        rax = Operand.reg(PhysReg(RegClass.GPR, 0))
+        rdi = Operand.reg(PhysReg(RegClass.GPR, 7))
+        rsi = Operand.reg(PhysReg(RegClass.GPR, 6))
+        r8 = Operand.reg(PhysReg(RegClass.GPR, 8))
+        r12 = Operand.reg(PhysReg(RegClass.GPR, 12))
+        g16 = Operand.reg(PhysReg(RegClass.GPR, 16))
+        g19 = Operand.reg(PhysReg(RegClass.GPR, 19))
+        gpr_neg = Operand.reg(PhysReg(RegClass.GPR, -1))
+        gpr20 = Operand.reg(PhysReg(RegClass.GPR, 20))
+        stk0 = Operand.reg(PhysReg(RegClass.STACK, 0))
+        xmm0 = Operand.reg(PhysReg(RegClass.XMM, 0))
+        xmm8 = Operand.reg(PhysReg(RegClass.XMM, 8))
+        xmm15 = Operand.reg(PhysReg(RegClass.XMM, 15))
+        xmm_neg = Operand.reg(PhysReg(RegClass.XMM, -1))
+        xmm16 = Operand.reg(PhysReg(RegClass.XMM, 16))
+
+        # 1. Exact bit-pattern round-trip across low, extended, and virtual GPR16/GPR19
+        rt_crate = _make_crate("movq_roundtrip", [
+            Microop(MicroopKind.MOV_R, [g16, rdi]),
+            Microop(MicroopKind.MOVQ_TO_XMM, [xmm15, g16]),
+            Microop(MicroopKind.MOVQ_FROM_XMM, [r12, xmm15]),
+            Microop(MicroopKind.MOVQ_TO_XMM, [xmm8, r12]),
+            Microop(MicroopKind.MOVQ_FROM_XMM, [r8, xmm8]),
+            Microop(MicroopKind.MOVQ_TO_XMM, [xmm0, r8]),
+            Microop(MicroopKind.MOVQ_FROM_XMM, [g19, xmm0]),
+            Microop(MicroopKind.MOV_R, [rax, g19]),
+            Microop(MicroopKind.RET, []),
+        ])
+        patterns = [
+            ("pos_zero", 0x0000000000000000),
+            ("neg_zero", 0x8000000000000000),
+            ("pos_inf", 0x7FF0000000000000),
+            ("neg_inf", 0xFFF0000000000000),
+            ("pos_qnan", 0x7FF8000000000001),
+            ("neg_qnan", 0xFFF8000012345678),
+            ("snan", 0x7FF0000000000001),
+            ("pos_subnormal", 0x0000000000000001),
+            ("neg_subnormal", 0x8000000000000001),
+            ("one_point_five", 0x3FF8000000000000),
+        ]
+        for label, bits in patterns:
+            signed_in = struct.unpack("<q", struct.pack("<Q", bits))[0]
+            with self.subTest(pattern=label):
+                oracle = run_dropin_crate(rt_crate, "movq_roundtrip", [signed_in])
+                native = _run_materialized_native(rt_crate, "movq_roundtrip", [signed_in])
+                self.assertEqual(oracle & 0xFFFFFFFFFFFFFFFF, bits)
+                self.assertEqual(native & 0xFFFFFFFFFFFFFFFF, bits)
+                self.assertEqual(native, oracle)
+
+        # 2. Arithmetic interop: raw f64 bits in GPR -> MOVQ_TO_XMM -> FMUL/FADD -> MOVQ_FROM_XMM
+        arith_crate = _make_crate("movq_arith", [
+            Microop(MicroopKind.MOVQ_TO_XMM, [xmm0, rdi]),
+            Microop(MicroopKind.MOVQ_TO_XMM, [xmm8, rsi]),
+            Microop(MicroopKind.FMUL, [xmm0, xmm8]),
+            Microop(MicroopKind.FADD, [xmm0, xmm8]),
+            Microop(MicroopKind.MOVQ_FROM_XMM, [rax, xmm0]),
+            Microop(MicroopKind.RET, []),
+        ])
+        for a, b in ((1.5, 2.5), (-3.25, 4.0), (-0.0, 1.0), (1e-308, 0.5)):
+            a_i = struct.unpack("<q", struct.pack("<d", a))[0]
+            b_i = struct.unpack("<q", struct.pack("<d", b))[0]
+            with self.subTest(arith=(a, b)):
+                oracle = run_dropin_crate(arith_crate, "movq_arith", [a_i, b_i])
+                native = _run_materialized_native(arith_crate, "movq_arith", [a_i, b_i])
+                self.assertEqual(native, oracle)
+
+        # 3. Live-flag preservation across MOVQ_TO_XMM / MOVQ_FROM_XMM (including virtual GPR16)
+        flag_crate = _make_crate("movq_live_flags", [
+            Microop(MicroopKind.MOV_R, [g16, rsi]),
+            Microop(MicroopKind.CMP_R, [rdi, Operand.imm(9), Operand.imm(64)]),
+            Microop(MicroopKind.MOVQ_TO_XMM, [xmm15, g16]),
+            Microop(MicroopKind.MOVQ_FROM_XMM, [g19, xmm15]),
+            Microop(MicroopKind.BR_IF, [Operand.label(7), Operand.cond(CC_EQ)]),
+            Microop(MicroopKind.LOAD_IMM, [rax, Operand.imm(11)]),
+            Microop(MicroopKind.RET, []),
+            Microop(MicroopKind.LOAD_IMM, [rax, Operand.imm(22)]),
+            Microop(MicroopKind.RET, []),
+        ])
+        for arg, expected in ((9, 22), (10, 11)):
+            with self.subTest(live_flag_arg=arg):
+                oracle = run_dropin_crate(flag_crate, "movq_live_flags", [arg, 0x3FF8000000000000])
+                native = _run_materialized_native(flag_crate, "movq_live_flags", [arg, 0x3FF8000000000000])
+                self.assertEqual(oracle, expected)
+                self.assertEqual(native, oracle)
+
+        # 4. Fail-closed malformed operands for MOVQ_TO_XMM / MOVQ_FROM_XMM
+        bad_cases = [
+            ("to_arity1", [Microop(MicroopKind.MOVQ_TO_XMM, [xmm0]), Microop(MicroopKind.RET, [])], "expects 2 operands"),
+            ("to_arity3", [Microop(MicroopKind.MOVQ_TO_XMM, [xmm0, rax, rdi]), Microop(MicroopKind.RET, [])], "expects 2 operands"),
+            ("to_bad_dst_gpr", [Microop(MicroopKind.MOVQ_TO_XMM, [rax, rdi]), Microop(MicroopKind.RET, [])], "Expected XMM operand"),
+            ("to_bad_src_xmm", [Microop(MicroopKind.MOVQ_TO_XMM, [xmm0, xmm8]), Microop(MicroopKind.RET, [])], "Expected GPR operand"),
+            ("to_bad_src_stk", [Microop(MicroopKind.MOVQ_TO_XMM, [xmm0, stk0]), Microop(MicroopKind.RET, [])], "Expected GPR operand"),
+            ("to_bad_src_imm", [Microop(MicroopKind.MOVQ_TO_XMM, [xmm0, Operand.imm(1)]), Microop(MicroopKind.RET, [])], "Expected GPR operand"),
+            ("to_bad_src_mem", [Microop(MicroopKind.MOVQ_TO_XMM, [xmm0, Operand.mem(PhysReg(RegClass.GPR, 0), 0)]), Microop(MicroopKind.RET, [])], "Expected GPR operand"),
+            ("to_xmm_neg", [Microop(MicroopKind.MOVQ_TO_XMM, [xmm_neg, rax]), Microop(MicroopKind.RET, [])], "XMM index out of range"),
+            ("to_xmm16", [Microop(MicroopKind.MOVQ_TO_XMM, [xmm16, rax]), Microop(MicroopKind.RET, [])], "XMM index out of range"),
+            ("to_gpr_neg", [Microop(MicroopKind.MOVQ_TO_XMM, [xmm0, gpr_neg]), Microop(MicroopKind.RET, [])], "GPR index out of range"),
+            ("to_gpr20", [Microop(MicroopKind.MOVQ_TO_XMM, [xmm0, gpr20]), Microop(MicroopKind.RET, [])], "GPR index out of range"),
+            ("from_arity1", [Microop(MicroopKind.MOVQ_FROM_XMM, [rax]), Microop(MicroopKind.RET, [])], "expects 2 operands"),
+            ("from_arity3", [Microop(MicroopKind.MOVQ_FROM_XMM, [rax, xmm0, xmm8]), Microop(MicroopKind.RET, [])], "expects 2 operands"),
+            ("from_bad_dst_xmm", [Microop(MicroopKind.MOVQ_FROM_XMM, [xmm0, xmm8]), Microop(MicroopKind.RET, [])], "Expected GPR operand"),
+            ("from_bad_dst_stk", [Microop(MicroopKind.MOVQ_FROM_XMM, [stk0, xmm0]), Microop(MicroopKind.RET, [])], "Expected GPR operand"),
+            ("from_bad_src_gpr", [Microop(MicroopKind.MOVQ_FROM_XMM, [rax, rdi]), Microop(MicroopKind.RET, [])], "Expected XMM operand"),
+            ("from_bad_src_imm", [Microop(MicroopKind.MOVQ_FROM_XMM, [rax, Operand.imm(1)]), Microop(MicroopKind.RET, [])], "Expected XMM operand"),
+            ("from_bad_dst_mem", [Microop(MicroopKind.MOVQ_FROM_XMM, [Operand.mem(PhysReg(RegClass.GPR, 0), 0), xmm0]), Microop(MicroopKind.RET, [])], "Expected GPR operand"),
+            ("from_gpr_neg", [Microop(MicroopKind.MOVQ_FROM_XMM, [gpr_neg, xmm0]), Microop(MicroopKind.RET, [])], "GPR index out of range"),
+            ("from_gpr20", [Microop(MicroopKind.MOVQ_FROM_XMM, [gpr20, xmm0]), Microop(MicroopKind.RET, [])], "GPR index out of range"),
+            ("from_xmm_neg", [Microop(MicroopKind.MOVQ_FROM_XMM, [rax, xmm_neg]), Microop(MicroopKind.RET, [])], "XMM index out of range"),
+            ("from_xmm16", [Microop(MicroopKind.MOVQ_FROM_XMM, [rax, xmm16]), Microop(MicroopKind.RET, [])], "XMM index out of range"),
+        ]
+        for bname, mops, regex in bad_cases:
+            with self.subTest(bad=bname):
+                crate = _make_crate(bname, mops)
+                with self.assertRaisesRegex(MaterializeError, regex):
+                    materialize_crate_to_elf64(crate, bname)
+
 
 if __name__ == "__main__":
     unittest.main()

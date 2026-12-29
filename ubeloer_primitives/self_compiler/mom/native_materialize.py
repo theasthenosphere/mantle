@@ -1528,6 +1528,34 @@ def _encode_function(
             _finish_regs(buf, rplan)
             continue
 
+        if k is MicroopKind.MOVQ_TO_XMM:
+            if len(ops) != 2:
+                raise MaterializeError(
+                    f"{fn.name}@{mop_idx}: MOVQ_TO_XMM expects 2 operands, got {len(ops)}"
+                )
+            dst_x = _check_xmm(ops[0])
+            src_g = _check_gpr(ops[1])
+            vmap, rplan = _resolve_regs(buf, [src_g], [])
+            hs = vmap.get(src_g, src_g)
+            # MOVQ xmm1, r64: 66 REX.W(+RB) 0F 6E /r (ModRM.reg=xmm, ModRM.rm=gpr)
+            _emit_sse2_rr(buf, 0x66, 0x6E, dst_x, hs, w=1)
+            _finish_regs(buf, rplan)
+            continue
+
+        if k is MicroopKind.MOVQ_FROM_XMM:
+            if len(ops) != 2:
+                raise MaterializeError(
+                    f"{fn.name}@{mop_idx}: MOVQ_FROM_XMM expects 2 operands, got {len(ops)}"
+                )
+            dst_g = _check_gpr(ops[0])
+            src_x = _check_xmm(ops[1])
+            vmap, rplan = _resolve_regs(buf, [], [dst_g])
+            hd = vmap.get(dst_g, dst_g)
+            # MOVQ r64, xmm1: 66 REX.W(+RB) 0F 7E /r (ModRM.reg=xmm, ModRM.rm=gpr)
+            _emit_sse2_rr(buf, 0x66, 0x7E, src_x, hd, w=1)
+            _finish_regs(buf, rplan)
+            continue
+
         if k is MicroopKind.TEST_R:
             lhs = _check_gpr(ops[0])
             width = int(ops[2].value) if len(ops) >= 3 and ops[2].tag == "imm" else 64

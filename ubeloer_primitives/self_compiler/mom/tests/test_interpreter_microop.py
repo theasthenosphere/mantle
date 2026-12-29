@@ -482,6 +482,114 @@ class TestMicroopInterpreterFloatF64:
             with pytest.raises(MicroopRuntimeError):
                 MicroopInterpreter().run(crate, "main")
 
+    def test_movq_xmm_gpr_bit_preserving_and_flag_inert(self):
+        import struct
+        from ubeloer_primitives.self_compiler.mom.microop import PhysReg, RegClass, RDI, RSI, R12, CC_EQ
+
+        xmm0 = Operand.reg(PhysReg(RegClass.XMM, 0))
+        xmm15 = Operand.reg(PhysReg(RegClass.XMM, 15))
+        rax = Operand.reg(RAX)
+        rdi = Operand.reg(RDI)
+        rsi = Operand.reg(RSI)
+        r12 = Operand.reg(R12)
+        g16 = Operand.reg(PhysReg(RegClass.GPR, 16))
+        g19 = Operand.reg(PhysReg(RegClass.GPR, 19))
+
+        patterns = [
+            0x0000000000000000,  # +0.0
+            0x8000000000000000,  # -0.0
+            0x7FF0000000000000,  # +inf
+            0xFFF0000000000000,  # -inf
+            0x7FF8000000000001,  # +qNaN payload
+            0xFFF8000012345678,  # -qNaN payload
+            0x7FF0000000000001,  # sNaN payload
+            0x0000000000000001,  # +min subnormal
+            0x8000000000000001,  # -min subnormal
+            0x3FF8000000000000,  # 1.5
+        ]
+        # Round-trip through virtual GPR16 -> XMM15 -> R12 -> XMM0 -> virtual GPR19 -> RAX
+        rt_crate = self._make_fn([
+            Microop(MicroopKind.MOV_R, (g16, rdi)),
+            Microop(MicroopKind.MOVQ_TO_XMM, (xmm15, g16)),
+            Microop(MicroopKind.MOVQ_FROM_XMM, (r12, xmm15)),
+            Microop(MicroopKind.MOVQ_TO_XMM, (xmm0, r12)),
+            Microop(MicroopKind.MOVQ_FROM_XMM, (g19, xmm0)),
+            Microop(MicroopKind.MOV_R, (rax, g19)),
+            Microop(MicroopKind.RET, ()),
+        ])
+        for bits in patterns:
+            signed_in = struct.unpack("<q", struct.pack("<Q", bits))[0]
+            got = MicroopInterpreter().run(rt_crate, "main", [signed_in])
+            assert (got & 0xFFFFFFFFFFFFFFFF) == bits
+
+        # Arithmetic interop: 1.5 + 2.5 = 4.0 (0x4010000000000000)
+        add_crate = self._make_fn([
+            Microop(MicroopKind.MOVQ_TO_XMM, (xmm0, rdi)),
+            Microop(MicroopKind.MOVQ_TO_XMM, (xmm15, rsi)),
+            Microop(MicroopKind.FADD, (xmm0, xmm15)),
+            Microop(MicroopKind.MOVQ_FROM_XMM, (rax, xmm0)),
+            Microop(MicroopKind.RET, ()),
+        ])
+        b15 = struct.unpack("<q", struct.pack("<d", 1.5))[0]
+        b25 = struct.unpack("<q", struct.pack("<d", 2.5))[0]
+        b40 = struct.unpack("<q", struct.pack("<d", 4.0))[0]
+        assert MicroopInterpreter().run(add_crate, "main", [b15, b25]) == b40
+
+        # Flag preservation across MOVQ_TO_XMM and MOVQ_FROM_XMM
+        flag_crate = self._make_fn([
+            Microop(MicroopKind.CMP_R, (rdi, Operand.imm(7), Operand.imm(64))),
+            Microop(MicroopKind.MOVQ_TO_XMM, (xmm0, rdi)),
+            Microop(MicroopKind.MOVQ_FROM_XMM, (r12, xmm0)),
+            Microop(MicroopKind.BR_IF, (Operand.label(6), Operand.cond(CC_EQ))),
+            Microop(MicroopKind.LOAD_IMM, (rax, Operand.imm(11))),
+            Microop(MicroopKind.RET, ()),
+            Microop(MicroopKind.LOAD_IMM, (rax, Operand.imm(22))),
+            Microop(MicroopKind.RET, ()),
+        ])
+        assert MicroopInterpreter().run(flag_crate, "main", [7]) == 22
+        assert MicroopInterpreter().run(flag_crate, "main", [8]) == 11
+
+    def test_movq_xmm_gpr_fail_closed_malformed_operands(self):
+        import pytest
+        from ubeloer_primitives.self_compiler.mom.microop import PhysReg, RegClass
+        from ubeloer_primitives.self_compiler.mom.interpreter import MicroopRuntimeError
+
+        xmm0 = Operand.reg(PhysReg(RegClass.XMM, 0))
+        xmm_neg = Operand.reg(PhysReg(RegClass.XMM, -1))
+        xmm16 = Operand.reg(PhysReg(RegClass.XMM, 16))
+        gpr_neg = Operand.reg(PhysReg(RegClass.GPR, -1))
+        gpr20 = Operand.reg(PhysReg(RegClass.GPR, 20))
+        stk0 = Operand.reg(PhysReg(RegClass.STACK, 0))
+        rax = Operand.reg(RAX)
+        bad_ops = [
+            Microop(MicroopKind.MOVQ_TO_XMM, (xmm0,)),
+            Microop(MicroopKind.MOVQ_TO_XMM, (xmm0, rax, rax)),
+            Microop(MicroopKind.MOVQ_TO_XMM, (rax, rax)),
+            Microop(MicroopKind.MOVQ_TO_XMM, (xmm0, xmm0)),
+            Microop(MicroopKind.MOVQ_TO_XMM, (xmm0, stk0)),
+            Microop(MicroopKind.MOVQ_TO_XMM, (xmm_neg, rax)),
+            Microop(MicroopKind.MOVQ_TO_XMM, (xmm16, rax)),
+            Microop(MicroopKind.MOVQ_TO_XMM, (xmm0, gpr_neg)),
+            Microop(MicroopKind.MOVQ_TO_XMM, (xmm0, gpr20)),
+            Microop(MicroopKind.MOVQ_TO_XMM, (xmm0, Operand.imm(1))),
+            Microop(MicroopKind.MOVQ_TO_XMM, (xmm0, Operand.mem(RAX, 0))),
+            Microop(MicroopKind.MOVQ_FROM_XMM, (rax,)),
+            Microop(MicroopKind.MOVQ_FROM_XMM, (rax, xmm0, xmm0)),
+            Microop(MicroopKind.MOVQ_FROM_XMM, (xmm0, xmm0)),
+            Microop(MicroopKind.MOVQ_FROM_XMM, (rax, rax)),
+            Microop(MicroopKind.MOVQ_FROM_XMM, (stk0, xmm0)),
+            Microop(MicroopKind.MOVQ_FROM_XMM, (gpr_neg, xmm0)),
+            Microop(MicroopKind.MOVQ_FROM_XMM, (gpr20, xmm0)),
+            Microop(MicroopKind.MOVQ_FROM_XMM, (rax, xmm_neg)),
+            Microop(MicroopKind.MOVQ_FROM_XMM, (rax, xmm16)),
+            Microop(MicroopKind.MOVQ_FROM_XMM, (rax, Operand.imm(1))),
+            Microop(MicroopKind.MOVQ_FROM_XMM, (Operand.mem(RAX, 0), xmm0)),
+        ]
+        for mop in bad_ops:
+            crate = self._make_fn([mop, Microop(MicroopKind.RET, ())])
+            with pytest.raises(MicroopRuntimeError):
+                MicroopInterpreter().run(crate, "main")
+
 
 # =============================================================================
 # FOOTER
