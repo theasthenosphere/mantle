@@ -286,6 +286,28 @@ def parse_pe32plus(data: bytes) -> PeImage:
         if name and name not in sections_by_name:
             sections_by_name[name] = sec
 
+    # Fail closed on zero-RVA non-empty sections and overlapping section virtual ranges
+    mapped_sec_ranges: List[Tuple[int, int, str]] = []
+    for sec in sections:
+        sz = sec.mapped_size
+        if sz == 0:
+            continue
+        if sec.virtual_address == 0:
+            raise PeLiftError(
+                f"Section '{sec.name}' has zero VirtualAddress with non-zero mapped size 0x{sz:x}"
+            )
+        mapped_sec_ranges.append((sec.virtual_address, sec.virtual_address + sz, sec.name))
+    mapped_sec_ranges.sort()
+    prev_sec_end = -1
+    prev_sec_name = ""
+    for sec_start, sec_end, sec_name in mapped_sec_ranges:
+        if sec_start < prev_sec_end:
+            raise PeLiftError(
+                f"Overlapping PE32+ section virtual ranges: '{prev_sec_name}' and '{sec_name}' at RVA 0x{sec_start:x}"
+            )
+        prev_sec_end = sec_end
+        prev_sec_name = sec_name
+
     image = PeImage(
         machine=machine,
         image_base=image_base,
@@ -482,8 +504,14 @@ def parse_pe32plus(data: bytes) -> PeImage:
     if export_rva != 0 and export_size > 0:
         if export_size < 40:
             raise PeLiftError("Export directory smaller than 40 bytes")
+        exp_sec = image.rva_to_section(export_rva)
         exp_off = image.rva_to_file_offset(export_rva)
-        if exp_off is None or exp_off + 40 > len(data):
+        if (
+            exp_sec is None
+            or exp_off is None
+            or (export_rva - exp_sec.virtual_address) + 40 > exp_sec.raw_size
+            or exp_off + 40 > len(data)
+        ):
             raise PeLiftError(f"Export directory RVA 0x{export_rva:x} out of bounds")
         (
             _eflags,
@@ -503,19 +531,27 @@ def parse_pe32plus(data: bytes) -> PeImage:
                 f"Invalid export table counts: functions={num_funcs}, names={num_names}"
             )
         if num_funcs > 0:
+            funcs_sec = image.rva_to_section(addr_funcs_rva)
             funcs_off = image.rva_to_file_offset(addr_funcs_rva)
-            if funcs_off is None:
+            if funcs_sec is None or funcs_off is None:
                 raise PeLiftError("Export directory AddressOfFunctions RVA out of bounds")
-            if funcs_off + num_funcs * 4 > len(data):
+            if (
+                (addr_funcs_rva - funcs_sec.virtual_address) + num_funcs * 4 > funcs_sec.raw_size
+                or funcs_off + num_funcs * 4 > len(data)
+            ):
                 raise PeLiftError("Export directory AddressOfFunctions table truncated")
             named_ord_indices: set[int] = set()
             if num_names > 0:
+                names_sec = image.rva_to_section(addr_names_rva)
+                ords_sec = image.rva_to_section(addr_ords_rva)
                 names_off = image.rva_to_file_offset(addr_names_rva)
                 ords_off = image.rva_to_file_offset(addr_ords_rva)
-                if names_off is None or ords_off is None:
+                if names_sec is None or ords_sec is None or names_off is None or ords_off is None:
                     raise PeLiftError("Export directory sub-table RVA out of bounds")
                 if (
-                    names_off + num_names * 4 > len(data)
+                    (addr_names_rva - names_sec.virtual_address) + num_names * 4 > names_sec.raw_size
+                    or (addr_ords_rva - ords_sec.virtual_address) + num_names * 2 > ords_sec.raw_size
+                    or names_off + num_names * 4 > len(data)
                     or ords_off + num_names * 2 > len(data)
                 ):
                     raise PeLiftError("Export directory sub-table truncated")
@@ -529,10 +565,11 @@ def parse_pe32plus(data: bytes) -> PeImage:
                         raise PeLiftError(
                             f"Forwarded PE export at RVA 0x{fn_rva:x} is unsupported"
                         )
+                    name_sec = image.rva_to_section(fn_name_rva)
                     name_off = image.rva_to_file_offset(fn_name_rva)
-                    if name_off is None:
+                    if name_sec is None or name_off is None:
                         raise PeLiftError(f"Export name RVA 0x{fn_name_rva:x} out of bounds")
-                    fn_name = _read_cstr_checked(data, name_off)
+                    fn_name = _read_cstr_in_section(data, name_sec, name_off)
                     if not fn_name:
                         raise PeLiftError(f"Empty export name at index {i}")
                     if fn_name in image.exports_by_name:

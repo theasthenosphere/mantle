@@ -834,6 +834,107 @@ __attribute__((ms_abi)) uint64_t pop_weight(uint64_t x, uint64_t idx) {
                     self.assertEqual(run_proc.returncode, 0, run_proc.stderr)
                     self.assertEqual(struct.unpack("<Q", run_proc.stdout)[0], expected)
 
+    def test_pe32plus_section_overlap_and_export_section_bounds_fail_closed(self) -> None:
+        """Overlapping section RVAs, zero-RVA non-empty sections, section-overflowing
+        export tables, and export names bleeding past .edata raw_size must fail closed."""
+        import struct
+
+        fn0 = bytes.fromhex("48 8d 04 11 c3")
+        rdata = b"AAAA\x00" + b"\x00" * 507  # 512 bytes with NULs right after .edata in file
+        base_pe = build_minimal_pe32plus(fn0, exports={"add_fn": 0}, rdata_bytes=rdata)
+        img = parse_pe32plus(base_pe)
+        e_lfanew = struct.unpack_from("<I", base_pe, 0x3C)[0]
+        opt_size = struct.unpack_from("<H", base_pe, e_lfanew + 20)[0]
+        sec_table_off = e_lfanew + 24 + opt_size
+        edata_sec = img.sections_by_name[".edata"]
+        rdata_sec = img.sections_by_name[".rdata"]
+
+        # 1. Overlapping section virtual ranges (.rdata VirtualAddress set to .text RVA 0x1000)
+        pe_ov = bytearray(base_pe)
+        rdata_hdr = sec_table_off + rdata_sec.index * 40
+        struct.pack_into("<I", pe_ov, rdata_hdr + 12, img.sections_by_name[".text"].virtual_address)
+        with self.assertRaisesRegex(PeLiftError, "Overlapping PE32\\+ section virtual ranges"):
+            parse_pe32plus(bytes(pe_ov))
+
+        # 2. Zero VirtualAddress on non-empty .rdata section
+        pe_zero = bytearray(base_pe)
+        struct.pack_into("<I", pe_zero, rdata_hdr + 12, 0)
+        with self.assertRaisesRegex(PeLiftError, "zero VirtualAddress"):
+            parse_pe32plus(bytes(pe_zero))
+
+        # 3. AddressOfFunctions overflows .edata raw_size while still fitting in total file size
+        pe_f_ov = bytearray(base_pe)
+        edata_hdr = sec_table_off + edata_sec.index * 40
+        # Shrink .edata raw_size to 42 bytes (header=40, leaving only 2 bytes for 4-byte funcs table)
+        struct.pack_into("<I", pe_f_ov, edata_hdr + 16, 42)
+        with self.assertRaisesRegex(PeLiftError, "AddressOfFunctions table truncated"):
+            parse_pe32plus(bytes(pe_f_ov))
+
+        # 4. AddressOfNameOrdinals overflows .edata raw_size while still fitting in total file size
+        pe_n_ov = bytearray(base_pe)
+        # Header=40, funcs=4 (44), names=4 (48), ords starts at 48 -> raw_size=49 truncates 2-byte ords table
+        struct.pack_into("<I", pe_n_ov, edata_hdr + 16, 49)
+        with self.assertRaisesRegex(PeLiftError, "Export directory sub-table truncated"):
+            parse_pe32plus(bytes(pe_n_ov))
+
+        # 5. Unterminated export name bleeding past .edata raw_size into .rdata (which has NULs)
+        pe_str = bytearray(base_pe)
+        names_off = edata_sec.raw_offset + 44
+        (fn_name_rva,) = struct.unpack_from("<I", pe_str, names_off)
+        fn_name_rel = fn_name_rva - edata_sec.virtual_address
+        # Set .edata raw_size right inside "add_fn" (before its NUL terminator) so NUL is only past raw_size
+        struct.pack_into("<I", pe_str, edata_hdr + 16, fn_name_rel + 3)
+        with self.assertRaisesRegex(PeLiftError, "exceeds section '\\.edata' raw bounds"):
+            parse_pe32plus(bytes(pe_str))
+
+    def test_pe32plus_inter_function_e9_tail_call_with_pdata_native_parity(self) -> None:
+        """End-to-end PE32+ inter-function E9 tail call with .pdata bounds matches
+        MicroopInterpreter and native_dropin ELF64 execution."""
+        import struct
+        import subprocess
+        import tempfile
+        from pathlib import Path
+
+        from ubeloer_primitives.self_compiler.mom.microop import MicroopKind
+        from ubeloer_primitives.self_compiler.mom.native_dropin import materialize_dropin_binary
+
+        # entry_tail @ 0x00: add rcx, 10 (48 83 c1 0a); jmp rel32 helper (e9 <disp32>) -> 9 bytes
+        # helper     @ 0x20: lea rax, [rcx + rdx*2 + 5] (48 8d 44 51 05); ret (c3) -> 6 bytes
+        helper_off = 0x20
+        disp = helper_off - 9
+        entry_code = bytes.fromhex("48 83 c1 0a e9") + struct.pack("<i", disp)
+        helper_code = bytes.fromhex("48 8d 44 51 05 c3")
+        text = entry_code + b"\xcc" * (helper_off - len(entry_code)) + helper_code
+
+        pe_bytes = build_minimal_pe32plus(
+            text,
+            exports={"entry_tail": 0, "helper": helper_off},
+            entry_offset=0,
+            pdata_entries=[(0, len(entry_code)), (helper_off, helper_off + len(helper_code))],
+        )
+        crate = lift_pe32plus_to_mom(pe_bytes, module_name="pe_tail")
+        entry_fn = next(fn for fn in crate.modules[0].functions if fn.name == "entry_tail")
+        kinds = [op.kind for op in entry_fn.microops]
+        self.assertIn(MicroopKind.CALL_DIRECT, kinds)
+        self.assertEqual(kinds[-1], MicroopKind.RET)
+
+        with tempfile.TemporaryDirectory(prefix="pe-tail-nat-") as td:
+            td_path = Path(td)
+            for idx, (a, b) in enumerate([(7, 11), (0, 0), (-100, 3), (1234, -50)]):
+                expected = (a + 10) + b * 2 + 5
+                with self.subTest(a=a, b=b):
+                    interp_res = run_lifted_pe_function(crate, "entry_tail", [a, b])
+                    self.assertEqual(interp_res, expected)
+                    elf_bytes = materialize_dropin_binary(
+                        pe_bytes, "entry_tail", [a, b], module_name="pe_tail_nat"
+                    )
+                    exe_p = td_path / f"tail_{idx}"
+                    exe_p.write_bytes(elf_bytes)
+                    exe_p.chmod(0o755)
+                    proc = subprocess.run([str(exe_p)], capture_output=True, timeout=10)
+                    self.assertEqual(proc.returncode, 0, proc.stderr)
+                    self.assertEqual(struct.unpack("<q", proc.stdout)[0], expected)
+
 
 if __name__ == "__main__":
     unittest.main()
