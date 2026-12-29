@@ -2341,6 +2341,204 @@ uint64_t sha256_ch_and_not(uint64_t x, uint64_t y, uint64_t z) {
                 with self.assertRaisesRegex(MaterializeError, regex):
                     materialize_crate_to_elf64(crate, name)
 
+    def test_atomic_store_fadd_cas_32_and_64_bit_parity(self) -> None:
+        """32/64-bit ATOMIC_STORE, ATOMIC_FADD, ATOMIC_CAS across RSP/R12/R13/GPR16
+        bases, virtual GPR17 src, 32-bit zero extension, CAS match/mismatch, and flags."""
+        rax = Operand.reg(PhysReg(RegClass.GPR, 0))
+        rsi = Operand.reg(PhysReg(RegClass.GPR, 6))
+        rdi = Operand.reg(PhysReg(RegClass.GPR, 7))
+        r12 = Operand.reg(PhysReg(RegClass.GPR, 12))
+        r13 = Operand.reg(PhysReg(RegClass.GPR, 13))
+        g16 = Operand.reg(PhysReg(RegClass.GPR, 16))
+        g17 = Operand.reg(PhysReg(RegClass.GPR, 17))
+        rsp_reg = PhysReg(RegClass.GPR, 4)
+        r12_reg = PhysReg(RegClass.GPR, 12)
+        r13_reg = PhysReg(RegClass.GPR, 13)
+        g16_reg = PhysReg(RegClass.GPR, 16)
+        interp = MicroopInterpreter()
+
+        def _check(name: str, mops: list[Microop], args: list[int]) -> None:
+            crate = MicroopCrate(
+                name=name,
+                target=Target.X86_64Linux,
+                modules=[MicroopModule(name="m", functions=[MicroopFn(name="f", microops=mops)], data_segment=DataSegment(data=b""))],
+            )
+            self.assertEqual(
+                _run_materialized_native(crate, "f", args),
+                interp.run(crate, entry="f", args=args),
+                f"{name} args={args}",
+            )
+
+        # 1. ATOMIC_STORE (32-bit zero-extension + 64-bit + RSP/R12/R13/GPR16 bases + live flags)
+        for width in (4, 8):
+            for base_name, setup, mem_op in (
+                ("rsp_m16", [], Operand.mem(rsp_reg, -16)),
+                ("r12_0", [Microop(MicroopKind.LEA, [r12, Operand.mem(rsp_reg, -16)])], Operand.mem(r12_reg, 0)),
+                ("r13_8", [Microop(MicroopKind.LEA, [r13, Operand.mem(rsp_reg, -24)])], Operand.mem(r13_reg, 8)),
+                ("g16_0", [Microop(MicroopKind.LEA, [g16, Operand.mem(rsp_reg, -16)])], Operand.mem(g16_reg, 0)),
+            ):
+                _check(
+                    f"atomic_store_w{width}_{base_name}",
+                    [
+                        *setup,
+                        Microop(MicroopKind.STORE_R, [mem_op, rdi, Operand.imm(8)]),
+                        Microop(MicroopKind.MOV_R, [g17, rsi]),
+                        Microop(MicroopKind.ATOMIC_STORE, [mem_op, g17, Operand.imm(width)]),
+                        Microop(MicroopKind.LOAD_R, [rax, mem_op, Operand.imm(8)]),
+                        Microop(MicroopKind.SHL_R, [rax, Operand.imm(1)]),
+                        Microop(MicroopKind.XOR_R, [rax, g17]),
+                        Microop(MicroopKind.RET, []),
+                    ],
+                    [0xDEADBEEF89ABCDEF, 0x1122334455667788],
+                )
+
+        # Live CMP_R flags must survive ATOMIC_STORE (memory XCHG is flag-inert).
+        for cc in (CC_EQ, CC_NE, CC_LT, CC_ULT):
+            mops = [
+                Microop(MicroopKind.STORE_R, [Operand.mem(rsp_reg, -16), rdi, Operand.imm(8)]),
+                Microop(MicroopKind.CMP_R, [rdi, rsi, Operand.imm(64)]),
+                Microop(MicroopKind.MOV_R, [g17, rsi]),
+                Microop(MicroopKind.ATOMIC_STORE, [Operand.mem(rsp_reg, -16), g17, Operand.imm(8)]),
+                Microop(MicroopKind.BR_IF, [Operand.label(7), Operand.cond(cc)]),
+                Microop(MicroopKind.MOV_R, [rax, g17]),
+                Microop(MicroopKind.RET, []),
+                Microop(MicroopKind.MOV_R, [rax, g17]),
+                Microop(MicroopKind.XOR_R, [rax, Operand.imm(0xA5)]),
+                Microop(MicroopKind.RET, []),
+            ]
+            for a, b in ((5, 5), (2, 9), (-3, 4), (0xFFFFFFFFFFFFFFFF, 1)):
+                _check(f"atomic_store_flags_{cc}", mops, [a, b])
+
+        # 2. ATOMIC_FADD (32/64-bit, old-value return, updated memory, and arithmetic flags)
+        for width in (4, 8):
+            for cc in (CC_EQ, CC_NE, CC_LT, CC_ULT):
+                mops = [
+                    Microop(MicroopKind.STORE_R, [Operand.mem(rsp_reg, -16), rdi, Operand.imm(8)]),
+                    Microop(MicroopKind.MOV_R, [g17, rsi]),
+                    Microop(MicroopKind.ATOMIC_FADD, [Operand.mem(rsp_reg, -16), g17, Operand.imm(width)]),
+                    Microop(MicroopKind.BR_IF, [Operand.label(7), Operand.cond(cc)]),
+                    Microop(MicroopKind.LOAD_R, [rax, Operand.mem(rsp_reg, -16), Operand.imm(8)]),
+                    Microop(MicroopKind.XOR_R, [rax, g17]),
+                    Microop(MicroopKind.RET, []),
+                    Microop(MicroopKind.LOAD_R, [rax, Operand.mem(rsp_reg, -16), Operand.imm(8)]),
+                    Microop(MicroopKind.XOR_R, [rax, g17]),
+                    Microop(MicroopKind.XOR_R, [rax, Operand.imm(0x55AA)]),
+                    Microop(MicroopKind.RET, []),
+                ]
+                for init, addend in (
+                    (0x11223344FFFFFFF0, 0x20),
+                    (0x000000007FFFFFFF, 1),
+                    (0xFFFFFFFFFFFFFFFF, 1),
+                    (10, -10),
+                ):
+                    _check(f"atomic_fadd_w{width}_cc{cc}", mops, [init, addend])
+
+        # 3. ATOMIC_CAS (32/64-bit, match + mismatch, RAX reload/preservation, flags)
+        for width in (4, 8):
+            for cc in (CC_EQ, CC_NE, CC_LT, CC_ULT):
+                mops = [
+                    Microop(MicroopKind.STORE_R, [Operand.mem(rsp_reg, -16), rdi, Operand.imm(8)]),
+                    Microop(MicroopKind.MOV_R, [rax, rsi]),
+                    Microop(MicroopKind.LOAD_IMM, [g17, Operand.imm(0xCAFEBABE12345678)]),
+                    Microop(MicroopKind.ATOMIC_CAS, [Operand.mem(rsp_reg, -16), g17, Operand.imm(width)]),
+                    Microop(MicroopKind.BR_IF, [Operand.label(8), Operand.cond(cc)]),
+                    Microop(MicroopKind.LOAD_R, [r12, Operand.mem(rsp_reg, -16), Operand.imm(8)]),
+                    Microop(MicroopKind.XOR_R, [rax, r12]),
+                    Microop(MicroopKind.RET, []),
+                    Microop(MicroopKind.LOAD_R, [r12, Operand.mem(rsp_reg, -16), Operand.imm(8)]),
+                    Microop(MicroopKind.XOR_R, [rax, r12]),
+                    Microop(MicroopKind.XOR_R, [rax, Operand.imm(0x33CC)]),
+                    Microop(MicroopKind.RET, []),
+                ]
+                # Both match (low 32 bits equal even when upper 32 differ for w=4) and mismatch cases
+                for mem_init, expected_rax in (
+                    (0x11223344AABBCCDD, 0x11223344AABBCCDD),
+                    (0x11223344AABBCCDD, 0x99887766AABBCCDD),
+                    (0x0000000080000000, 0x000000007FFFFFFF),
+                    (0x0000000000000005, 0x0000000000000009),
+                ):
+                    _check(f"atomic_cas_w{width}_cc{cc}", mops, [mem_init, expected_rax])
+
+    @unittest.skipUnless(shutil.which("gcc"), "gcc required for native vs MOM parity tests")
+    def test_gcc_elf64_and_pe32plus_atomics_native_parity(self) -> None:
+        """End-to-end: GCC -O2 C11 atomic exchange, fetch-add, and compare-exchange
+        (32-bit and 64-bit) compiled to BOTH Linux ELF64 and Windows PE32+ -> MOM -> native ELF64."""
+        c_src = r"""
+#include <stdint.h>
+
+uint64_t atomic_ops_kernel(uint64_t init64, uint64_t delta64, uint64_t exp64, uint64_t des64) {
+    uint64_t slot64 = init64;
+    uint32_t slot32 = (uint32_t)init64;
+
+    uint64_t prev_add64 = __atomic_fetch_add(&slot64, delta64, __ATOMIC_SEQ_CST);
+    uint32_t prev_add32 = __atomic_fetch_add(&slot32, (uint32_t)delta64, __ATOMIC_SEQ_CST);
+
+    uint64_t e64 = exp64;
+    int ok64 = __atomic_compare_exchange_n(&slot64, &e64, des64, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST);
+    uint32_t e32 = (uint32_t)exp64;
+    int ok32 = __atomic_compare_exchange_n(&slot32, &e32, (uint32_t)des64, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST);
+
+    uint64_t old64 = __atomic_exchange_n(&slot64, des64 ^ 0x55AAULL, __ATOMIC_SEQ_CST);
+    uint32_t old32 = __atomic_exchange_n(&slot32, (uint32_t)(des64 ^ 0xAA55U), __ATOMIC_SEQ_CST);
+
+    return (prev_add64 ^ old64 ^ slot64 ^ e64)
+         + ((uint64_t)(prev_add32 ^ old32 ^ slot32 ^ e32) << 1)
+         + ((uint64_t)ok64 << 60)
+         + ((uint64_t)ok32 << 61);
+}
+"""
+        elf_bytes = _compile_linux_elf_obj(c_src, "O2")
+        _, elf_crate = lift_dropin_binary(elf_bytes, module_name="atomics_elf")
+        all_kinds = {
+            m.kind
+            for mod in elf_crate.modules
+            for fn in mod.functions
+            for m in fn.microops
+        }
+        self.assertIn(MicroopKind.ATOMIC_STORE, all_kinds)
+        self.assertIn(MicroopKind.ATOMIC_FADD, all_kinds)
+        self.assertIn(MicroopKind.ATOMIC_CAS, all_kinds)
+
+        pe_bytes = _compile_win64_c_to_pe(c_src, "O2", pic=True)
+        _, pe_crate = lift_dropin_binary(pe_bytes, module_name="atomics_pe")
+
+        for args in (
+            [100, 25, 125, 999],
+            [100, 25, 124, 999],
+            [0x11223344FFFFFFF0, 0x20, 0x1122334500000010, 0xCAFEBABE12345678],
+            [0xFFFFFFFFFFFFFFFF, 1, 0, 42],
+        ):
+            oracle = run_dropin_crate(elf_crate, "atomic_ops_kernel", args)
+            elf_native = _run_materialized_native(elf_crate, "atomic_ops_kernel", args)
+            pe_native = _run_materialized_native(pe_crate, "atomic_ops_kernel", args)
+            self.assertEqual(elf_native, oracle)
+            self.assertEqual(pe_native, oracle)
+
+    def test_atomics_fail_closed(self) -> None:
+        rax = Operand.reg(PhysReg(RegClass.GPR, 0))
+        rsi = Operand.reg(PhysReg(RegClass.GPR, 6))
+        mem0 = Operand.mem(PhysReg(RegClass.GPR, 7), 0)
+        bad_cases = [
+            ("arity_1", [Microop(MicroopKind.ATOMIC_STORE, [mem0]), Microop(MicroopKind.RET, [])], "expects 2 or 3 operands"),
+            ("arity_4", [Microop(MicroopKind.ATOMIC_FADD, [mem0, rsi, Operand.imm(8), Operand.imm(0)]), Microop(MicroopKind.RET, [])], "expects 2 or 3 operands"),
+            ("non_mem", [Microop(MicroopKind.ATOMIC_CAS, [rax, rsi, Operand.imm(8)]), Microop(MicroopKind.RET, [])], "ops\\[0\\] must be mem"),
+            ("non_gpr_src", [Microop(MicroopKind.ATOMIC_STORE, [mem0, Operand.imm(1), Operand.imm(8)]), Microop(MicroopKind.RET, [])], "Expected GPR operand"),
+            ("non_imm_width", [Microop(MicroopKind.ATOMIC_FADD, [mem0, rsi, rax]), Microop(MicroopKind.RET, [])], "width operand must be imm"),
+            ("width_1", [Microop(MicroopKind.ATOMIC_STORE, [mem0, rsi, Operand.imm(1)]), Microop(MicroopKind.RET, [])], "unsupported ATOMIC_STORE width"),
+            ("width_2", [Microop(MicroopKind.ATOMIC_FADD, [mem0, rsi, Operand.imm(2)]), Microop(MicroopKind.RET, [])], "unsupported ATOMIC_FADD width"),
+            ("width_16", [Microop(MicroopKind.ATOMIC_CAS, [mem0, rsi, Operand.imm(16)]), Microop(MicroopKind.RET, [])], "unsupported ATOMIC_CAS width"),
+            ("disp_oob", [Microop(MicroopKind.ATOMIC_CAS, [Operand.mem(PhysReg(RegClass.GPR, 7), 1 << 32), rsi, Operand.imm(8)]), Microop(MicroopKind.RET, [])], "out of 32-bit signed range"),
+        ]
+        for name, mops, regex in bad_cases:
+            with self.subTest(case=name):
+                fn = MicroopFn(name=name, microops=mops)
+                crate = MicroopCrate(
+                    name="c", target=Target.X86_64Linux,
+                    modules=[MicroopModule(name="m", functions=[fn], data_segment=DataSegment(data=b""))],
+                )
+                with self.assertRaisesRegex(MaterializeError, regex):
+                    materialize_crate_to_elf64(crate, name)
+
 
 if __name__ == "__main__":
     unittest.main()

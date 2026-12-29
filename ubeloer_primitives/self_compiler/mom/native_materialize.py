@@ -334,7 +334,13 @@ def _compute_flags_live_after(mops: List[Microop]) -> List[bool]:
 
             if k is MicroopKind.BR_IF:
                 in_v = True
-            elif k in (MicroopKind.CMP_R, MicroopKind.TEST_R, MicroopKind.POPCNT_R):
+            elif k in (
+                MicroopKind.CMP_R,
+                MicroopKind.TEST_R,
+                MicroopKind.POPCNT_R,
+                MicroopKind.ATOMIC_FADD,
+                MicroopKind.ATOMIC_CAS,
+            ):
                 in_v = False
             else:
                 in_v = out_v
@@ -972,6 +978,53 @@ def _encode_function(
             elif width == 8:
                 buf.append(_rex(w=1))
             buf.append(op_pair[0] if width == 1 else op_pair[1])
+            continue
+
+        if k in (MicroopKind.ATOMIC_STORE, MicroopKind.ATOMIC_FADD, MicroopKind.ATOMIC_CAS):
+            if not (2 <= len(ops) <= 3):
+                raise MaterializeError(
+                    f"{fn.name}@{mop_idx}: {k.name} expects 2 or 3 operands, got {len(ops)}"
+                )
+            if ops[0].tag != "mem":
+                raise MaterializeError(f"{fn.name}@{mop_idx}: {k.name} ops[0] must be mem, got {ops[0]!r}")
+            base_reg, disp = ops[0].value
+            if not isinstance(base_reg, PhysReg) or base_reg.cls is not RegClass.GPR or not (0 <= base_reg.idx <= 19):
+                raise MaterializeError(f"{fn.name}@{mop_idx}: {k.name} invalid memory base {base_reg!r}")
+            base_idx = base_reg.idx
+            disp = int(disp)
+            src = _check_gpr(ops[1])
+            if len(ops) == 3:
+                if ops[2].tag != "imm":
+                    raise MaterializeError(
+                        f"{fn.name}@{mop_idx}: {k.name} width operand must be imm, got {ops[2]!r}"
+                    )
+                width = int(ops[2].value)
+            else:
+                width = 8
+            if width not in (4, 8):
+                raise MaterializeError(f"{fn.name}@{mop_idx}: unsupported {k.name} width {width}")
+            w = 1 if width == 8 else 0
+            write_regs = [] if k is MicroopKind.ATOMIC_CAS else [src]
+            vmap, rplan = _resolve_regs(buf, [base_idx, src], write_regs)
+            hb, hs = vmap.get(base_idx, base_idx), vmap.get(src, src)
+            if k is MicroopKind.ATOMIC_STORE:
+                if w or hs >= 8 or hb >= 8:
+                    buf.append(_rex(w=w, r=(hs >> 3), b=(hb >> 3)))
+                buf.append(0x87)
+                _emit_mem_modrm(buf, hs, hb, disp)
+            elif k is MicroopKind.ATOMIC_FADD:
+                buf.append(0xF0)
+                if w or hs >= 8 or hb >= 8:
+                    buf.append(_rex(w=w, r=(hs >> 3), b=(hb >> 3)))
+                buf.extend((0x0F, 0xC1))
+                _emit_mem_modrm(buf, hs, hb, disp)
+            else:  # ATOMIC_CAS
+                buf.append(0xF0)
+                if w or hs >= 8 or hb >= 8:
+                    buf.append(_rex(w=w, r=(hs >> 3), b=(hb >> 3)))
+                buf.extend((0x0F, 0xB1))
+                _emit_mem_modrm(buf, hs, hb, disp)
+            _finish_regs(buf, rplan)
             continue
 
         if k is MicroopKind.NOT_R:
