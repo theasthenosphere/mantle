@@ -627,6 +627,9 @@ class TestMicroopInterpreterFloatF64:
             (0x0000000000000000, 0x0000000000000000),  # +0.0 -> +0.0
             (0x8000000000000000, 0x8000000000000000),  # -0.0 -> -0.0
             (0x7FF0000000000000, 0x7FF0000000000000),  # +inf -> +inf
+            (0x7FF0000000000001, 0x7FF8000000000001),  # +sNaN -> +qNaN (quiet bit set, payload preserved)
+            (0xFFF0000012345678, 0xFFF8000012345678),  # -sNaN -> -qNaN (quiet bit set, sign+payload preserved)
+            (0x7FF8000000000001, 0x7FF8000000000001),  # +qNaN preserved
         ]
         for in_bits, exp_bits in exact_cases:
             s_in = struct.unpack("<q", struct.pack("<Q", in_bits))[0]

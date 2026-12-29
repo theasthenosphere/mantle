@@ -3954,6 +3954,9 @@ int64_t qdot_table(uint64_t x_pack, int64_t bias) {
             ("pos_zero", 0x0000000000000000),
             ("neg_zero", 0x8000000000000000),
             ("pos_inf", 0x7FF0000000000000),
+            ("pos_snan_quieted", 0x7FF0000000000001),
+            ("neg_snan_quieted", 0xFFF0000012345678),
+            ("pos_qnan_preserved", 0x7FF8000000000001),
         ]
         for label, bits in exact_cases:
             s_in = struct.unpack("<q", struct.pack("<Q", bits))[0]
@@ -3962,6 +3965,10 @@ int64_t qdot_table(uint64_t x_pack, int64_t bias) {
                     oracle = run_dropin_crate(crate, fn_name, [s_in])
                     native = _run_materialized_native(crate, fn_name, [s_in])
                     self.assertEqual(native & 0xFFFFFFFFFFFFFFFF, oracle & 0xFFFFFFFFFFFFFFFF)
+                    if label == "pos_snan_quieted":
+                        self.assertEqual(native & 0xFFFFFFFFFFFFFFFF, 0x7FF8000000000001)
+                    elif label == "neg_snan_quieted":
+                        self.assertEqual(native & 0xFFFFFFFFFFFFFFFF, 0xFFF8000012345678)
 
         # 2. NaN-producing cases compared by NaN classification (not payload identity)
         nan_cases = [

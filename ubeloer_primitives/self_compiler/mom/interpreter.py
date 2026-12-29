@@ -671,7 +671,9 @@ class MicroopInterpreter:
                 raise MicroopRuntimeError(f"FSQRT source must be XMM0..XMM15, got {src!r}")
             val = self._xmms[src.idx]
             if math.isnan(val):
-                self._xmms[dst.idx] = val
+                # Quiet signaling NaNs by setting IEEE-754 quiet bit (bit 51), preserving sign/payload
+                bits = struct.unpack("<Q", struct.pack("<d", val))[0]
+                self._xmms[dst.idx] = struct.unpack("<d", struct.pack("<Q", bits | 0x0008000000000000))[0]
             elif val < 0.0:
                 self._xmms[dst.idx] = math.nan
             elif val == 0.0 or math.isinf(val):
