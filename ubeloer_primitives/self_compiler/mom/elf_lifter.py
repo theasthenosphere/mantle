@@ -77,6 +77,10 @@ RUNTIME_SHIM_SYMBOLS = frozenset({"__ubeloer_alloc", "__panic_oob", "__stack_chk
 # Hardware encoding: 0=RAX, 1=RCX, 2=RDX, 3=RBX, 4=RSP, 5=RBP, 6=RSI, 7=RDI, 8..15=R8..R15
 # Matches MOM PhysReg GPR indices 1:1.
 _GPRS = [PhysReg(RegClass.GPR, i) for i in range(16)]
+# Hardware x86-64 XMM register index 0..15 -> MOM PhysReg(RegClass.XMM, idx).
+# Matches the XMM register indices accepted by MicroopInterpreter and
+# native_materialize.py for scalar f64 SSE2 MicroopKinds.
+_XMMS = [PhysReg(RegClass.XMM, i) for i in range(16)]
 
 # Jcc low-nibble -> MOM condition code
 _JCC_MAP: Dict[int, int] = {
@@ -1503,6 +1507,97 @@ def lift_function_bytes(
 
         if has_2e:
             raise ElfLiftError(f"{fn_name}+0x{insn_off:x}: unsupported 0x2e prefix before opcode 0x{op:02x}")
+
+        # Scalar f64 SSE2 register-direct forms matching existing MicroopKinds:
+        #   F2 [REX] 0F {58,5C,59,5E,10} /r (no REX.W) -> FADD/FSUB/FMUL/FDIV/FMOV
+        #   66 [REX] 0F 2E /r              (no REX.W) -> FCMP (UCOMISD)
+        #   F2 REX.W 0F 2A /r                       -> FCVT_I2F (CVTSI2SD xmm, r64)
+        #   F2 REX.W 0F 2C /r                       -> FCVT_F2I (CVTTSD2SI r64, xmm)
+        # Register-direct (ModRM.mod=3) only. Memory operands and unsupported
+        # prefix/width variants fall through to the existing fail-closed guards
+        # or raise explicit ElfLiftError below.
+        if (
+            op == 0x0F
+            and pos < n
+            and not has_f3
+            and not has_lock
+            and not has_fs
+            and not has_gs
+        ):
+            _f64_op2 = code[pos]
+            _f64_f2 = (
+                has_f2
+                and not has_66
+                and _f64_op2 in (0x58, 0x5C, 0x59, 0x5E, 0x10, 0x2A, 0x2C)
+            )
+            _f64_fcmp = has_66 and not has_f2 and _f64_op2 == 0x2E
+            if _f64_f2 or _f64_fcmp:
+                pos += 1
+                if pos >= n:
+                    raise ElfLiftError(
+                        f"{fn_name}+0x{insn_off:x}: truncated scalar f64 SSE2 ModRM"
+                    )
+                modrm = code[pos]
+                pos += 1
+                mod, reg_f, rm = (modrm >> 6) & 3, (modrm >> 3) & 7, modrm & 7
+                if mod != 3:
+                    raise ElfLiftError(
+                        f"{fn_name}+0x{insn_off:x}: memory operand in scalar f64 SSE2 "
+                        f"{'F2' if _f64_f2 else '66'} 0F {_f64_op2:02x} unsupported (register-direct only)"
+                    )
+                if rex_x:
+                    raise ElfLiftError(
+                        f"{fn_name}+0x{insn_off:x}: unsupported REX.X prefix on register-direct "
+                        f"scalar f64 SSE2 {_f64_op2:02x}"
+                    )
+                xmm_dst = _XMMS[reg_f | (rex_r << 3)]
+                xmm_src = _XMMS[rm | (rex_b << 3)]
+                if _f64_f2:
+                    if _f64_op2 in (0x58, 0x5C, 0x59, 0x5E, 0x10):
+                        if rex_w:
+                            raise ElfLiftError(
+                                f"{fn_name}+0x{insn_off:x}: unsupported REX.W width variant on "
+                                f"scalar f64 opcode F2 0F {_f64_op2:02x}"
+                            )
+                        kind = {
+                            0x58: MicroopKind.FADD,
+                            0x5C: MicroopKind.FSUB,
+                            0x59: MicroopKind.FMUL,
+                            0x5E: MicroopKind.FDIV,
+                            0x10: MicroopKind.FMOV,
+                        }[_f64_op2]
+                        mops.append(Microop(kind, [Operand.reg(xmm_dst), Operand.reg(xmm_src)]))
+                    elif _f64_op2 == 0x2A:
+                        if not rex_w:
+                            raise ElfLiftError(
+                                f"{fn_name}+0x{insn_off:x}: F2 0F 2A scalar f64 conversion "
+                                f"requires REX.W 64-bit source (32-bit width unsupported fail-closed)"
+                            )
+                        gpr_src = _GPRS[rm | (rex_b << 3)]
+                        mops.append(Microop(
+                            MicroopKind.FCVT_I2F, [Operand.reg(xmm_dst), Operand.reg(gpr_src)],
+                        ))
+                    else:  # _f64_op2 == 0x2C
+                        if not rex_w:
+                            raise ElfLiftError(
+                                f"{fn_name}+0x{insn_off:x}: F2 0F 2C scalar f64 conversion "
+                                f"requires REX.W 64-bit destination (32-bit width unsupported fail-closed)"
+                            )
+                        gpr_dst = _GPRS[reg_f | (rex_r << 3)]
+                        mops.append(Microop(
+                            MicroopKind.FCVT_F2I, [Operand.reg(gpr_dst), Operand.reg(xmm_src)],
+                        ))
+                else:
+                    if rex_w:
+                        raise ElfLiftError(
+                            f"{fn_name}+0x{insn_off:x}: unsupported REX.W width variant on "
+                            f"UCOMISD 66 0F 2E"
+                        )
+                    mops.append(Microop(
+                        MicroopKind.FCMP, [Operand.reg(xmm_dst), Operand.reg(xmm_src)],
+                    ))
+                continue
+
         if has_66 and op not in _STRING_OPCODES:
             _WORD_ALU_RM_R = {
                 0x01: MicroopKind.ADD_R,

@@ -4566,6 +4566,278 @@ def test_shift_result_flags_and_count_zero_preservation() -> None:
     print("shift_result_flags_and_count_zero_preservation: PASS")
 
 
+def test_scalar_f64_sse2_lift_matrix_and_parity() -> None:
+    """Bounded ELF64 decoder for scalar f64 SSE2 MicroopKinds: exact
+    register-direct encodings, fail-closed reject matrix, and differential
+    lifted MOM vs native compiler output + materialized native execution."""
+    import ctypes
+    import shutil
+    from ubeloer_primitives.self_compiler.mom.microop import MicroopKind, RegClass
+    from ubeloer_primitives.self_compiler.mom.native_materialize import (
+        materialize_crate_to_elf64,
+    )
+
+    def _operand_regs(mop) -> tuple:
+        return tuple(
+            (op.value.cls, op.value.idx) if op.tag == "reg" else None
+            for op in mop.operands
+        )
+
+    # 1. Exact register-direct support matrix (low + high XMM/GPR via REX.R/B).
+    accepted = (
+        ("fadd_rr", "f2 0f 58 c1 c3", MicroopKind.FADD,
+         ((RegClass.XMM, 0), (RegClass.XMM, 1))),
+        ("fsub_rr", "f2 0f 5c c1 c3", MicroopKind.FSUB,
+         ((RegClass.XMM, 0), (RegClass.XMM, 1))),
+        ("fmul_rr", "f2 0f 59 c1 c3", MicroopKind.FMUL,
+         ((RegClass.XMM, 0), (RegClass.XMM, 1))),
+        ("fdiv_rr", "f2 0f 5e c1 c3", MicroopKind.FDIV,
+         ((RegClass.XMM, 0), (RegClass.XMM, 1))),
+        ("fmov_rr", "f2 0f 10 c1 c3", MicroopKind.FMOV,
+         ((RegClass.XMM, 0), (RegClass.XMM, 1))),
+        ("fcmp_rr", "66 0f 2e c1 c3", MicroopKind.FCMP,
+         ((RegClass.XMM, 0), (RegClass.XMM, 1))),
+        ("fcvt_i2f_rr", "f2 48 0f 2a c1 c3", MicroopKind.FCVT_I2F,
+         ((RegClass.XMM, 0), (RegClass.GPR, 1))),
+        ("fcvt_f2i_rr", "f2 48 0f 2c c1 c3", MicroopKind.FCVT_F2I,
+         ((RegClass.GPR, 0), (RegClass.XMM, 1))),
+        ("fadd_hi", "f2 44 0f 58 c1 c3", MicroopKind.FADD,
+         ((RegClass.XMM, 8), (RegClass.XMM, 1))),
+        ("fsub_hi_both", "f2 45 0f 5c c1 c3", MicroopKind.FSUB,
+         ((RegClass.XMM, 8), (RegClass.XMM, 9))),
+        ("fmul_hi", "f2 44 0f 59 c1 c3", MicroopKind.FMUL,
+         ((RegClass.XMM, 8), (RegClass.XMM, 1))),
+        ("fdiv_hi", "f2 44 0f 5e c1 c3", MicroopKind.FDIV,
+         ((RegClass.XMM, 8), (RegClass.XMM, 1))),
+        ("fmov_hi", "f2 44 0f 10 c1 c3", MicroopKind.FMOV,
+         ((RegClass.XMM, 8), (RegClass.XMM, 1))),
+        ("fcmp_hi_both", "66 45 0f 2e c1 c3", MicroopKind.FCMP,
+         ((RegClass.XMM, 8), (RegClass.XMM, 9))),
+        ("fcvt_i2f_hi_both", "f2 4d 0f 2a c4 c3", MicroopKind.FCVT_I2F,
+         ((RegClass.XMM, 8), (RegClass.GPR, 12))),
+        ("fcvt_f2i_hi_both", "f2 4d 0f 2c c1 c3", MicroopKind.FCVT_F2I,
+         ((RegClass.GPR, 8), (RegClass.XMM, 9))),
+    )
+    for name, hex_code, kind, want_ops in accepted:
+        fn = lift_function_bytes(name, bytes.fromhex(hex_code), 0, {}, {}, {})
+        assert len(fn.microops) == 2, (name, [m.kind for m in fn.microops])
+        mop = fn.microops[0]
+        assert mop.kind == kind, (name, mop.kind, kind)
+        assert _operand_regs(mop) == want_ops, (name, _operand_regs(mop), want_ops)
+        assert fn.microops[1].kind == MicroopKind.RET
+
+    # 2. Fail-closed reject matrix: memory operands, wrong prefix/width
+    #    variants, combined/segment prefixes, REX.W/REX.X unsupported forms.
+    rejected = (
+        ("mem_addsd", "f2 0f 58 01 c3", "memory operand"),
+        ("mem_subsd", "f2 0f 5c 01 c3", "memory operand"),
+        ("mem_mulsd", "f2 0f 59 01 c3", "memory operand"),
+        ("mem_divsd", "f2 0f 5e 01 c3", "memory operand"),
+        ("mem_movsd", "f2 0f 10 01 c3", "memory operand"),
+        ("mem_ucomisd", "66 0f 2e 01 c3", "memory operand"),
+        ("mem_cvtsi2sd", "f2 48 0f 2a 01 c3", "memory operand"),
+        ("mem_cvttsd2si", "f2 48 0f 2c 01 c3", "memory operand"),
+        ("mem_riprel_addsd", "f2 0f 58 05 00 00 00 00 c3", "memory operand"),
+        ("addss_f3", "f3 0f 58 c1 c3", "unsupported"),
+        ("addpd_66", "66 0f 58 c1 c3", "unsupported"),
+        ("addps_none", "0f 58 c1 c3", "unsupported"),
+        ("subss_f3", "f3 0f 5c c1 c3", "unsupported"),
+        ("subpd_66", "66 0f 5c c1 c3", "unsupported"),
+        ("mulss_f3", "f3 0f 59 c1 c3", "unsupported"),
+        ("mulpd_66", "66 0f 59 c1 c3", "unsupported"),
+        ("divss_f3", "f3 0f 5e c1 c3", "unsupported"),
+        ("divpd_66", "66 0f 5e c1 c3", "unsupported"),
+        ("movss_f3", "f3 0f 10 c1 c3", "unsupported"),
+        ("movupd_66", "66 0f 10 c1 c3", "unsupported"),
+        ("movups_none", "0f 10 c1 c3", "unsupported"),
+        ("ucomiss_none", "0f 2e c1 c3", "unsupported"),
+        ("comisd_66_2f", "66 0f 2f c1 c3", "unsupported"),
+        ("comiss_none_2f", "0f 2f c1 c3", "unsupported"),
+        ("ucomisd_f2_wrong", "f2 0f 2e c1 c3", "unsupported"),
+        ("addsd_rexw", "f2 48 0f 58 c1 c3", "REX.W"),
+        ("movsd_rexw", "f2 48 0f 10 c1 c3", "REX.W"),
+        ("ucomisd_rexw", "66 48 0f 2e c1 c3", "REX.W"),
+        ("cvtsi2sd_r32", "f2 0f 2a c1 c3", "REX.W"),
+        ("cvttsd2si_r32", "f2 0f 2c c1 c3", "REX.W"),
+        ("addsd_combined_f2_66", "f2 66 0f 58 c1 c3", "unsupported"),
+        ("addsd_combined_f2_f3", "f2 f3 0f 58 c1 c3", "unsupported"),
+        ("ucomisd_combined_66_f2", "66 f2 0f 2e c1 c3", "unsupported"),
+        ("addsd_fs", "64 f2 0f 58 c1 c3", "unsupported"),
+        ("ucomisd_gs", "65 66 0f 2e c1 c3", "unsupported"),
+        ("addsd_rexx", "f2 42 0f 58 c1 c3", "REX.X"),
+        ("ucomisd_lock", "f0 66 0f 2e c1 c3", "unsupported"),
+    )
+    for name, hex_code, needle in rejected:
+        try:
+            lift_function_bytes(name, bytes.fromhex(hex_code), 0, {}, {}, {})
+        except ElfLiftError as exc:
+            msg = str(exc)
+            assert needle in msg, (name, msg)
+        else:
+            raise AssertionError(f"{name}: expected fail-closed ElfLiftError")
+
+    # 3. Differential fixture: real ET_REL .o lifted to MOM, native .so linked
+    #    from the same object, and materialized lifted crate native execution.
+    if not shutil.which("gcc"):
+        raise unittest.SkipTest("gcc required for scalar f64 ELF fixture")
+    src = r"""
+.intel_syntax noprefix
+.text
+.globl f64_arith
+.type f64_arith,@function
+f64_arith:
+  mov r8, rdi
+  mov r9, rsi
+  mov r10, rdx
+  mov r11, rcx
+  cvtsi2sd xmm0, r8
+  cvtsi2sd xmm8, r9
+  cvtsi2sd xmm15, r10
+  movsd xmm1, xmm0
+  addsd xmm1, xmm8
+  subsd xmm15, xmm8
+  mulsd xmm1, xmm15
+  cvtsi2sd xmm2, r11
+  divsd xmm1, xmm2
+  cvttsd2si r10, xmm1
+  mov rax, r10
+  ret
+.size f64_arith,.-f64_arith
+.globl f64_cmp_eq
+.type f64_cmp_eq,@function
+f64_cmp_eq:
+  cvtsi2sd xmm0, rdi
+  cvtsi2sd xmm8, rsi
+  ucomisd xmm0, xmm8
+  sete al
+  movzx eax, al
+  ret
+.size f64_cmp_eq,.-f64_cmp_eq
+.globl f64_cmp_ne
+.type f64_cmp_ne,@function
+f64_cmp_ne:
+  cvtsi2sd xmm0, rdi
+  cvtsi2sd xmm8, rsi
+  ucomisd xmm0, xmm8
+  setne al
+  movzx eax, al
+  ret
+.size f64_cmp_ne,.-f64_cmp_ne
+.globl f64_cmp_gt
+.type f64_cmp_gt,@function
+f64_cmp_gt:
+  cvtsi2sd xmm0, rdi
+  cvtsi2sd xmm8, rsi
+  ucomisd xmm0, xmm8
+  seta al
+  movzx eax, al
+  ret
+.size f64_cmp_gt,.-f64_cmp_gt
+.globl f64_flags_preserved
+.type f64_flags_preserved,@function
+f64_flags_preserved:
+  cmp rdi, 5
+  cvtsi2sd xmm0, rdi
+  cvtsi2sd xmm1, rsi
+  movsd xmm2, xmm0
+  addsd xmm2, xmm1
+  subsd xmm2, xmm1
+  mulsd xmm2, xmm1
+  divsd xmm2, xmm1
+  cvttsd2si rax, xmm2
+  sete al
+  movzx eax, al
+  ret
+.size f64_flags_preserved,.-f64_flags_preserved
+.globl f64_div_gt_zero
+.type f64_div_gt_zero,@function
+f64_div_gt_zero:
+  cvtsi2sd xmm0, rdi
+  cvtsi2sd xmm1, rsi
+  movsd xmm2, xmm1
+  subsd xmm2, xmm1
+  divsd xmm2, xmm1
+  divsd xmm0, xmm2
+  movsd xmm3, xmm1
+  subsd xmm3, xmm1
+  ucomisd xmm0, xmm3
+  seta al
+  movzx eax, al
+  ret
+.size f64_div_gt_zero,.-f64_div_gt_zero
+.section .note.GNU-stack,"",@progbits
+"""
+    indef = -(1 << 63)
+    arg_cases = {
+        "f64_arith": (
+            ([10, 3, 20, 4], 55),
+            ([-15, 4, 2, 3], 7),
+            ([7, 0, 1, 2], 3),
+            ([-7, 0, 1, 2], -3),
+            ([1, 0, 1, 0], indef),
+            ([-1, 0, 1, 0], indef),
+            ([0, 0, 0, 0], indef),
+            ([indef, 0, 1, 1], indef),
+            ([(1 << 63) - 1024, 0, 1, 1], (1 << 63) - 1024),
+            ([1 << 62, 1 << 62, 1, 1], indef),
+        ),
+        "f64_cmp_eq": (([1, 1], 1), ([1, 2], 0), ([-5, -5], 1), ([10**12, 10**12], 1)),
+        "f64_cmp_ne": (([1, 1], 0), ([1, 2], 1), ([-5, -5], 0)),
+        "f64_cmp_gt": (([2, 1], 1), ([1, 1], 0), ([1, 2], 0), ([-1, -2], 1)),
+        "f64_flags_preserved": (([5, 2], 1), ([6, 2], 0), ([4, 2], 0)),
+        "f64_div_gt_zero": (
+            ([1, 1], 1), ([1, -1], 0), ([-1, 1], 0),
+            ([-1, -1], 1), ([0, 1], 0), ([0, -1], 0),
+        ),
+    }
+    with tempfile.TemporaryDirectory(prefix="mom_f64_sse2_") as td:
+        root = pathlib.Path(td)
+        asm_s = root / "f64_fixture.s"
+        asm_o = root / "f64_fixture.o"
+        asm_so = root / "f64_fixture.so"
+        asm_s.write_text(src)
+        subprocess.run(["gcc", "-c", str(asm_s), "-o", str(asm_o)], check=True, capture_output=True)
+        subprocess.run(["gcc", "-shared", str(asm_o), "-o", str(asm_so)], check=True, capture_output=True)
+        crate = lift_elf64_to_mom(asm_o.read_bytes(), module_name="f64_fixture")
+        funcs = {fn.name: fn for fn in crate.modules[0].functions}
+        assert set(arg_cases).issubset(funcs), (set(arg_cases), set(funcs))
+        lifted_kinds = {mop.kind for fn in crate.modules[0].functions for mop in fn.microops}
+        for kind in (
+            MicroopKind.FADD, MicroopKind.FSUB, MicroopKind.FMUL, MicroopKind.FDIV,
+            MicroopKind.FMOV, MicroopKind.FCMP, MicroopKind.FCVT_I2F, MicroopKind.FCVT_F2I,
+        ):
+            assert kind in lifted_kinds, f"fixture did not lift {kind.name}"
+
+        lib = ctypes.CDLL(str(asm_so))
+        materialize_cases = {
+            "f64_arith": (0, 4), "f64_cmp_eq": (0, 1), "f64_cmp_ne": (0, 1),
+            "f64_cmp_gt": (0, 1), "f64_flags_preserved": (0, 1),
+            "f64_div_gt_zero": (0, 1),
+        }
+        for fname, cases in arg_cases.items():
+            native_fn = getattr(lib, fname)
+            native_fn.argtypes = [ctypes.c_int64] * (4 if fname == "f64_arith" else 2)
+            native_fn.restype = ctypes.c_int64
+            for args, expected in cases:
+                want = int(native_fn(*args))
+                assert want == expected, f"{fname}{args}: native={want} expected={expected}"
+                got = MicroopInterpreter().run(crate, fname, args)
+                assert got == want, f"{fname}{args}: MOM={got} native={want}"
+            for idx in materialize_cases[fname]:
+                args, expected = cases[idx]
+                elf_bytes = materialize_crate_to_elf64(crate, fname, args)
+                exe = root / f"mat_{fname}_{idx}"
+                exe.write_bytes(elf_bytes)
+                exe.chmod(0o755)
+                proc = subprocess.run([str(exe)], capture_output=True, timeout=10)
+                assert proc.returncode == 0, (fname, args, proc.stderr)
+                assert len(proc.stdout) == 8, (fname, args, proc.stdout)
+                got = struct.unpack("<q", proc.stdout)[0]
+                assert got == expected, f"{fname}{args}: materialized={got} expected={expected}"
+
+    print("scalar_f64_sse2_lift_matrix_and_parity: PASS (8 ops x low/high regs + reject matrix + ET_REL/native/materialized parity)")
+
+
 def test_switch_jump_table_dispatch_parity() -> None:
     """Canonical RIP-relative int32[] switch tables lower to a verified CMP/BR_IF ladder."""
     import shutil
@@ -5456,6 +5728,7 @@ if __name__ == "__main__":
     test_dead_alu_flag_cmp_pruning()
     test_no_rex_high_byte_register_parity()
     test_shift_result_flags_and_count_zero_preservation()
+    test_scalar_f64_sse2_lift_matrix_and_parity()
     test_relocatable_object_plt_overlap_local_call_parity()
     test_relocatable_object_switch_jump_table_parity()
     test_switch_expansion_and_span_tracking_bounds()
