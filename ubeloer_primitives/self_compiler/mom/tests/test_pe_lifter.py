@@ -1635,6 +1635,258 @@ int64_t app_entry(int64_t a, int64_t b) {
             )
             self.assertTrue(elf_mos.startswith(b"\x7fELF"))
 
+    def test_pe32plus_switch_jump_table_rdata_parity_and_writable_data_fail_closed(self) -> None:
+        """PE32+ switch jump table in read-only .rdata lifts and matches MOM/native/MantleOS parity;
+        writable .data table, out-of-function target, and unguarded indirect jmp fail closed."""
+        import struct
+        import subprocess
+        from ubeloer_primitives.self_compiler.mom.native_dropin import materialize_dropin_binary
+
+        # Layout in .text (RVA 0x1000), table at .rdata (RVA 0x3000) or .data (RVA 0x3000):
+        # 0x00: cmp rcx, 3               (48 83 f9 03)      -> 4B
+        # 0x04: ja +0x2d (0x33 default)  (77 2d)            -> 2B (next=0x06, target=0x33)
+        # 0x06: mov rax, rdx             (48 89 d0)         -> 3B
+        # 0x09: lea rdx, [rip+disp32]    (48 8d 15 disp32)  -> 7B (lea_end=0x10)
+        # 0x10: movsxd rcx, [rdx+rcx*4]  (48 63 0c 8a)      -> 4B
+        # 0x14: add rcx, rdx             (48 01 d1)         -> 3B
+        # 0x17: jmp rcx                  (ff e1)            -> 2B
+        # 0x19: case 0: add rax, 1; ret  (48 83 c0 01 c3)   -> 5B
+        # 0x1e: case 1: add rax, 10; ret (48 83 c0 0a c3)   -> 5B
+        # 0x23: case 2: xor rax, 0x55; ret (48 83 f0 55 c3) -> 5B
+        # 0x28: case 3: sub rax, 7; ret  (48 83 e8 07 c3)   -> 5B
+        # 0x2d: nop*6                    (90 * 6)           -> 6B
+        # 0x33: default: mov rax,-1; ret (48 c7 c0 ff ff ff ff c3) -> 8B
+        text_rva = 0x1000
+        table_rva = 0x3000
+        disp_to_table = table_rva - (text_rva + 0x10)
+        code = (
+            bytes.fromhex("48 83 f9 03 77 2d 48 89 d0 48 8d 15")
+            + struct.pack("<i", disp_to_table)
+            + bytes.fromhex("48 63 0c 8a 48 01 d1 ff e1")
+            + bytes.fromhex("48 83 c0 01 c3")
+            + bytes.fromhex("48 83 c0 0a c3")
+            + bytes.fromhex("48 83 f0 55 c3")
+            + bytes.fromhex("48 83 e8 07 c3")
+            + b"\x90" * 6
+            + bytes.fromhex("48 c7 c0 ff ff ff ff c3")
+        )
+        case_offs = (0x19, 0x1E, 0x23, 0x28)
+        table_bytes = b"".join(struct.pack("<i", (text_rva + o) - table_rva) for o in case_offs)
+
+        # 1. Positive: read-only .rdata table -> MOM + native Linux + MantleOS parity
+        pe_ro = build_minimal_pe32plus(code, exports={"sw4": 0}, rdata_bytes=table_bytes)
+        crate = lift_pe32plus_to_mom(pe_ro, module_name="pe_sw4_ro")
+        cases = [(0, 41, 42), (1, 32, 42), (2, 0x7F, 0x2A), (3, 49, 42), (4, 10, -1), (-1, 10, -1)]
+        with tempfile.TemporaryDirectory(prefix="pe-sw4-") as td:
+            td_path = Path(td)
+            for idx, (op, x, expected) in enumerate(cases):
+                with self.subTest(op=op, x=x):
+                    self.assertEqual(run_lifted_pe_function(crate, "sw4", [op, x]), expected)
+                    elf_lin = materialize_dropin_binary(pe_ro, entry="sw4", args=[op, x], module_name=f"sw4_{idx}")
+                    exe_p = td_path / f"sw4_{idx}"
+                    exe_p.write_bytes(elf_lin)
+                    exe_p.chmod(0o755)
+                    proc = subprocess.run([str(exe_p)], capture_output=True, timeout=10)
+                    self.assertEqual(proc.returncode, 0, proc.stderr)
+                    self.assertEqual(struct.unpack("<q", proc.stdout)[0], expected)
+            elf_mos = materialize_dropin_binary(
+                pe_ro, entry="sw4", args=[0, 41], module_name="sw4_mos", os_profile="mantleos"
+            )
+            self.assertTrue(elf_mos.startswith(b"\x7fELF"))
+
+        # 2. Negative: same switch table placed in writable .data must fail closed
+        pe_rw = build_minimal_pe32plus(code, exports={"sw4": 0}, data_bytes=table_bytes)
+        with self.assertRaisesRegex(PeLiftError, "outside supplied read-only data ranges"):
+            lift_pe32plus_to_mom(pe_rw, module_name="pe_sw4_rw")
+
+        # 3. Negative: switch table in .rdata with out-of-function target fails closed
+        bad_table = struct.pack("<iiii", (text_rva + 0x19) - table_rva, 0x5000, (text_rva + 0x23) - table_rva, (text_rva + 0x28) - table_rva)
+        pe_oob = build_minimal_pe32plus(code, exports={"sw4": 0}, rdata_bytes=bad_table)
+        with self.assertRaisesRegex(PeLiftError, "outside the function"):
+            lift_pe32plus_to_mom(pe_oob, module_name="pe_sw4_oob")
+
+        # 4. Negative: unguarded indirect jmp rcx still fails closed
+        pe_raw_jmp = build_minimal_pe32plus(bytes.fromhex("ff e1"), exports={"raw_jmp": 0}, rdata_bytes=table_bytes)
+        with self.assertRaisesRegex(PeLiftError, "unsupported indirect register jmp"):
+            lift_pe32plus_to_mom(pe_raw_jmp, module_name="pe_raw_jmp")
+
+    def test_pe32plus_switch_live_register_flag_preservation_and_crate_budget(self) -> None:
+        """Verify live LEA base, target dst, and ADD carry flag survive PE switch dispatch
+        (MOM + native parity), and crate-wide 8192 switch-entry budget fails closed across PE functions."""
+        import struct
+        import subprocess
+        from ubeloer_primitives.self_compiler.mom.native_dropin import materialize_dropin_binary
+
+        # 1. Live register + negative-rel32 ADD CF=1 preservation on PE32+
+        text_rva = 0x1000
+        table_rva = 0x3000
+        disp_to_table = table_rva - (text_rva + 0x0D)
+        code = (
+            bytes.fromhex("48 83 f9 01")            # 0x00: cmp rcx, 1
+            + bytes.fromhex("77 25")                # 0x04: ja +0x25 -> 0x2b (default)
+            + bytes.fromhex("48 8d 15") + struct.pack("<i", disp_to_table)  # 0x06: lea rdx, [rip+disp32]
+            + bytes.fromhex("48 63 0c 8a")          # 0x0d: movsxd rcx, [rdx+rcx*4]
+            + bytes.fromhex("48 01 d1")             # 0x11: add rcx, rdx (negative rel32 -> CF=1)
+            + bytes.fromhex("ff e1")                # 0x14: jmp rcx
+            + bytes.fromhex("72 06")                # 0x16 (case 0): jc +6 -> 0x1e
+            + bytes.fromhex("b8 64 00 00 00 c3")    # 0x18: mov eax, 100; ret
+            + bytes.fromhex("48 89 c8 48 29 d0 c3") # 0x1e: mov rax, rcx; sub rax, rdx; ret
+            + bytes.fromhex("b8 4d 00 00 00 c3")    # 0x25 (case 1): mov eax, 77; ret
+            + bytes.fromhex("b8 07 00 00 00 c3")    # 0x2b (default): mov eax, 7; ret
+        )
+        rel_case0 = (text_rva + 0x16) - table_rva   # negative (-0x1fea)
+        rel_case1 = (text_rva + 0x25) - table_rva
+        table_bytes = struct.pack("<ii", rel_case0, rel_case1)
+        pe_live = build_minimal_pe32plus(code, exports={"sw_live": 0}, rdata_bytes=table_bytes)
+        crate_live = lift_pe32plus_to_mom(pe_live, module_name="pe_sw_live")
+        with tempfile.TemporaryDirectory(prefix="pe-sw-live-") as td:
+            td_path = Path(td)
+            for op, expected in ((0, rel_case0), (1, 77), (2, 7)):
+                with self.subTest(op=op):
+                    self.assertEqual(run_lifted_pe_function(crate_live, "sw_live", [op]), expected)
+                    elf_lin = materialize_dropin_binary(pe_live, entry="sw_live", args=[op], module_name=f"live_{op}")
+                    exe_p = td_path / f"live_{op}"
+                    exe_p.write_bytes(elf_lin)
+                    exe_p.chmod(0o755)
+                    proc = subprocess.run([str(exe_p)], capture_output=True, timeout=10)
+                    self.assertEqual(proc.returncode, 0, proc.stderr)
+                    self.assertEqual(struct.unpack("<q", proc.stdout)[0], expected)
+
+        # 2. Crate-wide 8192 switch expansion budget across multiple PE functions (256 entries/table)
+        def _build_multi_switch_pe(n_funcs: int) -> bytes:
+            fn_stride = 0x28
+            text_buf = bytearray()
+            rdata_buf = bytearray()
+            exports: Dict[str, int] = {}
+            pdata_entries: List[Tuple[int, int]] = []
+            for i in range(n_funcs):
+                fn_off = i * fn_stride
+                tbl_rva = table_rva + i * 256 * 4
+                disp = tbl_rva - (text_rva + fn_off + 0x10)
+                fn_code = (
+                    bytes.fromhex("48 81 f9 ff 00 00 00")  # 0x00: cmp rcx, 255
+                    + bytes.fromhex("77 17")               # 0x07: ja +0x17 -> 0x20 (default)
+                    + bytes.fromhex("48 8d 15") + struct.pack("<i", disp)  # 0x09: lea rdx, [rip+disp32]
+                    + bytes.fromhex("48 63 0c 8a")         # 0x10: movsxd rcx, [rdx+rcx*4]
+                    + bytes.fromhex("48 01 d1")            # 0x14: add rcx, rdx
+                    + bytes.fromhex("ff e1")               # 0x17: jmp rcx
+                    + bytes.fromhex("b8 01 00 00 00 c3")   # 0x19: mov eax, 1; ret
+                    + b"\x90"                              # 0x1f: nop
+                    + bytes.fromhex("b8 00 00 00 00 c3")   # 0x20: mov eax, 0; ret
+                    + b"\x90\x90"                          # 0x26: pad to 0x28
+                )
+                assert len(fn_code) == fn_stride
+                text_buf.extend(fn_code)
+                exports[f"sw_{i}"] = fn_off
+                pdata_entries.append((fn_off, fn_off + fn_stride))
+                rel_target = (text_rva + fn_off + 0x19) - tbl_rva
+                rdata_buf.extend(struct.pack("<i", rel_target) * 256)
+            return build_minimal_pe32plus(
+                bytes(text_buf), exports=exports, rdata_bytes=bytes(rdata_buf), pdata_entries=pdata_entries
+            )
+
+        # 32 * 256 = 8192 fits crate budget; 33 * 256 = 8448 must fail closed
+        pe_ok = _build_multi_switch_pe(32)
+        crate_ok = lift_pe32plus_to_mom(pe_ok, module_name="pe_sw_budget_ok")
+        self.assertEqual(run_lifted_pe_function(crate_ok, "sw_31", [255]), 1)
+        self.assertEqual(run_lifted_pe_function(crate_ok, "sw_31", [256]), 0)
+
+        pe_over = _build_multi_switch_pe(33)
+        with self.assertRaisesRegex(PeLiftError, "budget"):
+            lift_pe32plus_to_mom(pe_over, module_name="pe_sw_budget_over")
+
+    @unittest.skipUnless(
+        shutil.which("clang") and shutil.which("lld-link"),
+        "clang and lld-link required for real Win64 switch jump-table DLL test",
+    )
+    def test_pe32plus_real_clang_lld_win64_os_dispatch_switch_table_parity(self) -> None:
+        """Real clang + lld-link Win64 PE32+ DLL with 8-case switch jump table matches MOM/native/MantleOS."""
+        import struct
+        import subprocess
+        from ubeloer_primitives.self_compiler.mom.native_dropin import materialize_dropin_binary
+
+        src = r"""
+#include <stdint.h>
+__declspec(dllexport) int64_t __cdecl os_dispatch(int64_t op, int64_t x) {
+    switch (op) {
+        case 0: return x + 1;
+        case 1: return x * 3;
+        case 2: return x ^ 0x55;
+        case 3: return (x >> 2) + 7;
+        case 4: return x - 11;
+        case 5: return (x << 1) | 1;
+        case 6: return ~x;
+        case 7: return x + 42;
+        default: return -1;
+    }
+}
+"""
+        def _oracle(op: int, x: int) -> int:
+            if op == 0: return x + 1
+            if op == 1: return x * 3
+            if op == 2: return x ^ 0x55
+            if op == 3: return (x >> 2) + 7
+            if op == 4: return x - 11
+            if op == 5: return (x << 1) | 1
+            if op == 6: return ~x
+            if op == 7: return x + 42
+            return -1
+
+        with tempfile.TemporaryDirectory(prefix="pe-clang-switch-") as td:
+            td_path = Path(td)
+            c_path = td_path / "os_dispatch.c"
+            obj_path = td_path / "os_dispatch.obj"
+            dll_path = td_path / "os_dispatch.dll"
+            c_path.write_text(src, encoding="utf-8")
+            r1 = subprocess.run(
+                [
+                    "clang", "--target=x86_64-pc-windows-msvc", "-O2",
+                    "-fno-stack-protector", "-mno-stack-arg-probe",
+                    "-c", str(c_path), "-o", str(obj_path),
+                ],
+                capture_output=True, text=True, timeout=30,
+            )
+            self.assertEqual(r1.returncode, 0, r1.stderr)
+            r2 = subprocess.run(
+                ["lld-link", "/DLL", "/NOENTRY", "/OPT:REF", f"/OUT:{dll_path}", str(obj_path)],
+                capture_output=True, text=True, timeout=30,
+            )
+            self.assertEqual(r2.returncode, 0, r2.stderr)
+
+            pe_bytes = dll_path.read_bytes()
+            # Confirm the compiled DLL actually contains a register indirect jmp (0xFF 0xE0..0xE7)
+            img = parse_pe32plus(pe_bytes)
+            text_sec = next(s for s in img.sections if s.is_executable)
+            self.assertTrue(
+                any(bytes([0xFF, 0xE0 + r]) in text_sec.data for r in range(8)),
+                "Expected clang -O2 to emit a jump-table indirect register jmp",
+            )
+
+            crate = lift_pe32plus_to_mom(pe_bytes, module_name="win64_os_dispatch")
+            for op in (-1, 0, 1, 2, 3, 4, 5, 6, 7, 8, 999):
+                x = 140
+                expected = _oracle(op, x)
+                with self.subTest(op=op):
+                    self.assertEqual(run_lifted_pe_function(crate, "os_dispatch", [op, x]), expected)
+
+            # Native Linux execution parity on representative cases (case 3 -> 42, default -> -1)
+            for label, op, x, expected in (("case3", 3, 140, 42), ("default", 99, 140, -1)):
+                elf_lin = materialize_dropin_binary(
+                    pe_bytes, entry="os_dispatch", args=[op, x], module_name=f"nat_{label}"
+                )
+                out_lin = td_path / f"nat_{label}"
+                out_lin.write_bytes(elf_lin)
+                out_lin.chmod(0o755)
+                proc = subprocess.run([str(out_lin)], capture_output=True, timeout=10)
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+                self.assertEqual(struct.unpack("<q", proc.stdout)[0], expected)
+
+            # MantleOS profile materialization succeeds cleanly
+            elf_mos = materialize_dropin_binary(
+                pe_bytes, entry="os_dispatch", args=[3, 140], module_name="mos_os_dispatch", os_profile="mantleos"
+            )
+            self.assertTrue(elf_mos.startswith(b"\x7fELF"))
+
 
 if __name__ == "__main__":
     unittest.main()

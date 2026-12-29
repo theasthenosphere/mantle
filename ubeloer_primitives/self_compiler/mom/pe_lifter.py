@@ -46,6 +46,7 @@ from ubeloer_primitives.self_compiler.mom.elf_lifter import (
     ElfReloc,
     GLOBAL_DATA_BASE,
     R_X86_64_PC32,
+    SwitchExpansionBudget,
     lift_function_bytes,
 )
 from ubeloer_primitives.self_compiler.mom.interpreter import (
@@ -1200,8 +1201,11 @@ def lift_pe32plus_to_mom(
 
     # Materialize non-executable readable PE data sections (.rdata/.data/.bss) into
     # GLOBAL_DATA_BASE and record RVA ranges for RIP-relative relocation synthesis.
+    # Separately collect file-backed read-only (non-writable, non-executable) section
+    # byte ranges in absolute VA space for lift-time switch jump-table resolution.
     data_blob = bytearray()
     mapped_data_ranges: List[Tuple[int, int, int]] = []
+    readonly_data_ranges: List[Tuple[int, int, bytes]] = []
     for sec in image.sections:
         if sec.index == text_sec.index or sec.is_executable or not sec.is_readable:
             continue
@@ -1218,6 +1222,12 @@ def lift_pe32plus_to_mom(
             data_blob.extend(b"\x00" * sec_sz)
         else:
             data_blob.extend(sec.data[:sec_sz].ljust(sec_sz, b"\x00"))
+            if (sec.characteristics & IMAGE_SCN_MEM_WRITE) == 0 and sec.raw_size > 0:
+                ro_len = min(sec_sz, len(sec.data))
+                if ro_len > 0:
+                    ro_bytes = bytes(sec.data[:ro_len])
+                    ro_va = image.image_base + sec.virtual_address
+                    readonly_data_ranges.append((ro_va, ro_va + ro_len, ro_bytes))
 
     def _map_rva_to_data_addr(rva: int) -> Optional[int]:
         for start_rva, end_rva, blob_off in mapped_data_ranges:
@@ -1266,6 +1276,7 @@ def lift_pe32plus_to_mom(
     synthesized_reloc_spans: set[Tuple[int, int]] = set()
 
     functions: List[MicroopFn] = []
+    switch_expansion_budget = SwitchExpansionBudget()
     for off, name in selected:
         fn_rva = text_start + off
         if fn_sizes is not None and name in fn_sizes:
@@ -1313,6 +1324,9 @@ def lift_pe32plus_to_mom(
                 fn_ids_by_section_off=fn_ids_by_off_for_fn,
                 relocs_by_sec_off=relocs_by_sec_off,
                 data_sym_addrs=data_sym_addrs,
+                code_vaddr_base=image.image_base + text_start + off,
+                readonly_data_ranges=readonly_data_ranges,
+                switch_expansion_budget=switch_expansion_budget,
             )
         except ElfLiftError as exc:
             raise PeLiftError(f"Failed lifting PE32+ function '{name}': {exc}") from exc
