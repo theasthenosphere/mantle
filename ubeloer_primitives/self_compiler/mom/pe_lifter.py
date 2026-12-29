@@ -755,6 +755,19 @@ def _walk_pe_x86_64(code: bytes):
                 has_modrm = True
                 require_reg_modrm = True
             elif (
+                op2 == 0x28
+                and (prefix_count == 0 or (prefix_count == 1 and has_66))
+                and not rex_w
+                and not rex_x
+            ):
+                # Reg-direct MOVAPS xmm1, xmm2 (0F 28) / MOVAPD xmm1, xmm2 (66 0F 28) only.
+                # Closed-subset soundness invariant: lowering to low-64-bit scalar FMOV (MOVSD)
+                # is valid ONLY while bits [127:64] are unreadable/unstored across the supported
+                # MOM subset and self-contained harness boundary; memory forms (mod!=3), 0x29,
+                # REX.W, and REX.X remain fail-closed.
+                has_modrm = True
+                require_reg_modrm = True
+            elif (
                 op2 == 0x57
                 and (prefix_count == 0 or (prefix_count == 1 and has_66))
                 and not rex_w

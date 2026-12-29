@@ -2796,6 +2796,145 @@ __declspec(dllexport) int64_t __cdecl relu_clamp_l2_i64(int64_t a, int64_t b, in
                 with self.assertRaises(PeLiftError, msg=f"{label} must fail closed in lift_pe32plus_to_mom"):
                     lift_pe32plus_to_mom(pe_bad, module_name=label)
 
+    def test_pe32plus_walker_a6_movaps_movapd_reg_and_fail_closed(self) -> None:
+        """A6-PE walker coverage for reg-direct MOVAPS (0F 28 /r) and MOVAPD (66 0F 28 /r)
+        under the closed-subset scalar-f64 upper-lane [127:64] unobservability invariant,
+        fail-closed negative matrix, and real Clang/lld-link Win64 per-lane clamped ReLU DLL."""
+        from ubeloer_primitives.self_compiler.mom.pe_lifter import (
+            _synthesize_pe_rip_relocs,
+            _walk_pe_x86_64,
+        )
+
+        # 1. Valid reg-direct MOVAPS / MOVAPD sequence: low/high XMM0..15, empty REX 0x40,
+        #    mod==3 rm==4 (XMM4, no SIB), self-copy, followed by call rel32 + ret.
+        seq = bytes.fromhex(
+            "0f 28 c1"             # movaps xmm0, xmm1
+            "66 0f 28 c1"          # movapd xmm0, xmm1
+            "45 0f 28 f8"          # movaps xmm15, xmm8
+            "66 45 0f 28 f8"       # movapd xmm15, xmm8
+            "40 0f 28 c1"          # movaps xmm0, xmm1 (empty REX 0x40)
+            "66 40 0f 28 c1"       # movapd xmm0, xmm1 (empty REX 0x40)
+            "0f 28 c4"             # movaps xmm0, xmm4 (mod==3 rm==4 -> XMM4, no SIB)
+            "66 0f 28 e4"          # movapd xmm4, xmm4 (self-copy rm==4)
+            "0f 28 c0"             # movaps xmm0, xmm0
+            "66 45 0f 28 ff"       # movapd xmm15, xmm15
+            "e8 10 00 00 00"       # call +0x10
+            "c3"                   # ret
+        )
+        events = list(_walk_pe_x86_64(seq))
+        stops = [e for e in events if e[0] == "decode_stop"]
+        self.assertEqual(stops, [], f"unexpected decode_stop in valid A6 MOVAPS/MOVAPD sequence: {events}")
+        self.assertEqual([e for e in events if e[0] == "rip_disp"], [], "reg-direct 0F 28 must never emit rip_disp")
+        insns = [e for e in events if e[0] == "insn"]
+        self.assertEqual(len(insns), 12)
+        self.assertEqual(insns[-1], ("insn", len(seq) - 1, len(seq), "term", None))
+        rel32_events = [e for e in events if e[0] == "rel32_branch"]
+        self.assertEqual(len(rel32_events), 1)
+        self.assertEqual(rel32_events[0][1], 0xE8)
+        self.assertEqual(rel32_events[0][4], 0x10)
+
+        # 2. Fail-closed negative matrix: memory forms (mod!=3), 0x29, wrong/dup prefixes,
+        #    REX.W, REX.X, REX-before-66, dup REX, and truncated ModRM.
+        bad_a6 = [
+            ("movaps_mem_rax", "0f 28 00"),
+            ("movapd_mem_rax", "66 0f 28 00"),
+            ("movaps_mem_rip", "0f 28 05 00 20 00 00"),
+            ("movapd_mem_rip", "66 0f 28 05 00 20 00 00"),
+            ("movaps_mem_sib", "0f 28 04 20"),
+            ("movaps_29_reg", "0f 29 c1"),
+            ("movapd_29_reg", "66 0f 29 c1"),
+            ("movaps_29_mem", "0f 29 00"),
+            ("movapd_29_mem", "66 0f 29 00"),
+            ("movaps_f2_prefix", "f2 0f 28 c1"),
+            ("movaps_f3_prefix", "f3 0f 28 c1"),
+            ("movaps_f0_lock", "f0 0f 28 c1"),
+            ("movapd_dup_66", "66 66 0f 28 c1"),
+            ("movapd_conflict_66_f2", "66 f2 0f 28 c1"),
+            ("movapd_conflict_f3_66", "f3 66 0f 28 c1"),
+            ("movaps_fs_prefix", "64 0f 28 c1"),
+            ("movaps_rex_w", "48 0f 28 c1"),
+            ("movapd_rex_w", "66 48 0f 28 c1"),
+            ("movaps_rex_x", "42 0f 28 c1"),
+            ("movapd_rex_x", "66 42 0f 28 c1"),
+            ("movapd_rex_before_66", "40 66 0f 28 c1"),
+            ("movaps_dup_rex", "40 40 0f 28 c1"),
+            ("movaps_trunc_modrm", "0f 28"),
+            ("movapd_trunc_modrm", "66 0f 28"),
+        ]
+        for label, hex_bytes in bad_a6:
+            with self.subTest(bad_a6=label):
+                evs = list(_walk_pe_x86_64(bytes.fromhex(hex_bytes)))
+                self.assertEqual(evs, [("decode_stop", 0)], f"{label} must stop fail-closed at 0 without rip_disp")
+
+        # 3. Real clang -O2 -fno-math-errno + lld-link Win64 multi-lane per-lane clamped ReLU DLL:
+        #    verifies clang emits MOVAPD (66 0F 28) alongside MAXSD/MINSD/SQRTSD, walker decodes
+        #    cleanly with zero decode_stop, and .rdata RIP relocations synthesize cleanly.
+        if shutil.which("clang") and shutil.which("lld-link"):
+            src = r"""
+#include <stdint.h>
+int _fltused = 1;
+static const double W[4] = {1.5, 2.0, 3.0, 4.0};
+__declspec(dllexport) int64_t __cdecl relu_clamp4_l2_i64(int64_t a, int64_t b, int64_t c, int64_t d) {
+    double v0 = (double)a * W[0]; if (v0 < 0.0) v0 = 0.0; if (v0 > 50.0) v0 = 50.0;
+    double v1 = (double)b * W[1]; if (v1 < 0.0) v1 = 0.0; if (v1 > 50.0) v1 = 50.0;
+    double v2 = (double)c * W[2]; if (v2 < 0.0) v2 = 0.0; if (v2 > 50.0) v2 = 50.0;
+    double v3 = (double)d * W[3]; if (v3 < 0.0) v3 = 0.0; if (v3 > 50.0) v3 = 50.0;
+    return (int64_t)__builtin_sqrt(v0 * v0 + v1 * v1 + v2 * v2 + v3 * v3);
+}
+"""
+            with tempfile.TemporaryDirectory(prefix="pe-a6-movapd-") as td:
+                td_path = Path(td)
+                c_p = td_path / "relu_clamp4.c"
+                o_p = td_path / "relu_clamp4.obj"
+                d_p = td_path / "relu_clamp4.dll"
+                c_p.write_text(src, encoding="utf-8")
+                r1 = subprocess.run(
+                    [
+                        "clang", "--target=x86_64-pc-windows-msvc", "-O2",
+                        "-fno-math-errno", "-fno-stack-protector", "-mno-stack-arg-probe",
+                        "-mno-avx", "-mno-fma", "-fno-vectorize", "-fno-slp-vectorize",
+                        "-c", str(c_p), "-o", str(o_p),
+                    ],
+                    capture_output=True, text=True, timeout=30,
+                )
+                self.assertEqual(r1.returncode, 0, r1.stderr)
+                r2 = subprocess.run(
+                    ["lld-link", "/DLL", "/NOENTRY", "/OPT:REF", f"/OUT:{d_p}", str(o_p)],
+                    capture_output=True, text=True, timeout=30,
+                )
+                self.assertEqual(r2.returncode, 0, r2.stderr)
+                dll_bytes = d_p.read_bytes()
+                img = parse_pe32plus(dll_bytes)
+                text_sec = next(s for s in img.sections if s.is_executable)
+                rdata_sec = next(s for s in img.sections if s.name == ".rdata")
+                exp = next(e for e in img.exports if e.name == "relu_clamp4_l2_i64")
+                fn_off = exp.rva - text_sec.virtual_address
+                if img.pdata_bounds and exp.rva in img.pdata_bounds:
+                    p_end = img.pdata_bounds[exp.rva] - text_sec.virtual_address
+                else:
+                    p_end = min(len(text_sec.data), text_sec.virtual_size)
+                fn_bytes = text_sec.data[fn_off:p_end]
+                self.assertIn(b"\x66\x0f\x28", fn_bytes, "expected clang to emit MOVAPD (66 0F 28)")
+                self.assertIn(b"\xf2\x0f\x5f", fn_bytes, "expected clang to emit MAXSD (F2 0F 5F)")
+                self.assertIn(b"\xf2\x0f\x5d", fn_bytes, "expected clang to emit MINSD (F2 0F 5D)")
+                self.assertIn(b"\xf2\x0f\x51", fn_bytes, "expected clang to emit SQRTSD (F2 0F 51)")
+                evs = list(_walk_pe_x86_64(fn_bytes))
+                self.assertEqual([e for e in evs if e[0] == "decode_stop"], [], f"relu_clamp4_l2_i64 stopped: {evs}")
+                r_map: Dict[int, object] = {}
+                d_syms: Dict[int, int] = {}
+                rd_lo = rdata_sec.virtual_address
+                rd_hi = rd_lo + max(rdata_sec.virtual_size, rdata_sec.raw_size)
+                _synthesize_pe_rip_relocs(
+                    code=fn_bytes,
+                    text_rva=text_sec.virtual_address,
+                    fn_off=fn_off,
+                    map_rva_to_data_addr=lambda rva: 0x04100000 + (rva - rd_lo) if rd_lo <= rva < rd_hi else None,
+                    relocs_by_sec_off=r_map,
+                    data_sym_addrs=d_syms,
+                    next_sym_id=1,
+                )
+                self.assertGreaterEqual(len(r_map), 4, f"expected >=4 .rdata relocs, got {len(r_map)}")
+
 
 if __name__ == "__main__":
     unittest.main()
