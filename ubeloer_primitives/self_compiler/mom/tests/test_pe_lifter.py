@@ -1448,6 +1448,53 @@ __attribute__((ms_abi)) uint64_t pop_weight(uint64_t x, uint64_t idx) {
         self.assertEqual([fn.name for fn in crate.modules[0].functions], ["intra"])
         self.assertEqual(run_lifted_pe_function(crate, "intra", []), 42)
 
+        # 4. E8 targeting mid-body of a pre-existing non-.pdata exported function MUST NOT split it
+        #    (OpenCode review repro: caller@0x00 calls 0x15 inside victim@0x10 = mov eax,7; add eax,1; ret)
+        caller_mid = bytes.fromhex("e8 10 00 00 00 c3").ljust(16, b"\x90")
+        victim = bytes.fromhex("b8 07 00 00 00 83 c0 01 c3")
+        pe_non_pdata_mid = build_minimal_pe32plus(
+            caller_mid + victim,
+            exports={"caller": 0x00, "victim": 0x10},
+        )
+        with self.assertRaisesRegex(PeLiftError, "unresolved direct CALL target sec\\+0x15"):
+            lift_pe32plus_to_mom(pe_non_pdata_mid, module_name="pe_non_pdata_mid")
+
+        # 5. E8 targeting right after an early RET inside a non-.pdata function when an earlier Jcc
+        #    branches across the split point MUST NOT split it
+        #    victim@0x10: test ecx,ecx (2B); jz +6 (2B -> 0x1A); mov eax,1 (5B); ret (1B @ 0x19); mov eax,2 (5B @ 0x1A); ret
+        caller_br = bytes.fromhex("e8 15 00 00 00 c3").ljust(16, b"\x90")  # next=5, +0x15 = 0x1A
+        victim_br = bytes.fromhex("85 c9 74 06 b8 01 00 00 00 c3 b8 02 00 00 00 c3")
+        pe_br_split = build_minimal_pe32plus(
+            caller_br + victim_br,
+            exports={"caller": 0x00, "victim": 0x10},
+        )
+        with self.assertRaisesRegex(PeLiftError, "unresolved direct CALL target sec\\+0x1a"):
+            lift_pe32plus_to_mom(pe_br_split, module_name="pe_br_split")
+
+        # 6. .pdata-bounded E9 tail call targeting mid-body of a non-.pdata export MUST NOT split it
+        tail_mid = bytes.fromhex("e9 10 00 00 00").ljust(16, b"\x90")  # next=5, +0x10 = 0x15
+        pe_e9_mid = build_minimal_pe32plus(
+            tail_mid + victim,
+            exports={"caller": 0x00, "victim": 0x10},
+            pdata_entries=[(0x00, 0x05)],
+        )
+        with self.assertRaisesRegex(PeLiftError, "branch target 0x15"):
+            lift_pe32plus_to_mom(pe_e9_mid, module_name="pe_e9_non_pdata_mid")
+
+        # 7. Positive dual: legitimate unexported leaf physically between two non-.pdata exports
+        #    exp_a@0x00 (call 0x10; ret; pad) -> leaf@0x10 (mov eax, 42; ret; pad) -> exp_b@0x20 (mov eax, 99; ret)
+        exp_a = bytes.fromhex("e8 0b 00 00 00 c3").ljust(16, b"\x90")
+        leaf_between = bytes.fromhex("b8 2a 00 00 00 c3").ljust(16, b"\x90")
+        exp_b = bytes.fromhex("b8 63 00 00 00 c3")
+        pe_between = build_minimal_pe32plus(
+            exp_a + leaf_between + exp_b,
+            exports={"exp_a": 0x00, "exp_b": 0x20},
+        )
+        crate_between = lift_pe32plus_to_mom(pe_between, module_name="pe_leaf_between_exports")
+        self.assertEqual(sorted(fn.name for fn in crate_between.modules[0].functions), ["exp_a", "exp_b", "sub_1010"])
+        self.assertEqual(run_lifted_pe_function(crate_between, "exp_a", []), 42)
+        self.assertEqual(run_lifted_pe_function(crate_between, "exp_b", []), 99)
+
     @unittest.skipUnless(
         shutil.which("clang") and shutil.which("lld-link"),
         "clang and lld-link required for real stripped PE32+ EXE test",

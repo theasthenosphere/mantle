@@ -654,11 +654,15 @@ def _walk_pe_x86_64(code: bytes):
     Yields:
       - ("rip_disp", disp_pos, disp32, imm_len) for RIP-relative ModRM (mod=0, rm=5)
       - ("rel32_branch", op, has_legacy_prefix, next_pos, rel32) for 0xE8 / 0xE9
-    Stops immediately on truncated or unrecognized opcodes.
+      - ("insn", start_pos, end_pos, kind, branch_target) for each decoded instruction
+        where kind is "pad" | "term" | "other" and branch_target is an intra-code
+        relative target offset for Jcc/JMP or None.
+      - ("decode_stop", stop_pos) if decoding stops early on truncated/unrecognized bytes.
     """
     pos = 0
     n = len(code)
     while pos < n:
+        start_pos = pos
         has_66 = False
         has_f0 = False
         has_f2 = False
@@ -675,12 +679,14 @@ def _walk_pe_x86_64(code: bytes):
                 has_f3 = True
             pos += 1
         if pos >= n:
+            yield ("decode_stop", start_pos)
             break
         rex_w = False
         if 0x40 <= code[pos] <= 0x4F:
             rex_w = bool(code[pos] & 0x08)
             pos += 1
         if pos >= n:
+            yield ("decode_stop", start_pos)
             break
 
         op = code[pos]
@@ -688,14 +694,18 @@ def _walk_pe_x86_64(code: bytes):
         has_modrm = False
         imm_len = 0
         is_group3 = False
+        insn_kind = "other"
 
         if op == 0x0F:
             if pos >= n:
+                yield ("decode_stop", start_pos)
                 break
             op2 = code[pos]
             pos += 1
             if op2 in _OP2_MODRM_IMM0:
                 has_modrm = True
+                if op2 == 0x1F:
+                    insn_kind = "pad"
             elif op2 == 0xB8 and has_f3 and not has_66 and not has_f2 and not has_f0:
                 # POPCNT r32/r64, r/m32/r/m64 (strictly F3-prefixed, no 66/F2/F0)
                 has_modrm = True
@@ -704,12 +714,20 @@ def _walk_pe_x86_64(code: bytes):
                 imm_len = 1
             elif 0x80 <= op2 <= 0x8F:  # jcc rel32
                 if pos + 4 > n:
+                    yield ("decode_stop", start_pos)
                     break
+                (rel32,) = struct.unpack_from("<i", code, pos)
                 pos += 4
+                yield ("insn", start_pos, pos, "other", pos + rel32)
                 continue
             elif 0xC8 <= op2 <= 0xCF:  # bswap r32/r64
+                yield ("insn", start_pos, pos, "other", None)
+                continue
+            elif op2 == 0x0B:  # ud2
+                yield ("insn", start_pos, pos, "term", None)
                 continue
             else:
+                yield ("decode_stop", start_pos)
                 break
         elif op in _OP1_MODRM_IMM0:
             has_modrm = True
@@ -726,58 +744,85 @@ def _walk_pe_x86_64(code: bytes):
             op in (0x90, 0x98, 0x99, 0xA4, 0xA5, 0xA6, 0xA7, 0xAA, 0xAB, 0xAC, 0xAD, 0xAE, 0xAF, 0xC3, 0xC9, 0xCC)
             or (0x50 <= op <= 0x5F)
         ):
+            if op in (0x90, 0xCC):
+                k = "pad"
+            elif op == 0xC3:
+                k = "term"
+            else:
+                k = "other"
+            yield ("insn", start_pos, pos, k, None)
             continue
         elif (0x70 <= op <= 0x7F) or op == 0xEB:  # jcc/jmp rel8
             if pos + 1 > n:
+                yield ("decode_stop", start_pos)
                 break
+            (rel8,) = struct.unpack_from("<b", code, pos)
             pos += 1
+            yield ("insn", start_pos, pos, "term" if op == 0xEB else "other", pos + rel8)
             continue
         elif op in (0xE8, 0xE9):  # call/jmp rel32
             if pos + 4 > n:
+                yield ("decode_stop", start_pos)
                 break
             (rel32,) = struct.unpack_from("<i", code, pos)
             pos += 4
             yield ("rel32_branch", op, has_66 or has_f0 or has_f2 or has_f3, pos, rel32)
+            yield ("insn", start_pos, pos, "term" if op == 0xE9 else "other", pos + rel32 if op == 0xE9 else None)
             continue
         elif 0xB0 <= op <= 0xB7:  # mov r8, imm8
             if pos + 1 > n:
+                yield ("decode_stop", start_pos)
                 break
             pos += 1
+            yield ("insn", start_pos, pos, "other", None)
             continue
         elif 0xB8 <= op <= 0xBF:  # mov r16/32/64, imm
             step = 8 if rex_w else (2 if has_66 else 4)
             if pos + step > n:
+                yield ("decode_stop", start_pos)
                 break
             pos += step
+            yield ("insn", start_pos, pos, "other", None)
             continue
         elif op in (0x04, 0x0C, 0x14, 0x1C, 0x24, 0x2C, 0x34, 0x3C, 0xA8):  # alu al, imm8
             if pos + 1 > n:
+                yield ("decode_stop", start_pos)
                 break
             pos += 1
+            yield ("insn", start_pos, pos, "other", None)
             continue
         elif op in (0x05, 0x0D, 0x15, 0x1D, 0x25, 0x2D, 0x35, 0x3D, 0xA9):  # alu eax, imm16/32
             step = 2 if (has_66 and not rex_w) else 4
             if pos + step > n:
+                yield ("decode_stop", start_pos)
                 break
             pos += step
+            yield ("insn", start_pos, pos, "other", None)
             continue
         elif op == 0x6A:  # push imm8
             if pos + 1 > n:
+                yield ("decode_stop", start_pos)
                 break
             pos += 1
+            yield ("insn", start_pos, pos, "other", None)
             continue
         elif op == 0x68:  # push imm32
             step = 2 if (has_66 and not rex_w) else 4
             if pos + step > n:
+                yield ("decode_stop", start_pos)
                 break
             pos += step
+            yield ("insn", start_pos, pos, "other", None)
             continue
         else:
+            yield ("decode_stop", start_pos)
             break
 
         if not has_modrm:
+            yield ("insn", start_pos, pos, insn_kind, None)
             continue
         if pos >= n:
+            yield ("decode_stop", start_pos)
             break
         modrm = code[pos]
         pos += 1
@@ -793,36 +838,70 @@ def _walk_pe_x86_64(code: bytes):
 
         if mod != 3 and rm == 4:  # SIB byte
             if pos >= n:
+                yield ("decode_stop", start_pos)
                 break
             sib = code[pos]
             pos += 1
             if mod == 0 and (sib & 7) == 5:
                 if pos + 4 > n:
+                    yield ("decode_stop", start_pos)
                     break
                 pos += 4
         elif mod == 0 and rm == 5:  # RIP-relative disp32!
             if pos + 4 > n:
+                yield ("decode_stop", start_pos)
                 break
             disp_pos = pos
             (disp32,) = struct.unpack_from("<i", code, disp_pos)
             pos += 4
-            yield ("rip_disp", disp_pos, disp32, imm_len)
             if pos + imm_len > n:
+                yield ("decode_stop", start_pos)
                 break
+            yield ("rip_disp", disp_pos, disp32, imm_len)
             pos += imm_len
+            yield ("insn", start_pos, pos, insn_kind, None)
             continue
 
         if mod == 1:
             if pos + 1 > n:
+                yield ("decode_stop", start_pos)
                 break
             pos += 1
         elif mod == 2:
             if pos + 4 > n:
+                yield ("decode_stop", start_pos)
                 break
             pos += 4
         if pos + imm_len > n:
+            yield ("decode_stop", start_pos)
             break
         pos += imm_len
+        yield ("insn", start_pos, pos, insn_kind, None)
+
+
+def _is_safe_non_pdata_split(text_bytes: bytes, prev_off: int, target_off: int) -> bool:
+    """Return True only if splitting a non-.pdata function starting at prev_off at
+    target_off is provably safe: [prev_off, target_off) decodes cleanly with no
+    truncated/unrecognized bytes, no branch crosses >= target_off, and the last
+    non-padding instruction is an unconditional control-flow terminator (RET/JMP/UD2)."""
+    if target_off <= prev_off:
+        return False
+    prefix = text_bytes[prev_off:target_off]
+    prefix_len = len(prefix)
+    last_non_pad_kind: Optional[str] = None
+    ended_at = 0
+    for event in _walk_pe_x86_64(prefix):
+        tag = event[0]
+        if tag == "decode_stop":
+            return False
+        if tag == "insn":
+            _, _start_pos, end_pos, kind, branch_target = event
+            ended_at = end_pos
+            if branch_target is not None and branch_target >= prefix_len:
+                return False
+            if kind != "pad":
+                last_non_pad_kind = kind
+    return ended_at == prefix_len and last_non_pad_kind == "term"
 
 
 def _synthesize_pe_rip_relocs(
@@ -1000,8 +1079,17 @@ def lift_pe32plus_to_mom(
         if scan_end <= fn_off:
             continue
 
+        max_branch_target = 0
         for event in _walk_pe_x86_64(text_bytes[fn_off:scan_end]):
-            if event[0] != "rel32_branch":
+            tag = event[0]
+            if tag == "insn":
+                _, _s, end_pos, kind, branch_target = event
+                if branch_target is not None and branch_target > max_branch_target:
+                    max_branch_target = branch_target
+                if not is_pdata_bounded and kind == "term" and end_pos >= max_branch_target:
+                    break
+                continue
+            if tag != "rel32_branch":
                 continue
             _, op, has_pref, next_pos, rel32 = event
             if has_pref:
@@ -1017,6 +1105,17 @@ def lift_pe32plus_to_mom(
                 continue
             if _inside_pdata_body(target_off):
                 continue
+            # Also guard against splitting any pre-existing non-.pdata function mid-body:
+            # find the closest known function start strictly before target_off.
+            prev_start = None
+            for s in known_starts:
+                if s < target_off:
+                    prev_start = s
+                else:
+                    break
+            if prev_start is not None and prev_start not in pdata_end_by_off:
+                if not _is_safe_non_pdata_split(text_bytes, prev_start, target_off):
+                    continue
             if discovered_callees >= _MAX_DISCOVERED_CALLEES:
                 raise PeLiftError(
                     f"Excessive discovered PE32+ internal callees (>{_MAX_DISCOVERED_CALLEES})"
