@@ -4183,6 +4183,15 @@ def test_dead_alu_flag_cmp_pruning() -> None:
 def test_no_rex_high_byte_register_parity() -> None:
     """No-REX AH/CH/DH/BH encodings must decode as high-byte registers (never SPL/BPL/SIL/DIL)."""
     import ctypes
+
+
+def test_switch_jump_table_dispatch_parity() -> None:
+    """Canonical RIP-relative int32[] switch tables lower to a verified CMP/BR_IF ladder."""
+    import shutil
+    from ubeloer_primitives.self_compiler.mom.elf_lifter import (
+        ElfLiftError, _MAX_SWITCH_TABLE_ENTRIES, lift_function_bytes,
+    )
+    from ubeloer_primitives.self_compiler.mom.microop import MicroopCrate, MicroopModule
     from ubeloer_primitives.self_compiler.mom.native_materialize import (
         materialize_crate_to_elf64,
     )
@@ -4482,6 +4491,265 @@ test_mem_ah_setz:
     print("no_rex_high_byte_register_parity: PASS (AH/CH/DH/BH class-wide + native materialization + shift fail-closed)")
 
 
+    # Direct synthetic canonical pattern: cmp rdi,1; ja default; mov rax,rdx;
+    # lea rcx,[rip+table]; movsxd rdx,[rcx+rdi*4]; add rdx,rcx; jmp rdx.
+    code = bytearray()
+    code += bytes.fromhex("48 83 ff 01")           # cmp rdi, 1
+    code += bytes.fromhex("77 00")                 # ja default (patched)
+    code += bytes.fromhex("48 89 d0")              # mov rax, rdx (safe intervening move)
+    lea_off = len(code)
+    code += bytes.fromhex("48 8d 0d 00 00 00 00")  # lea rcx, [rip+disp32]
+    code += bytes.fromhex("48 63 14 b9")           # movsxd rdx, dword [rcx+rdi*4]
+    code += bytes.fromhex("48 01 ca")              # add rdx, rcx
+    code += bytes.fromhex("ff e2")                 # jmp rdx
+    case0_off = len(code)
+    code += bytes.fromhex("48 8d 04 16 c3")        # lea rax, [rsi+rdx]; ret
+    case1_off = len(code)
+    code += bytes.fromhex("48 8d 04 72 c3")        # lea rax, [rdx+rsi*2]; ret
+    default_off = len(code)
+    code += bytes.fromhex("48 c7 c0 ff ff ff ff c3")  # mov rax, -1; ret
+    code[5] = default_off - 6
+    code_vaddr = 0x401000
+    table_va = 0x402000
+    struct.pack_into("<i", code, lea_off + 3, table_va - (code_vaddr + lea_off + 7))
+    table = struct.pack(
+        "<ii",
+        code_vaddr + case0_off - table_va,
+        code_vaddr + case1_off - table_va,
+    )
+    ranges = [(table_va, table_va + len(table), table)]
+    fn = lift_function_bytes(
+        "sw", bytes(code), 0, {}, {}, {},
+        code_vaddr_base=code_vaddr,
+        readonly_data_ranges=ranges,
+    )
+    crate = MicroopCrate(
+        name="sw", modules=[MicroopModule(name="sw", functions=[fn])],
+    )
+    for op, a, b, exp in (
+        (0, 12, 5, 17),
+        (1, 12, 5, 29),
+        (2, 12, 5, -1),
+        (-1, 12, 5, -1),
+    ):
+        got = MicroopInterpreter().run(crate, "sw", [op, a, b])
+        assert got == exp, f"switch op={op} got={got} expected={exp}"
+
+    # Same pattern with MOVSXD destination aliasing the index register
+    # (clang Win64 PE emits movsxd rcx,[r8+rcx*4]; add rcx,r8; jmp rcx).
+    alias_code = bytearray(code[:lea_off]) + bytearray.fromhex(
+        "48 8d 0d 00 00 00 00"   # lea rcx,[rip+disp32]
+        "48 63 3c b9"             # movsxd rdi, dword [rcx+rdi*4]
+        "48 01 cf"                # add rdi, rcx
+        "ff e7"                   # jmp rdi
+    ) + bytearray(code[lea_off + 16:])
+    struct.pack_into("<i", alias_code, lea_off + 3, table_va - (code_vaddr + lea_off + 7))
+    # Original table targets were computed for the same post-pattern offsets.
+    alias_fn = lift_function_bytes(
+        "sw_alias", bytes(alias_code), 0, {}, {}, {},
+        code_vaddr_base=code_vaddr,
+        readonly_data_ranges=ranges,
+    )
+    alias_crate = MicroopCrate(
+        name="sw_alias", modules=[MicroopModule(name="sw_alias", functions=[alias_fn])],
+    )
+    for op, a, b, exp in ((0, 12, 5, 17), (1, 12, 5, 29), (2, 12, 5, -1)):
+        got = MicroopInterpreter().run(alias_crate, "sw_alias", [op, a, b])
+        assert got == exp, f"aliased-index switch op={op} got={got} expected={exp}"
+
+    # No read-only view -> fail closed (legacy RIP-relative/indirect-jmp rejection).
+    try:
+        lift_function_bytes(
+            "sw_no_ranges", bytes(code), 0, {}, {}, {},
+            code_vaddr_base=code_vaddr,
+        )
+    except ElfLiftError:
+        pass
+    else:
+        raise AssertionError("switch table without readonly_data_ranges must fail closed")
+
+    # Partial range / missing table -> fail closed.
+    try:
+        lift_function_bytes(
+            "sw_partial", bytes(code), 0, {}, {}, {},
+            code_vaddr_base=code_vaddr,
+            readonly_data_ranges=[(table_va, table_va + len(table) - 1, table[:-1])],
+        )
+    except ElfLiftError as exc:
+        assert "outside supplied read-only data ranges" in str(exc), str(exc)
+    else:
+        raise AssertionError("partial switch table range must fail closed")
+
+    # Out-of-function / mid-instruction targets -> fail closed.
+    bad_table = struct.pack("<ii", code_vaddr + case0_off - table_va, 0x1234)
+    try:
+        lift_function_bytes(
+            "sw_bad_target", bytes(code), 0, {}, {}, {},
+            code_vaddr_base=code_vaddr,
+            readonly_data_ranges=[(table_va, table_va + 8, bad_table)],
+        )
+    except ElfLiftError as exc:
+        assert "outside the function" in str(exc), str(exc)
+    else:
+        raise AssertionError("out-of-function switch target must fail closed")
+
+    # Entry count over the bounded limit -> fail closed.
+    big = bytearray()
+    big += bytes.fromhex("48 81 ff 00 01 00 00")  # cmp rdi, 256 (257 entries > limit)
+    big += bytes.fromhex("77 00")
+    big += bytes.fromhex("48 8d 0d 00 00 00 00")
+    big += bytes.fromhex("48 63 14 b9 48 01 ca ff e2")
+    struct.pack_into("<i", big, 9 + 3, 0)
+    try:
+        lift_function_bytes(
+            "sw_too_many", bytes(big), 0, {}, {}, {},
+            code_vaddr_base=code_vaddr,
+            readonly_data_ranges=[(table_va, table_va + (_MAX_SWITCH_TABLE_ENTRIES + 1) * 4, b"\x00" * ((_MAX_SWITCH_TABLE_ENTRIES + 1) * 4))],
+        )
+    except ElfLiftError as exc:
+        assert "entries" in str(exc) and "limit" in str(exc), str(exc)
+    else:
+        raise AssertionError("over-limit switch table must fail closed")
+
+    if not (shutil.which("clang") and shutil.which("gcc")):
+        raise unittest.SkipTest("clang and gcc required for switch jump-table parity tests")
+
+    switch_c = r"""
+#include <stdint.h>
+int64_t os_dispatch(int64_t op, int64_t a, int64_t b) {
+    switch (op) {
+    case 0: return a + b;
+    case 1: return a - b;
+    case 2: return a * b;
+    case 3: return a ^ b;
+    case 4: return a | b;
+    case 5: return (a << 1) + b;
+    case 6: return (a >> 1) - b;
+    case 7: return a + b + 7;
+    default: return -1;
+    }
+}
+"""
+    def expected(op: int, a: int, b: int) -> int:
+        return {
+            0: a + b,
+            1: a - b,
+            2: a * b,
+            3: a ^ b,
+            4: a | b,
+            5: (a << 1) + b,
+            6: (a >> 1) - b,
+            7: a + b + 7,
+        }.get(op, -1)
+
+    cases = [(-1, 12, 5), (0, 12, 5), (1, 12, 5), (2, 12, 5), (3, 12, 5),
+             (4, 12, 5), (5, 12, 5), (6, 12, 5), (7, 12, 5), (8, 12, 5)]
+    with tempfile.TemporaryDirectory(prefix="mom_switch_") as td:
+        root = pathlib.Path(td)
+        src = root / "switch.c"
+        src.write_text(switch_c)
+        pie = root / "switch_pie"
+        subprocess.run(
+            [
+                "clang", "-O2", "-fPIC", "-fno-asynchronous-unwind-tables",
+                "-fno-stack-protector", "-nostdlib", "-pie",
+                "-Wl,-e,os_dispatch", str(src), "-o", str(pie),
+            ],
+            check=True, capture_output=True,
+        )
+        crate_pie = lift_elf64_to_mom(
+            pie.read_bytes(), module_name="switch_pie", fn_filter=["os_dispatch"],
+        )
+        fn_pie = crate_pie.modules[0].functions[0]
+        assert any(m.kind.name == "BR_IF" for m in fn_pie.microops), "expected lowered dispatch ladder"
+        assert not any(m.kind.name == "CALL_INDIRECT" for m in fn_pie.microops)
+        for op, a, b in cases:
+            got = MicroopInterpreter().run(crate_pie, "os_dispatch", [op, a, b])
+            assert got == expected(op, a, b), (op, a, b, got, expected(op, a, b))
+
+        # Linked ET_EXEC (fixed-address data mapping) also lowers and runs.
+        et_exec = root / "switch_exec"
+        subprocess.run(
+            [
+                "clang", "-O2", "-fPIC", "-fno-asynchronous-unwind-tables",
+                "-fno-stack-protector", "-nostdlib", "-no-pie",
+                "-Wl,-e,os_dispatch", str(src), "-o", str(et_exec),
+            ],
+            check=True, capture_output=True,
+        )
+        crate_exec = lift_elf64_to_mom(
+            et_exec.read_bytes(), module_name="switch_exec", fn_filter=["os_dispatch"],
+        )
+        for op, a, b in cases:
+            got = MicroopInterpreter().run(crate_exec, "os_dispatch", [op, a, b])
+            assert got == expected(op, a, b), ("ET_EXEC", op, a, b, got, expected(op, a, b))
+
+        # Native Linux materialization of the ladder executes on the host.
+        nat = root / "switch_nat"
+        nat.write_bytes(materialize_crate_to_elf64(crate_pie, "os_dispatch", [2, 12, 5]))
+        nat.chmod(0o755)
+        proc = subprocess.run([str(nat)], capture_output=True, timeout=10)
+        assert proc.returncode == 0, proc.stderr
+        assert struct.unpack("<q", proc.stdout)[0] == 60
+
+        # MantleOS profile materialization (in-window data base, ABI v1 note).
+        crate_mos = lift_elf64_to_mom(
+            pie.read_bytes(), module_name="switch_mos", fn_filter=["os_dispatch"],
+            data_base=0x04100000,
+        )
+        mos_bytes = materialize_crate_to_elf64(
+            crate_mos, "os_dispatch", [2, 12, 5], os_profile="mantleos",
+        )
+        assert mos_bytes.startswith(b"\x7fELF") and b"UBELoER\x00" in mos_bytes
+
+        # Writable .data table must fail closed (auto range excludes writable sections).
+        asm = root / "switch_data.s"
+        asm.write_text(r"""
+.text
+.globl sw_data
+.type sw_data,@function
+sw_data:
+    cmpq $1, %rdi
+    ja .Ldefault
+    movq %rdx, %rax
+    leaq data_table(%rip), %rcx
+    movslq (%rcx,%rdi,4), %rdx
+    addq %rcx, %rdx
+    jmp *%rdx
+.Lcase0:
+    addq %rsi, %rax
+    ret
+.Lcase1:
+    leaq (%rax,%rsi,2), %rax
+    ret
+.Ldefault:
+    movq $-1, %rax
+    ret
+.size sw_data,.-sw_data
+.data
+.align 8
+data_table:
+    .long .Lcase0 - data_table
+    .long .Lcase1 - data_table
+.section .note.GNU-stack,"",@progbits
+""")
+        data_exe = root / "switch_data"
+        subprocess.run(
+            ["gcc", "-nostdlib", "-no-pie", "-Wl,-e,sw_data", str(asm), "-o", str(data_exe)],
+            check=True, capture_output=True,
+        )
+        try:
+            lift_elf64_to_mom(
+                data_exe.read_bytes(), module_name="switch_data", fn_filter=["sw_data"],
+            )
+        except ElfLiftError as exc:
+            assert "outside supplied read-only data ranges" in str(exc), str(exc)
+        else:
+            raise AssertionError("writable .data switch table must fail closed")
+
+    print("switch_jump_table_dispatch_parity: PASS (synthetic + clang PIE + native/MantleOS materialization + fail-closed)")
+
+
 def test_dead_flag_pruning_shared_tail_is_linear() -> None:
     from ubeloer_primitives.self_compiler.mom.elf_lifter import (
         _SYNTH_FLAGS_COMMENT, _prune_dead_alu_flag_cmps,
@@ -4588,4 +4856,7 @@ if __name__ == "__main__":
     test_dead_alu_flag_cmp_pruning()
     test_no_rex_high_byte_register_parity()
     test_shift_result_flags_and_count_zero_preservation()
+
+
+    test_switch_jump_table_dispatch_parity()
     print("ALL MOM ELF LIFTER TESTS PASSED!")

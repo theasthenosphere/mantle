@@ -287,6 +287,234 @@ def _s32(v: int) -> int:
     return v - (1 << 32) if v >= (1 << 31) else v
 
 
+# Bounded lift-time switch jump-table lowering. Canonical compiler shape:
+#   cmp idx, N            ; 64-bit unsigned bound
+#   ja default
+#   [0..4 non-clobbering register moves]
+#   lea base, [rip+disp32]        ; read-only signed int32[] offset table
+#   movsxd dst, dword [base+idx*4]
+#   add dst, base
+#   jmp dst
+# Lowered to CMP_R/BR_IF dispatch microops; no runtime indirect jump.
+_MAX_SWITCH_TABLE_ENTRIES = 256
+_SWITCH_MAX_INTERVENING_INSNS = 4
+
+
+@dataclass(frozen=True)
+class _SwitchSuffixMatch:
+    lea_end: int
+    end_pos: int
+    disp32: int
+    base_reg_idx: int
+    index_reg_idx: int
+    dst_reg_idx: int
+
+
+def _parse_switch_lea_suffix(code: bytes, lea_off: int) -> Optional[_SwitchSuffixMatch]:
+    """Match the canonical LEA/MOVSXD/ADD/JMP-reg suffix starting at `lea_off`."""
+    n = len(code)
+    p = lea_off
+    if p + 2 > n:
+        return None
+    rex = code[p]
+    if not (0x48 <= rex <= 0x4F) or not (rex & 0x08):
+        return None
+    if code[p + 1] != 0x8D:
+        return None
+    p += 2
+    if p + 1 > n:
+        return None
+    modrm = code[p]
+    p += 1
+    mod, reg_f, rm = (modrm >> 6) & 3, (modrm >> 3) & 7, modrm & 7
+    if mod != 0 or rm != 5:  # RIP-relative LEA only
+        return None
+    base_idx = reg_f | (((rex >> 2) & 1) << 3)
+    if p + 4 > n:
+        return None
+    disp32 = struct.unpack_from("<i", code, p)[0]
+    p += 4
+    lea_end = p
+
+    # MOVSXD dst, dword [base + index*4] (REX.W, scale=4, zero/encoding disp8=0)
+    if p + 3 > n:
+        return None
+    rex2 = code[p]
+    if not (0x48 <= rex2 <= 0x4F) or not (rex2 & 0x08):
+        return None
+    if code[p + 1] != 0x63:
+        return None
+    p += 2
+    modrm2 = code[p]
+    p += 1
+    mod2, reg2, rm2 = (modrm2 >> 6) & 3, (modrm2 >> 3) & 7, modrm2 & 7
+    if mod2 not in (0, 1) or rm2 != 4:  # SIB required
+        return None
+    if p >= n:
+        return None
+    sib = code[p]
+    p += 1
+    if ((sib >> 6) & 3) != 2:  # scale must be 4
+        return None
+    index_idx = ((sib >> 3) & 7) | (((rex2 >> 1) & 1) << 3)
+    if index_idx == 4:  # encoding 100 with REX.X=0 means "no index"
+        return None
+    base_low = sib & 7
+    if mod2 == 0:
+        if base_low == 5:  # no base (disp32) encoding
+            return None
+    else:
+        if base_low != 5 or p >= n or code[p] != 0:
+            return None
+        p += 1
+    if (base_low | ((rex2 & 1) << 3)) != base_idx:
+        return None
+    dst_idx = reg2 | (((rex2 >> 2) & 1) << 3)
+    if dst_idx == base_idx:
+        return None
+
+    # ADD dst, base (either 0x01 MR or 0x03 RM encoding, REX.W)
+    if p >= n:
+        return None
+    rex3 = 0
+    if 0x40 <= code[p] <= 0x4F:
+        rex3 = code[p]
+        p += 1
+    if p + 2 > n or not (rex3 & 0x08):
+        return None
+    op3 = code[p]
+    modrm3 = code[p + 1]
+    if op3 not in (0x01, 0x03):
+        return None
+    mod3, reg3, rm3 = (modrm3 >> 6) & 3, (modrm3 >> 3) & 7, modrm3 & 7
+    if mod3 != 3:
+        return None
+    if op3 == 0x01:
+        add_dst = rm3 | ((rex3 & 1) << 3)
+        add_src = reg3 | (((rex3 >> 2) & 1) << 3)
+    else:
+        add_dst = reg3 | (((rex3 >> 2) & 1) << 3)
+        add_src = rm3 | ((rex3 & 1) << 3)
+    if add_dst != dst_idx or add_src != base_idx:
+        return None
+    p += 2
+
+    # JMP dst (FF /4 register only)
+    rex4 = 0
+    if p < n and 0x40 <= code[p] <= 0x4F:
+        rex4 = code[p]
+        p += 1
+    if p + 2 > n or code[p] != 0xFF:
+        return None
+    modrm4 = code[p + 1]
+    p += 2
+    mod4, sub4, rm4 = (modrm4 >> 6) & 3, (modrm4 >> 3) & 7, modrm4 & 7
+    if mod4 != 3 or sub4 != 4:
+        return None
+    if (rm4 | ((rex4 & 1) << 3)) != dst_idx:
+        return None
+    return _SwitchSuffixMatch(
+        lea_end=lea_end,
+        end_pos=p,
+        disp32=disp32,
+        base_reg_idx=base_idx,
+        index_reg_idx=index_idx,
+        dst_reg_idx=dst_idx,
+    )
+
+
+def _parse_switch_cmp_imm_span(code: bytes, start: int, end: int, expected_idx: int) -> Optional[int]:
+    """Parse a 64-bit `cmp reg, imm` instruction occupying exactly [start, end)."""
+    if start >= end or end > len(code):
+        return None
+    p = start
+    rex = 0
+    if 0x40 <= code[p] <= 0x4F:
+        rex = code[p]
+        p += 1
+    if not (rex & 0x08) or p >= end:
+        return None
+    op = code[p]
+    p += 1
+    if op == 0x83:
+        if p + 2 != end:
+            return None
+        modrm = code[p]
+        if ((modrm >> 6) & 3) != 3 or ((modrm >> 3) & 7) != 7:
+            return None
+        if ((modrm & 7) | ((rex & 1) << 3)) != expected_idx:
+            return None
+        return _s8(code[p + 1])
+    if op == 0x81:
+        if p + 5 != end:
+            return None
+        modrm = code[p]
+        if ((modrm >> 6) & 3) != 3 or ((modrm >> 3) & 7) != 7:
+            return None
+        if ((modrm & 7) | ((rex & 1) << 3)) != expected_idx:
+            return None
+        return struct.unpack_from("<i", code, p + 1)[0]
+    if op == 0x3D:
+        if expected_idx != 0 or p + 4 != end:
+            return None
+        return struct.unpack_from("<i", code, p)[0]
+    return None
+
+
+def _parse_switch_ja_span(code: bytes, start: int, end: int) -> Optional[int]:
+    """Return the target offset of a `ja` instruction occupying exactly [start, end)."""
+    if end > len(code):
+        return None
+    if end - start == 2 and code[start] == 0x77:
+        return end + _s8(code[start + 1])
+    if end - start == 6 and code[start:start + 2] == b"\x0f\x87":
+        return end + struct.unpack_from("<i", code, start + 2)[0]
+    return None
+
+
+def _switch_intervening_span_ok(code: bytes, start: int, end: int, index_idx: int) -> bool:
+    """Whether [start, end) is a flags-neutral move/NOP allowed between guard and LEA."""
+    if end > len(code) or start >= end:
+        return False
+    if end - start == 1 and code[start] == 0x90:
+        return True
+    p = start
+    rex = 0
+    if 0x40 <= code[p] <= 0x4F:
+        rex = code[p]
+        p += 1
+    if p + 2 != end:
+        return False
+    op = code[p]
+    modrm = code[p + 1]
+    if op not in (0x89, 0x8B) or ((modrm >> 6) & 3) != 3:
+        return False
+    reg_f = (modrm >> 3) & 7
+    rm = modrm & 7
+    if op == 0x89:
+        dst = rm | ((rex & 1) << 3)
+    else:
+        dst = reg_f | (((rex >> 2) & 1) << 3)
+    return dst != index_idx
+
+
+def _lookup_readonly_range(
+    ranges: Optional[List[Tuple[int, int, bytes]]], addr: int, size: int,
+) -> Optional[bytes]:
+    """Return exactly `size` bytes at virtual address `addr` if contained in one range."""
+    if ranges is None or size <= 0:
+        return None
+    for start, end, data in ranges:
+        if end <= start or not isinstance(data, (bytes, bytearray)):
+            continue
+        if len(data) != end - start:
+            continue
+        if start <= addr and addr + size <= end:
+            off = addr - start
+            return bytes(data[off:off + size])
+    return None
+
+
 def _decode_modrm_mem(
     code: bytes, pos: int, mod: int, rm: int, rex_b: int, rex_x: int, fn_name: str, insn_off: int,
     reloc_targets: Optional[Dict[int, Tuple[int, int, int]]] = None,
@@ -1001,6 +1229,7 @@ def lift_function_bytes(
     plt_symbol_by_vaddr: Optional[Dict[int, str]] = None,
     plt_section_ranges: Optional[List[Tuple[int, int, str]]] = None,
     import_got_by_vaddr: Optional[Dict[int, str]] = None,
+    readonly_data_ranges: Optional[List[Tuple[int, int, bytes]]] = None,
 ) -> MicroopFn:
     """Decode x86-64 machine code for one function into a MOM MicroopFn. Fail-closed."""
     mops: List[Microop] = []
@@ -1008,6 +1237,9 @@ def lift_function_bytes(
     off_to_mop: Dict[int, int] = {}
     # Deferred branch fixups: (mop_index, operand_index, target_byte_off, insn_off)
     branch_fixups: List[Tuple[int, int, int, int]] = []
+    # Decoded instruction spans for bounded switch-guard lookback.
+    decoded_spans: List[Tuple[int, int]] = []
+    prev_insn_off: Optional[int] = None
 
     # Data relocations inside this function -> (reloc type, symbol synthetic
     # addr, addend). Covers RIP-relative PC32 operands and absolute disp32
@@ -1094,6 +1326,9 @@ def lift_function_bytes(
         _stamp_pending_segment()
         insn_mop_start = len(mops)
         insn_off = pos
+        if prev_insn_off is not None:
+            decoded_spans.append((prev_insn_off, insn_off))
+        prev_insn_off = insn_off
         off_to_mop[insn_off] = len(mops)
 
         # Handle endbr64 (F3 0F 1E FA) as NOP
@@ -2273,6 +2508,80 @@ def lift_function_bytes(
 
         # LEA r32/r64, [mem] (0x8D)
         if op == 0x8D:
+            if readonly_data_ranges is not None and code_vaddr_base is not None:
+                _sw = _parse_switch_lea_suffix(code, insn_off)
+                if _sw is not None:
+                    k = len(decoded_spans) - 1
+                    skipped = 0
+                    while (
+                        k >= 0
+                        and skipped < _SWITCH_MAX_INTERVENING_INSNS
+                        and _switch_intervening_span_ok(
+                            code, decoded_spans[k][0], decoded_spans[k][1], _sw.index_reg_idx
+                        )
+                    ):
+                        k -= 1
+                        skipped += 1
+                    ja_target: Optional[int] = None
+                    bound: Optional[int] = None
+                    if k >= 1:
+                        ja_target = _parse_switch_ja_span(
+                            code, decoded_spans[k][0], decoded_spans[k][1]
+                        )
+                        if ja_target is not None:
+                            bound = _parse_switch_cmp_imm_span(
+                                code,
+                                decoded_spans[k - 1][0],
+                                decoded_spans[k - 1][1],
+                                _sw.index_reg_idx,
+                            )
+                    if ja_target is not None and bound is not None and bound >= 0:
+                        entries = bound + 1
+                        if entries > _MAX_SWITCH_TABLE_ENTRIES:
+                            raise ElfLiftError(
+                                f"{fn_name}+0x{insn_off:x}: switch jump table has {entries} entries "
+                                f"(limit {_MAX_SWITCH_TABLE_ENTRIES})"
+                            )
+                        table_va = (code_vaddr_base + _sw.lea_end + _sw.disp32) & 0xFFFFFFFFFFFFFFFF
+                        table_bytes = _lookup_readonly_range(
+                            readonly_data_ranges, table_va, entries * 4
+                        )
+                        if table_bytes is None:
+                            raise ElfLiftError(
+                                f"{fn_name}+0x{insn_off:x}: switch jump table at 0x{table_va:x} "
+                                f"({entries * 4} bytes) is outside supplied read-only data ranges"
+                            )
+                        targets: List[int] = []
+                        for i in range(entries):
+                            (raw_rel,) = struct.unpack_from("<i", table_bytes, i * 4)
+                            target_va = (table_va + _s32(raw_rel)) & 0xFFFFFFFFFFFFFFFF
+                            target_off = target_va - code_vaddr_base
+                            if target_off < 0 or target_off >= n:
+                                raise ElfLiftError(
+                                    f"{fn_name}+0x{insn_off:x}: switch jump table entry {i} "
+                                    f"target 0x{target_va:x} is outside the function"
+                                )
+                            targets.append(target_off)
+                        for i, target_off in enumerate(targets):
+                            mops.append(Microop(
+                                MicroopKind.CMP_R,
+                                [
+                                    Operand.reg(_GPRS[_sw.index_reg_idx]),
+                                    Operand.imm(i),
+                                    Operand.imm(64),
+                                ],
+                            ))
+                            mop_idx = len(mops)
+                            mops.append(Microop(
+                                MicroopKind.BR_IF,
+                                [Operand.label(0), Operand.cond(CC_EQ)],
+                            ))
+                            branch_fixups.append((mop_idx, 0, target_off, insn_off))
+                        mop_idx = len(mops)
+                        mops.append(Microop(MicroopKind.BR, [Operand.label(0)]))
+                        branch_fixups.append((mop_idx, 0, ja_target, insn_off))
+                        pos = _sw.end_pos
+                        continue
             if pos >= n:
                 raise ElfLiftError(f"{fn_name}+0x{insn_off:x}: truncated LEA ModRM")
             modrm = code[pos]
@@ -2747,6 +3056,8 @@ def lift_function_bytes(
         )
 
     _stamp_pending_segment()
+    if prev_insn_off is not None:
+        decoded_spans.append((prev_insn_off, n))
 
     # Resolve all intra-function branch targets (fail-closed if target is out of range or mid-instruction)
     for mop_idx, op_idx, target_off, src_off in branch_fixups:
@@ -2860,6 +3171,19 @@ def lift_elf64_to_mom(
             if start <= vaddr < end:
                 return blob_off + (vaddr - start)
         return None
+
+    # Read-only file-backed section byte ranges for lift-time switch table reads.
+    # Linked ELF VAs are used directly; ET_REL (code_vaddr_base=None) remains
+    # fail-closed for switch tables whose entries are unresolved relocations.
+    readonly_data_ranges: List[Tuple[int, int, bytes]] = []
+    if linked:
+        for sec in data_sections:
+            if sec.sh_type != 1 or (sec.sh_flags & 0x1):
+                continue
+            sec_bytes = bytes(sec.data[:sec.sh_size])
+            if len(sec_bytes) != sec.sh_size:
+                continue
+            readonly_data_ranges.append((sec.sh_addr, sec.sh_addr + sec.sh_size, sec_bytes))
 
     # Resolve dynamic symbol names for import diagnostics.
     dyn_names: List[str] = []
@@ -3018,6 +3342,7 @@ def lift_elf64_to_mom(
                     plt_symbol_by_vaddr=plt_symbol_by_vaddr,
                     plt_section_ranges=plt_section_ranges,
                     import_got_by_vaddr=import_got_by_vaddr,
+                    readonly_data_ranges=readonly_data_ranges,
                 )
             except ElfLiftError as exc:
                 raise ElfLiftError(
@@ -3072,6 +3397,7 @@ def lift_elf64_to_mom(
             plt_symbol_by_vaddr=plt_symbol_by_vaddr,
             plt_section_ranges=plt_section_ranges,
             import_got_by_vaddr=import_got_by_vaddr,
+            readonly_data_ranges=readonly_data_ranges,
         )
         functions.append(fn)
 
