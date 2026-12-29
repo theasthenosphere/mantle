@@ -1134,33 +1134,59 @@ def _encode_function(
         if k is MicroopKind.CMP_R:
             lhs = _check_gpr(ops[0])
             width = int(ops[2].value) if len(ops) >= 3 and ops[2].tag == "imm" else 64
-            if width not in (32, 64):
+            if width not in (8, 16, 32, 64):
                 raise MaterializeError(f"{fn.name}@{mop_idx}: unsupported CMP_R width {width}")
-            w = 1 if width == 64 else 0
             if ops[1].tag == "reg":
                 rhs = _check_gpr(ops[1])
                 vmap, rplan = _resolve_regs(buf, [lhs, rhs], [])
                 hl, hr = vmap.get(lhs, lhs), vmap.get(rhs, rhs)
-                if w or hl >= 8 or hr >= 8:
-                    buf.append(_rex(w=w, r=(hr >> 3), b=(hl >> 3)))
-                buf.extend((0x39, _modrm(3, hr & 7, hl & 7)))
+                if width == 8:
+                    if hl >= 4 or hr >= 4:
+                        buf.append(_rex(w=0, r=(hr >> 3), b=(hl >> 3)))
+                    buf.extend((0x38, _modrm(3, hr & 7, hl & 7)))
+                elif width == 16:
+                    buf.append(0x66)
+                    if hl >= 8 or hr >= 8:
+                        buf.append(_rex(w=0, r=(hr >> 3), b=(hl >> 3)))
+                    buf.extend((0x39, _modrm(3, hr & 7, hl & 7)))
+                else:
+                    w = 1 if width == 64 else 0
+                    if w or hl >= 8 or hr >= 8:
+                        buf.append(_rex(w=w, r=(hr >> 3), b=(hl >> 3)))
+                    buf.extend((0x39, _modrm(3, hr & 7, hl & 7)))
                 _finish_regs(buf, rplan)
             elif ops[1].tag == "imm":
                 imm = int(ops[1].value)
                 vmap, rplan = _resolve_regs(buf, [lhs], [])
                 hl = vmap.get(lhs, lhs)
-                if _fits_i8(imm):
-                    if w or hl >= 8:
-                        buf.append(_rex(w=w, b=(hl >> 3)))
-                    buf.extend((0x83, _modrm(3, 7, hl & 7)))
-                    buf.extend(struct.pack("<b", imm))
-                elif _fits_i32(imm):
-                    if w or hl >= 8:
-                        buf.append(_rex(w=w, b=(hl >> 3)))
+                if width == 8:
+                    if not (-128 <= imm <= 255):
+                        raise MaterializeError(f"{fn.name}@{mop_idx}: CMP_R width=8 imm out of 8-bit range")
+                    if hl >= 4:
+                        buf.append(_rex(w=0, b=(hl >> 3)))
+                    buf.extend((0x80, _modrm(3, 7, hl & 7), imm & 0xFF))
+                elif width == 16:
+                    if not (-32768 <= imm <= 65535):
+                        raise MaterializeError(f"{fn.name}@{mop_idx}: CMP_R width=16 imm out of 16-bit range")
+                    buf.append(0x66)
+                    if hl >= 8:
+                        buf.append(_rex(w=0, b=(hl >> 3)))
                     buf.extend((0x81, _modrm(3, 7, hl & 7)))
-                    buf.extend(struct.pack("<i", imm))
+                    buf.extend(struct.pack("<H", imm & 0xFFFF))
                 else:
-                    raise MaterializeError(f"{fn.name}@{mop_idx}: CMP_R imm out of 32-bit range")
+                    w = 1 if width == 64 else 0
+                    if _fits_i8(imm):
+                        if w or hl >= 8:
+                            buf.append(_rex(w=w, b=(hl >> 3)))
+                        buf.extend((0x83, _modrm(3, 7, hl & 7)))
+                        buf.extend(struct.pack("<b", imm))
+                    elif _fits_i32(imm):
+                        if w or hl >= 8:
+                            buf.append(_rex(w=w, b=(hl >> 3)))
+                        buf.extend((0x81, _modrm(3, 7, hl & 7)))
+                        buf.extend(struct.pack("<i", imm))
+                    else:
+                        raise MaterializeError(f"{fn.name}@{mop_idx}: CMP_R imm out of 32-bit range")
                 _finish_regs(buf, rplan)
             else:
                 raise MaterializeError(f"{fn.name}@{mop_idx}: unsupported CMP_R rhs {ops[1]!r}")
@@ -1169,27 +1195,57 @@ def _encode_function(
         if k is MicroopKind.TEST_R:
             lhs = _check_gpr(ops[0])
             width = int(ops[2].value) if len(ops) >= 3 and ops[2].tag == "imm" else 64
-            if width not in (32, 64):
+            if width not in (8, 16, 32, 64):
                 raise MaterializeError(f"{fn.name}@{mop_idx}: unsupported TEST_R width {width}")
-            w = 1 if width == 64 else 0
             if ops[1].tag == "reg":
                 rhs = _check_gpr(ops[1])
                 vmap, rplan = _resolve_regs(buf, [lhs, rhs], [])
                 hl, hr = vmap.get(lhs, lhs), vmap.get(rhs, rhs)
-                if w or hl >= 8 or hr >= 8:
-                    buf.append(_rex(w=w, r=(hr >> 3), b=(hl >> 3)))
-                buf.extend((0x85, _modrm(3, hr & 7, hl & 7)))
+                if width == 8:
+                    if hl >= 4 or hr >= 4:
+                        buf.append(_rex(w=0, r=(hr >> 3), b=(hl >> 3)))
+                    buf.extend((0x84, _modrm(3, hr & 7, hl & 7)))
+                elif width == 16:
+                    buf.append(0x66)
+                    if hl >= 8 or hr >= 8:
+                        buf.append(_rex(w=0, r=(hr >> 3), b=(hl >> 3)))
+                    buf.extend((0x85, _modrm(3, hr & 7, hl & 7)))
+                else:
+                    w = 1 if width == 64 else 0
+                    if w or hl >= 8 or hr >= 8:
+                        buf.append(_rex(w=w, r=(hr >> 3), b=(hl >> 3)))
+                    buf.extend((0x85, _modrm(3, hr & 7, hl & 7)))
                 _finish_regs(buf, rplan)
             elif ops[1].tag == "imm":
                 imm = int(ops[1].value)
-                if not _fits_i32(imm):
-                    raise MaterializeError(f"{fn.name}@{mop_idx}: TEST_R imm out of 32-bit range")
-                vmap, rplan = _resolve_regs(buf, [lhs], [])
-                hl = vmap.get(lhs, lhs)
-                if w or hl >= 8:
-                    buf.append(_rex(w=w, b=(hl >> 3)))
-                buf.extend((0xF7, _modrm(3, 0, hl & 7)))
-                buf.extend(struct.pack("<i", imm))
+                if width == 8:
+                    if not (-128 <= imm <= 255):
+                        raise MaterializeError(f"{fn.name}@{mop_idx}: TEST_R width=8 imm out of 8-bit range")
+                    vmap, rplan = _resolve_regs(buf, [lhs], [])
+                    hl = vmap.get(lhs, lhs)
+                    if hl >= 4:
+                        buf.append(_rex(w=0, b=(hl >> 3)))
+                    buf.extend((0xF6, _modrm(3, 0, hl & 7), imm & 0xFF))
+                elif width == 16:
+                    if not (-32768 <= imm <= 65535):
+                        raise MaterializeError(f"{fn.name}@{mop_idx}: TEST_R width=16 imm out of 16-bit range")
+                    vmap, rplan = _resolve_regs(buf, [lhs], [])
+                    hl = vmap.get(lhs, lhs)
+                    buf.append(0x66)
+                    if hl >= 8:
+                        buf.append(_rex(w=0, b=(hl >> 3)))
+                    buf.extend((0xF7, _modrm(3, 0, hl & 7)))
+                    buf.extend(struct.pack("<H", imm & 0xFFFF))
+                else:
+                    if not _fits_i32(imm):
+                        raise MaterializeError(f"{fn.name}@{mop_idx}: TEST_R imm out of 32-bit range")
+                    w = 1 if width == 64 else 0
+                    vmap, rplan = _resolve_regs(buf, [lhs], [])
+                    hl = vmap.get(lhs, lhs)
+                    if w or hl >= 8:
+                        buf.append(_rex(w=w, b=(hl >> 3)))
+                    buf.extend((0xF7, _modrm(3, 0, hl & 7)))
+                    buf.extend(struct.pack("<i", imm))
                 _finish_regs(buf, rplan)
             else:
                 raise MaterializeError(f"{fn.name}@{mop_idx}: unsupported TEST_R rhs {ops[1]!r}")

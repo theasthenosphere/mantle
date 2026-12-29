@@ -1989,6 +1989,224 @@ uint64_t shift128_kernel(uint64_t hi, uint64_t lo, uint64_t k) {
                 with self.assertRaisesRegex(MaterializeError, regex):
                     materialize_crate_to_elf64(crate, name)
 
+    def test_subword_cmp_and_test_reg_imm_native_parity(self) -> None:
+        """8-bit and 16-bit CMP_R and TEST_R (reg+imm, SIL/DIL REX-safe, R12/R13,
+        virtual GPR16/GPR17, upper-bit masking, signed/unsigned immediates)."""
+        rax = Operand.reg(PhysReg(RegClass.GPR, 0))
+        rsi = Operand.reg(PhysReg(RegClass.GPR, 6))
+        rdi = Operand.reg(PhysReg(RegClass.GPR, 7))
+        r12 = Operand.reg(PhysReg(RegClass.GPR, 12))
+        r13 = Operand.reg(PhysReg(RegClass.GPR, 13))
+        g16 = Operand.reg(PhysReg(RegClass.GPR, 16))
+        g17 = Operand.reg(PhysReg(RegClass.GPR, 17))
+        interp = MicroopInterpreter()
+
+        def _check_cc(name: str, pre_mops: list[Microop], cmp_mop: Microop, args: list[int]) -> None:
+            for cc in (CC_EQ, CC_NE, CC_LT, CC_ULT):
+                k = len(pre_mops)
+                mops = [
+                    *pre_mops,
+                    cmp_mop,
+                    Microop(MicroopKind.BR_IF, [Operand.label(k + 4), Operand.cond(cc)]),
+                    Microop(MicroopKind.LOAD_IMM, [rax, Operand.imm(0)]),
+                    Microop(MicroopKind.RET, []),
+                    Microop(MicroopKind.LOAD_IMM, [rax, Operand.imm(1)]),
+                    Microop(MicroopKind.RET, []),
+                ]
+                crate = MicroopCrate(
+                    name=name,
+                    target=Target.X86_64Linux,
+                    modules=[MicroopModule(name="m", functions=[MicroopFn(name="f", microops=mops)], data_segment=DataSegment(data=b""))],
+                )
+                expected = interp.run(crate, entry="f", args=args)
+                actual = _run_materialized_native(crate, "f", args)
+                self.assertEqual(actual, expected, f"{name} cc={cc} args={args}")
+
+        # 1. 8-bit CMP_R and TEST_R reg-reg across SIL/DIL (regs 6/7 -> requires REX to avoid DH/BH/AH/CH),
+        #    R12/R13 (high regs), and virtual GPR16/GPR17. Upper bytes intentionally differ (e.g. 0xAA00 vs 0x5500).
+        pairs_8 = (
+            (0x112233445566AA00, 0x9988776655445500),
+            (0x000000000000FF7F, 0x0000000000000080),
+            (0xDEADBEEFCAFE0080, 0x123456789ABCFF7F),
+            (0x01020304050607FF, 0xF0E0D0C0B0A09001),
+            (0x0000000000000180, 0x0000000000000280),
+        )
+        for a, b in pairs_8:
+            for kind in (MicroopKind.CMP_R, MicroopKind.TEST_R):
+                _check_cc(f"{kind.name}_w8_dil_sil", [], Microop(kind, [rdi, rsi, Operand.imm(8)]), [a, b])
+                _check_cc(
+                    f"{kind.name}_w8_r12_r13",
+                    [Microop(MicroopKind.MOV_R, [r12, rdi]), Microop(MicroopKind.MOV_R, [r13, rsi])],
+                    Microop(kind, [r12, r13, Operand.imm(8)]),
+                    [a, b],
+                )
+                _check_cc(
+                    f"{kind.name}_w8_vreg",
+                    [Microop(MicroopKind.MOV_R, [g16, rdi]), Microop(MicroopKind.MOV_R, [g17, rsi])],
+                    Microop(kind, [g16, g17, Operand.imm(8)]),
+                    [a, b],
+                )
+
+        # 2. 8-bit CMP_R and TEST_R reg-imm (signed negative & unsigned high-bit immediates)
+        for a, imm in (
+            (0x123456789ABCFF80, 0x80),
+            (0x123456789ABCFF80, -128),
+            (0x123456789ABC00FF, -1),
+            (0x123456789ABC00FF, 0xFF),
+            (0x123456789ABCFF7F, 0x80),
+            (0x123456789ABCFF00, 0),
+        ):
+            for kind in (MicroopKind.CMP_R, MicroopKind.TEST_R):
+                _check_cc(f"{kind.name}_w8_imm_dil", [], Microop(kind, [rdi, Operand.imm(imm), Operand.imm(8)]), [a])
+                _check_cc(
+                    f"{kind.name}_w8_imm_vreg",
+                    [Microop(MicroopKind.MOV_R, [g16, rdi])],
+                    Microop(kind, [g16, Operand.imm(imm), Operand.imm(8)]),
+                    [a],
+                )
+
+        # 3. 16-bit CMP_R and TEST_R reg-reg and reg-imm
+        pairs_16 = (
+            (0xFFFF000012340000, 0x0000FFFF56780000),
+            (0xDEADBEEF00007FFF, 0x1234567800008000),
+            (0x1111222233338000, 0x4444555566667FFF),
+            (0xAAAABBBBCCCCFFFF, 0x1111222233330001),
+        )
+        for a, b in pairs_16:
+            for kind in (MicroopKind.CMP_R, MicroopKind.TEST_R):
+                _check_cc(f"{kind.name}_w16_di_si", [], Microop(kind, [rdi, rsi, Operand.imm(16)]), [a, b])
+                _check_cc(
+                    f"{kind.name}_w16_r12_r13",
+                    [Microop(MicroopKind.MOV_R, [r12, rdi]), Microop(MicroopKind.MOV_R, [r13, rsi])],
+                    Microop(kind, [r12, r13, Operand.imm(16)]),
+                    [a, b],
+                )
+                _check_cc(
+                    f"{kind.name}_w16_vreg",
+                    [Microop(MicroopKind.MOV_R, [g16, rdi]), Microop(MicroopKind.MOV_R, [g17, rsi])],
+                    Microop(kind, [g16, g17, Operand.imm(16)]),
+                    [a, b],
+                )
+
+        for a, imm in (
+            (0xDEADBEEF00008000, 0x8000),
+            (0xDEADBEEF00008000, -32768),
+            (0xDEADBEEF0000FFFF, -1),
+            (0xDEADBEEF0000FFFF, 0xFFFF),
+            (0xDEADBEEF00007FFF, 0x8000),
+            (0xDEADBEEF00000000, 0),
+        ):
+            for kind in (MicroopKind.CMP_R, MicroopKind.TEST_R):
+                _check_cc(f"{kind.name}_w16_imm_di", [], Microop(kind, [rdi, Operand.imm(imm), Operand.imm(16)]), [a])
+                _check_cc(
+                    f"{kind.name}_w16_imm_vreg",
+                    [Microop(MicroopKind.MOV_R, [g16, rdi])],
+                    Microop(kind, [g16, Operand.imm(imm), Operand.imm(16)]),
+                    [a],
+                )
+
+    @unittest.skipUnless(shutil.which("gcc"), "gcc required for native vs MOM parity tests")
+    def test_gcc_elf64_and_pe32plus_subword_cmp_test_native_parity(self) -> None:
+        """End-to-end: GCC -O2 byte/word comparison and bit-test classifier compiled to
+        BOTH Linux ELF64 and Windows PE32+ -> MOM -> native ELF64 -> host CPU parity."""
+        c_src = r"""
+#include <stdint.h>
+
+int64_t subword_classify(uint64_t raw_a, uint64_t raw_b) {
+    uint8_t a8 = (uint8_t)raw_a;
+    uint8_t b8 = (uint8_t)raw_b;
+    int8_t sa8 = (int8_t)raw_a;
+    int8_t sb8 = (int8_t)raw_b;
+    uint16_t a16 = (uint16_t)raw_a;
+    uint16_t b16 = (uint16_t)raw_b;
+    int16_t sa16 = (int16_t)raw_a;
+    int16_t sb16 = (int16_t)raw_b;
+
+    int64_t score = 0;
+    if (a8 == b8) score += 1;
+    if (a8 < b8) score += 2;
+    if (sa8 < sb8) score += 4;
+    if (a8 == 0x80u) score += 8;
+    if ((a8 & 0x81u) != 0) score += 16;
+    if ((a8 & b8) == 0) score += 32;
+
+    if (a16 == b16) score += 64;
+    if (a16 < b16) score += 128;
+    if (sa16 < sb16) score += 256;
+    if (a16 == 0x8001u) score += 512;
+    if ((a16 & 0x8001u) != 0) score += 1024;
+    if ((a16 & b16) == 0) score += 2048;
+    return score;
+}
+"""
+        elf_bytes = _compile_linux_elf_obj(c_src, "O2")
+        _, elf_crate = lift_dropin_binary(elf_bytes, module_name="subword_elf")
+        subword_ops = {
+            (m.kind, int(m.operands[2].value))
+            for mod in elf_crate.modules
+            for fn in mod.functions
+            for m in fn.microops
+            if m.kind in (MicroopKind.CMP_R, MicroopKind.TEST_R)
+            and len(m.operands) >= 3
+            and m.operands[2].tag == "imm"
+            and int(m.operands[2].value) in (8, 16)
+        }
+        self.assertTrue(
+            any(k is MicroopKind.CMP_R and w in (8, 16) for k, w in subword_ops),
+            f"expected 8/16-bit CMP_R in lifted GCC code, got {subword_ops}",
+        )
+        self.assertTrue(
+            any(k is MicroopKind.TEST_R and w in (8, 16) for k, w in subword_ops),
+            f"expected 8/16-bit TEST_R in lifted GCC code, got {subword_ops}",
+        )
+
+        pe_bytes = _compile_win64_c_to_pe(c_src, "O2", pic=True)
+        _, pe_crate = lift_dropin_binary(pe_bytes, module_name="subword_pe")
+
+        for args in (
+            [0x1122334455660000, 0xAABBCCDDEEFF0000],
+            [0x0000000000008080, 0xFFFFFFFFFFFF007F],
+            [0xDEADBEEFCAFE8001, 0x123456789ABC7FFE],
+            [0x010203040506FFFF, 0xF0E0D0C0B0A00001],
+            [0x0000000000000080, 0x0000000000000080],
+        ):
+            oracle = run_dropin_crate(elf_crate, "subword_classify", args)
+            elf_native = _run_materialized_native(elf_crate, "subword_classify", args)
+            pe_native = _run_materialized_native(pe_crate, "subword_classify", args)
+            self.assertEqual(elf_native, oracle)
+            self.assertEqual(pe_native, oracle)
+
+    def test_subword_cmp_test_fail_closed(self) -> None:
+        rax = Operand.reg(PhysReg(RegClass.GPR, 0))
+        rsi = Operand.reg(PhysReg(RegClass.GPR, 6))
+        bad_cases = [
+            ("cmp_w0", [Microop(MicroopKind.CMP_R, [rax, rsi, Operand.imm(0)]), Microop(MicroopKind.RET, [])], "unsupported CMP_R width"),
+            ("cmp_w4", [Microop(MicroopKind.CMP_R, [rax, rsi, Operand.imm(4)]), Microop(MicroopKind.RET, [])], "unsupported CMP_R width"),
+            ("cmp_w24", [Microop(MicroopKind.CMP_R, [rax, rsi, Operand.imm(24)]), Microop(MicroopKind.RET, [])], "unsupported CMP_R width"),
+            ("cmp_w128", [Microop(MicroopKind.CMP_R, [rax, rsi, Operand.imm(128)]), Microop(MicroopKind.RET, [])], "unsupported CMP_R width"),
+            ("test_w0", [Microop(MicroopKind.TEST_R, [rax, rsi, Operand.imm(0)]), Microop(MicroopKind.RET, [])], "unsupported TEST_R width"),
+            ("test_w4", [Microop(MicroopKind.TEST_R, [rax, rsi, Operand.imm(4)]), Microop(MicroopKind.RET, [])], "unsupported TEST_R width"),
+            ("test_w24", [Microop(MicroopKind.TEST_R, [rax, rsi, Operand.imm(24)]), Microop(MicroopKind.RET, [])], "unsupported TEST_R width"),
+            ("test_w128", [Microop(MicroopKind.TEST_R, [rax, rsi, Operand.imm(128)]), Microop(MicroopKind.RET, [])], "unsupported TEST_R width"),
+            ("cmp_w8_hi", [Microop(MicroopKind.CMP_R, [rax, Operand.imm(256), Operand.imm(8)]), Microop(MicroopKind.RET, [])], "CMP_R width=8 imm out of 8-bit range"),
+            ("cmp_w8_lo", [Microop(MicroopKind.CMP_R, [rax, Operand.imm(-129), Operand.imm(8)]), Microop(MicroopKind.RET, [])], "CMP_R width=8 imm out of 8-bit range"),
+            ("cmp_w16_hi", [Microop(MicroopKind.CMP_R, [rax, Operand.imm(65536), Operand.imm(16)]), Microop(MicroopKind.RET, [])], "CMP_R width=16 imm out of 16-bit range"),
+            ("cmp_w16_lo", [Microop(MicroopKind.CMP_R, [rax, Operand.imm(-32769), Operand.imm(16)]), Microop(MicroopKind.RET, [])], "CMP_R width=16 imm out of 16-bit range"),
+            ("test_w8_hi", [Microop(MicroopKind.TEST_R, [rax, Operand.imm(256), Operand.imm(8)]), Microop(MicroopKind.RET, [])], "TEST_R width=8 imm out of 8-bit range"),
+            ("test_w8_lo", [Microop(MicroopKind.TEST_R, [rax, Operand.imm(-129), Operand.imm(8)]), Microop(MicroopKind.RET, [])], "TEST_R width=8 imm out of 8-bit range"),
+            ("test_w16_hi", [Microop(MicroopKind.TEST_R, [rax, Operand.imm(65536), Operand.imm(16)]), Microop(MicroopKind.RET, [])], "TEST_R width=16 imm out of 16-bit range"),
+            ("test_w16_lo", [Microop(MicroopKind.TEST_R, [rax, Operand.imm(-32769), Operand.imm(16)]), Microop(MicroopKind.RET, [])], "TEST_R width=16 imm out of 16-bit range"),
+        ]
+        for name, mops, regex in bad_cases:
+            with self.subTest(case=name):
+                fn = MicroopFn(name=name, microops=mops)
+                crate = MicroopCrate(
+                    name="c", target=Target.X86_64Linux,
+                    modules=[MicroopModule(name="m", functions=[fn], data_segment=DataSegment(data=b""))],
+                )
+                with self.assertRaisesRegex(MaterializeError, regex):
+                    materialize_crate_to_elf64(crate, name)
+
 
 if __name__ == "__main__":
     unittest.main()
