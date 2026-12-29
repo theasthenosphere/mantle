@@ -720,10 +720,10 @@ uint64_t rotate_mix(uint64_t x, uint64_t k) {
                 with self.assertRaisesRegex(MaterializeError, regex):
                     materialize_crate_to_elf64(crate, name)
 
-        # Other newly integrated MOM ops must remain explicitly fail-closed
+        # Other unsupported MOM ops must remain explicitly fail-closed
         for unsupported_kind in (
-            MicroopKind.MUL_WIDE,
-            MicroopKind.IMUL_WIDE,
+            MicroopKind.SHLD_R,
+            MicroopKind.SHRD_R,
         ):
             with self.subTest(kind=unsupported_kind.name):
                 fn = MicroopFn(
@@ -1133,6 +1133,190 @@ uint64_t bitops_kernel(uint64_t x, uint64_t bit) {
                 ],
                 "cannot preserve live non-CF flags across BTS_R mutating RSP",
             ),
+        ]
+        for name, mops, regex in bad_cases:
+            with self.subTest(case=name):
+                fn = MicroopFn(name=name, microops=mops)
+                crate = MicroopCrate(
+                    name="c", target=Target.X86_64Linux,
+                    modules=[MicroopModule(name="m", functions=[fn], data_segment=DataSegment(data=b""))],
+                )
+                with self.assertRaisesRegex(MaterializeError, regex):
+                    materialize_crate_to_elf64(crate, name)
+
+    def test_mul_wide_and_imul_wide_32_and_64_bit_parity(self) -> None:
+        """MUL_WIDE / IMUL_WIDE parity vs MicroopInterpreter for 32/64-bit, default
+        1-op form, extended reg R12, virtual GPR16, src==RAX, 32-bit zero-extension
+        of RAX/RDX, and carry flag output."""
+        rax = Operand.reg(PhysReg(RegClass.GPR, 0))
+        rdx = Operand.reg(PhysReg(RegClass.GPR, 2))
+        rsi = Operand.reg(PhysReg(RegClass.GPR, 6))
+        rdi = Operand.reg(PhysReg(RegClass.GPR, 7))
+        r12 = Operand.reg(PhysReg(RegClass.GPR, 12))
+        g16 = Operand.reg(PhysReg(RegClass.GPR, 16))
+
+        def _check(label: str, mops: list[Microop], args: list[int]) -> None:
+            fn = MicroopFn(name="mw_fn", microops=mops)
+            crate = MicroopCrate(
+                name="mw_test", target=Target.X86_64Linux,
+                modules=[MicroopModule(name="m", functions=[fn], data_segment=DataSegment(data=b""))],
+            )
+            oracle = MicroopInterpreter().run(crate, entry="mw_fn", args=args)
+            native = _run_materialized_native(crate, "mw_fn", args)
+            self.assertEqual(native, oracle, f"{label}: native={hex(native & 0xFFFFFFFFFFFFFFFF)} oracle={hex(oracle & 0xFFFFFFFFFFFFFFFF)}")
+
+        pairs = [
+            (0, 0),
+            (7, 9),
+            (0xFFFFFFFF, 2),
+            (0x7FFFFFFF, 2),
+            (0x80000000, 0xFFFFFFFF),
+            (0x1122334455667788, 0x99AABBCCDDEEFF01),
+            (0xFFFFFFFFFFFFFFFF, 0xFFFFFFFFFFFFFFFF),
+            (0x8000000000000000, 0xFFFFFFFFFFFFFFFF),
+        ]
+        for kind in (MicroopKind.MUL_WIDE, MicroopKind.IMUL_WIDE):
+            for width in (4, 8):
+                for a, b in pairs:
+                    with self.subTest(kind=kind.name, width=width, a=hex(a), b=hex(b)):
+                        # Combine lo (RAX), hi (RDX), and CF into return value
+                        _check(
+                            f"{kind.name}_w{width}_r12",
+                            [
+                                Microop(MicroopKind.LOAD_IMM, [rdx, Operand.imm(0xAAAAAAAAAAAAAAAA)]),
+                                Microop(MicroopKind.MOV_R, [rax, rdi]),
+                                Microop(MicroopKind.MOV_R, [r12, rsi]),
+                                Microop(kind, [r12, Operand.imm(width)]),
+                                Microop(MicroopKind.BR_IF, [Operand.label(7), Operand.cond(CC_ULT)]),
+                                Microop(MicroopKind.XOR_R, [rax, rdx]),
+                                Microop(MicroopKind.RET, []),
+                                Microop(MicroopKind.XOR_R, [rax, rdx]),
+                                Microop(MicroopKind.XOR_R, [rax, Operand.imm(0x5555)]),
+                                Microop(MicroopKind.RET, []),
+                            ],
+                            [a, b],
+                        )
+                        # Virtual GPR16 src
+                        _check(
+                            f"{kind.name}_w{width}_vreg",
+                            [
+                                Microop(MicroopKind.MOV_R, [rax, rdi]),
+                                Microop(MicroopKind.MOV_R, [g16, rsi]),
+                                Microop(kind, [g16, Operand.imm(width)]),
+                                Microop(MicroopKind.ADD_R, [rax, rdx]),
+                                Microop(MicroopKind.RET, []),
+                            ],
+                            [a, b],
+                        )
+
+        # Default 1-operand form (width=8) and src == RAX
+        _check(
+            "mul_wide_default_w8_self",
+            [
+                Microop(MicroopKind.MOV_R, [rax, rdi]),
+                Microop(MicroopKind.MUL_WIDE, [rax]),
+                Microop(MicroopKind.XOR_R, [rax, rdx]),
+                Microop(MicroopKind.RET, []),
+            ],
+            [0x123456789ABCDEF0],
+        )
+
+    def test_mul_wide_cf_only_flag_merge_preserves_non_cf_flags_and_red_zone(self) -> None:
+        """MUL_WIDE/IMUL_WIDE update ONLY CF in MicroopInterpreter; verify prior
+        ZF/SF/OF from CMP_R and SysV red zone [RSP-8] survive while CF reflects overflow."""
+        rax = Operand.reg(PhysReg(RegClass.GPR, 0))
+        rdi = Operand.reg(PhysReg(RegClass.GPR, 7))
+        rsi = Operand.reg(PhysReg(RegClass.GPR, 6))
+        rdx = Operand.reg(PhysReg(RegClass.GPR, 2))
+        rcx = Operand.reg(PhysReg(RegClass.GPR, 1))
+        r8 = Operand.reg(PhysReg(RegClass.GPR, 8))
+        rsp_reg = PhysReg(RegClass.GPR, 4)
+
+        for cc_name, cc in (("ULT", CC_ULT), ("EQ", CC_EQ), ("NE", CC_NE), ("LT", CC_LT)):
+            mops = [
+                Microop(MicroopKind.LOAD_IMM, [r8, Operand.imm(0x2468ACE013579BDF)]),
+                Microop(MicroopKind.STORE_R, [Operand.mem(rsp_reg, -8), r8, Operand.imm(8)]),
+                Microop(MicroopKind.CMP_R, [rdi, rsi, Operand.imm(64)]),
+                Microop(MicroopKind.MOV_R, [rax, rdx]),
+                Microop(MicroopKind.MUL_WIDE, [rcx, Operand.imm(8)]),
+                Microop(MicroopKind.BR_IF, [Operand.label(8), Operand.cond(cc)]),
+                Microop(MicroopKind.LOAD_IMM, [rax, Operand.imm(100)]),
+                Microop(MicroopKind.BR, [Operand.label(9)]),
+                Microop(MicroopKind.LOAD_IMM, [rax, Operand.imm(200)]),
+                Microop(MicroopKind.LOAD_R, [r8, Operand.mem(rsp_reg, -8), Operand.imm(8)]),
+                Microop(MicroopKind.ADD_R, [rax, r8]),
+                Microop(MicroopKind.RET, []),
+            ]
+            fn = MicroopFn(name="mw_merge", microops=mops)
+            crate = MicroopCrate(
+                name="mw_merge_crate", target=Target.X86_64Linux,
+                modules=[MicroopModule(name="m", functions=[fn], data_segment=DataSegment(data=b""))],
+            )
+            interp = MicroopInterpreter()
+            for a, b, m1, m2 in (
+                (5, 5, 3, 4),
+                (5, 5, 0x100000000, 0x100000000),
+                (3, 10, 3, 4),
+                (10, 3, 0x100000000, 0x100000000),
+            ):
+                with self.subTest(cc=cc_name, a=a, b=b, m1=hex(m1)):
+                    oracle = interp.run(crate, entry="mw_merge", args=[a, b, m1, m2])
+                    native = _run_materialized_native(crate, "mw_merge", [a, b, m1, m2])
+                    self.assertEqual(native, oracle)
+
+    @unittest.skipUnless(shutil.which("gcc"), "gcc required for native vs MOM parity tests")
+    def test_gcc_elf64_and_pe32plus_mul_wide_int128_native_parity(self) -> None:
+        """End-to-end: GCC -O2 128-bit unsigned+signed wide multiply compiled to BOTH
+        Linux ELF64 and Windows PE32+ -> MOM lift -> native ELF64 -> host CPU parity."""
+        c_src = r"""
+#include <stdint.h>
+
+uint64_t wide_mul_kernel(uint64_t a, uint64_t b) {
+    unsigned __int128 u = (unsigned __int128)a * (unsigned __int128)b;
+    __int128 s = (__int128)(int64_t)a * (__int128)(int64_t)b;
+    uint64_t u_hi = (uint64_t)(u >> 64);
+    uint64_t u_lo = (uint64_t)u;
+    uint64_t s_hi = (uint64_t)((unsigned __int128)s >> 64);
+    return (u_hi ^ s_hi) + u_lo;
+}
+"""
+        elf_bytes = _compile_linux_elf_obj(c_src, "O2")
+        _, elf_crate = lift_dropin_binary(elf_bytes, module_name="mw_elf")
+        all_kinds = {
+            m.kind
+            for mod in elf_crate.modules
+            for fn in mod.functions
+            for m in fn.microops
+        }
+        self.assertIn(MicroopKind.MUL_WIDE, all_kinds)
+        self.assertIn(MicroopKind.IMUL_WIDE, all_kinds)
+
+        pe_bytes = _compile_win64_c_to_pe(c_src, "O2", pic=True)
+        _, pe_crate = lift_dropin_binary(pe_bytes, module_name="mw_pe")
+
+        for a, b in (
+            (0, 0),
+            (123456789, 987654321),
+            (0x123456789ABCDEF0, 0xFEDCBA9876543210),
+            (0xFFFFFFFFFFFFFFFF, 0x8000000000000001),
+        ):
+            oracle = run_dropin_crate(elf_crate, "wide_mul_kernel", [a, b])
+            elf_native = _run_materialized_native(elf_crate, "wide_mul_kernel", [a, b])
+            pe_native = _run_materialized_native(pe_crate, "wide_mul_kernel", [a, b])
+            self.assertEqual(elf_native, oracle)
+            self.assertEqual(pe_native, oracle)
+
+    def test_mul_wide_fail_closed(self) -> None:
+        rax = Operand.reg(PhysReg(RegClass.GPR, 0))
+        bad_cases = [
+            ("width_0", [Microop(MicroopKind.MUL_WIDE, [rax, Operand.imm(0)]), Microop(MicroopKind.RET, [])], "unsupported MUL_WIDE width"),
+            ("width_1", [Microop(MicroopKind.MUL_WIDE, [rax, Operand.imm(1)]), Microop(MicroopKind.RET, [])], "unsupported MUL_WIDE width"),
+            ("width_2", [Microop(MicroopKind.IMUL_WIDE, [rax, Operand.imm(2)]), Microop(MicroopKind.RET, [])], "unsupported IMUL_WIDE width"),
+            ("width_16", [Microop(MicroopKind.IMUL_WIDE, [rax, Operand.imm(16)]), Microop(MicroopKind.RET, [])], "unsupported IMUL_WIDE width"),
+            ("too_few", [Microop(MicroopKind.MUL_WIDE, []), Microop(MicroopKind.RET, [])], "expects 1 or 2 operands"),
+            ("too_many", [Microop(MicroopKind.IMUL_WIDE, [rax, Operand.imm(8), Operand.imm(0)]), Microop(MicroopKind.RET, [])], "expects 1 or 2 operands"),
+            ("bad_width_tag", [Microop(MicroopKind.MUL_WIDE, [rax, rax]), Microop(MicroopKind.RET, [])], "width operand must be imm"),
+            ("bad_src_tag", [Microop(MicroopKind.IMUL_WIDE, [Operand.imm(1), Operand.imm(8)]), Microop(MicroopKind.RET, [])], "Expected GPR operand"),
         ]
         for name, mops, regex in bad_cases:
             with self.subTest(case=name):

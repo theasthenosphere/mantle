@@ -556,6 +556,40 @@ def _encode_function(
                 _emit_restore_flags_redzone_safe(buf)
             continue
 
+        if k in (MicroopKind.MUL_WIDE, MicroopKind.IMUL_WIDE):
+            if len(ops) < 1 or len(ops) > 2:
+                raise MaterializeError(
+                    f"{fn.name}@{mop_idx}: {k.name} expects 1 or 2 operands, got {len(ops)}"
+                )
+            src = _check_gpr(ops[0])
+            if len(ops) == 2:
+                if ops[1].tag != "imm":
+                    raise MaterializeError(
+                        f"{fn.name}@{mop_idx}: {k.name} width operand must be imm, got {ops[1]!r}"
+                    )
+                width = int(ops[1].value)
+            else:
+                width = 8
+            if width not in (4, 8):
+                raise MaterializeError(
+                    f"{fn.name}@{mop_idx}: unsupported {k.name} width {width}"
+                )
+            ext = 4 if k is MicroopKind.MUL_WIDE else 5
+            merge_cf = flags_live_after[mop_idx]
+            if merge_cf:
+                _emit_save_flags_redzone_safe(buf)
+            vmap, rplan = _resolve_regs(buf, [src], [])
+            hs = vmap.get(src, src)
+            if width == 8:
+                buf.append(_rex(w=1, b=(hs >> 3)))
+            elif hs >= 8:
+                buf.append(_rex(w=0, b=1))
+            buf.extend((0xF7, _modrm(3, ext, hs & 7)))
+            _finish_regs(buf, rplan)
+            if merge_cf:
+                _emit_merge_cf_into_saved_flags_redzone_safe(buf)
+            continue
+
         if k in (MicroopKind.SHL_R, MicroopKind.SHR_R, MicroopKind.SAR_R):
             ext = {MicroopKind.SHL_R: 4, MicroopKind.SHR_R: 5, MicroopKind.SAR_R: 7}[k]
             dst = _check_gpr(ops[0])
