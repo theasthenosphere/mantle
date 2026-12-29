@@ -1512,6 +1512,52 @@ __attribute__((ms_abi)) uint64_t pop_weight(uint64_t x, uint64_t idx) {
         self.assertEqual(run_lifted_pe_function(crate_early, "foo", [0]), 42)
         self.assertEqual(run_lifted_pe_function(crate_early, "foo", [1]), 0)
 
+    def test_pe32plus_leaf_discovery_work_budgets_fail_closed(self) -> None:
+        """Discovery must bound scan starts, scanned bytes (including overlaps), and split validation."""
+        from unittest import mock
+        from ubeloer_primitives.self_compiler.mom import pe_lifter
+
+        # 1. High-count initial exports exceed the scanned-start budget before scanning.
+        n_exports = pe_lifter._MAX_DISCOVERY_SCANNED_STARTS + 1
+        high_count_pe = build_minimal_pe32plus(
+            b"\xc3" * n_exports,
+            exports={f"f{i}": i for i in range(n_exports)},
+            entry_offset=0,
+        )
+        with self.assertRaisesRegex(
+            PeLiftError, r"Excessive PE32\+ internal callee discovery scan starts budget"
+        ):
+            lift_pe32plus_to_mom(high_count_pe, module_name="pe_high_export_count")
+
+        # 2. Overlapping non-.pdata scans count toward the scanned-byte budget.
+        #    caller@0x00 scans [0,0x20) (32B) and discovers leaf@0x10, whose scan
+        #    [0x10,0x20) (16B) overlaps caller's scan -> 48 total scanned bytes.
+        caller = bytes.fromhex("e8 0b 00 00 00 c3").ljust(16, b"\x90")
+        leaf = bytes.fromhex("b8 2a 00 00 00 c3").ljust(16, b"\x90")
+        tail = bytes.fromhex("c3")
+        overlap_pe = build_minimal_pe32plus(
+            caller + leaf + tail,
+            exports={"caller": 0x00, "tail": 0x20},
+            entry_offset=0,
+        )
+        crate_ok = lift_pe32plus_to_mom(overlap_pe, module_name="pe_overlap_ok")
+        self.assertEqual(
+            sorted(fn.name for fn in crate_ok.modules[0].functions),
+            ["caller", "sub_1010", "tail"],
+        )
+        with mock.patch.object(pe_lifter, "_MAX_DISCOVERY_SCANNED_BYTES", 40):
+            with self.assertRaisesRegex(
+                PeLiftError, r"scanned bytes budget \(48 > 40; overlapping scans counted\)"
+            ):
+                lift_pe32plus_to_mom(overlap_pe, module_name="pe_overlap_budget")
+
+        # 3. Split-validation work is also bounded fail-closed.
+        with mock.patch.object(pe_lifter, "_MAX_DISCOVERY_SPLIT_CHECK_BYTES", 8):
+            with self.assertRaisesRegex(
+                PeLiftError, r"split-validation bytes budget"
+            ):
+                lift_pe32plus_to_mom(overlap_pe, module_name="pe_split_budget")
+
     @unittest.skipUnless(
         shutil.which("clang") and shutil.which("lld-link"),
         "clang and lld-link required for real stripped PE32+ EXE test",

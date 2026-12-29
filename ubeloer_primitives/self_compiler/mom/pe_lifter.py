@@ -35,7 +35,9 @@ Fail-closed rejections:
 
 from __future__ import annotations
 
+import bisect
 from dataclasses import dataclass
+import heapq
 import struct
 from typing import Dict, List, Optional, Tuple
 
@@ -645,6 +647,9 @@ _OP2_MODRM_IMM1 = frozenset({0xA4, 0xAC, 0xBA})
 
 
 _MAX_DISCOVERED_CALLEES = 1024
+_MAX_DISCOVERY_SCANNED_STARTS = 4096
+_MAX_DISCOVERY_SCANNED_BYTES = 8 * 1024 * 1024
+_MAX_DISCOVERY_SPLIT_CHECK_BYTES = 8 * 1024 * 1024
 
 
 def _walk_pe_x86_64(code: bytes):
@@ -1049,35 +1054,60 @@ def lift_pe32plus_to_mom(
         pdata_off_ranges.append((b_off, e_off))
         pdata_end_by_off[b_off] = e_off
 
+    pdata_starts = [b_off for b_off, _ in pdata_off_ranges]
+
     def _inside_pdata_body(off: int) -> bool:
-        for b_off, e_off in pdata_off_ranges:
-            if b_off < off < e_off:
-                return True
-        return False
+        idx = bisect.bisect_right(pdata_starts, off) - 1
+        if idx < 0:
+            return False
+        b_off, e_off = pdata_off_ranges[idx]
+        return b_off < off < e_off
 
     known_starts = sorted({off for off, _ in candidates})
+    if len(known_starts) > _MAX_DISCOVERY_SCANNED_STARTS:
+        raise PeLiftError(
+            f"Excessive PE32+ internal callee discovery scan starts budget "
+            f"({len(known_starts)} > {_MAX_DISCOVERY_SCANNED_STARTS})"
+        )
+    # Min-heap keeps deterministic ascending discovery order with O(log n)
+    # pops/pushes instead of quadratic worklist.pop(0)/sort.
     worklist = list(known_starts)
+    heapq.heapify(worklist)
     scanned_starts = set()
+    scanned_start_count = 0
+    scanned_bytes = 0
+    split_check_bytes = 0
     discovered_callees = 0
 
     while worklist:
-        fn_off = worklist.pop(0)
+        fn_off = heapq.heappop(worklist)
         if fn_off in scanned_starts:
             continue
         scanned_starts.add(fn_off)
+        scanned_start_count += 1
+        if scanned_start_count > _MAX_DISCOVERY_SCANNED_STARTS:
+            raise PeLiftError(
+                f"Excessive PE32+ internal callee discovery scan starts budget "
+                f"(>{_MAX_DISCOVERY_SCANNED_STARTS})"
+            )
         if fn_off in pdata_end_by_off:
             scan_end = pdata_end_by_off[fn_off]
             is_pdata_bounded = True
         else:
-            raw_end = text_limit
-            for s in known_starts:
-                if s > fn_off:
-                    raw_end = s
-                    break
+            next_idx = bisect.bisect_right(known_starts, fn_off)
+            raw_end = known_starts[next_idx] if next_idx < len(known_starts) else text_limit
             scan_end = fn_off + len(_trim_pe_padding(text_bytes[fn_off:raw_end]))
             is_pdata_bounded = False
         if scan_end <= fn_off:
             continue
+        scan_len = scan_end - fn_off
+        scanned_bytes += scan_len
+        if scanned_bytes > _MAX_DISCOVERY_SCANNED_BYTES:
+            raise PeLiftError(
+                f"Excessive PE32+ internal callee discovery scanned bytes budget "
+                f"({scanned_bytes} > {_MAX_DISCOVERY_SCANNED_BYTES}; "
+                f"overlapping scans counted)"
+            )
 
         max_branch_target = 0
         for event in _walk_pe_x86_64(text_bytes[fn_off:scan_end]):
@@ -1107,13 +1137,16 @@ def lift_pe32plus_to_mom(
                 continue
             # Also guard against splitting any pre-existing non-.pdata function mid-body:
             # find the closest known function start strictly before target_off.
-            prev_start = None
-            for s in known_starts:
-                if s < target_off:
-                    prev_start = s
-                else:
-                    break
+            prev_idx = bisect.bisect_left(known_starts, target_off) - 1
+            prev_start = known_starts[prev_idx] if prev_idx >= 0 else None
             if prev_start is not None and prev_start not in pdata_end_by_off:
+                split_len = target_off - prev_start
+                split_check_bytes += split_len
+                if split_check_bytes > _MAX_DISCOVERY_SPLIT_CHECK_BYTES:
+                    raise PeLiftError(
+                        f"Excessive PE32+ internal callee discovery split-validation bytes budget "
+                        f"({split_check_bytes} > {_MAX_DISCOVERY_SPLIT_CHECK_BYTES})"
+                    )
                 if not _is_safe_non_pdata_split(text_bytes, prev_start, target_off):
                     continue
             if discovered_callees >= _MAX_DISCOVERED_CALLEES:
@@ -1124,11 +1157,10 @@ def lift_pe32plus_to_mom(
             candidates.append((target_off, synth_name))
             seen_rvas[target_rva] = synth_name
             discovered_callees += 1
-            if target_off not in known_starts:
-                known_starts.append(target_off)
-                known_starts.sort()
-            worklist.append(target_off)
-            worklist.sort()
+            start_idx = bisect.bisect_left(known_starts, target_off)
+            if start_idx >= len(known_starts) or known_starts[start_idx] != target_off:
+                known_starts.insert(start_idx, target_off)
+                heapq.heappush(worklist, target_off)
 
     candidates.sort(key=lambda item: (item[0], item[1]))
 
