@@ -4183,15 +4183,6 @@ def test_dead_alu_flag_cmp_pruning() -> None:
 def test_no_rex_high_byte_register_parity() -> None:
     """No-REX AH/CH/DH/BH encodings must decode as high-byte registers (never SPL/BPL/SIL/DIL)."""
     import ctypes
-
-
-def test_switch_jump_table_dispatch_parity() -> None:
-    """Canonical RIP-relative int32[] switch tables lower to a verified CMP/BR_IF ladder."""
-    import shutil
-    from ubeloer_primitives.self_compiler.mom.elf_lifter import (
-        ElfLiftError, _MAX_SWITCH_TABLE_ENTRIES, lift_function_bytes,
-    )
-    from ubeloer_primitives.self_compiler.mom.microop import MicroopCrate, MicroopModule
     from ubeloer_primitives.self_compiler.mom.native_materialize import (
         materialize_crate_to_elf64,
     )
@@ -4491,6 +4482,131 @@ test_mem_ah_setz:
     print("no_rex_high_byte_register_parity: PASS (AH/CH/DH/BH class-wide + native materialization + shift fail-closed)")
 
 
+def test_dead_flag_pruning_shared_tail_is_linear() -> None:
+    from ubeloer_primitives.self_compiler.mom.elf_lifter import (
+        _SYNTH_FLAGS_COMMENT, _prune_dead_alu_flag_cmps,
+    )
+    from ubeloer_primitives.self_compiler.mom.microop import Microop, MicroopKind, Operand
+
+    class CountedOps(list):
+        reads = 0
+
+        def __getitem__(self, index):
+            self.reads += 1
+            return super().__getitem__(index)
+
+    n = 1000
+    ops = CountedOps()
+    for _ in range(n):
+        ops.append(Microop(MicroopKind.CMP_R, [], _SYNTH_FLAGS_COMMENT))
+        ops.append(Microop(MicroopKind.BR, [Operand.label(2 * n)]))
+    ops.extend(Microop(MicroopKind.NOP, []) for _ in range(n))
+    ops.append(Microop(MicroopKind.CMP_R, []))
+    out = _prune_dead_alu_flag_cmps(ops)
+    assert len(out) == len(ops) - n
+    assert ops.reads < 10 * n
+
+
+def test_shift_result_flags_and_count_zero_preservation() -> None:
+    """Regression for histogram256 O2-scalar SHR+JZ stale-flag bug and class-wide
+    x86-64 shift flag semantics across 8/16/32/64-bit, imm & CL counts."""
+    from ubeloer_primitives.self_compiler.mom.elf_lifter import lift_function_bytes
+    from ubeloer_primitives.self_compiler.mom.microop import MicroopCrate, MicroopModule
+    from ubeloer_primitives.self_compiler.mom.interpreter import MicroopInterpreter
+
+    def _run(name: str, hex_code: str, args: list[int]) -> int:
+        fn = lift_function_bytes(name, bytes.fromhex(hex_code), 0, {name: 0}, {0: 0}, {}, {})
+        crate = MicroopCrate(name=name, modules=[MicroopModule(name=name, functions=[fn])])
+        return MicroopInterpreter().run(crate, name, args) & 0xFFFFFFFF
+
+    # 1. Exact histogram256 repros:
+    # shr_jz_stale_one: xor eax,eax; mov edx,edi; shr edx,2; jz +6; mov eax,1; ret; mov eax,2; ret
+    stale_one = "31c0 89fa c1ea02 7406 b801000000 c3 b802000000 c3"
+    # shr_jz_stale_zero: mov eax,1; test eax,eax; mov edx,edi; shr edx,2; jz +6; mov eax,1; ret; mov eax,2; ret
+    stale_zero = "b801000000 85c0 89fa c1ea02 7406 b801000000 c3 b802000000 c3"
+    for x in (0, 1, 3, 4, 8, 0xFFFFFFFF, 0x80000000, 0x12345678):
+        want = 2 if ((x & 0xFFFFFFFF) >> 2) == 0 else 1
+        assert _run("stale_one", stale_one, [x]) == want, f"stale_one({hex(x)})"
+        assert _run("stale_zero", stale_zero, [x]) == want, f"stale_zero({hex(x)})"
+
+    # 2. 32-bit shift with imm=32 (effective count 0): must preserve prior CMP flags
+    #    AND zero-extend EDX.
+    #    cmp esi, 7; mov edx, edi; shrl $32, edx; je +6; mov eax, 1; ret; mov eax, 2; ret
+    shrl_imm32 = "83fe07 89fa c1ea20 7406 b801000000 c3 b802000000 c3"
+    assert _run("shrl_imm32", shrl_imm32, [0, 7]) == 2
+    assert _run("shrl_imm32", shrl_imm32, [0, 8]) == 1
+
+    # 3. Variable CL 32-bit shift: CL=0 or CL=32 preserves prior CMP flags;
+    #    CL=1 updates ZF and CF (jc).
+    #    mov ecx, esi; cmp edx, 5; shrl cl, edi; je +6; mov eax, 1; ret; mov eax, 2; ret
+    shrl_cl_jz = "89f1 83fa05 d3ef 7406 b801000000 c3 b802000000 c3"
+    assert _run("shrl_cl_jz", shrl_cl_jz, [0x10, 0, 5]) == 2   # CL=0 -> prior ZF=1 preserved
+    assert _run("shrl_cl_jz", shrl_cl_jz, [0x10, 32, 5]) == 2  # CL=32 -> eff 0 -> prior ZF=1 preserved
+    assert _run("shrl_cl_jz", shrl_cl_jz, [0x10, 0, 6]) == 1   # CL=0 -> prior ZF=0 preserved
+    assert _run("shrl_cl_jz", shrl_cl_jz, [0x1, 1, 6]) == 2    # CL=1 -> 1>>1==0 -> ZF=1
+    assert _run("shrl_cl_jz", shrl_cl_jz, [0x2, 1, 5]) == 1    # CL=1 -> 2>>1==1 -> ZF=0
+
+    # 4. Carry flag after SHR by 1 (`jc`):
+    #    mov eax, edi; shrl $1, eax; jc +6; mov eax, 10; ret; mov eax, 20; ret
+    shr1_jc = "89f8 d1e8 7206 b80a000000 c3 b814000000 c3"
+    assert _run("shr1_jc", shr1_jc, [0x0]) == 10
+    assert _run("shr1_jc", shr1_jc, [0x1]) == 20
+    assert _run("shr1_jc", shr1_jc, [0x2]) == 10
+    assert _run("shr1_jc", shr1_jc, [0x3]) == 20
+
+    # 5. 8-bit and 16-bit shifts update ZF/SF on non-zero count and preserve on count 0:
+    #    8-bit: xor eax,eax; mov edx,edi; shrb $2, dl; jz +6; mov eax,1; ret; mov eax,2; ret
+    shrb_jz = "31c0 89fa c0ea02 7406 b801000000 c3 b802000000 c3"
+    assert _run("shrb_jz", shrb_jz, [0xFF03]) == 2  # low byte 0x03 >> 2 == 0 -> ZF=1
+    assert _run("shrb_jz", shrb_jz, [0x0004]) == 1  # low byte 0x04 >> 2 == 1 -> ZF=0
+    #    16-bit: xor eax,eax; mov edx,edi; shrw $8, dx; jz +6; mov eax,1; ret; mov eax,2; ret
+    shrw_jz = "31c0 89fa 66c1ea08 7406 b801000000 c3 b802000000 c3"
+    assert _run("shrw_jz", shrw_jz, [0xFFFF00FF]) == 2  # low word 0x00FF >> 8 == 0 -> ZF=1
+    assert _run("shrw_jz", shrw_jz, [0x00000100]) == 1  # low word 0x0100 >> 8 == 1 -> ZF=0
+    print("shift_result_flags_and_count_zero_preservation: PASS")
+
+
+if __name__ == "__main__":
+    test_differential_native_vs_mom()
+    test_adversarial_fail_closed()
+    test_cqo_idiv_udiv_parity()
+    test_wide_div_idiv_and_de_traps()
+    test_32bit_width_and_movsxd_parity()
+    test_32bit_mem_cmp_and_unsigned_flags()
+    test_o1_o2_sib_nop_and_inc_dec()
+    test_o2_bool_movsx_bswap_and_cmov_parity()
+    test_byte_memory_setcc_and_byte_alu_parity()
+    test_rip_relative_globals_data_rodata_bss_parity()
+    test_0x66_word_prefix_parity()
+    test_runtime_shim_calls_and_unknown_symbol_fail_closed()
+    test_rodata_abs64_text_relocation()
+    test_compact_load_imm_encodings()
+    test_compact_alu_imm8_encodings()
+    test_relocatable_o_static_mut_data_initializers()
+    test_atomic_xchg_xadd_cmpxchg_parity()
+    test_tail_call_e9_parity()
+    test_dead_alu_flag_cmp_pruning()
+    test_no_rex_high_byte_register_parity()
+    test_shift_result_flags_and_count_zero_preservation()
+    test_relocatable_object_plt_overlap_local_call_parity()
+    test_relocatable_object_switch_jump_table_parity()
+    test_switch_expansion_and_span_tracking_bounds()
+    test_switch_jump_table_dispatch_parity()
+    test_switch_live_register_and_flag_effects()
+    print("ALL MOM ELF LIFTER TESTS PASSED!")
+
+
+def test_switch_jump_table_dispatch_parity() -> None:
+    """Canonical RIP-relative int32[] switch tables lower to a verified CMP/BR_IF ladder."""
+    import shutil
+    from ubeloer_primitives.self_compiler.mom.elf_lifter import (
+        ElfLiftError, _MAX_SWITCH_TABLE_ENTRIES, lift_function_bytes,
+    )
+    from ubeloer_primitives.self_compiler.mom.microop import MicroopCrate, MicroopModule
+    from ubeloer_primitives.self_compiler.mom.native_materialize import (
+        materialize_crate_to_elf64,
+    )
+
     # Direct synthetic canonical pattern: cmp rdi,1; ja default; mov rax,rdx;
     # lea rcx,[rip+table]; movsxd rdx,[rcx+rdi*4]; add rdx,rcx; jmp rdx.
     code = bytearray()
@@ -4749,7 +4865,6 @@ data_table:
 
     print("switch_jump_table_dispatch_parity: PASS (synthetic + clang PIE + native/MantleOS materialization + fail-closed)")
 
-
 def test_switch_live_register_and_flag_effects() -> None:
     """Lowered switch suffix must preserve LEA base, MOVSXD/ADD dst, index-alias, and ADD flags."""
     import ctypes
@@ -4953,7 +5068,6 @@ add_lt:
 
     print("switch_live_register_and_flag_effects: PASS (base/dst/index-alias/flags + native materialization + negative)")
 
-
 def test_switch_expansion_and_span_tracking_bounds() -> None:
     """Switch lowering must gate/limit span retention and bound cumulative expansion budgets."""
     from unittest import mock
@@ -5069,7 +5183,6 @@ def test_switch_expansion_and_span_tracking_bounds() -> None:
         assert t.spans == [(14, 15), (15, 16), (16, 17), (17, 18), (18, 19), (19, 20)]
 
     print("switch_expansion_and_span_tracking_bounds: PASS")
-
 
 def test_relocatable_object_switch_jump_table_parity() -> None:
     """ET_REL clang-PIC .o switch tables resolve .rela.rodata entries and lower cleanly."""
@@ -5267,7 +5380,6 @@ table:
 
     print("relocatable_object_switch_jump_table_parity: PASS (multi-table ET_REL .o + flags + native/MantleOS + fail-closed)")
 
-
 def test_relocatable_object_plt_overlap_local_call_parity() -> None:
     """ET_REL .plt section addresses must not shadow overlapping local direct CALL/JMP."""
     import shutil
@@ -5350,119 +5462,3 @@ call_ext:
             raise AssertionError("ET_REL imported call with .plt present must fail closed")
 
     print("relocatable_object_plt_overlap_local_call_parity: PASS (local CALL/JMP + imported fail-closed)")
-
-
-def test_dead_flag_pruning_shared_tail_is_linear() -> None:
-    from ubeloer_primitives.self_compiler.mom.elf_lifter import (
-        _SYNTH_FLAGS_COMMENT, _prune_dead_alu_flag_cmps,
-    )
-    from ubeloer_primitives.self_compiler.mom.microop import Microop, MicroopKind, Operand
-
-    class CountedOps(list):
-        reads = 0
-
-        def __getitem__(self, index):
-            self.reads += 1
-            return super().__getitem__(index)
-
-    n = 1000
-    ops = CountedOps()
-    for _ in range(n):
-        ops.append(Microop(MicroopKind.CMP_R, [], _SYNTH_FLAGS_COMMENT))
-        ops.append(Microop(MicroopKind.BR, [Operand.label(2 * n)]))
-    ops.extend(Microop(MicroopKind.NOP, []) for _ in range(n))
-    ops.append(Microop(MicroopKind.CMP_R, []))
-    out = _prune_dead_alu_flag_cmps(ops)
-    assert len(out) == len(ops) - n
-    assert ops.reads < 10 * n
-
-
-def test_shift_result_flags_and_count_zero_preservation() -> None:
-    """Regression for histogram256 O2-scalar SHR+JZ stale-flag bug and class-wide
-    x86-64 shift flag semantics across 8/16/32/64-bit, imm & CL counts."""
-    from ubeloer_primitives.self_compiler.mom.elf_lifter import lift_function_bytes
-    from ubeloer_primitives.self_compiler.mom.microop import MicroopCrate, MicroopModule
-    from ubeloer_primitives.self_compiler.mom.interpreter import MicroopInterpreter
-
-    def _run(name: str, hex_code: str, args: list[int]) -> int:
-        fn = lift_function_bytes(name, bytes.fromhex(hex_code), 0, {name: 0}, {0: 0}, {}, {})
-        crate = MicroopCrate(name=name, modules=[MicroopModule(name=name, functions=[fn])])
-        return MicroopInterpreter().run(crate, name, args) & 0xFFFFFFFF
-
-    # 1. Exact histogram256 repros:
-    # shr_jz_stale_one: xor eax,eax; mov edx,edi; shr edx,2; jz +6; mov eax,1; ret; mov eax,2; ret
-    stale_one = "31c0 89fa c1ea02 7406 b801000000 c3 b802000000 c3"
-    # shr_jz_stale_zero: mov eax,1; test eax,eax; mov edx,edi; shr edx,2; jz +6; mov eax,1; ret; mov eax,2; ret
-    stale_zero = "b801000000 85c0 89fa c1ea02 7406 b801000000 c3 b802000000 c3"
-    for x in (0, 1, 3, 4, 8, 0xFFFFFFFF, 0x80000000, 0x12345678):
-        want = 2 if ((x & 0xFFFFFFFF) >> 2) == 0 else 1
-        assert _run("stale_one", stale_one, [x]) == want, f"stale_one({hex(x)})"
-        assert _run("stale_zero", stale_zero, [x]) == want, f"stale_zero({hex(x)})"
-
-    # 2. 32-bit shift with imm=32 (effective count 0): must preserve prior CMP flags
-    #    AND zero-extend EDX.
-    #    cmp esi, 7; mov edx, edi; shrl $32, edx; je +6; mov eax, 1; ret; mov eax, 2; ret
-    shrl_imm32 = "83fe07 89fa c1ea20 7406 b801000000 c3 b802000000 c3"
-    assert _run("shrl_imm32", shrl_imm32, [0, 7]) == 2
-    assert _run("shrl_imm32", shrl_imm32, [0, 8]) == 1
-
-    # 3. Variable CL 32-bit shift: CL=0 or CL=32 preserves prior CMP flags;
-    #    CL=1 updates ZF and CF (jc).
-    #    mov ecx, esi; cmp edx, 5; shrl cl, edi; je +6; mov eax, 1; ret; mov eax, 2; ret
-    shrl_cl_jz = "89f1 83fa05 d3ef 7406 b801000000 c3 b802000000 c3"
-    assert _run("shrl_cl_jz", shrl_cl_jz, [0x10, 0, 5]) == 2   # CL=0 -> prior ZF=1 preserved
-    assert _run("shrl_cl_jz", shrl_cl_jz, [0x10, 32, 5]) == 2  # CL=32 -> eff 0 -> prior ZF=1 preserved
-    assert _run("shrl_cl_jz", shrl_cl_jz, [0x10, 0, 6]) == 1   # CL=0 -> prior ZF=0 preserved
-    assert _run("shrl_cl_jz", shrl_cl_jz, [0x1, 1, 6]) == 2    # CL=1 -> 1>>1==0 -> ZF=1
-    assert _run("shrl_cl_jz", shrl_cl_jz, [0x2, 1, 5]) == 1    # CL=1 -> 2>>1==1 -> ZF=0
-
-    # 4. Carry flag after SHR by 1 (`jc`):
-    #    mov eax, edi; shrl $1, eax; jc +6; mov eax, 10; ret; mov eax, 20; ret
-    shr1_jc = "89f8 d1e8 7206 b80a000000 c3 b814000000 c3"
-    assert _run("shr1_jc", shr1_jc, [0x0]) == 10
-    assert _run("shr1_jc", shr1_jc, [0x1]) == 20
-    assert _run("shr1_jc", shr1_jc, [0x2]) == 10
-    assert _run("shr1_jc", shr1_jc, [0x3]) == 20
-
-    # 5. 8-bit and 16-bit shifts update ZF/SF on non-zero count and preserve on count 0:
-    #    8-bit: xor eax,eax; mov edx,edi; shrb $2, dl; jz +6; mov eax,1; ret; mov eax,2; ret
-    shrb_jz = "31c0 89fa c0ea02 7406 b801000000 c3 b802000000 c3"
-    assert _run("shrb_jz", shrb_jz, [0xFF03]) == 2  # low byte 0x03 >> 2 == 0 -> ZF=1
-    assert _run("shrb_jz", shrb_jz, [0x0004]) == 1  # low byte 0x04 >> 2 == 1 -> ZF=0
-    #    16-bit: xor eax,eax; mov edx,edi; shrw $8, dx; jz +6; mov eax,1; ret; mov eax,2; ret
-    shrw_jz = "31c0 89fa 66c1ea08 7406 b801000000 c3 b802000000 c3"
-    assert _run("shrw_jz", shrw_jz, [0xFFFF00FF]) == 2  # low word 0x00FF >> 8 == 0 -> ZF=1
-    assert _run("shrw_jz", shrw_jz, [0x00000100]) == 1  # low word 0x0100 >> 8 == 1 -> ZF=0
-    print("shift_result_flags_and_count_zero_preservation: PASS")
-
-
-if __name__ == "__main__":
-    test_differential_native_vs_mom()
-    test_adversarial_fail_closed()
-    test_cqo_idiv_udiv_parity()
-    test_wide_div_idiv_and_de_traps()
-    test_32bit_width_and_movsxd_parity()
-    test_32bit_mem_cmp_and_unsigned_flags()
-    test_o1_o2_sib_nop_and_inc_dec()
-    test_o2_bool_movsx_bswap_and_cmov_parity()
-    test_byte_memory_setcc_and_byte_alu_parity()
-    test_rip_relative_globals_data_rodata_bss_parity()
-    test_0x66_word_prefix_parity()
-    test_runtime_shim_calls_and_unknown_symbol_fail_closed()
-    test_rodata_abs64_text_relocation()
-    test_compact_load_imm_encodings()
-    test_compact_alu_imm8_encodings()
-    test_relocatable_o_static_mut_data_initializers()
-    test_atomic_xchg_xadd_cmpxchg_parity()
-    test_tail_call_e9_parity()
-    test_dead_alu_flag_cmp_pruning()
-    test_no_rex_high_byte_register_parity()
-    test_shift_result_flags_and_count_zero_preservation()
-
-
-    test_switch_jump_table_dispatch_parity()
-    test_switch_live_register_and_flag_effects()
-    test_switch_expansion_and_span_tracking_bounds()
-    test_relocatable_object_switch_jump_table_parity()
-    test_relocatable_object_plt_overlap_local_call_parity()
-    print("ALL MOM ELF LIFTER TESTS PASSED!")
