@@ -161,6 +161,64 @@ output, wrong/unattributed entry, raw payload preservation, and pre-launch
 faults. Producer artifacts were generated from the reviewed producer commit;
 the producer commit was not yet integrated into public `main` at evidence time.
 
+### 2.1c Serial-forgery blocker and out-of-band completion gate
+
+Serial output is guest-writable through ABI v1 syscall 1, so a malicious or
+adversarial guest can print an expected payload and a literal
+`SP E=... X=0000002A K=1` while continuing to loop in ring 3. The earlier
+serial-only gate was therefore blocked by review. The kernel status cells
+inspected for a protected completion mailbox are:
+
+- `EXIT_STAT`: `3215896` / `0x311218` (ABI v1 nr 0 writes the u32 exit status
+  in `syscall_native_dispatch`; `do_spawn` prints it in the `SP` line;
+  `sys_fat_exec` saves/restores it);
+- `ring3_live`: `3147852` / `0x30084C` (set in
+  `__ubeloer_ring3_enter_cells`; cleared by the native exit path in
+  `isr_sys80`);
+- `SYST_RET`: `3215880` / `0x311208`; `SYSCALL_NR`: `3215848` / `0x3111E8`;
+  entry/stack cells: `3215904`/`3215912` (`0x311220`/`0x311228`); saved kernel
+  RSP/RBP: `3215920`/`3215928` (`0x311230`/`0x311238`).
+
+Kernel paging provenance (`pg_own` in `kernel_sigil_v22j.ub`, SHA-256
+`829f5fda...`): PML4 at `0x204000`, PDPT at `0x205000`, PD at `0x206000`;
+`PD[0..31]` entries are `2 MiB * i | 135` (`0x87` = present|RW|user|PS),
+mapping `0..64 MiB` with U/S=1. The user window (`arm16`) maps `PD[32..39]`
+with PTEs `|7` (present|RW|user). Therefore the status cells at `0x30084C` and
+`0x311xxx` are in user-accessible pages and **not protected from ring-3
+direct writes**; `EXIT_STAT` is also not reset by the `spawn` path. QMP memory
+observation of these cells alone is not a tamper-proof completion proof, and
+no supervisor-protected completion cell exists without a kernel mapping/ABI
+change. No kernel mutation was made for this gate correction.
+
+The corrected gate instead uses out-of-band QEMU/hardware state plus kernel
+shell liveness, while still treating the post-launch serial tail as untrusted:
+
+1. Wait for the launch marker in the post-launch serial tail, then query HMP
+   `info registers` over QMP and require two consecutive samples with
+   `CPL=0`, `CS RPL=0`, and `RIP` outside the user window
+   `[0x04000000, 0x05000000)`. A looping ring-3 guest stays `CPL=3` in the
+   user window and fails/timeouts.
+2. Send a fresh per-run random nonce via QMP keyboard (`echo <nonce>`), require
+   the kernel shell to echo the nonce and emit a fresh `RDY>` after the
+   challenge, and re-sample CPU state to require `CPL=0`/kernel `RIP`. A
+   ring-3 guest that never exits cannot service the REPL.
+3. Only then apply post-launch-tail output/entry/exit parsing and pass.
+
+Evidence on this gate commit: the adversarial forged fixture
+`forged_sp_loop.elf` (SHA-256
+`3db0ce7dfdd63fbd7cb6b5439427599974e52938b76aea18607ee2f463f9df38`, writing
+the expected raw result and forged `SP` marker then `jmp $`) exits 1 with
+`passed=false`, `kernel_resumed=false`, CPU state `CPL=3`, `CS=0x23`, `RIP=
+0x04000126`; the honest control ELF and all five producer artifacts above pass
+with `kernel_resumed=true`, shell challenge accepted, exit 42, and 0 faults.
+The synthetic self-test remains 10/10 passing.
+
+This is a bounded gate hardening, not a blanket kernel-authentication claim.
+A future kernel slice should make the completion mailbox genuinely protected
+(for example, supervisor-only pages/completion cell and explicit reset on
+launch) before relying on QMP memory-cell observation or arbitrary adversarial
+guests.
+
 ### 2.2 Recorded Linux-compat admission experiment (local untracked, 2026-12-18)
 
 The local Mantle checkout also contains an untracked
@@ -518,11 +576,12 @@ It verifies pinned kernel inputs, builds or accepts a kernel, validates a
 guest ELF against the kernel admission mirror plus `build_release.validate_app`,
 wraps the ELF in the existing SIDE sidecar, boots QEMU, invokes `spawn` over
 QMP, and writes `serial.log`, `report.json`, and artifacts into a new `--out`
-directory. It accepts `--artifact` for the Antigravity OS-profile producer
-output and defaults to a built-in control `--os` app when omitted. It does not
-edit `native_materialize.py`/`native_dropin.py`. A fresh control run passed
-with the old compiler provenance and pinned kernel inputs as recorded in
-§2.1a.
+directory. It requires the QMP out-of-band CPU/shell-liveness checks in §2.1c,
+accepts `--artifact` for the Antigravity OS-profile producer output, and
+defaults to a built-in control `--os` app when omitted. It does not edit
+`native_materialize.py`/`native_dropin.py`. A fresh control run passed with
+the old compiler provenance and pinned kernel inputs as recorded in §2.1a; the
+forged looping fixture fails and honest artifacts pass on this gate.
 
 Producer files (Antigravity ownership after current JSON slice; not changed
 here):
