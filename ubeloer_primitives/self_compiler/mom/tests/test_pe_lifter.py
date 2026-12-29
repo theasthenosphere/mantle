@@ -1495,6 +1495,23 @@ __attribute__((ms_abi)) uint64_t pop_weight(uint64_t x, uint64_t idx) {
         self.assertEqual(run_lifted_pe_function(crate_between, "exp_a", []), 42)
         self.assertEqual(run_lifted_pe_function(crate_between, "exp_b", []), 99)
 
+        # 8. Positive dual: non-.pdata function with early RET whose end_pos == forward branch target,
+        #    followed immediately by an else block containing a direct E8 call to an unexported leaf
+        #    (OpenCode review d8a8 repro)
+        #    0x00: test ecx,ecx (2B); jz +3 (2B -> 0x07); xor eax,eax (2B); ret (1B, end_pos=0x07);
+        #    0x07: call +4 (5B -> 0x10); ret (1B); pad to 0x10
+        #    0x10: mov eax, 42 (5B); ret (1B)
+        foo_early_ret = bytes.fromhex("85 c9 74 03 31 c0 c3 e8 04 00 00 00 c3").ljust(16, b"\x90")
+        helper_42 = bytes.fromhex("b8 2a 00 00 00 c3")
+        pe_early_ret = build_minimal_pe32plus(
+            foo_early_ret + helper_42,
+            exports={"foo": 0x00},
+        )
+        crate_early = lift_pe32plus_to_mom(pe_early_ret, module_name="pe_early_ret_else_call")
+        self.assertEqual(sorted(fn.name for fn in crate_early.modules[0].functions), ["foo", "sub_1010"])
+        self.assertEqual(run_lifted_pe_function(crate_early, "foo", [0]), 42)
+        self.assertEqual(run_lifted_pe_function(crate_early, "foo", [1]), 0)
+
     @unittest.skipUnless(
         shutil.which("clang") and shutil.which("lld-link"),
         "clang and lld-link required for real stripped PE32+ EXE test",

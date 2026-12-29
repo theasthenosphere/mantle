@@ -1086,7 +1086,7 @@ def lift_pe32plus_to_mom(
                 _, _s, end_pos, kind, branch_target = event
                 if branch_target is not None and branch_target > max_branch_target:
                     max_branch_target = branch_target
-                if not is_pdata_bounded and kind == "term" and end_pos >= max_branch_target:
+                if not is_pdata_bounded and kind == "term" and end_pos > max_branch_target:
                     break
                 continue
             if tag != "rel32_branch":
