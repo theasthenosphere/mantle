@@ -4566,36 +4566,6 @@ def test_shift_result_flags_and_count_zero_preservation() -> None:
     print("shift_result_flags_and_count_zero_preservation: PASS")
 
 
-if __name__ == "__main__":
-    test_differential_native_vs_mom()
-    test_adversarial_fail_closed()
-    test_cqo_idiv_udiv_parity()
-    test_wide_div_idiv_and_de_traps()
-    test_32bit_width_and_movsxd_parity()
-    test_32bit_mem_cmp_and_unsigned_flags()
-    test_o1_o2_sib_nop_and_inc_dec()
-    test_o2_bool_movsx_bswap_and_cmov_parity()
-    test_byte_memory_setcc_and_byte_alu_parity()
-    test_rip_relative_globals_data_rodata_bss_parity()
-    test_0x66_word_prefix_parity()
-    test_runtime_shim_calls_and_unknown_symbol_fail_closed()
-    test_rodata_abs64_text_relocation()
-    test_compact_load_imm_encodings()
-    test_compact_alu_imm8_encodings()
-    test_relocatable_o_static_mut_data_initializers()
-    test_atomic_xchg_xadd_cmpxchg_parity()
-    test_tail_call_e9_parity()
-    test_dead_alu_flag_cmp_pruning()
-    test_no_rex_high_byte_register_parity()
-    test_shift_result_flags_and_count_zero_preservation()
-    test_relocatable_object_plt_overlap_local_call_parity()
-    test_relocatable_object_switch_jump_table_parity()
-    test_switch_expansion_and_span_tracking_bounds()
-    test_switch_jump_table_dispatch_parity()
-    test_switch_live_register_and_flag_effects()
-    print("ALL MOM ELF LIFTER TESTS PASSED!")
-
-
 def test_switch_jump_table_dispatch_parity() -> None:
     """Canonical RIP-relative int32[] switch tables lower to a verified CMP/BR_IF ladder."""
     import shutil
@@ -5462,3 +5432,33 @@ call_ext:
             raise AssertionError("ET_REL imported call with .plt present must fail closed")
 
     print("relocatable_object_plt_overlap_local_call_parity: PASS (local CALL/JMP + imported fail-closed)")
+
+
+if __name__ == "__main__":
+    test_differential_native_vs_mom()
+    test_adversarial_fail_closed()
+    test_cqo_idiv_udiv_parity()
+    test_wide_div_idiv_and_de_traps()
+    test_32bit_width_and_movsxd_parity()
+    test_32bit_mem_cmp_and_unsigned_flags()
+    test_o1_o2_sib_nop_and_inc_dec()
+    test_o2_bool_movsx_bswap_and_cmov_parity()
+    test_byte_memory_setcc_and_byte_alu_parity()
+    test_rip_relative_globals_data_rodata_bss_parity()
+    test_0x66_word_prefix_parity()
+    test_runtime_shim_calls_and_unknown_symbol_fail_closed()
+    test_rodata_abs64_text_relocation()
+    test_compact_load_imm_encodings()
+    test_compact_alu_imm8_encodings()
+    test_relocatable_o_static_mut_data_initializers()
+    test_atomic_xchg_xadd_cmpxchg_parity()
+    test_tail_call_e9_parity()
+    test_dead_alu_flag_cmp_pruning()
+    test_no_rex_high_byte_register_parity()
+    test_shift_result_flags_and_count_zero_preservation()
+    test_relocatable_object_plt_overlap_local_call_parity()
+    test_relocatable_object_switch_jump_table_parity()
+    test_switch_expansion_and_span_tracking_bounds()
+    test_switch_jump_table_dispatch_parity()
+    test_switch_live_register_and_flag_effects()
+    print("ALL MOM ELF LIFTER TESTS PASSED!")
