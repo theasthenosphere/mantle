@@ -609,6 +609,52 @@ class MantleDropinCliTests(unittest.TestCase):
             self.assertEqual(d_mid["case_index"], 1)
             self.assertEqual(d_mid["entry"], "nonexistent_fn")
 
+            # 8. Valid symlink to a regular file is intentionally supported for both binary and cases
+            bin_link = td_path / "ret42_link.dll"
+            bin_link.symlink_to(ret_pe)
+            cases_link = td_path / "valid_link.json"
+            cases_link.symlink_to(valid_p)
+            r_link = _run_cli("verify", str(bin_link), "--cases", str(cases_link), "--json")
+            self.assertEqual(r_link.returncode, 0, r_link.stderr or r_link.stdout)
+            self.assertEqual(json.loads(r_link.stdout)["passed_cases"], 1)
+
+            # 9. Deterministic forced-swap to FIFO right at os.open for BOTH binary and cases readers:
+            #    verifies non-blocking open + fstat on the opened descriptor never hangs and never accepts FIFO data.
+            real_open = os.open
+
+            for target_role in ("cases", "binary"):
+                with self.subTest(forced_swap=target_role):
+                    swap_target = td_path / f"swap_{target_role}"
+                    if target_role == "cases":
+                        swap_target.write_text(json.dumps([{"entry": "_entry", "expected": 42}]), encoding="utf-8")
+                    else:
+                        swap_target.write_bytes(ret_pe.read_bytes())
+                    swapped = False
+
+                    def swap_to_fifo_on_open(p, flags, *a, **kw):
+                        nonlocal swapped
+                        if Path(p) == swap_target and not swapped:
+                            swapped = True
+                            swap_target.unlink()
+                            os.mkfifo(swap_target)
+                        return real_open(p, flags, *a, **kw)
+
+                    buf = io.StringIO()
+                    cli_args = (
+                        ["verify", str(ret_pe), "--cases", str(swap_target), "--json"]
+                        if target_role == "cases"
+                        else ["verify", str(swap_target), "--cases", str(valid_p), "--json"]
+                    )
+                    with mock.patch.object(mantle_dropin.os, "open", side_effect=swap_to_fifo_on_open):
+                        with contextlib.redirect_stdout(buf):
+                            rc_swap = mantle_dropin.main(cli_args)
+                    self.assertTrue(swapped)
+                    self.assertEqual(rc_swap, mantle_dropin.EXIT_ERROR)
+                    d_swap = json.loads(buf.getvalue())
+                    self.assertEqual(d_swap["status"], "error")
+                    self.assertEqual(d_swap["error_type"], "ValueError")
+                    self.assertIn("regular file", d_swap["error"])
+
 
 if __name__ == "__main__":
     unittest.main()

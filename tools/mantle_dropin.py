@@ -27,6 +27,7 @@ Exit codes:
 from __future__ import annotations
 
 import argparse
+import errno
 import json
 import math
 import os
@@ -93,17 +94,29 @@ def _read_regular_file(path_str: str, label: str, max_bytes: int) -> bytes:
     if not isinstance(path_str, str) or not path_str or "\x00" in path_str:
         raise ValueError(f"invalid {label} path")
     path = Path(path_str)
+    flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0)
     try:
-        st = os.stat(path)
+        fd = os.open(os.fspath(path), flags)
     except FileNotFoundError as exc:
         raise FileNotFoundError(f"{label} not found: {path}") from exc
-    if stat.S_ISDIR(st.st_mode):
-        raise IsADirectoryError(f"{label} path is a directory: {path}")
-    if not stat.S_ISREG(st.st_mode):
-        raise ValueError(f"{label} must be a regular file: {path}")
-    if st.st_size > max_bytes:
-        raise ValueError(f"{label} exceeds maximum size of {max_bytes} bytes: {path}")
-    with path.open("rb") as fh:
+    except IsADirectoryError as exc:
+        raise IsADirectoryError(f"{label} path is a directory: {path}") from exc
+    except OSError as exc:
+        if exc.errno == errno.ENXIO:
+            raise ValueError(f"{label} must be a regular file: {path}") from exc
+        raise
+    try:
+        st = os.fstat(fd)
+        if stat.S_ISDIR(st.st_mode):
+            raise IsADirectoryError(f"{label} path is a directory: {path}")
+        if not stat.S_ISREG(st.st_mode):
+            raise ValueError(f"{label} must be a regular file: {path}")
+        if st.st_size > max_bytes:
+            raise ValueError(f"{label} exceeds maximum size of {max_bytes} bytes: {path}")
+    except BaseException:
+        os.close(fd)
+        raise
+    with os.fdopen(fd, "rb") as fh:
         data = fh.read(max_bytes + 1)
     if len(data) > max_bytes:
         raise ValueError(f"{label} exceeds maximum size of {max_bytes} bytes: {path}")
