@@ -1636,14 +1636,19 @@ def lift_function_bytes(
             _f64_66 = (
                 has_66
                 and not has_f2
-                and _f64_op2 in (0x2E, 0x6E, 0x7E, 0x57)
+                and _f64_op2 in (0x28, 0x2E, 0x6E, 0x7E, 0x57)
             )
             _f64_xorps = (
                 not has_66
                 and not has_f2
                 and _f64_op2 == 0x57
             )
-            if _f64_f2 or _f64_66 or _f64_xorps:
+            _f64_movaps = (
+                not has_66
+                and not has_f2
+                and _f64_op2 == 0x28
+            )
+            if _f64_f2 or _f64_66 or _f64_xorps or _f64_movaps:
                 if _f64_f2 and n_f2 != 1:
                     raise ElfLiftError(
                         f"{fn_name}+0x{insn_off:x}: duplicate mandatory F2 prefix on scalar f64 SSE2 "
@@ -1664,6 +1669,32 @@ def lift_function_bytes(
                 mod, reg_f, rm = (modrm >> 6) & 3, (modrm >> 3) & 7, modrm & 7
                 xmm_reg = reg_f | (rex_r << 3)
                 xmm_rm = rm | (rex_b << 3)
+
+                if _f64_op2 == 0x28:
+                    # Register-direct MOVAPS (0F 28) / MOVAPD (66 0F 28)
+                    # lower to scalar FMOV.  Closed-subset soundness invariant:
+                    # MOVAPS/MOVAPD are 128-bit copies, but under the supported
+                    # scalar-f64 MOM subset XMM bits [127:64] cannot be read,
+                    # stored, or observed across the self-contained MOM harness
+                    # boundary, so only the low 64-bit lane is modeled.  Any
+                    # future 128-bit read/store instruction or external Win64
+                    # ABI vector boundary requires a full-width XMM move/state
+                    # operation instead of this scalar lowering.
+                    mnem = "MOVAPD" if _f64_66 else "MOVAPS"
+                    if mod != 3:
+                        raise ElfLiftError(
+                            f"{fn_name}+0x{insn_off:x}: memory operand in {mnem} 0F 28 "
+                            f"unsupported (register-direct only; scalar FMOV closed-subset boundary)"
+                        )
+                    if rex_w or rex_x:
+                        raise ElfLiftError(
+                            f"{fn_name}+0x{insn_off:x}: unsupported REX.W/REX.X prefix on "
+                            f"{mnem} 0F 28 fail-closed"
+                        )
+                    mops.append(Microop(MicroopKind.FMOV, [
+                        Operand.reg(_XMMS[xmm_reg]), Operand.reg(_XMMS[xmm_rm]),
+                    ]))
+                    continue
 
                 if _f64_66 and _f64_op2 == 0x2E:
                     # UCOMISD xmm, xmm/m64

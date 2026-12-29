@@ -6268,6 +6268,244 @@ fmin_flags_preserved:
     print("maxsd_minsd_sse2_lift_matrix_and_parity: PASS (reg/m64 + temp-XMM ABI + reject matrix + ET_REL/native/materialized parity)")
 
 
+def test_movaps_movapd_sse2_lift_matrix_and_parity() -> None:
+    """A6 reg-direct MOVAPS/MOVAPD (0F 28 / 66 0F 28, mod=3) -> scalar FMOV.
+
+    Closed-subset soundness invariant: MOVAPS/MOVAPD are 128-bit copies, but
+    this lowering models only XMM low-64 bits because the self-contained MOM
+    scalar-f64 harness cannot read, store, or observe XMM bits [127:64]. Any
+    future 128-bit access or external Win64 ABI boundary requires a full-width
+    XMM move/state operation; tests below compare low-64 bits/flags only.
+    """
+    import ctypes
+    import shutil
+    from ubeloer_primitives.self_compiler.mom.microop import MicroopKind, RegClass
+    from ubeloer_primitives.self_compiler.mom.native_materialize import (
+        materialize_crate_to_elf64,
+    )
+
+    def _norm(op):
+        if op.tag == "reg":
+            return ("reg", op.value.cls, op.value.idx)
+        return (op.tag, op.value)
+
+    GPR = RegClass.GPR
+    XMM = RegClass.XMM
+    RET = (MicroopKind.RET, ())
+
+    # 1. Exact register-direct shapes: MOVAPS/MOVAPD, low/high XMM via REX.R/B,
+    #    empty REX, mod=3 rm=4 is XMM4 (not SIB), dst==src and dst!=src.
+    accepted = (
+        ("movaps_rr", "0f 28 c1 c3",
+         [(MicroopKind.FMOV, (("reg", XMM, 0), ("reg", XMM, 1))), RET]),
+        ("movapd_rr", "66 0f 28 c1 c3",
+         [(MicroopKind.FMOV, (("reg", XMM, 0), ("reg", XMM, 1))), RET]),
+        ("movaps_rm4", "0f 28 e0 c3",
+         [(MicroopKind.FMOV, (("reg", XMM, 4), ("reg", XMM, 0))), RET]),
+        ("movapd_self_rm4", "66 0f 28 e4 c3",
+         [(MicroopKind.FMOV, (("reg", XMM, 4), ("reg", XMM, 4))), RET]),
+        ("movaps_self", "0f 28 c0 c3",
+         [(MicroopKind.FMOV, (("reg", XMM, 0), ("reg", XMM, 0))), RET]),
+        ("movaps_hi_r", "44 0f 28 c1 c3",
+         [(MicroopKind.FMOV, (("reg", XMM, 8), ("reg", XMM, 1))), RET]),
+        ("movapd_hi_rb", "66 45 0f 28 c1 c3",
+         [(MicroopKind.FMOV, (("reg", XMM, 8), ("reg", XMM, 9))), RET]),
+        ("movaps_hi_b", "41 0f 28 c1 c3",
+         [(MicroopKind.FMOV, (("reg", XMM, 0), ("reg", XMM, 9))), RET]),
+        ("movaps_empty_rex", "40 0f 28 c1 c3",
+         [(MicroopKind.FMOV, (("reg", XMM, 0), ("reg", XMM, 1))), RET]),
+        ("movapd_empty_rex", "66 40 0f 28 c1 c3",
+         [(MicroopKind.FMOV, (("reg", XMM, 0), ("reg", XMM, 1))), RET]),
+    )
+    for name, hex_code, expected in accepted:
+        fn = lift_function_bytes(name, bytes.fromhex(hex_code), 0, {}, {}, {})
+        got = [(m.kind, tuple(_norm(op) for op in m.operands)) for m in fn.microops]
+        assert got == expected, (name, got, expected)
+        assert all(
+            op.value.idx != 16
+            for mop in fn.microops for op in mop.operands
+            if op.tag == "reg" and op.value.cls is XMM
+        )
+
+    # 2. Fail-closed reject matrix: memory forms, 0x29 store, F2/F3/F0/other
+    #    legacy prefixes, duplicate/conflicting prefixes, REX.W/X/order/dup,
+    #    truncation, VEX/EVEX.
+    rejected = (
+        ("movaps_mem_base", "0f 28 00 c3", "memory operand"),
+        ("movapd_mem_base", "66 0f 28 00 c3", "memory operand"),
+        ("movaps_mem_disp8", "0f 28 47 08 c3", "memory operand"),
+        ("movapd_mem_riprel", "66 0f 28 05 00 00 00 00 c3", "memory operand"),
+        ("movaps_store_0x29", "0f 29 c1 c3", "unsupported"),
+        ("movapd_store_0x29", "66 0f 29 c1 c3", "unsupported"),
+        ("f2_movaps", "f2 0f 28 c1 c3", "unsupported"),
+        ("f2_movapd", "f2 66 0f 28 c1 c3", "unsupported"),
+        ("f3_movaps", "f3 0f 28 c1 c3", "unsupported"),
+        ("f3_movapd", "f3 66 0f 28 c1 c3", "unsupported"),
+        ("f0_movaps", "f0 0f 28 c1 c3", "unsupported"),
+        ("f0_movapd", "66 f0 0f 28 c1 c3", "unsupported"),
+        ("fs_movaps", "64 0f 28 c1 c3", "unsupported"),
+        ("gs_movapd", "65 66 0f 28 c1 c3", "unsupported"),
+        ("cs_movaps", "2e 0f 28 c1 c3", "unsupported"),
+        ("ds_movaps", "26 0f 28 c1 c3", "unsupported"),
+        ("es_movaps", "36 0f 28 c1 c3", "unsupported"),
+        ("ss_movaps", "3e 0f 28 c1 c3", "unsupported"),
+        ("addr_movaps", "67 0f 28 c1 c3", "unsupported"),
+        ("dup_66_movapd", "66 66 0f 28 c1 c3", "duplicate mandatory 66"),
+        ("triple_66_movapd", "66 66 66 0f 28 c1 c3", "duplicate mandatory 66"),
+        ("conflict_66_f2", "66 f2 0f 28 c1 c3", "unsupported"),
+        ("conflict_f2_66", "f2 66 0f 28 c1 c3", "unsupported"),
+        ("rexw_movaps", "48 0f 28 c1 c3", "REX.W"),
+        ("rexw_movapd", "66 48 0f 28 c1 c3", "REX.W"),
+        ("rexx_movaps", "42 0f 28 c1 c3", "REX.X"),
+        ("rexx_movapd", "66 42 0f 28 c1 c3", "REX.X"),
+        ("rex_before_prefix", "48 66 0f 28 c1 c3", "unsupported"),
+        ("dup_rex", "66 48 48 0f 28 c1 c3", "unsupported"),
+        ("trunc_prefix", "66", "truncated"),
+        ("trunc_0f", "0f", "truncated"),
+        ("trunc_modrm_movaps", "0f 28", "truncated"),
+        ("trunc_modrm_movapd", "66 0f 28", "truncated"),
+        ("trunc_66_0f", "66 0f", "unsupported"),
+        ("vex_movaps", "c5 f8 28 c1 c3", "unsupported"),
+        ("evex_movapd", "62 f1 7c 48 28 c1 c3", "unsupported"),
+    )
+    for name, hex_code, needle in rejected:
+        try:
+            lift_function_bytes(name, bytes.fromhex(hex_code), 0, {}, {}, {})
+        except ElfLiftError as exc:
+            msg = str(exc)
+            assert needle in msg, (name, msg)
+        else:
+            raise AssertionError(f"{name}: expected fail-closed ElfLiftError")
+
+    # 3. Differential ET_REL fixture + native .so + materialized ELF64:
+    #    bitwise-exact low-64 copy (including NaN/sign/subnormal patterns) and
+    #    RFLAGS preservation; upper [127:64] is intentionally unobserved under
+    #    the closed scalar-FMOV soundness boundary.
+    if not shutil.which("gcc"):
+        raise unittest.SkipTest("gcc required for MOVAPS/MOVAPD ELF fixture")
+    src = r"""
+.intel_syntax noprefix
+.text
+.globl movaps_reg_bits
+.type movaps_reg_bits,@function
+movaps_reg_bits:
+  movq xmm8, rdi
+  movaps xmm15, xmm8
+  movq rax, xmm15
+  ret
+.size movaps_reg_bits,.-movaps_reg_bits
+.globl movapd_reg_bits
+.type movapd_reg_bits,@function
+movapd_reg_bits:
+  movq xmm1, rdi
+  movapd xmm8, xmm1
+  movq rax, xmm8
+  ret
+.size movapd_reg_bits,.-movapd_reg_bits
+.globl movaps_self_bits
+.type movaps_self_bits,@function
+movaps_self_bits:
+  movq xmm0, rdi
+  movaps xmm0, xmm0
+  movq rax, xmm0
+  ret
+.size movaps_self_bits,.-movaps_self_bits
+.globl movaps_flags_preserved
+.type movaps_flags_preserved,@function
+movaps_flags_preserved:
+  cmp rdi, 5
+  movq xmm1, rsi
+  movaps xmm0, xmm1
+  movapd xmm2, xmm0
+  sete al
+  movzx eax, al
+  ret
+.size movaps_flags_preserved,.-movaps_flags_preserved
+.section .note.GNU-stack,"",@progbits
+"""
+    mask = (1 << 64) - 1
+
+    def _s64(v: int) -> int:
+        v &= mask
+        return v - (1 << 64) if v >= (1 << 63) else v
+
+    bit_cases = (
+        0x0000000000000000,
+        0x0000000000000001,
+        0x8000000000000000,
+        0xbff0000000000000,
+        0x7ff8000000000001,
+        0x7ff0000000000001,
+        0xfff8000012345678,
+        0x123456789abcdef0,
+    )
+    with tempfile.TemporaryDirectory(prefix="mom_movaps_movapd_") as td:
+        root = pathlib.Path(td)
+        asm_s = root / "movap.s"
+        asm_o = root / "movap.o"
+        asm_so = root / "movap.so"
+        asm_s.write_text(src)
+        subprocess.run(["gcc", "-c", str(asm_s), "-o", str(asm_o)], check=True, capture_output=True)
+        subprocess.run(["gcc", "-shared", str(asm_o), "-o", str(asm_so)], check=True, capture_output=True)
+        crate = lift_elf64_to_mom(asm_o.read_bytes(), module_name="movaps_movapd_fixture")
+        funcs = {fn.name: fn for fn in crate.modules[0].functions}
+        for fname in (
+            "movaps_reg_bits", "movapd_reg_bits", "movaps_self_bits",
+            "movaps_flags_preserved",
+        ):
+            assert fname in funcs, fname
+        for fn in crate.modules[0].functions:
+            for mop in fn.microops:
+                for op in mop.operands:
+                    if op.tag == "reg" and op.value.cls is XMM:
+                        assert op.value.idx != 16, (fn.name, mop)
+        for fname in ("movaps_reg_bits", "movapd_reg_bits", "movaps_self_bits"):
+            kinds = [m.kind for m in funcs[fname].microops]
+            assert MicroopKind.FMOV in kinds, (fname, kinds)
+            assert all(m.kind is not MicroopKind.LOAD_R for m in funcs[fname].microops)
+
+        lib = ctypes.CDLL(str(asm_so))
+
+        def _mat_bits(fname, args):
+            elf = materialize_crate_to_elf64(crate, fname, args)
+            exe = root / f"mat_{fname}_{len(args)}_{abs(hash(tuple(args))) & 0xffff}"
+            exe.write_bytes(elf)
+            exe.chmod(0o755)
+            proc = subprocess.run([str(exe)], capture_output=True, timeout=10)
+            assert proc.returncode == 0, (fname, proc.stderr)
+            return struct.unpack("<q", proc.stdout)[0] & mask
+
+        for fname in ("movaps_reg_bits", "movapd_reg_bits", "movaps_self_bits"):
+            native_fn = getattr(lib, fname)
+            native_fn.argtypes = [ctypes.c_int64]
+            native_fn.restype = ctypes.c_int64
+            for idx, bits in enumerate(bit_cases):
+                s_in = _s64(bits)
+                nat = int(native_fn(s_in)) & mask
+                mom = MicroopInterpreter().run(crate, fname, [s_in]) & mask
+                assert nat == bits, (fname, hex(bits), hex(nat))
+                assert mom == bits, (fname, hex(bits), hex(mom))
+                if idx in (0, 1, 3, 4, 5, 6, 7):
+                    assert _mat_bits(fname, [s_in]) == bits, (fname, hex(bits))
+
+        flags_fn = lib.movaps_flags_preserved
+        flags_fn.argtypes = [ctypes.c_int64, ctypes.c_int64]
+        flags_fn.restype = ctypes.c_int64
+        for cmpv, bits, expected in (
+            (5, 0x4010000000000000, 1),
+            (6, 0x4010000000000000, 0),
+            (4, 0x4010000000000000, 0),
+            (5, 0x7ff0000000000001, 1),
+        ):
+            args = [cmpv, _s64(bits)]
+            nat = int(flags_fn(*args))
+            mom = MicroopInterpreter().run(crate, "movaps_flags_preserved", args)
+            mat = _mat_bits("movaps_flags_preserved", args)
+            assert nat == mom == mat == expected, (cmpv, hex(bits), nat, mom, mat, expected)
+
+    print("movaps_movapd_sse2_lift_matrix_and_parity: PASS (reg-direct FMOV + reject matrix + ET_REL/native/materialized low-64 parity; closed-subset upper lane boundary)")
+
+
 def test_switch_jump_table_dispatch_parity() -> None:
     """Canonical RIP-relative int32[] switch tables lower to a verified CMP/BR_IF ladder."""
     import shutil
@@ -7163,6 +7401,7 @@ if __name__ == "__main__":
     test_scalar_f64_windows_temp_xmm_abi_policy()
     test_sqrtsd_sse2_lift_matrix_and_parity()
     test_maxsd_minsd_sse2_lift_matrix_and_parity()
+    test_movaps_movapd_sse2_lift_matrix_and_parity()
     test_relocatable_object_plt_overlap_local_call_parity()
     test_relocatable_object_switch_jump_table_parity()
     test_switch_expansion_and_span_tracking_bounds()
