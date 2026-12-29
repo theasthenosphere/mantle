@@ -557,21 +557,30 @@ def _encode_function(
     Returns (code_bytes, call_fixups) where call_fixups are (rel32_offset, callee_name).
     """
     if layout.os_profile == "mantleos":
+        # Reject any microop carrying source segment provenance (e.g. "fs"/"gs"
+        # or any malformed/unknown non-None marker) independent of offset.
+        # For untagged hand-authored crates, conservatively guard only explicit
+        # memory operands targeting the nominal synthetic FS/GS TLS pages
+        # (never ordinary immediate constants); dynamic untagged TLS addresses
+        # cannot be statically distinguished and are out of scope for untagged crates.
         for mop_idx, mop in enumerate(fn.microops):
+            seg = getattr(mop, "segment", None)
+            if seg is not None:
+                raise MaterializeError(
+                    f"{fn.name}@{mop_idx}: segment-prefixed operation (segment={seg!r}) "
+                    f"is unsupported in os_profile='mantleos'"
+                )
             for op in mop.operands:
-                val: Optional[int] = None
-                if op.tag == "imm":
-                    val = int(op.value)
-                elif op.tag == "mem" and isinstance(op.value, tuple) and len(op.value) >= 2:
-                    val = int(op.value[1])
-                if val is not None and (
-                    FS_TLS_BASE <= val < FS_TLS_BASE + TLS_REGION_SIZE
-                    or GS_TLS_BASE <= val < GS_TLS_BASE + TLS_REGION_SIZE
-                ):
-                    raise MaterializeError(
-                        f"{fn.name}@{mop_idx}: TLS-dependent operation (0x{val:x}) is unsupported "
-                        f"in os_profile='mantleos'"
-                    )
+                if op.tag == "mem" and isinstance(op.value, tuple) and len(op.value) >= 2:
+                    disp = int(op.value[1])
+                    if (
+                        FS_TLS_BASE <= disp < FS_TLS_BASE + TLS_REGION_SIZE
+                        or GS_TLS_BASE <= disp < GS_TLS_BASE + TLS_REGION_SIZE
+                    ):
+                        raise MaterializeError(
+                            f"{fn.name}@{mop_idx}: untagged TLS memory operand (0x{disp:x}) "
+                            f"is unsupported in os_profile='mantleos'"
+                        )
 
     def _resolve_regs(
         b: bytearray, r: List[int], w: List[int]

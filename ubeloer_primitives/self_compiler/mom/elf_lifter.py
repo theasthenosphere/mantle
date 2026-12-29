@@ -585,7 +585,7 @@ def _prune_dead_alu_flag_cmps(mops: List[Microop]) -> List[Microop]:
                 Operand.label(old_to_new[op.value]) if op.tag == "label" else op
                 for op in mop.operands
             ]
-            out.append(Microop(mop.kind, ops, mop.comment))
+            out.append(Microop(mop.kind, ops, mop.comment, segment=mop.segment))
         else:
             out.append(mop)
     return out
@@ -1057,8 +1057,19 @@ def lift_function_bytes(
 
     pos = 0
     n = len(code)
+    active_segment: Optional[str] = None
+    insn_mop_start = 0
+
+    def _stamp_pending_segment() -> None:
+        nonlocal active_segment
+        if active_segment is not None:
+            for _idx in range(insn_mop_start, len(mops)):
+                mops[_idx].segment = active_segment
+            active_segment = None
 
     while pos < n:
+        _stamp_pending_segment()
+        insn_mop_start = len(mops)
         insn_off = pos
         off_to_mop[insn_off] = len(mops)
 
@@ -1120,6 +1131,7 @@ def lift_function_bytes(
                 f"{fn_name}+0x{insn_off:x}: combined 0x64/0x65 segment prefixes unsupported"
             )
         current_segment_base = FS_TLS_BASE if has_fs else (GS_TLS_BASE if has_gs else 0)
+        active_segment = "fs" if has_fs else ("gs" if has_gs else None)
 
         op = code[pos]
         pos += 1
@@ -2687,6 +2699,8 @@ def lift_function_bytes(
             f"{fn_name}+0x{insn_off:x}: unsupported x86-64 opcode 0x{op:02x} "
             f"(bytes={code[insn_off:min(n, insn_off + 8)].hex()})"
         )
+
+    _stamp_pending_segment()
 
     # Resolve all intra-function branch targets (fail-closed if target is out of range or mid-instruction)
     for mop_idx, op_idx, target_off, src_off in branch_fixups:

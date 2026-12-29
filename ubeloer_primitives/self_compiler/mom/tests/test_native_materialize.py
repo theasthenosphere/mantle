@@ -52,6 +52,7 @@ from ubeloer_primitives.self_compiler.mom.native_materialize import (
     MANTLEOS_SCRATCH_BASE,
     MANTLEOS_UBMETA_NOTE,
     SCRATCH_BASE,
+    TLS_REGION_SIZE,
     MaterializeError,
     materialize_crate_to_elf64,
 )
@@ -3046,21 +3047,35 @@ int64_t add_mul(int64_t a, int64_t b) { return a * 3 + b; }
                 with self.assertRaisesRegex(MaterializeError, regex):
                     materialize_crate_to_elf64(crate, "f", os_profile="mantleos")
 
-        # 3. TLS-dependent ops fail closed in MantleOS
-        tls_cases = [
-            ("fs_imm", [Microop(MicroopKind.LOAD_IMM, [rax, Operand.imm(FS_TLS_BASE + 0x28)]), Microop(MicroopKind.RET, [])]),
-            ("gs_imm", [Microop(MicroopKind.LOAD_IMM, [rax, Operand.imm(GS_TLS_BASE + 0x30)]), Microop(MicroopKind.RET, [])]),
+        # 3. Untagged nominal-page TLS memory ops and malformed segment markers fail closed
+        tls_mem_cases = [
             ("fs_mem", [Microop(MicroopKind.LOAD_R, [rax, Operand.mem(PhysReg(RegClass.GPR, 7), FS_TLS_BASE + 0x28), Operand.imm(8)]), Microop(MicroopKind.RET, [])]),
             ("gs_mem", [Microop(MicroopKind.STORE_R, [Operand.mem(PhysReg(RegClass.GPR, 7), GS_TLS_BASE + 0x30), rax, Operand.imm(8)]), Microop(MicroopKind.RET, [])]),
         ]
-        for label, mops in tls_cases:
-            with self.subTest(tls_case=label):
+        for label, mops in tls_mem_cases:
+            with self.subTest(tls_mem_case=label):
                 crate = MicroopCrate(
                     name=label,
                     target=Target.X86_64Linux,
                     modules=[MicroopModule(name="m", functions=[MicroopFn(name="f", microops=mops)], data_segment=DataSegment(data=b""))],
                 )
-                with self.assertRaisesRegex(MaterializeError, "TLS-dependent operation"):
+                with self.assertRaisesRegex(MaterializeError, "untagged TLS memory operand"):
+                    materialize_crate_to_elf64(crate, "f", os_profile="mantleos")
+
+        for bad_seg in ("fs", "gs", "cs", "", 123):
+            with self.subTest(bad_segment=bad_seg):
+                crate = MicroopCrate(
+                    name="bad_seg",
+                    target=Target.X86_64Linux,
+                    modules=[
+                        MicroopModule(
+                            name="m",
+                            functions=[MicroopFn(name="f", microops=[Microop(MicroopKind.NOP, [], segment=bad_seg), Microop(MicroopKind.RET, [])])],  # type: ignore[arg-type]
+                            data_segment=DataSegment(data=b""),
+                        )
+                    ],
+                )
+                with self.assertRaisesRegex(MaterializeError, "segment-prefixed operation"):
                     materialize_crate_to_elf64(crate, "f", os_profile="mantleos")
 
         # 4. SYSCALL remains fail closed
@@ -3099,6 +3114,131 @@ int64_t add_mul(int64_t a, int64_t b) { return a * 3 + b; }
         )
         with self.assertRaisesRegex(MaterializeError, "exceeds MantleOS load window"):
             materialize_crate_to_elf64(huge_crate, "f", os_profile="mantleos")
+
+    def test_mantleos_profile_segment_provenance_boundaries_and_imm_constants(self) -> None:
+        """Real lifted FS/GS (0x64/0x65) instructions preserve Microop.segment provenance
+        independent of offset (base-1, base, end-1, end, >end, reg-indexed/SIB multi-op),
+        do not leak provenance to adjacent unprefixed instructions, fail closed in
+        os_profile='mantleos' across ELF64 and PE32+ pipelines, and allow ordinary
+        LOAD_IMM/ALU integer constants in the exact same numeric ranges."""
+        # 1. Real lifted FS and GS boundary offsets + SIB/multi-op forms
+        boundary_offsets = [
+            ("base_minus_1", -1),
+            ("base", 0),
+            ("end_minus_1", TLS_REGION_SIZE - 1),
+            ("end", TLS_REGION_SIZE),
+            ("above_end", TLS_REGION_SIZE + 0x40),
+        ]
+        for seg_name, prefix in (("fs", 0x64), ("gs", 0x65)):
+            forms: list[tuple[str, bytes]] = []
+            for label, disp in boundary_offsets:
+                # mov rax, seg:[disp32]; ret  ->  <prefix> 48 8b 04 25 <disp32> c3
+                forms.append((f"abs_{label}", bytes([prefix, 0x48, 0x8B, 0x04, 0x25]) + struct.pack("<i", disp) + b"\xc3"))
+                # mov rax, seg:[rdi + disp32]; ret  ->  <prefix> 48 8b 87 <disp32> c3
+                forms.append((f"reg_{label}", bytes([prefix, 0x48, 0x8B, 0x87]) + struct.pack("<i", disp) + b"\xc3"))
+            # Multi-op SIB indexed: mov rax, seg:[rdi + rsi*8 + 0x1000]; ret
+            forms.append(("sib_indexed_end", bytes([prefix, 0x48, 0x8B, 0x84, 0xF7]) + struct.pack("<i", TLS_REGION_SIZE) + b"\xc3"))
+            # Multi-op RMW ALU: add rax, seg:[rdi - 1]; ret
+            forms.append(("rmw_add_base_minus_1", bytes([prefix, 0x48, 0x03, 0x47, 0xFF, 0xC3])))
+
+            for form_name, code in forms:
+                with self.subTest(seg=seg_name, form=form_name):
+                    fn = lift_function_bytes("seg_fn", code, 0, {}, {}, {})
+                    self.assertGreaterEqual(len(fn.microops), 2)
+                    # Every microop before final RET came from the prefixed instruction
+                    for mop in fn.microops[:-1]:
+                        self.assertEqual(mop.segment, seg_name, f"missing provenance on {mop!r}")
+                    # Adjacent unprefixed RET must NOT inherit segment provenance
+                    self.assertIsNone(fn.microops[-1].segment)
+
+                    crate = MicroopCrate(
+                        name=f"{seg_name}_{form_name}",
+                        target=Target.X86_64Linux,
+                        modules=[MicroopModule(name="m", functions=[fn], data_segment=DataSegment(data=b""))],
+                    )
+                    with self.assertRaisesRegex(MaterializeError, f"segment='{seg_name}'"):
+                        materialize_crate_to_elf64(crate, "seg_fn", [0, 0], os_profile="mantleos")
+
+                    # Also verify through real PE32+ drop-in pipeline
+                    pe_bytes = build_minimal_pe32plus(code, exports={"seg_fn": 0})
+                    with self.assertRaisesRegex(MaterializeError, f"segment='{seg_name}'"):
+                        materialize_dropin_binary(pe_bytes, "seg_fn", [0, 0], os_profile="mantleos")
+
+        # 2. Real GCC-compiled ELF64 object with inline FS/GS at end and base-1 fails closed
+        if shutil.which("gcc"):
+            c_tls_asm = r"""
+#include <stdint.h>
+uint64_t fs_end(void) {
+    uint64_t v;
+    __asm__ volatile("movq %%fs:0x1000, %0" : "=r"(v));
+    return v;
+}
+uint64_t gs_neg1(void) {
+    uint64_t v;
+    __asm__ volatile("movq %%gs:-1, %0" : "=r"(v));
+    return v;
+}
+"""
+            elf_tls = _compile_linux_elf_obj(c_tls_asm, "O2")
+            for entry, seg_name in (("fs_end", "fs"), ("gs_neg1", "gs")):
+                with self.subTest(elf_dropin_seg=entry):
+                    with self.assertRaisesRegex(MaterializeError, f"segment='{seg_name}'"):
+                        materialize_dropin_binary(elf_tls, entry, [], fn_filter=[entry], os_profile="mantleos")
+
+        # 3. Adjacent unprefixed instructions before and after a prefixed instruction have segment=None
+        adj_code = (
+            b"\x90"                                         # nop (unprefixed)
+            + b"\x64\x48\x8b\x04\x25" + struct.pack("<i", 0x28)  # mov rax, fs:[0x28] (prefixed)
+            + b"\x48\x83\xc0\x01"                           # add rax, 1 (unprefixed)
+            + b"\xc3"                                       # ret (unprefixed)
+        )
+        adj_fn = lift_function_bytes("adj_fn", adj_code, 0, {}, {}, {})
+        self.assertEqual(adj_fn.microops[0].kind, MicroopKind.NOP)
+        self.assertIsNone(adj_fn.microops[0].segment)
+        # mov rax, fs:[0x28] lowers to LOAD_IMM + LOAD_R; both carry segment="fs"
+        self.assertEqual(adj_fn.microops[1].kind, MicroopKind.LOAD_IMM)
+        self.assertEqual(adj_fn.microops[1].segment, "fs")
+        self.assertEqual(adj_fn.microops[2].kind, MicroopKind.LOAD_R)
+        self.assertEqual(adj_fn.microops[2].segment, "fs")
+        # Subsequent unprefixed add rax, 1 and ret must have segment=None
+        self.assertEqual(adj_fn.microops[3].kind, MicroopKind.ADD_R)
+        self.assertEqual(adj_fn.microops[-1].kind, MicroopKind.RET)
+        for trailing_mop in adj_fn.microops[3:]:
+            self.assertIsNone(trailing_mop.segment, f"leaked segment provenance onto {trailing_mop!r}")
+
+        # 4. Ordinary LOAD_IMM and ADD_R numeric constants in TLS ranges ARE ACCEPTED
+        rax = Operand.reg(PhysReg(RegClass.GPR, 0))
+        interp = MicroopInterpreter()
+        for imm_val in (
+            FS_TLS_BASE - 1,
+            FS_TLS_BASE,
+            FS_TLS_BASE + 0x28,
+            FS_TLS_BASE + TLS_REGION_SIZE - 1,
+            FS_TLS_BASE + TLS_REGION_SIZE,
+            GS_TLS_BASE,
+            GS_TLS_BASE + 0x30,
+            GS_TLS_BASE + TLS_REGION_SIZE,
+        ):
+            with self.subTest(imm_constant=hex(imm_val)):
+                fn = MicroopFn(
+                    name="imm_ok",
+                    microops=[
+                        Microop(MicroopKind.LOAD_IMM, [rax, Operand.imm(imm_val)]),
+                        Microop(MicroopKind.ADD_R, [rax, Operand.imm(1)]),
+                        Microop(MicroopKind.RET, []),
+                    ],
+                )
+                crate = MicroopCrate(
+                    name="imm_c",
+                    target=Target.X86_64Linux,
+                    modules=[MicroopModule(name="m", functions=[fn], data_segment=DataSegment(data=b""))],
+                )
+                mantleos_elf = materialize_crate_to_elf64(crate, "imm_ok", [], os_profile="mantleos")
+                self._assert_mantleos_elf_admit(mantleos_elf)
+                self.assertEqual(
+                    _run_materialized_native(crate, "imm_ok", []),
+                    interp.run(crate, entry="imm_ok", args=[]),
+                )
 
 
 if __name__ == "__main__":

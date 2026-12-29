@@ -423,6 +423,7 @@ class Microop:
     kind: MicroopKind
     operands: Tuple[Operand, ...] = ()
     comment: str = ""
+    segment: Optional[str] = None
 
     def __repr__(self) -> str:
         ops = ", ".join(str(o) for o in self.operands)
