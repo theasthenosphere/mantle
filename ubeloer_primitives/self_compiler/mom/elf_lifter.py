@@ -602,22 +602,61 @@ def _emit_sext_width(mops: List[Microop], reg: PhysReg, bits: int, to_width: int
         _emit_zext32(mops, reg)
 
 
+def _decode_byte_reg(field: int, has_rex: bool, rex_ext: int) -> Tuple[PhysReg, bool]:
+    """Decode an r8 register field to (base GPR, is_high_byte).
+
+    Without REX, encodings 4..7 select AH/CH/DH/BH (high byte of RAX..RBX);
+    with any REX prefix they select SPL/BPL/SIL/DIL (low byte of RSP..RDI or
+    extended R8..R15). Never alias high bytes onto the low byte of RSP..RDI.
+    """
+    if not has_rex and field >= 4:
+        return _GPRS[field - 4], True
+    return _GPRS[field | (rex_ext << 3)], False
+
+
+def _emit_read_byte_reg(mops: List[Microop], dst: PhysReg, src: PhysReg, high: bool) -> None:
+    """Extract low/high byte of src into dst (dst must not alias src if high)."""
+    mops.append(Microop(MicroopKind.MOV_R, [Operand.reg(dst), Operand.reg(src)]))
+    if high:
+        mops.append(Microop(MicroopKind.SHR_R, [Operand.reg(dst), Operand.imm(8)]))
+    mops.append(Microop(MicroopKind.AND_R, [Operand.reg(dst), Operand.imm(0xFF)]))
+
+
 def _emit_set_low_byte_reg(mops: List[Microop], dst: PhysReg, low_src: PhysReg) -> None:
     """Write low 8 bits of dst from masked low_src, preserving dst[63:8]."""
     mops.append(Microop(MicroopKind.AND_R, [Operand.reg(dst), Operand.imm(-256)]))
     mops.append(Microop(MicroopKind.OR_R, [Operand.reg(dst), Operand.reg(low_src)]))
 
 
-def _emit_mov_byte_reg(mops: List[Microop], dst: PhysReg, src: PhysReg) -> None:
-    if dst == src:
+def _emit_write_byte_reg(mops: List[Microop], dst: PhysReg, high: bool, low_src: PhysReg) -> None:
+    """Write low_src[7:0] into byte 0 (AL/...) or byte 1 (AH/...) of dst, preserving other bits."""
+    if not high:
+        _emit_set_low_byte_reg(mops, dst, low_src)
+        return
+    tmp = _SCRATCH_TMP2 if low_src == _SCRATCH_TMP1 else _SCRATCH_TMP1
+    mops.append(Microop(MicroopKind.MOV_R, [Operand.reg(tmp), Operand.reg(low_src)]))
+    mops.append(Microop(MicroopKind.AND_R, [Operand.reg(tmp), Operand.imm(0xFF)]))
+    mops.append(Microop(MicroopKind.SHL_R, [Operand.reg(tmp), Operand.imm(8)]))
+    mops.append(Microop(MicroopKind.AND_R, [Operand.reg(dst), Operand.imm(-65281)]))
+    mops.append(Microop(MicroopKind.OR_R, [Operand.reg(dst), Operand.reg(tmp)]))
+
+
+def _emit_mov_byte_reg(
+    mops: List[Microop], dst: PhysReg, dst_high: bool, src: PhysReg, src_high: bool,
+) -> None:
+    if dst == src and dst_high == src_high:
         return
     tmp = _SCRATCH_TMP1
-    mops.append(Microop(MicroopKind.MOV_R, [Operand.reg(tmp), Operand.reg(src)]))
-    mops.append(Microop(MicroopKind.AND_R, [Operand.reg(tmp), Operand.imm(0xFF)]))
-    _emit_set_low_byte_reg(mops, dst, tmp)
+    _emit_read_byte_reg(mops, tmp, src, src_high)
+    _emit_write_byte_reg(mops, dst, dst_high, tmp)
 
 
-def _emit_mov_byte_imm_reg(mops: List[Microop], dst: PhysReg, imm8: int) -> None:
+def _emit_mov_byte_imm_reg(mops: List[Microop], dst: PhysReg, high: bool, imm8: int) -> None:
+    if high:
+        mops.append(Microop(MicroopKind.AND_R, [Operand.reg(dst), Operand.imm(-65281)]))
+        if imm8 & 0xFF:
+            mops.append(Microop(MicroopKind.OR_R, [Operand.reg(dst), Operand.imm((imm8 & 0xFF) << 8)]))
+        return
     mops.append(Microop(MicroopKind.AND_R, [Operand.reg(dst), Operand.imm(-256)]))
     if imm8 & 0xFF:
         mops.append(Microop(MicroopKind.OR_R, [Operand.reg(dst), Operand.imm(imm8 & 0xFF)]))
@@ -782,46 +821,47 @@ def _emit_word_incdec(
         _emit_alu_flags_cmp(mops, t1, 16)
 
 
-def _emit_byte_alu_reg(mops: List[Microop], kind: MicroopKind, dst: PhysReg, src: PhysReg) -> None:
+def _emit_byte_alu_reg(
+    mops: List[Microop], kind: MicroopKind,
+    dst: PhysReg, dst_high: bool, src: PhysReg, src_high: bool,
+) -> None:
     """Byte-wide ALU r/m8, r8 with destination in a GPR (upper 56 bits preserved)."""
     t1, t2 = _SCRATCH_TMP1, _SCRATCH_TMP2
-    mops.append(Microop(MicroopKind.MOV_R, [Operand.reg(t1), Operand.reg(dst)]))
-    mops.append(Microop(MicroopKind.AND_R, [Operand.reg(t1), Operand.imm(0xFF)]))
-    mops.append(Microop(MicroopKind.MOV_R, [Operand.reg(t2), Operand.reg(src)]))
-    mops.append(Microop(MicroopKind.AND_R, [Operand.reg(t2), Operand.imm(0xFF)]))
+    _emit_read_byte_reg(mops, t1, dst, dst_high)
+    _emit_read_byte_reg(mops, t2, src, src_high)
     if kind == MicroopKind.CMP_R:
         mops.append(Microop(kind, [Operand.reg(t1), Operand.reg(t2), Operand.imm(8)]))
         return
     mops.append(Microop(kind, [Operand.reg(t1), Operand.reg(t2)]))
     mops.append(Microop(MicroopKind.AND_R, [Operand.reg(t1), Operand.imm(0xFF)]))
-    _emit_set_low_byte_reg(mops, dst, t1)
+    _emit_write_byte_reg(mops, dst, dst_high, t1)
     _emit_alu_flags_cmp(mops, t1, 8)
 
 
-def _emit_byte_alu_imm_reg(mops: List[Microop], kind: MicroopKind, dst: PhysReg, imm8: int) -> None:
+def _emit_byte_alu_imm_reg(
+    mops: List[Microop], kind: MicroopKind, dst: PhysReg, dst_high: bool, imm8: int,
+) -> None:
     t1 = _SCRATCH_TMP1
     imm = imm8 & 0xFF
-    mops.append(Microop(MicroopKind.MOV_R, [Operand.reg(t1), Operand.reg(dst)]))
-    mops.append(Microop(MicroopKind.AND_R, [Operand.reg(t1), Operand.imm(0xFF)]))
+    _emit_read_byte_reg(mops, t1, dst, dst_high)
     if kind == MicroopKind.CMP_R:
         mops.append(Microop(kind, [Operand.reg(t1), Operand.imm(imm), Operand.imm(8)]))
         return
     mops.append(Microop(kind, [Operand.reg(t1), Operand.imm(imm)]))
     mops.append(Microop(MicroopKind.AND_R, [Operand.reg(t1), Operand.imm(0xFF)]))
-    _emit_set_low_byte_reg(mops, dst, t1)
+    _emit_write_byte_reg(mops, dst, dst_high, t1)
     _emit_alu_flags_cmp(mops, t1, 8)
 
 
 def _emit_byte_alu_mem(
     mops: List[Microop], kind: MicroopKind, base: PhysReg, disp: int,
-    src_reg: Optional[PhysReg], imm8: Optional[int],
+    src_reg: Optional[PhysReg], imm8: Optional[int], src_high: bool = False,
 ) -> None:
     """Byte ALU/TEST with a memory operand (source is either r8 or imm8)."""
     t1, t2 = _SCRATCH_TMP1, _SCRATCH_TMP2
     if src_reg is not None:
         mops.append(Microop(MicroopKind.LOAD_BYTE_R, [Operand.reg(t1), Operand.mem(base, disp)]))
-        mops.append(Microop(MicroopKind.MOV_R, [Operand.reg(t2), Operand.reg(src_reg)]))
-        mops.append(Microop(MicroopKind.AND_R, [Operand.reg(t2), Operand.imm(0xFF)]))
+        _emit_read_byte_reg(mops, t2, src_reg, src_high)
         if kind == MicroopKind.CMP_R:
             mops.append(Microop(kind, [Operand.reg(t1), Operand.reg(t2), Operand.imm(8)]))
             return
@@ -845,19 +885,18 @@ def _emit_byte_alu_mem(
 
 
 def _emit_byte_alu_mem_src(
-    mops: List[Microop], kind: MicroopKind, dst: PhysReg, base: PhysReg, disp: int,
+    mops: List[Microop], kind: MicroopKind, dst: PhysReg, dst_high: bool, base: PhysReg, disp: int,
 ) -> None:
     """Byte-wide ALU r8, r/m8 where destination is a GPR and source is memory."""
     t1, t2 = _SCRATCH_TMP1, _SCRATCH_TMP2
-    mops.append(Microop(MicroopKind.MOV_R, [Operand.reg(t1), Operand.reg(dst)]))
-    mops.append(Microop(MicroopKind.AND_R, [Operand.reg(t1), Operand.imm(0xFF)]))
+    _emit_read_byte_reg(mops, t1, dst, dst_high)
     mops.append(Microop(MicroopKind.LOAD_BYTE_R, [Operand.reg(t2), Operand.mem(base, disp)]))
     if kind == MicroopKind.CMP_R:
         mops.append(Microop(kind, [Operand.reg(t1), Operand.reg(t2), Operand.imm(8)]))
         return
     mops.append(Microop(kind, [Operand.reg(t1), Operand.reg(t2)]))
     mops.append(Microop(MicroopKind.AND_R, [Operand.reg(t1), Operand.imm(0xFF)]))
-    _emit_set_low_byte_reg(mops, dst, t1)
+    _emit_write_byte_reg(mops, dst, dst_high, t1)
     _emit_alu_flags_cmp(mops, t1, 8)
 
 
@@ -1488,14 +1527,14 @@ def lift_function_bytes(
             mops.append(Microop(MicroopKind.POP_R, [Operand.reg(reg)]))
             continue
 
-        # MOV r8, imm8 (0xB0..0xB7): preserves the upper 56 bits of the GPR.
+        # MOV r8, imm8 (0xB0..0xB7): preserves the other 56/48 bits of the GPR.
         if 0xB0 <= op <= 0xB7:
             if pos >= n:
                 raise ElfLiftError(f"{fn_name}+0x{insn_off:x}: truncated mov r8, imm8")
-            reg = _GPRS[(op - 0xB0) | (rex_b << 3)]
+            reg, reg_high = _decode_byte_reg(op - 0xB0, has_rex, rex_b)
             imm8 = code[pos]
             pos += 1
-            _emit_mov_byte_imm_reg(mops, reg, imm8)
+            _emit_mov_byte_imm_reg(mops, reg, reg_high, imm8)
             continue
 
         # MOV r, imm32/imm64 (0xB8..0xBF)
@@ -1785,11 +1824,14 @@ def lift_function_bytes(
                 mod, _reg_f, rm = (modrm >> 6) & 3, (modrm >> 3) & 7, modrm & 7
                 inv_cc = _INV_CC[_JCC_MAP[cc_key]]
                 if mod == 3:
-                    dst = _GPRS[rm | (rex_b << 3)]
-                    mops.append(Microop(MicroopKind.AND_R, [Operand.reg(dst), Operand.imm(-256)]))
-                    skip_target = len(mops) + 2
-                    mops.append(Microop(MicroopKind.BR_IF, [Operand.label(skip_target), Operand.cond(inv_cc)]))
-                    mops.append(Microop(MicroopKind.OR_R, [Operand.reg(dst), Operand.imm(1)]))
+                    dst, dst_high = _decode_byte_reg(rm, has_rex, rex_b)
+                    tmp = _SCRATCH_TMP1
+                    mops.append(Microop(MicroopKind.LOAD_IMM, [Operand.reg(tmp), Operand.imm(0)]))
+                    br_idx = len(mops)
+                    mops.append(Microop(MicroopKind.BR_IF, [Operand.label(0), Operand.cond(inv_cc)]))
+                    mops.append(Microop(MicroopKind.LOAD_IMM, [Operand.reg(tmp), Operand.imm(1)]))
+                    mops[br_idx].operands[0] = Operand.label(len(mops))
+                    _emit_write_byte_reg(mops, dst, dst_high, tmp)
                 else:
                     base, index, scale, disp, pos = _decode_mem(pos, mod, rm, rex_b, rex_x, insn_off)
                     tmp = _SCRATCH_TMP1
@@ -1824,9 +1866,14 @@ def lift_function_bytes(
                 dst = _GPRS[reg_f | (rex_r << 3)]
                 mask = 0xFF if op2 == 0xB6 else 0xFFFF
                 if mod == 3:
-                    src = _GPRS[rm | (rex_b << 3)]
+                    if op2 == 0xB6:
+                        src, src_high = _decode_byte_reg(rm, has_rex, rex_b)
+                    else:
+                        src, src_high = _GPRS[rm | (rex_b << 3)], False
                     if dst != src:
                         mops.append(Microop(MicroopKind.MOV_R, [Operand.reg(dst), Operand.reg(src)]))
+                    if src_high:
+                        mops.append(Microop(MicroopKind.SHR_R, [Operand.reg(dst), Operand.imm(8)]))
                 else:
                     base, index, scale, disp, pos = _decode_mem(pos, mod, rm, rex_b, rex_x, insn_off)
                     eff_base, eff_disp = _emit_mem_addr_begin(mops, base, index, scale, disp)
@@ -1846,9 +1893,14 @@ def lift_function_bytes(
                 dst = _GPRS[reg_f | (rex_r << 3)]
                 bits = 8 if op2 == 0xBE else 16
                 if mod == 3:
-                    src = _GPRS[rm | (rex_b << 3)]
+                    if op2 == 0xBE:
+                        src, src_high = _decode_byte_reg(rm, has_rex, rex_b)
+                    else:
+                        src, src_high = _GPRS[rm | (rex_b << 3)], False
                     if dst != src:
                         mops.append(Microop(MicroopKind.MOV_R, [Operand.reg(dst), Operand.reg(src)]))
+                    if src_high:
+                        mops.append(Microop(MicroopKind.SHR_R, [Operand.reg(dst), Operand.imm(8)]))
                 else:
                     base, index, scale, disp, pos = _decode_mem(pos, mod, rm, rex_b, rex_x, insn_off)
                     eff_base, eff_disp = _emit_mem_addr_begin(mops, base, index, scale, disp)
@@ -1972,24 +2024,26 @@ def lift_function_bytes(
             mod, reg_f, rm = (modrm >> 6) & 3, (modrm >> 3) & 7, modrm & 7
             if op in _BYTE_ALU_RM_R:
                 kind = _BYTE_ALU_RM_R[op]
-                src_reg = _GPRS[reg_f | (rex_r << 3)]
+                src_reg, src_high = _decode_byte_reg(reg_f, has_rex, rex_r)
                 if mod == 3:
-                    dst = _GPRS[rm | (rex_b << 3)]
-                    _emit_byte_alu_reg(mops, kind, dst, src_reg)
+                    dst, dst_high = _decode_byte_reg(rm, has_rex, rex_b)
+                    _emit_byte_alu_reg(mops, kind, dst, dst_high, src_reg, src_high)
                 else:
                     base, index, scale, disp, pos = _decode_mem(pos, mod, rm, rex_b, rex_x, insn_off)
                     eff_base, eff_disp = _emit_mem_addr_begin(mops, base, index, scale, disp)
-                    _emit_byte_alu_mem(mops, kind, eff_base, eff_disp, src_reg, None)
+                    _emit_byte_alu_mem(
+                        mops, kind, eff_base, eff_disp, src_reg, None, src_high=src_high,
+                    )
             else:
                 kind = _BYTE_ALU_R_RM[op]
-                dst = _GPRS[reg_f | (rex_r << 3)]
+                dst, dst_high = _decode_byte_reg(reg_f, has_rex, rex_r)
                 if mod == 3:
-                    src = _GPRS[rm | (rex_b << 3)]
-                    _emit_byte_alu_reg(mops, kind, dst, src)
+                    src, src_high = _decode_byte_reg(rm, has_rex, rex_b)
+                    _emit_byte_alu_reg(mops, kind, dst, dst_high, src, src_high)
                 else:
                     base, index, scale, disp, pos = _decode_mem(pos, mod, rm, rex_b, rex_x, insn_off)
                     eff_base, eff_disp = _emit_mem_addr_begin(mops, base, index, scale, disp)
-                    _emit_byte_alu_mem_src(mops, kind, dst, eff_base, eff_disp)
+                    _emit_byte_alu_mem_src(mops, kind, dst, dst_high, eff_base, eff_disp)
             continue
 
         # XCHG r/m, r (0x87): memory form lifts to AtomicStore (xchg is implicitly locked).
@@ -2017,23 +2071,30 @@ def lift_function_bytes(
             modrm = code[pos]
             pos += 1
             mod, reg_f, rm = (modrm >> 6) & 3, (modrm >> 3) & 7, modrm & 7
-            reg = _GPRS[reg_f | (rex_r << 3)]
+            reg, reg_high = _decode_byte_reg(reg_f, has_rex, rex_r)
             if op == 0x88:
                 if mod == 3:
-                    _emit_mov_byte_reg(mops, _GPRS[rm | (rex_b << 3)], reg)
+                    dst, dst_high = _decode_byte_reg(rm, has_rex, rex_b)
+                    _emit_mov_byte_reg(mops, dst, dst_high, reg, reg_high)
                 else:
                     base, index, scale, disp, pos = _decode_mem(pos, mod, rm, rex_b, rex_x, insn_off)
                     eff_base, eff_disp = _emit_mem_addr_begin(mops, base, index, scale, disp)
-                    mops.append(Microop(MicroopKind.STORE_BYTE_R, [Operand.mem(eff_base, eff_disp), Operand.reg(reg)]))
+                    if reg_high:
+                        tmp = _SCRATCH_TMP1
+                        _emit_read_byte_reg(mops, tmp, reg, True)
+                        mops.append(Microop(MicroopKind.STORE_BYTE_R, [Operand.mem(eff_base, eff_disp), Operand.reg(tmp)]))
+                    else:
+                        mops.append(Microop(MicroopKind.STORE_BYTE_R, [Operand.mem(eff_base, eff_disp), Operand.reg(reg)]))
             else:
                 if mod == 3:
-                    _emit_mov_byte_reg(mops, reg, _GPRS[rm | (rex_b << 3)])
+                    src, src_high = _decode_byte_reg(rm, has_rex, rex_b)
+                    _emit_mov_byte_reg(mops, reg, reg_high, src, src_high)
                 else:
                     base, index, scale, disp, pos = _decode_mem(pos, mod, rm, rex_b, rex_x, insn_off)
                     eff_base, eff_disp = _emit_mem_addr_begin(mops, base, index, scale, disp)
                     tmp = _SCRATCH_TMP1
                     mops.append(Microop(MicroopKind.LOAD_BYTE_R, [Operand.reg(tmp), Operand.mem(eff_base, eff_disp)]))
-                    _emit_set_low_byte_reg(mops, reg, tmp)
+                    _emit_write_byte_reg(mops, reg, reg_high, tmp)
             continue
 
         # TEST r/m8, r8 (0x84)
@@ -2043,16 +2104,23 @@ def lift_function_bytes(
             modrm = code[pos]
             pos += 1
             mod, reg_f, rm = (modrm >> 6) & 3, (modrm >> 3) & 7, modrm & 7
-            src = _GPRS[reg_f | (rex_r << 3)]
+            src, src_high = _decode_byte_reg(reg_f, has_rex, rex_r)
             if mod == 3:
-                dst = _GPRS[rm | (rex_b << 3)]
-                mops.append(Microop(MicroopKind.TEST_R, [Operand.reg(dst), Operand.reg(src), Operand.imm(8)]))
+                dst, dst_high = _decode_byte_reg(rm, has_rex, rex_b)
+                t1, t2 = _SCRATCH_TMP1, _SCRATCH_TMP2
+                _emit_read_byte_reg(mops, t1, dst, dst_high)
+                _emit_read_byte_reg(mops, t2, src, src_high)
+                mops.append(Microop(MicroopKind.TEST_R, [Operand.reg(t1), Operand.reg(t2), Operand.imm(8)]))
             else:
                 base, index, scale, disp, pos = _decode_mem(pos, mod, rm, rex_b, rex_x, insn_off)
                 eff_base, eff_disp = _emit_mem_addr_begin(mops, base, index, scale, disp)
                 tmp = _SCRATCH_TMP1
                 mops.append(Microop(MicroopKind.LOAD_BYTE_R, [Operand.reg(tmp), Operand.mem(eff_base, eff_disp)]))
-                mops.append(Microop(MicroopKind.TEST_R, [Operand.reg(tmp), Operand.reg(src), Operand.imm(8)]))
+                src_val = tmp
+                if src_high:
+                    src_val = _SCRATCH_TMP2
+                    _emit_read_byte_reg(mops, src_val, src, True)
+                mops.append(Microop(MicroopKind.TEST_R, [Operand.reg(tmp), Operand.reg(src_val), Operand.imm(8)]))
             continue
 
         # Group 1 byte ALU r/m8, imm8 (0x80)
@@ -2083,7 +2151,8 @@ def lift_function_bytes(
             pos += 1
             kind = _BYTE_SUBOP_MAP[subop]
             if mod == 3:
-                _emit_byte_alu_imm_reg(mops, kind, _GPRS[rm | (rex_b << 3)], imm8)
+                dst, dst_high = _decode_byte_reg(rm, has_rex, rex_b)
+                _emit_byte_alu_imm_reg(mops, kind, dst, dst_high, imm8)
             else:
                 eff_base, eff_disp = _emit_mem_addr_begin(mops, base, index, scale, disp)
                 _emit_byte_alu_mem(mops, kind, eff_base, eff_disp, None, imm8)
@@ -2317,7 +2386,8 @@ def lift_function_bytes(
             imm8 = code[pos]
             pos += 1
             if mod == 3:
-                _emit_mov_byte_imm_reg(mops, _GPRS[rm | (rex_b << 3)], imm8)
+                dst, dst_high = _decode_byte_reg(rm, has_rex, rex_b)
+                _emit_mov_byte_imm_reg(mops, dst, dst_high, imm8)
             else:
                 eff_base, eff_disp = _emit_mem_addr_begin(mops, base, index, scale, disp)
                 tmp = _SCRATCH_TMP1
@@ -2490,8 +2560,10 @@ def lift_function_bytes(
                 imm8 = code[pos]
                 pos += 1
                 if mod == 3:
-                    dst = _GPRS[rm | (rex_b << 3)]
-                    mops.append(Microop(MicroopKind.TEST_R, [Operand.reg(dst), Operand.imm(imm8), Operand.imm(8)]))
+                    dst, dst_high = _decode_byte_reg(rm, has_rex, rex_b)
+                    t1 = _SCRATCH_TMP1
+                    _emit_read_byte_reg(mops, t1, dst, dst_high)
+                    mops.append(Microop(MicroopKind.TEST_R, [Operand.reg(t1), Operand.imm(imm8), Operand.imm(8)]))
                 else:
                     eff_base, eff_disp = _emit_mem_addr_begin(mops, base, index, scale, disp)
                     t1 = _SCRATCH_TMP1
@@ -2500,15 +2572,14 @@ def lift_function_bytes(
             elif subop in (2, 3):
                 t1 = _SCRATCH_TMP1
                 if mod == 3:
-                    dst = _GPRS[rm | (rex_b << 3)]
-                    mops.append(Microop(MicroopKind.MOV_R, [Operand.reg(t1), Operand.reg(dst)]))
-                    mops.append(Microop(MicroopKind.AND_R, [Operand.reg(t1), Operand.imm(0xFF)]))
+                    dst, dst_high = _decode_byte_reg(rm, has_rex, rex_b)
+                    _emit_read_byte_reg(mops, t1, dst, dst_high)
                     if subop == 2:
                         mops.append(Microop(MicroopKind.NOT_R, [Operand.reg(t1)]))
                     else:
                         mops.append(Microop(MicroopKind.NEG_R, [Operand.reg(t1)]))
                     mops.append(Microop(MicroopKind.AND_R, [Operand.reg(t1), Operand.imm(0xFF)]))
-                    _emit_set_low_byte_reg(mops, dst, t1)
+                    _emit_write_byte_reg(mops, dst, dst_high, t1)
                     if subop == 3:
                         _emit_alu_flags_cmp(mops, t1, 8)
                 else:

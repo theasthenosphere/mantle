@@ -4180,6 +4180,286 @@ def test_dead_alu_flag_cmp_pruning() -> None:
     print("dead_alu_flag_cmp_pruning: PASS (dead pruned, live preserved)")
 
 
+def test_no_rex_high_byte_register_parity() -> None:
+    """No-REX AH/CH/DH/BH encodings must decode as high-byte registers (never SPL/BPL/SIL/DIL)."""
+    import ctypes
+    from ubeloer_primitives.self_compiler.mom.native_materialize import (
+        materialize_crate_to_elf64,
+    )
+
+    asm_text = r"""
+.text
+.globl zx_ah, zx_ch, zx_dh, zx_bh, sx_ah, sx_ch, sx_dh, sx_bh
+.globl rex_dil, rex_sil
+.globl mov_imm_ah, raw_c6_ah, raw_80_ah, raw_f6_test_ah, raw_f6_not_ah, raw_f6_neg_ah
+.globl mov_imm_bh, mov_ah_to_al, mov_al_to_ah, mov_ah_to_bh
+.globl mov_ah_to_mem, mov_mem_to_ah, add_high_to_mem, add_mem_to_ah
+.globl add_ah_ch, sub_ah_ch, and_ah_ch, or_ah_ch, xor_ah_ch, xor_ah_self
+.globl cmp_ah_ch_setz, test_ah_setz, neg_ah_setz, setcc_ah
+
+zx_ah:
+    movl %edi,%eax
+    movzbl %ah,%eax
+    ret
+zx_ch:
+    movl %edi,%ecx
+    movzbl %ch,%eax
+    ret
+zx_dh:
+    movl %edi,%edx
+    movzbl %dh,%eax
+    ret
+zx_bh:
+    pushq %rbx
+    movl %edi,%ebx
+    movzbl %bh,%eax
+    popq %rbx
+    ret
+sx_ah:
+    movl %edi,%eax
+    movsbl %ah,%eax
+    ret
+sx_ch:
+    movl %edi,%ecx
+    movsbl %ch,%eax
+    ret
+sx_dh:
+    movl %edi,%edx
+    movsbl %dh,%eax
+    ret
+sx_bh:
+    pushq %rbx
+    movl %edi,%ebx
+    movsbl %bh,%eax
+    popq %rbx
+    ret
+rex_dil:
+    movl %edi,%edi
+    movzbl %dil,%eax
+    ret
+rex_sil:
+    movl %edi,%esi
+    movzbl %sil,%eax
+    ret
+mov_imm_ah:
+    movl $0x12345678,%eax
+    movb $0xab,%ah
+    ret
+raw_c6_ah:
+    movl $0x12345678,%eax
+    .byte 0xc6, 0xc4, 0x7f
+    ret
+raw_80_ah:
+    movl $0x12345678,%eax
+    .byte 0x80, 0xc4, 0x13
+    ret
+raw_f6_test_ah:
+    movl %edi,%eax
+    testb $0x80,%ah
+    setz %dl
+    movzbl %dl,%eax
+    ret
+raw_f6_not_ah:
+    movl $0x12345678,%eax
+    notb %ah
+    ret
+raw_f6_neg_ah:
+    movl $0x12345678,%eax
+    negb %ah
+    ret
+mov_imm_bh:
+    pushq %rbx
+    movl $0x11223344,%ebx
+    movb $0x99,%bh
+    movl %ebx,%eax
+    popq %rbx
+    ret
+mov_ah_to_al:
+    movl %edi,%eax
+    movb %ah,%al
+    ret
+mov_al_to_ah:
+    movl %edi,%eax
+    movb %al,%ah
+    ret
+mov_ah_to_bh:
+    pushq %rbx
+    movl %edi,%eax
+    movl %esi,%ebx
+    movb %ah,%bh
+    movl %ebx,%eax
+    popq %rbx
+    ret
+mov_ah_to_mem:
+    subq $16,%rsp
+    movl %edi,%eax
+    movb %ah,(%rsp)
+    movzbl (%rsp),%eax
+    addq $16,%rsp
+    ret
+mov_mem_to_ah:
+    subq $16,%rsp
+    movl %edi,%ecx
+    movb %cl,(%rsp)
+    movl $0x12345678,%eax
+    movb (%rsp),%ah
+    addq $16,%rsp
+    ret
+add_high_to_mem:
+    subq $16,%rsp
+    movl %edi,%ecx
+    movb %cl,(%rsp)
+    movl %esi,%eax
+    movb %al,%ah
+    addb %ah,(%rsp)
+    movzbl (%rsp),%eax
+    addq $16,%rsp
+    ret
+add_mem_to_ah:
+    subq $16,%rsp
+    movl %esi,%ecx
+    movb %cl,(%rsp)
+    movl $0x11223344,%eax
+    addb (%rsp),%ah
+    addq $16,%rsp
+    ret
+add_ah_ch:
+    movl %edi,%eax
+    movl %esi,%ecx
+    addb %ah,%ch
+    movl %ecx,%eax
+    ret
+sub_ah_ch:
+    movl %edi,%eax
+    movl %esi,%ecx
+    subb %ah,%ch
+    movl %ecx,%eax
+    ret
+and_ah_ch:
+    movl %edi,%eax
+    movl %esi,%ecx
+    andb %ah,%ch
+    movl %ecx,%eax
+    ret
+or_ah_ch:
+    movl %edi,%eax
+    movl %esi,%ecx
+    orb %ah,%ch
+    movl %ecx,%eax
+    ret
+xor_ah_ch:
+    movl %edi,%eax
+    movl %esi,%ecx
+    xorb %ah,%ch
+    movl %ecx,%eax
+    ret
+xor_ah_self:
+    movl %edi,%eax
+    xorb %ah,%ah
+    ret
+cmp_ah_ch_setz:
+    movl %edi,%eax
+    movl %esi,%ecx
+    cmpb %ah,%ch
+    setz %dl
+    movzbl %dl,%eax
+    ret
+test_ah_setz:
+    movl %edi,%eax
+    testb %ah,%ah
+    setz %dl
+    movzbl %dl,%eax
+    ret
+neg_ah_setz:
+    movl %edi,%eax
+    movl $0x12345678,%ecx
+    negb %ah
+    setz %cl
+    movl %ecx,%eax
+    ret
+setcc_ah:
+    movl $0x12345678,%eax
+    testl %edi,%edi
+    setz %ah
+    ret
+.section .note.GNU-stack,"",@progbits
+"""
+    funcs = [
+        "zx_ah", "zx_ch", "zx_dh", "zx_bh",
+        "sx_ah", "sx_ch", "sx_dh", "sx_bh",
+        "rex_dil", "rex_sil",
+        "mov_imm_ah", "raw_c6_ah", "raw_80_ah",
+        "raw_f6_test_ah", "raw_f6_not_ah", "raw_f6_neg_ah",
+        "mov_imm_bh", "mov_ah_to_al", "mov_al_to_ah", "mov_ah_to_bh",
+        "mov_ah_to_mem", "mov_mem_to_ah", "add_high_to_mem", "add_mem_to_ah",
+        "add_ah_ch", "sub_ah_ch", "and_ah_ch", "or_ah_ch", "xor_ah_ch", "xor_ah_self",
+        "cmp_ah_ch_setz", "test_ah_setz", "neg_ah_setz", "setcc_ah",
+    ]
+    vals = (0, 0x00000100, 0x00007f00, 0x00008000, 0x0000ff00,
+            0x12345678, 0xffffffff, 0x80000000)
+    with tempfile.TemporaryDirectory(prefix="mom_highbyte_") as td:
+        root = pathlib.Path(td)
+        asm_path = root / "highbyte.s"
+        obj_path = root / "highbyte.o"
+        so_path = root / "highbyte.so"
+        typed_lines = []
+        cur_fn = None
+        for line in asm_text.splitlines():
+            stripped = line.strip()
+            if stripped.endswith(":") and stripped[:-1] in funcs:
+                cur_fn = stripped[:-1]
+                typed_lines.append(f".type {cur_fn},@function")
+                typed_lines.append(line)
+                continue
+            typed_lines.append(line)
+            if cur_fn is not None and stripped == "ret":
+                typed_lines.append(f".size {cur_fn},.-{cur_fn}")
+                cur_fn = None
+        asm_path.write_text("\n".join(typed_lines) + "\n")
+        subprocess.run(["gcc", "-c", str(asm_path), "-o", str(obj_path)], check=True)
+        subprocess.run(["gcc", "-shared", str(obj_path), "-o", str(so_path)], check=True)
+        crate = lift_elf64_to_mom(obj_path.read_bytes(), module_name="highbyte")
+        lib = ctypes.CDLL(str(so_path))
+        for fname in funcs:
+            nf = getattr(lib, fname)
+            nf.argtypes = [ctypes.c_uint32, ctypes.c_uint32]
+            nf.restype = ctypes.c_uint32
+            for x in vals:
+                for y in (0x00000000, 0x00000100, 0x00007f00, 0x12345678, 0xffffffff):
+                    args = [x, y]
+                    want = nf(x, y) & 0xffffffff
+                    got = MicroopInterpreter().run(crate, fname, args) & 0xffffffff
+                    assert got == want, f"{fname}({x:#x},{y:#x}) MOM={got:#x} native={want:#x}"
+            # Native Linux materialization parity for one representative input tuple.
+            nat_args = [0x12345678, 0x0000ab00] if fname in (
+                "add_high_to_mem", "add_mem_to_ah", "add_ah_ch", "sub_ah_ch",
+                "and_ah_ch", "or_ah_ch", "xor_ah_ch", "cmp_ah_ch_setz",
+                "mov_ah_to_bh",
+            ) else [0x00000100, 0x0000ab00]
+            want = nf(nat_args[0], nat_args[1]) & 0xffffffff
+            elf_bytes = materialize_crate_to_elf64(crate, fname, nat_args)
+            exe = root / f"run_{fname}"
+            exe.write_bytes(elf_bytes)
+            exe.chmod(0o755)
+            proc = subprocess.run([str(exe)], capture_output=True, timeout=10)
+            assert proc.returncode == 0, (fname, proc.stderr)
+            got = struct.unpack("<q", proc.stdout)[0] & 0xffffffff
+            assert got == want, f"{fname} native-materialized MOM={got:#x} cpu={want:#x}"
+
+        # Byte shifts/rotates on no-REX high-byte registers stay explicitly fail-closed.
+        for raw in (bytes.fromhex("d0 e4 c3"), bytes.fromhex("d0 ed c3"),
+                    bytes.fromhex("d0 fe c3"), bytes.fromhex("c0 e7 03 c3"),
+                    bytes.fromhex("d2 e5 c3"), bytes.fromhex("d0 c4 c3")):
+            try:
+                lift_function_bytes("high_shift", raw, 0, {}, {}, {})
+            except ElfLiftError as exc:
+                assert "no-REX high-byte" in str(exc), str(exc)
+            else:
+                raise AssertionError(f"expected fail-closed high-byte shift {raw.hex()}")
+
+    print("no_rex_high_byte_register_parity: PASS (AH/CH/DH/BH class-wide + native materialization + shift fail-closed)")
+
+
 def test_dead_flag_pruning_shared_tail_is_linear() -> None:
     from ubeloer_primitives.self_compiler.mom.elf_lifter import (
         _SYNTH_FLAGS_COMMENT, _prune_dead_alu_flag_cmps,
@@ -4225,4 +4505,5 @@ if __name__ == "__main__":
     test_atomic_xchg_xadd_cmpxchg_parity()
     test_tail_call_e9_parity()
     test_dead_alu_flag_cmp_pruning()
+    test_no_rex_high_byte_register_parity()
     print("ALL MOM ELF LIFTER TESTS PASSED!")
