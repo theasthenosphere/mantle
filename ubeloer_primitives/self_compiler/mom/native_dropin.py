@@ -1,0 +1,59 @@
+"""
+Mantle MOM -- Native ELF64 Drop-In Materializer API
+===================================================
+Narrow bridge from dropped-in foreign x86-64 binaries (Linux ELF64 or Windows
+PE32+) to native Linux x86-64 ELF64 bytes that implement the lifted entry
+function through the reviewed MOM native materializer.
+
+This module only materializes bytes. It never executes dropped-in input.
+
+Pipeline:
+1. `lift_dropin_binary(data)` auto-detects ELF64 (`\\x7fELF`) vs PE32+ (`MZ`)
+   and lifts the image into a `MicroopCrate` carrying the target ABI.
+2. `materialize_crate_to_elf64(crate, entry, args)` lowers the supported MOM
+   micro-op subset into a standalone Linux ELF64 image with an ABI harness for
+   the crate target (System V or Win64) and the supplied entry arguments.
+
+Fail-closed behavior:
+- Unsupported/truncated/unknown input formats and lift failures propagate as
+  `dropin_runner.DropinError` without modifying input or executing anything.
+- Unsupported targets, missing entries, unsupported micro-ops, malformed
+  operands, and invalid data-segment layouts propagate as
+  `native_materialize.MaterializeError`.
+"""
+
+from __future__ import annotations
+
+from typing import List, Optional
+
+from ubeloer_primitives.self_compiler.mom.dropin_runner import (
+    DropinError,
+    lift_dropin_binary,
+)
+from ubeloer_primitives.self_compiler.mom.native_materialize import (
+    materialize_crate_to_elf64,
+)
+
+
+def materialize_dropin_binary(
+    data: bytes,
+    entry: str,
+    args: Optional[List[int]] = None,
+    module_name: str = "dropin",
+    fn_filter: Optional[List[str]] = None,
+) -> bytes:
+    """Auto-detect and lift an ELF64/PE32+ binary, then return native ELF64 bytes.
+
+    `entry` names the lifted function to invoke; `args` are passed through the
+    target-ABI entry harness emitted by the native materializer. The returned
+    bytes are a standalone Linux x86-64 ELF64 executable image. No dropped-in
+    code is executed by this function.
+    """
+    if not isinstance(data, (bytes, bytearray, memoryview)):
+        raise DropinError("Dropped-in binary data must be bytes")
+    _, crate = lift_dropin_binary(
+        bytes(data),
+        module_name=module_name,
+        fn_filter=fn_filter,
+    )
+    return materialize_crate_to_elf64(crate, entry, args)
