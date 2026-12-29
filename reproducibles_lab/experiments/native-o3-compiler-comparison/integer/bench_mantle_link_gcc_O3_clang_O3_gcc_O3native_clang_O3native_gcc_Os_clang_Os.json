@@ -1,0 +1,513 @@
+{
+  "mantle_link": {
+    "runs": [
+      {
+        "loops": 0.12572856,
+        "poly": 0.086693309,
+        "branches": 0.193535933,
+        "dependent": 0.42854298,
+        "division": 0.180302397
+      },
+      {
+        "loops": 0.148328998,
+        "poly": 0.100930087,
+        "branches": 0.257419952,
+        "dependent": 0.454993079,
+        "division": 0.273773736
+      },
+      {
+        "loops": 0.134245035,
+        "poly": 0.099426981,
+        "branches": 0.272965386,
+        "dependent": 0.429424331,
+        "division": 0.175891318
+      },
+      {
+        "loops": 0.090589345,
+        "poly": 0.109222501,
+        "branches": 0.258235775,
+        "dependent": 0.375633502,
+        "division": 0.183432571
+      },
+      {
+        "loops": 0.114507608,
+        "poly": 0.100888751,
+        "branches": 0.244903951,
+        "dependent": 0.400969977,
+        "division": 0.212147333
+      },
+      {
+        "loops": 0.160660078,
+        "poly": 0.11119937,
+        "branches": 0.309995158,
+        "dependent": 0.4446946,
+        "division": 0.2340718
+      },
+      {
+        "loops": 0.125005665,
+        "poly": 0.103456721,
+        "branches": 0.237904081,
+        "dependent": 0.405262807,
+        "division": 0.165704319
+      }
+    ],
+    "bytes": {
+      "absdiff": 53,
+      "clamp": 109,
+      "classify": 439,
+      "compute_kernel": 96,
+      "div_s": 47,
+      "div_u": 52,
+      "dot_poly": 81,
+      "lcg": 151,
+      "rem_s": 50,
+      "rem_u": 55
+    },
+    "total_function_bytes": 1133,
+    "median_s": {
+      "loops": 0.12572856,
+      "poly": 0.100930087,
+      "branches": 0.257419952,
+      "dependent": 0.42854298,
+      "division": 0.183432571
+    }
+  },
+  "gcc_O3": {
+    "runs": [
+      {
+        "loops": 0.026480437,
+        "poly": 0.072108364,
+        "branches": 0.142065407,
+        "dependent": 0.362788557,
+        "division": 0.162923306
+      },
+      {
+        "loops": 0.018933818,
+        "poly": 0.048248593,
+        "branches": 0.10195455,
+        "dependent": 0.433367813,
+        "division": 0.162874013
+      },
+      {
+        "loops": 0.02395859,
+        "poly": 0.057795559,
+        "branches": 0.119417255,
+        "dependent": 0.569058021,
+        "division": 0.23934375
+      },
+      {
+        "loops": 0.022394639,
+        "poly": 0.061065391,
+        "branches": 0.099499509,
+        "dependent": 0.359577528,
+        "division": 0.173762763
+      },
+      {
+        "loops": 0.022052154,
+        "poly": 0.045220318,
+        "branches": 0.123577048,
+        "dependent": 0.485584805,
+        "division": 0.153976529
+      },
+      {
+        "loops": 0.023066321,
+        "poly": 0.055238971,
+        "branches": 0.115002312,
+        "dependent": 0.368742615,
+        "division": 0.158873179
+      },
+      {
+        "loops": 0.021737311,
+        "poly": 0.063824712,
+        "branches": 0.114387946,
+        "dependent": 0.417800298,
+        "division": 0.200420072
+      }
+    ],
+    "bytes": {
+      "absdiff": 20,
+      "clamp": 18,
+      "classify": 105,
+      "compute_kernel": 52,
+      "div_s": 9,
+      "div_u": 9,
+      "dot_poly": 70,
+      "lcg": 98,
+      "rem_s": 12,
+      "rem_u": 12
+    },
+    "total_function_bytes": 405,
+    "median_s": {
+      "loops": 0.022394639,
+      "poly": 0.057795559,
+      "branches": 0.115002312,
+      "dependent": 0.417800298,
+      "division": 0.162923306
+    }
+  },
+  "clang_O3": {
+    "runs": [
+      {
+        "loops": 0.004509274,
+        "poly": 0.004080172,
+        "branches": 0.146450487,
+        "dependent": 0.36691974,
+        "division": 0.140817128
+      },
+      {
+        "loops": 0.003363345,
+        "poly": 0.003824414,
+        "branches": 0.143820993,
+        "dependent": 0.451746801,
+        "division": 0.137438697
+      },
+      {
+        "loops": 0.002405546,
+        "poly": 0.0018438,
+        "branches": 0.112005292,
+        "dependent": 0.424663084,
+        "division": 0.199739197
+      },
+      {
+        "loops": 0.00458258,
+        "poly": 0.005398637,
+        "branches": 0.137841485,
+        "dependent": 0.367346906,
+        "division": 0.131915923
+      },
+      {
+        "loops": 0.002500065,
+        "poly": 0.00232152,
+        "branches": 0.126995907,
+        "dependent": 0.36571894,
+        "division": 0.150290415
+      },
+      {
+        "loops": 0.007908534,
+        "poly": 0.004538457,
+        "branches": 0.112857018,
+        "dependent": 0.414629304,
+        "division": 0.178249369
+      },
+      {
+        "loops": 0.005098311,
+        "poly": 0.004905035,
+        "branches": 0.113834191,
+        "dependent": 0.372406047,
+        "division": 0.124188937
+      }
+    ],
+    "bytes": {
+      "absdiff": 14,
+      "clamp": 18,
+      "classify": 75,
+      "compute_kernel": 43,
+      "div_s": 26,
+      "div_u": 26,
+      "dot_poly": 71,
+      "lcg": 190,
+      "rem_s": 31,
+      "rem_u": 31
+    },
+    "total_function_bytes": 525,
+    "median_s": {
+      "loops": 0.004509274,
+      "poly": 0.004080172,
+      "branches": 0.126995907,
+      "dependent": 0.372406047,
+      "division": 0.140817128
+    }
+  },
+  "gcc_O3native": {
+    "runs": [
+      {
+        "loops": 0.029541711,
+        "poly": 0.041464369,
+        "branches": 0.131814522,
+        "dependent": 0.399827181,
+        "division": 0.181982013
+      },
+      {
+        "loops": 0.031034352,
+        "poly": 0.039669297,
+        "branches": 0.103872504,
+        "dependent": 0.31690964,
+        "division": 0.161731775
+      },
+      {
+        "loops": 0.021380552,
+        "poly": 0.046125944,
+        "branches": 0.197186432,
+        "dependent": 0.353144389,
+        "division": 0.173737505
+      },
+      {
+        "loops": 0.021943,
+        "poly": 0.02656545,
+        "branches": 0.082413671,
+        "dependent": 0.351286877,
+        "division": 0.158623199
+      },
+      {
+        "loops": 0.031001147,
+        "poly": 0.041696778,
+        "branches": 0.123080153,
+        "dependent": 0.504274314,
+        "division": 0.157755235
+      },
+      {
+        "loops": 0.018054184,
+        "poly": 0.025236946,
+        "branches": 0.110441602,
+        "dependent": 0.389989826,
+        "division": 0.20280544
+      },
+      {
+        "loops": 0.016580749,
+        "poly": 0.052152463,
+        "branches": 0.101267078,
+        "dependent": 0.293966489,
+        "division": 0.121927645
+      }
+    ],
+    "bytes": {
+      "absdiff": 20,
+      "clamp": 18,
+      "classify": 105,
+      "compute_kernel": 290,
+      "div_s": 9,
+      "div_u": 9,
+      "dot_poly": 266,
+      "lcg": 49,
+      "rem_s": 12,
+      "rem_u": 12
+    },
+    "total_function_bytes": 790,
+    "median_s": {
+      "loops": 0.021943,
+      "poly": 0.041464369,
+      "branches": 0.110441602,
+      "dependent": 0.353144389,
+      "division": 0.161731775
+    }
+  },
+  "clang_O3native": {
+    "runs": [
+      {
+        "loops": 0.003430237,
+        "poly": 0.002814387,
+        "branches": 0.152597036,
+        "dependent": 0.383287616,
+        "division": 0.175413206
+      },
+      {
+        "loops": 0.002775001,
+        "poly": 0.003075256,
+        "branches": 0.13538385,
+        "dependent": 0.410290833,
+        "division": 0.138445529
+      },
+      {
+        "loops": 0.004617259,
+        "poly": 0.002702475,
+        "branches": 0.135205715,
+        "dependent": 0.454202427,
+        "division": 0.133028831
+      },
+      {
+        "loops": 0.002105973,
+        "poly": 0.001771037,
+        "branches": 0.108455598,
+        "dependent": 0.336415065,
+        "division": 0.117136133
+      },
+      {
+        "loops": 0.002799347,
+        "poly": 0.003795941,
+        "branches": 0.146777682,
+        "dependent": 0.326627428,
+        "division": 0.152900371
+      },
+      {
+        "loops": 0.002748741,
+        "poly": 0.004192624,
+        "branches": 0.127142486,
+        "dependent": 0.344791865,
+        "division": 0.141615386
+      },
+      {
+        "loops": 0.002000036,
+        "poly": 0.001703357,
+        "branches": 0.086618284,
+        "dependent": 0.374172433,
+        "division": 0.136398153
+      }
+    ],
+    "bytes": {
+      "absdiff": 14,
+      "clamp": 18,
+      "classify": 75,
+      "compute_kernel": 43,
+      "div_s": 26,
+      "div_u": 26,
+      "dot_poly": 69,
+      "lcg": 286,
+      "rem_s": 31,
+      "rem_u": 31
+    },
+    "total_function_bytes": 619,
+    "median_s": {
+      "loops": 0.002775001,
+      "poly": 0.002814387,
+      "branches": 0.135205715,
+      "dependent": 0.374172433,
+      "division": 0.138445529
+    }
+  },
+  "gcc_Os": {
+    "runs": [
+      {
+        "loops": 0.04532772,
+        "poly": 0.088109046,
+        "branches": 0.253919105,
+        "dependent": 0.458873101,
+        "division": 0.241442616
+      },
+      {
+        "loops": 0.061144856,
+        "poly": 0.11361215,
+        "branches": 0.15542122,
+        "dependent": 0.415422882,
+        "division": 0.177444618
+      },
+      {
+        "loops": 0.05131615,
+        "poly": 0.080066174,
+        "branches": 0.142029273,
+        "dependent": 0.397737491,
+        "division": 0.160053513
+      },
+      {
+        "loops": 0.066565436,
+        "poly": 0.107110474,
+        "branches": 0.21502647,
+        "dependent": 0.474935231,
+        "division": 0.195334852
+      },
+      {
+        "loops": 0.039821861,
+        "poly": 0.071412225,
+        "branches": 0.126012768,
+        "dependent": 0.356642702,
+        "division": 0.206472896
+      },
+      {
+        "loops": 0.057627887,
+        "poly": 0.107142049,
+        "branches": 0.147775028,
+        "dependent": 0.408886988,
+        "division": 0.177282809
+      },
+      {
+        "loops": 0.06378691,
+        "poly": 0.076763007,
+        "branches": 0.199078698,
+        "dependent": 0.4028223,
+        "division": 0.168828961
+      }
+    ],
+    "bytes": {
+      "absdiff": 18,
+      "clamp": 19,
+      "classify": 76,
+      "compute_kernel": 28,
+      "div_s": 9,
+      "div_u": 9,
+      "dot_poly": 41,
+      "lcg": 40,
+      "rem_s": 12,
+      "rem_u": 12
+    },
+    "total_function_bytes": 264,
+    "median_s": {
+      "loops": 0.057627887,
+      "poly": 0.088109046,
+      "branches": 0.15542122,
+      "dependent": 0.408886988,
+      "division": 0.177444618
+    }
+  },
+  "clang_Os": {
+    "runs": [
+      {
+        "loops": 0.004579887,
+        "poly": 0.001862889,
+        "branches": 0.10371798,
+        "dependent": 0.338426911,
+        "division": 0.188912633
+      },
+      {
+        "loops": 0.002968791,
+        "poly": 0.004548235,
+        "branches": 0.142476974,
+        "dependent": 0.469556078,
+        "division": 0.170240722
+      },
+      {
+        "loops": 0.002959035,
+        "poly": 0.003041674,
+        "branches": 0.143397486,
+        "dependent": 0.363247644,
+        "division": 0.170822289
+      },
+      {
+        "loops": 0.001928844,
+        "poly": 0.002008277,
+        "branches": 0.144813217,
+        "dependent": 0.344888899,
+        "division": 0.184033418
+      },
+      {
+        "loops": 0.002026134,
+        "poly": 0.001796867,
+        "branches": 0.109636293,
+        "dependent": 0.364479881,
+        "division": 0.148972397
+      },
+      {
+        "loops": 0.004413604,
+        "poly": 0.005363325,
+        "branches": 0.153587034,
+        "dependent": 0.361545078,
+        "division": 0.227473812
+      },
+      {
+        "loops": 0.002037662,
+        "poly": 0.001816766,
+        "branches": 0.086195063,
+        "dependent": 0.273662594,
+        "division": 0.122072746
+      }
+    ],
+    "bytes": {
+      "absdiff": 14,
+      "clamp": 18,
+      "classify": 75,
+      "compute_kernel": 43,
+      "div_s": 9,
+      "div_u": 9,
+      "dot_poly": 71,
+      "lcg": 38,
+      "rem_s": 12,
+      "rem_u": 12
+    },
+    "total_function_bytes": 301,
+    "median_s": {
+      "loops": 0.002959035,
+      "poly": 0.002008277,
+      "branches": 0.142476974,
+      "dependent": 0.361545078,
+      "division": 0.170822289
+    }
+  }
+}

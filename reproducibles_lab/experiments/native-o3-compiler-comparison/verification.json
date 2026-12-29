@@ -1,0 +1,326 @@
+{
+  "status": "pass",
+  "checks": 14,
+  "compiler_seed_sha256": "8496df30c6aee917f71a17cd4ddb761a73620c23d771c4fb118b001c862b0299",
+  "commit": "796efd4df6fecea31f0a59120b993bade2699057",
+  "gcc": "14.2.0",
+  "clang": "Debian clang version 19.1.7 (3+b1)",
+  "panels": {
+    "integer": {
+      "configurations": [
+        {
+          "panel": "integer",
+          "configuration": "mantle_link",
+          "function_bytes": {
+            "absdiff": 53,
+            "clamp": 109,
+            "classify": 439,
+            "compute_kernel": 96,
+            "div_s": 47,
+            "div_u": 52,
+            "dot_poly": 81,
+            "lcg": 151,
+            "rem_s": 50,
+            "rem_u": 55
+          },
+          "total_function_bytes": 1133,
+          "oracle_coordinates_or_guards": 1280,
+          "checksums": {
+            "loops": 607432668,
+            "poly": 10021005000,
+            "branches": 15204931,
+            "dependent": 7244804134401718131,
+            "division": 5321684590542872915
+          }
+        },
+        {
+          "panel": "integer",
+          "configuration": "gcc_O3",
+          "function_bytes": {
+            "absdiff": 20,
+            "clamp": 18,
+            "classify": 105,
+            "compute_kernel": 52,
+            "div_s": 9,
+            "div_u": 9,
+            "dot_poly": 70,
+            "lcg": 98,
+            "rem_s": 12,
+            "rem_u": 12
+          },
+          "total_function_bytes": 405,
+          "oracle_coordinates_or_guards": 1280,
+          "checksums": {
+            "loops": 607432668,
+            "poly": 10021005000,
+            "branches": 15204931,
+            "dependent": 7244804134401718131,
+            "division": 5321684590542872915
+          }
+        },
+        {
+          "panel": "integer",
+          "configuration": "clang_O3",
+          "function_bytes": {
+            "absdiff": 14,
+            "clamp": 18,
+            "classify": 75,
+            "compute_kernel": 43,
+            "div_s": 26,
+            "div_u": 26,
+            "dot_poly": 71,
+            "lcg": 190,
+            "rem_s": 31,
+            "rem_u": 31
+          },
+          "total_function_bytes": 525,
+          "oracle_coordinates_or_guards": 1280,
+          "checksums": {
+            "loops": 607432668,
+            "poly": 10021005000,
+            "branches": 15204931,
+            "dependent": 7244804134401718131,
+            "division": 5321684590542872915
+          }
+        },
+        {
+          "panel": "integer",
+          "configuration": "gcc_O3native",
+          "function_bytes": {
+            "absdiff": 20,
+            "clamp": 18,
+            "classify": 105,
+            "compute_kernel": 290,
+            "div_s": 9,
+            "div_u": 9,
+            "dot_poly": 266,
+            "lcg": 49,
+            "rem_s": 12,
+            "rem_u": 12
+          },
+          "total_function_bytes": 790,
+          "oracle_coordinates_or_guards": 1280,
+          "checksums": {
+            "loops": 607432668,
+            "poly": 10021005000,
+            "branches": 15204931,
+            "dependent": 7244804134401718131,
+            "division": 5321684590542872915
+          }
+        },
+        {
+          "panel": "integer",
+          "configuration": "clang_O3native",
+          "function_bytes": {
+            "absdiff": 14,
+            "clamp": 18,
+            "classify": 75,
+            "compute_kernel": 43,
+            "div_s": 26,
+            "div_u": 26,
+            "dot_poly": 69,
+            "lcg": 286,
+            "rem_s": 31,
+            "rem_u": 31
+          },
+          "total_function_bytes": 619,
+          "oracle_coordinates_or_guards": 1280,
+          "checksums": {
+            "loops": 607432668,
+            "poly": 10021005000,
+            "branches": 15204931,
+            "dependent": 7244804134401718131,
+            "division": 5321684590542872915
+          }
+        },
+        {
+          "panel": "integer",
+          "configuration": "gcc_Os",
+          "function_bytes": {
+            "absdiff": 18,
+            "clamp": 19,
+            "classify": 76,
+            "compute_kernel": 28,
+            "div_s": 9,
+            "div_u": 9,
+            "dot_poly": 41,
+            "lcg": 40,
+            "rem_s": 12,
+            "rem_u": 12
+          },
+          "total_function_bytes": 264,
+          "oracle_coordinates_or_guards": 1280,
+          "checksums": {
+            "loops": 607432668,
+            "poly": 10021005000,
+            "branches": 15204931,
+            "dependent": 7244804134401718131,
+            "division": 5321684590542872915
+          }
+        },
+        {
+          "panel": "integer",
+          "configuration": "clang_Os",
+          "function_bytes": {
+            "absdiff": 14,
+            "clamp": 18,
+            "classify": 75,
+            "compute_kernel": 43,
+            "div_s": 9,
+            "div_u": 9,
+            "dot_poly": 71,
+            "lcg": 38,
+            "rem_s": 12,
+            "rem_u": 12
+          },
+          "total_function_bytes": 301,
+          "oracle_coordinates_or_guards": 1280,
+          "checksums": {
+            "loops": 607432668,
+            "poly": 10021005000,
+            "branches": 15204931,
+            "dependent": 7244804134401718131,
+            "division": 5321684590542872915
+          }
+        }
+      ]
+    },
+    "memory": {
+      "configurations": [
+        {
+          "panel": "memory",
+          "configuration": "mantle_link",
+          "function_bytes": {
+            "dot64": 175,
+            "hist256": 342,
+            "prefix64": 173
+          },
+          "total_function_bytes": 690,
+          "oracle_coordinates_or_guards": 15011319,
+          "checksums": {
+            "dot0": 18162548265914117052,
+            "prefix0": 2480614351373113167,
+            "hist0": 33548338,
+            "dot1": 4744582472602567995,
+            "prefix1": 8656942868312340357,
+            "hist1": 67108599
+          }
+        },
+        {
+          "panel": "memory",
+          "configuration": "gcc_O3",
+          "function_bytes": {
+            "dot64": 71,
+            "hist256": 85,
+            "prefix64": 46
+          },
+          "total_function_bytes": 202,
+          "oracle_coordinates_or_guards": 15011319,
+          "checksums": {
+            "dot0": 18162548265914117052,
+            "prefix0": 2480614351373113167,
+            "hist0": 33548338,
+            "dot1": 4744582472602567995,
+            "prefix1": 8656942868312340357,
+            "hist1": 67108599
+          }
+        },
+        {
+          "panel": "memory",
+          "configuration": "clang_O3",
+          "function_bytes": {
+            "dot64": 229,
+            "hist256": 154,
+            "prefix64": 129
+          },
+          "total_function_bytes": 512,
+          "oracle_coordinates_or_guards": 15011319,
+          "checksums": {
+            "dot0": 18162548265914117052,
+            "prefix0": 2480614351373113167,
+            "hist0": 33548338,
+            "dot1": 4744582472602567995,
+            "prefix1": 8656942868312340357,
+            "hist1": 67108599
+          }
+        },
+        {
+          "panel": "memory",
+          "configuration": "gcc_O3native",
+          "function_bytes": {
+            "dot64": 217,
+            "hist256": 73,
+            "prefix64": 46
+          },
+          "total_function_bytes": 336,
+          "oracle_coordinates_or_guards": 15011319,
+          "checksums": {
+            "dot0": 18162548265914117052,
+            "prefix0": 2480614351373113167,
+            "hist0": 33548338,
+            "dot1": 4744582472602567995,
+            "prefix1": 8656942868312340357,
+            "hist1": 67108599
+          }
+        },
+        {
+          "panel": "memory",
+          "configuration": "clang_O3native",
+          "function_bytes": {
+            "dot64": 200,
+            "hist256": 202,
+            "prefix64": 177
+          },
+          "total_function_bytes": 579,
+          "oracle_coordinates_or_guards": 15011319,
+          "checksums": {
+            "dot0": 18162548265914117052,
+            "prefix0": 2480614351373113167,
+            "hist0": 33548338,
+            "dot1": 4744582472602567995,
+            "prefix1": 8656942868312340357,
+            "hist1": 67108599
+          }
+        },
+        {
+          "panel": "memory",
+          "configuration": "gcc_Os",
+          "function_bytes": {
+            "dot64": 30,
+            "hist256": 37,
+            "prefix64": 26
+          },
+          "total_function_bytes": 93,
+          "oracle_coordinates_or_guards": 15011319,
+          "checksums": {
+            "dot0": 18162548265914117052,
+            "prefix0": 2480614351373113167,
+            "hist0": 33548338,
+            "dot1": 4744582472602567995,
+            "prefix1": 8656942868312340357,
+            "hist1": 67108599
+          }
+        },
+        {
+          "panel": "memory",
+          "configuration": "clang_Os",
+          "function_bytes": {
+            "dot64": 33,
+            "hist256": 62,
+            "prefix64": 29
+          },
+          "total_function_bytes": 124,
+          "oracle_coordinates_or_guards": 15011319,
+          "checksums": {
+            "dot0": 18162548265914117052,
+            "prefix0": 2480614351373113167,
+            "hist0": 33548338,
+            "dot1": 4744582472602567995,
+            "prefix1": 8656942868312340357,
+            "hist1": 67108599
+          }
+        }
+      ]
+    }
+  }
+}

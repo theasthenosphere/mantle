@@ -567,6 +567,47 @@
   },
   {
     "schema": 1,
+    "id": "native-o3-compiler-comparison",
+    "title": "Native Mantle vs GCC and Clang optimized integer and memory kernels",
+    "category": "native-codegen",
+    "claim": "Equivalent native Mantle and C source for ten integer and three memory kernels produces exact matching results across seven build configurations per panel. Records per-function symbol bytes and optional same-host randomized timing, including GCC and Clang -O3 generic and CPU-native targets.",
+    "limits": "Host CPU and shared SysV C-call harness, no LTO or whole-program runtime comparison. Timing is optional and never gates correctness. No general speed advantage or MOM-lift throughput claim. Current measured medians are slower than both generic -O3 compilers in all eleven timed groups.",
+    "status": "runnable",
+    "mantle": {
+      "commit": "796efd4df6fecea31f0a59120b993bade2699057",
+      "seed_sha256": "8496df30c6aee917f71a17cd4ddb761a73620c23d771c4fb118b001c862b0299",
+      "seed_path": "ubeloer_primitives/self_compiler/bootstrap/seeds/rc2.seed"
+    },
+    "dependencies": [
+      "git",
+      "gcc",
+      "clang-19",
+      "objcopy",
+      "nm",
+      "taskset"
+    ],
+    "expected": "14 independently verified panel/configuration combinations (7 integer x 1280 oracle value coordinates; 7 memory x 15011319 checked coordinates and guards), matching per-panel workload checksums. Timings and code sizes are observations, not pass criteria.",
+    "expected_checks": 14,
+    "provenance": [
+      {
+        "upstream": "https://github.com/theasthenosphere/mantle/tree/796efd4df6fecea31f0a59120b993bade2699057/reproducibles_lab/experiments/native-integer-output-comparison",
+        "license": "Apache-2.0; integer panel source adapted unchanged from existing lab"
+      },
+      {
+        "kind": "New authored deterministic synthetic dot, prefix and histogram panel; no external input or private data",
+        "license": "Apache-2.0"
+      },
+      {
+        "kind": "GCC14.2.0 / Debian Clang19.1.7 (3+b1) public toolchains; toolchain version checks in runner",
+        "clang_package_urls": "https://deb.debian.org/debian/pool/main/l/llvm-toolchain-19/",
+        "clang19_deb_sha256": "bbb74458d782b7792b61b0eed92746df5e6d033778c045cf8c2b3835b7c4efc4",
+        "libclang_cpp19_deb_sha256": "a7d2b6df51050834f6ea5c0d5e34869c2298b0bcdaa91eff17ba3db2cd545c47",
+        "libclang_common19_dev_deb_sha256": "4018e40e2d4144fe38c45822e68cca63c1bf6c7872c3073ebb262ad4b2f9b8bc"
+      }
+    ]
+  },
+  {
+    "schema": 1,
     "id": "native-pointer-memory-boundaries",
     "title": "Native raw pointer, byte width and memory boundaries",
     "category": "native-codegen",

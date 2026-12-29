@@ -1,0 +1,7 @@
+# Native Mantle vs GCC/Clang -O3
+
+An independent follow-up to the original integer-output comparison. Pinned native seed at public 796efd4. Two panels, seven configurations each; correctness, per-function bytes and optional randomized same-host timings. See REPORT.md for the measured historical timings and limitations; raw data is provided in each panel's JSON.
+
+Install GCC 14.2.0, Clang 19.1.7, GNU binutils and taskset. `python3 lab.py run native-o3-compiler-comparison --mantle /path/to/pinned/checkout --receipt result.json` compiles and verifies all 14 panel/configuration combinations. No runtime threshold or historical code-size expectation is enforced. Add `MANTLE_LAB_BENCHMARK=1` for seven full randomized same-host repetitions in each panel. Isolate the benchmark from other CPU workloads if possible. The runtime values are observations, not pass/fail gates.
+
+For checking a newer trusted compiler in an isolated scratch directory, call the module runner directly with `--mantle <new checkout> --work <empty scratch dir> --receipt <path>`, record the new seed/commit and rerun the historical baseline on the same machine for timing comparisons. The standard lab runner intentionally requires the pinned commit and verifies the seed. Do not overwrite historical evidence or infer full-program custom ABI, real GPU, bare-metal, or MOM native-lift performance from these common SysV host kernel measurements.

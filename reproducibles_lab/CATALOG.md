@@ -138,6 +138,14 @@ Same bounded 128×10 integer outputs match across direct Mantle ELF object linke
 
 **Limits:** Synthetic integer kernels only, not whole-language ranking; runtime harness is C for reference; timing from historical report not generalized. Rust checks division traps per its contract.
 
+### [Native Mantle vs GCC and Clang optimized integer and memory kernels](experiments/native-o3-compiler-comparison/manifest.json) — runnable
+
+Equivalent native Mantle and C source for ten integer and three memory kernels produces exact matching results across seven build configurations per panel. Records per-function symbol bytes and optional same-host randomized timing, including GCC and Clang -O3 generic and CPU-native targets.
+
+**Expected:** 14 independently verified panel/configuration combinations (7 integer x 1280 oracle value coordinates; 7 memory x 15011319 checked coordinates and guards), matching per-panel workload checksums. Timings and code sizes are observations, not pass criteria.
+
+**Limits:** Host CPU and shared SysV C-call harness, no LTO or whole-program runtime comparison. Timing is optional and never gates correctness. No general speed advantage or MOM-lift throughput claim. Current measured medians are slower than both generic -O3 compilers in all eleven timed groups.
+
 ### [Native raw pointer, byte width and memory boundaries](experiments/native-pointer-memory-boundaries/manifest.json) — runnable
 
 At b814, prior byte-width/guard-page/struct-stride/memcmp diagnostics resolve and targeted memory operations match original outcomes.
@@ -263,3 +271,4 @@ Replay existing corpus, explicit rejects and MOM closed-loop benchmark at histor
 **Expected:** 1,627 corpus zero diffs, 182 rejects zero failures, 950 closed-loop cases on 25 programs.
 
 **Limits:** This is the compiler verification corpus, not new capability proof; self-consistency, no full self-bootstrap or formal proof, no runtime performance claim.
+

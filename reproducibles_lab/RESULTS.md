@@ -1,6 +1,6 @@
 # Fresh independent replay — 2026-12-28/29 CT
 
-All 31 runnable modules reproduced their declared expected outcomes in this review build. This includes deliberately reproduced historical failure boundaries, not universal feature passes. Source pins and raw result checksums are in RESULTS.json.
+All 31 original runnable modules reproduced their declared expected outcomes in the original review build. One later compiler-comparison module independently verified 14 panel/configuration combinations. This includes deliberately reproduced historical failure boundaries, not universal feature passes. Source pins and raw result checksums are in RESULTS.json.
 
 | Module | Observations (module-specific units) | Status |
 |---|---:|---|
@@ -22,6 +22,7 @@ All 31 runnable modules reproduced their declared expected outcomes in this revi
 | [native-c-surface-recon](experiments/native-c-surface-recon/manifest.json) | 32 | Expected outcome reproduced |
 | [native-chain-and-inference-smoke](experiments/native-chain-and-inference-smoke/manifest.json) | 2 | Expected outcome reproduced |
 | [native-integer-output-comparison](experiments/native-integer-output-comparison/manifest.json) | 16,640 | Expected outcome reproduced |
+| [native-o3-compiler-comparison](experiments/native-o3-compiler-comparison/manifest.json) | 14 panel/configuration combinations | Expected outcome reproduced |
 | [native-module-capability-oracles](experiments/native-module-capability-oracles/manifest.json) | 135 | Expected outcome reproduced |
 | [native-pointer-memory-boundaries](experiments/native-pointer-memory-boundaries/manifest.json) | 25 | Expected outcome reproduced |
 | [opencode-anvil-check-current-vs-historical](experiments/opencode-anvil-check-current-vs-historical/manifest.json) | 5 | Expected outcome reproduced |
@@ -47,3 +48,6 @@ The OpenCode ISA/tail-call module reproduced 23 native/interpreter parity observ
 - Function body bytes for matched integer test: Mantle 1251; GCC C/C++ O2 405; Rust O2 690; all 13 configurations match 128 × 10 oracle values; no new speed claim. Historical bench is optional.
 - The scoped ripple from initial compiler fixes remains visible: old checker false acceptances reproduce at 7e54bae; partial historical regex results reproduce 194/348, literal 261/261. These are historical pins, not a claim about latest main.
 - OS-oriented privileged encodings are inspected and userspace atomics/volatile semantics reproduced, not CPL0 execution; native chain loopback and tiny-model inference demonstrate host executables, not a booted OS or production model.
+
+## Dec29 native performance follow-up
+The new [native -O3 comparison](experiments/native-o3-compiler-comparison/REPORT.md) passed exact oracle checks for seven build configurations per panel. Mantle emitted 1,133 bytes across ten integer function bodies versus 1,251 in the previous historical run; GCC and Clang -O3 emitted 405 and 525 bytes. Mantle did not win any of the eleven generic -O3 median timed workload groups. The optional benchmark records timing separately from correctness. No extrapolation to whole-program or MOM-lift performance.
