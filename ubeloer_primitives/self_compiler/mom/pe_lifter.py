@@ -735,8 +735,9 @@ def _walk_pe_x86_64(code: bytes):
             ):
                 # Scalar f64 reg-reg or mem: MOVSD/ADDSD/MULSD/SUBSD/DIVSD xmm, xmm/m64 (strictly single F2)
                 has_modrm = True
-            elif op2 == 0x51 and prefix_count == 1 and has_f2 and not rex_w:
-                # Scalar f64 reg-reg or mem: SQRTSD xmm, xmm/m64 (strictly single F2, REX.W==0; REX.X rejected on mod==3)
+            elif op2 in (0x51, 0x5D, 0x5F) and prefix_count == 1 and has_f2 and not rex_w:
+                # Scalar f64 reg-reg or mem: SQRTSD (0x51) / MINSD (0x5D) / MAXSD (0x5F) xmm, xmm/m64
+                # (strictly single F2, REX.W==0; REX.X rejected on mod==3)
                 has_modrm = True
                 reject_reg_rex_x = True
             elif op2 == 0x11 and prefix_count == 1 and has_f2:

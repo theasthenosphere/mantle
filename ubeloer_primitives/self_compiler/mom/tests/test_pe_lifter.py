@@ -2534,6 +2534,160 @@ __declspec(dllexport) int64_t __cdecl l2_norm_i64(int64_t a, int64_t b, int64_t 
                 )
                 self.assertTrue(elf_mos.startswith(b"\x7fELF"))
 
+    def test_pe32plus_walker_a5b_maxsd_minsd_reg_mem_and_fail_closed(self) -> None:
+        """A5b-PE walker + RIP-reloc coverage for scalar f64 MAXSD (F2 0F 5F) and MINSD (F2 0F 5D),
+        fail-closed negative matrix, and real Clang/lld-link Win64 ReLU+clamp DLL walker/reloc check."""
+        from ubeloer_primitives.self_compiler.mom.pe_lifter import (
+            _synthesize_pe_rip_relocs,
+            _walk_pe_x86_64,
+        )
+        # 1. Valid MAXSD / MINSD sequence: reg-reg (low & high XMM8..15), [rax], [rbx+8],
+        #    SIB with REX.X ([rax+r8*8+16]), non-SIB mem with ignored REX.X, and [rip+disp32]
+        seq = bytes.fromhex(
+            "f2 0f 5f c1"                # maxsd xmm0, xmm1
+            "f2 45 0f 5f f8"             # maxsd xmm15, xmm8
+            "f2 0f 5f 00"                # maxsd xmm0, [rax]
+            "f2 0f 5f 43 08"             # maxsd xmm0, [rbx+8]
+            "f2 42 0f 5f 44 c0 10"       # maxsd xmm0, [rax+r8*8+16] (REX.X valid on SIB)
+            "f2 42 0f 5f 00"             # maxsd xmm0, [rax] (REX.X ignored on non-SIB mem)
+            "f2 0f 5f 05 00 20 00 00"    # maxsd xmm0, [rip+0x2000]
+            "f2 0f 5d c1"                # minsd xmm0, xmm1
+            "f2 45 0f 5d f8"             # minsd xmm15, xmm8
+            "f2 0f 5d 00"                # minsd xmm0, [rax]
+            "f2 0f 5d 43 08"             # minsd xmm0, [rbx+8]
+            "f2 42 0f 5d 44 c0 10"       # minsd xmm0, [rax+r8*8+16] (REX.X valid on SIB)
+            "f2 42 0f 5d 00"             # minsd xmm0, [rax] (REX.X ignored on non-SIB mem)
+            "f2 0f 5d 05 08 20 00 00"    # minsd xmm0, [rip+0x2008]
+            "e8 10 00 00 00"             # call  +0x10
+            "c3"                         # ret
+        )
+        events = list(_walk_pe_x86_64(seq))
+        stops = [e for e in events if e[0] == "decode_stop"]
+        self.assertEqual(stops, [], f"unexpected decode_stop in valid A5b MAXSD/MINSD sequence: {events}")
+        insns = [e for e in events if e[0] == "insn"]
+        self.assertEqual(len(insns), 16)
+        self.assertEqual(insns[-1], ("insn", len(seq) - 1, len(seq), "term", None))
+        rip_events = [e for e in events if e[0] == "rip_disp"]
+        self.assertEqual(len(rip_events), 2)
+        rel32_events = [e for e in events if e[0] == "rel32_branch"]
+        self.assertEqual(len(rel32_events), 1)
+        self.assertEqual(rel32_events[0][1], 0xE8)
+        self.assertEqual(rel32_events[0][4], 0x10)
+
+        # 2. Both RIP-relative MAXSD & MINSD operands synthesize PE data relocations
+        relocs: Dict[int, object] = {}
+        data_syms: Dict[int, int] = {}
+        next_id = _synthesize_pe_rip_relocs(
+            code=seq,
+            text_rva=0x1000,
+            fn_off=0,
+            map_rva_to_data_addr=lambda rva: 0x04100000 + (rva - 0x3000) if 0x3000 <= rva < 0x4000 else None,
+            relocs_by_sec_off=relocs,
+            data_sym_addrs=data_syms,
+            next_sym_id=1,
+        )
+        self.assertEqual(next_id, 3)
+        self.assertEqual(len(relocs), 2)
+        self.assertEqual(len(data_syms), 2)
+
+        # 3. Fail-closed negative matrix for MAXSD (0x5F) and MINSD (0x5D)
+        bad_a5b = [
+            ("maxpd_66", "66 0f 5f c1"),
+            ("minpd_66", "66 0f 5d c1"),
+            ("maxss_f3", "f3 0f 5f c1"),
+            ("minss_f3", "f3 0f 5d c1"),
+            ("maxps_bare", "0f 5f c1"),
+            ("minps_bare", "0f 5d c1"),
+            ("maxsd_rex_w_reg", "f2 48 0f 5f c1"),
+            ("minsd_rex_w_reg", "f2 48 0f 5d c1"),
+            ("maxsd_rex_w_mem", "f2 48 0f 5f 00"),
+            ("minsd_rex_w_mem", "f2 48 0f 5d 00"),
+            ("maxsd_reg_rex_x", "f2 42 0f 5f c1"),
+            ("minsd_reg_rex_x", "f2 42 0f 5d c1"),
+            ("maxsd_dup_f2", "f2 f2 0f 5f c1"),
+            ("minsd_dup_f2", "f2 f2 0f 5d c1"),
+            ("maxsd_conflict_66_f2", "66 f2 0f 5f c1"),
+            ("minsd_conflict_f3_f2", "f3 f2 0f 5d c1"),
+            ("maxsd_trunc_modrm", "f2 0f 5f"),
+            ("minsd_trunc_modrm", "f2 0f 5d"),
+            ("maxsd_trunc_rip_disp", "f2 0f 5f 05 00 20"),
+            ("minsd_trunc_rip_disp", "f2 0f 5d 05 00 20"),
+        ]
+        for label, hex_bytes in bad_a5b:
+            with self.subTest(bad_a5b=label):
+                evs = list(_walk_pe_x86_64(bytes.fromhex(hex_bytes)))
+                self.assertEqual(evs, [("decode_stop", 0)], f"{label} must stop fail-closed at 0")
+
+        # 4. Real clang -O2 -fno-math-errno + lld-link Win64 ReLU+clamp DLL:
+        #    verify clang emits MAXSD (F2 0F 5F) and MINSD (F2 0F 5D), walker decodes cleanly
+        #    with zero decode_stop, and RIP-relative .rdata constants synthesize relocations.
+        if shutil.which("clang") and shutil.which("lld-link"):
+            src = r"""
+#include <stdint.h>
+int _fltused = 1;
+static const double W[4] = {1.5, 2.0, 3.0, 4.0};
+__declspec(dllexport) int64_t __cdecl relu_clamp_l2_i64(int64_t a, int64_t b, int64_t c, int64_t d) {
+    double v0 = (double)a * W[0]; if (v0 < 0.0) v0 = 0.0;
+    double v1 = (double)b * W[1]; if (v1 < 0.0) v1 = 0.0;
+    double v2 = (double)c * W[2]; if (v2 < 0.0) v2 = 0.0;
+    double v3 = (double)d * W[3]; if (v3 < 0.0) v3 = 0.0;
+    double norm = __builtin_sqrt(v0 * v0 + v1 * v1 + v2 * v2 + v3 * v3);
+    if (norm > 42.0) norm = 42.0;
+    return (int64_t)norm;
+}
+"""
+            with tempfile.TemporaryDirectory(prefix="pe-a5b-maxmin-") as td:
+                td_path = Path(td)
+                c_p = td_path / "relu_clamp.c"
+                o_p = td_path / "relu_clamp.obj"
+                d_p = td_path / "relu_clamp.dll"
+                c_p.write_text(src, encoding="utf-8")
+                r1 = subprocess.run(
+                    [
+                        "clang", "--target=x86_64-pc-windows-msvc", "-O2",
+                        "-fno-math-errno", "-fno-stack-protector", "-mno-stack-arg-probe",
+                        "-mno-avx", "-mno-fma", "-fno-vectorize", "-fno-slp-vectorize",
+                        "-c", str(c_p), "-o", str(o_p),
+                    ],
+                    capture_output=True, text=True, timeout=30,
+                )
+                self.assertEqual(r1.returncode, 0, r1.stderr)
+                r2 = subprocess.run(
+                    ["lld-link", "/DLL", "/NOENTRY", "/OPT:REF", f"/OUT:{d_p}", str(o_p)],
+                    capture_output=True, text=True, timeout=30,
+                )
+                self.assertEqual(r2.returncode, 0, r2.stderr)
+                dll_bytes = d_p.read_bytes()
+                img = parse_pe32plus(dll_bytes)
+                text_sec = next(s for s in img.sections if s.is_executable)
+                rdata_sec = next(s for s in img.sections if s.name == ".rdata")
+                exp = next(e for e in img.exports if e.name == "relu_clamp_l2_i64")
+                fn_off = exp.rva - text_sec.virtual_address
+                if img.pdata_bounds and exp.rva in img.pdata_bounds:
+                    p_end = img.pdata_bounds[exp.rva] - text_sec.virtual_address
+                else:
+                    p_end = min(len(text_sec.data), text_sec.virtual_size)
+                fn_bytes = text_sec.data[fn_off:p_end]
+                self.assertIn(b"\xf2\x0f\x5f", fn_bytes, "expected clang to emit MAXSD (F2 0F 5F)")
+                self.assertIn(b"\xf2\x0f\x5d", fn_bytes, "expected clang to emit MINSD (F2 0F 5D)")
+                self.assertIn(b"\xf2\x0f\x51", fn_bytes, "expected clang to emit SQRTSD (F2 0F 51)")
+                evs = list(_walk_pe_x86_64(fn_bytes))
+                self.assertEqual([e for e in evs if e[0] == "decode_stop"], [], f"relu_clamp_l2_i64 stopped: {evs}")
+                r_map: Dict[int, object] = {}
+                d_syms: Dict[int, int] = {}
+                rd_lo = rdata_sec.virtual_address
+                rd_hi = rd_lo + max(rdata_sec.virtual_size, rdata_sec.raw_size)
+                _synthesize_pe_rip_relocs(
+                    code=fn_bytes,
+                    text_rva=text_sec.virtual_address,
+                    fn_off=fn_off,
+                    map_rva_to_data_addr=lambda rva: 0x04100000 + (rva - rd_lo) if rd_lo <= rva < rd_hi else None,
+                    relocs_by_sec_off=r_map,
+                    data_sym_addrs=d_syms,
+                    next_sym_id=1,
+                )
+                self.assertGreaterEqual(len(r_map), 4, f"expected >=4 .rdata relocs, got {len(r_map)}")
+
 
 if __name__ == "__main__":
     unittest.main()
