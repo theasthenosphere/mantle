@@ -1,0 +1,11 @@
+{
+  "schema": 1,
+  "id": "stamtide-temporal-and-ranking",
+  "recorded_at": "20261229T041200Z",
+  "commit": "b814a7f566ceceab9200dc52f57935a03a721d69",
+  "seed_sha256": "c01f13a4ca2e93d3f76bbe5ed881944a9871249342f69422a533a17586898892",
+  "status": "expected-outcome-reproduced",
+  "observations": 866,
+  "unit": "256 old and 256 current temporal assertions; intentional 8/256 disagreement applying new oracle to old contract; 80/80 ranks and score tolerance; 16 frontmatter cases and two retrieval/supersession fixtures.",
+  "receipt_file_sha256": "95cb2881b577a03329ccadbea067cbab4b7807b72573e4c35078ac195be6923b"
+}

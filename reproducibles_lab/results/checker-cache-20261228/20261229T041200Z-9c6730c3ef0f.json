@@ -1,0 +1,11 @@
+{
+  "schema": 1,
+  "id": "checker-cache-20261228",
+  "recorded_at": "20261229T041200Z",
+  "commit": "7e54baef435bfa1e3b4fd2088654f67a5c3afff7",
+  "seed_sha256": "8496df30c6aee917f71a17cd4ddb761a73620c23d771c4fb118b001c862b0299",
+  "status": "expected-outcome-reproduced",
+  "observations": 4,
+  "unit": "Four cases initial=warm=0; forced 1,1,1,0 and compiler 50,82,67,91.",
+  "receipt_file_sha256": "9c6730c3ef0f444be5758246764439ceb2cb70c208046403f9c966c94eb17dc9"
+}

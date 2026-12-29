@@ -1,0 +1,1 @@
+fn main()->i32 {let base=__ubeloer_syscall6(9,0,8192,3,34,-1,0) as usize; let rc=__ubeloer_syscall6(10,base+4096,4096,0,0,0,0); if rc!=0 {return 99;} let last=(base+4095) as *mut u8; *last=42; let v:u8=*last;v as i32}

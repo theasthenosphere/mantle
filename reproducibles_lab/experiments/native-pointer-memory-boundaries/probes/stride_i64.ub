@@ -1,0 +1,1 @@
+fn main()->i32 {let base=__ubeloer_syscall6(9,0,4096,3,34,-1,0) as usize; let p=base as *mut i64; let q=p.offset(3); (q as usize-base) as i32}

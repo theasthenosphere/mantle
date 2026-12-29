@@ -1,0 +1,1 @@
+fn main()->i32 {let base=__ubeloer_syscall6(9,0,4096,3,34,-1,0) as usize; let p=base as *mut u32; let q=p.offset(2); let d=q as usize; let delta=d-base; println!("{}",delta); if delta==8 {42} else {0}}

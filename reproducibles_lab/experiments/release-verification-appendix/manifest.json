@@ -1,0 +1,26 @@
+{
+  "schema": 1,
+  "id": "release-verification-appendix",
+  "title": "Pinned release consistency appendix",
+  "category": "verification-appendix",
+  "claim": "Replay existing corpus, explicit rejects and MOM closed-loop benchmark at historical pinned commit as a consistency reference only.",
+  "limits": "This is the compiler verification corpus, not new capability proof; self-consistency, no full self-bootstrap or formal proof, no runtime performance claim.",
+  "status": "runnable",
+  "mantle": {
+    "commit": "0c442ac3d13ba5431d5473b5d53b47e43cfb0e49",
+    "seed_sha256": "1a464c674fde3f7438cdf4b049007dbc624e30c0d602bfde40e0bd0ee2cf334e",
+    "seed_path": "ubeloer_primitives/self_compiler/bootstrap/seeds/rc2.seed"
+  },
+  "dependencies": [
+    "git",
+    "bash"
+  ],
+  "expected": "1,627 corpus zero diffs, 182 rejects zero failures, 950 closed-loop cases on 25 programs.",
+  "expected_checks": 2759,
+  "provenance": [
+    {
+      "upstream": "https://github.com/theasthenosphere/mantle/tree/0c442ac3d13ba5431d5473b5d53b47e43cfb0e49",
+      "license": "Public repo Apache-2.0; corpus not redistributed"
+    }
+  ]
+}

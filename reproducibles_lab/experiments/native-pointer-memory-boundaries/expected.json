@@ -1,0 +1,152 @@
+[
+  {
+    "name": "byte_debug.ub",
+    "compile_rc": 0,
+    "run_rc": 0,
+    "output": "11 22 33 2168331\n"
+  },
+  {
+    "name": "byte_deref_store.ub",
+    "compile_rc": 0,
+    "run_rc": 42,
+    "output": ""
+  },
+  {
+    "name": "byte_guard.ub",
+    "compile_rc": 0,
+    "run_rc": 0,
+    "output": "1234605616440965000\n"
+  },
+  {
+    "name": "byte_guard_page.ub",
+    "compile_rc": 0,
+    "run_rc": 42,
+    "output": ""
+  },
+  {
+    "name": "copy_loop.ub",
+    "compile_rc": 0,
+    "run_rc": 42,
+    "output": ""
+  },
+  {
+    "name": "copy_native.ub",
+    "compile_rc": 91,
+    "run_rc": null,
+    "output": null
+  },
+  {
+    "name": "memcmp_guard_page.ub",
+    "compile_rc": 0,
+    "run_rc": 42,
+    "output": ""
+  },
+  {
+    "name": "memcmp_order.ub",
+    "compile_rc": 0,
+    "run_rc": 0,
+    "output": "-1 true\n"
+  },
+  {
+    "name": "memcmp_prefix.ub",
+    "compile_rc": 0,
+    "run_rc": 0,
+    "output": "0\n"
+  },
+  {
+    "name": "memcpy_exact.ub",
+    "compile_rc": 0,
+    "run_rc": 0,
+    "output": "1234605616434262818 11063223766036525858\n"
+  },
+  {
+    "name": "memcpy_guard_page.ub",
+    "compile_rc": 0,
+    "run_rc": 42,
+    "output": ""
+  },
+  {
+    "name": "memmove_backward.ub",
+    "compile_rc": 0,
+    "run_rc": 0,
+    "output": "578435488105431553\n"
+  },
+  {
+    "name": "memmove_forward.ub",
+    "compile_rc": 0,
+    "run_rc": 0,
+    "output": "578437695785993219\n"
+  },
+  {
+    "name": "memset_exact.ub",
+    "compile_rc": 0,
+    "run_rc": 0,
+    "output": "1234605616440978090\n"
+  },
+  {
+    "name": "original.ub",
+    "compile_rc": 0,
+    "run_rc": 42,
+    "output": ""
+  },
+  {
+    "name": "signed_negative.ub",
+    "compile_rc": 0,
+    "run_rc": 20,
+    "output": ""
+  },
+  {
+    "name": "stride_array.ub",
+    "compile_rc": 0,
+    "run_rc": 48,
+    "output": ""
+  },
+  {
+    "name": "stride_i32.ub",
+    "compile_rc": 0,
+    "run_rc": 16,
+    "output": ""
+  },
+  {
+    "name": "stride_i64.ub",
+    "compile_rc": 0,
+    "run_rc": 24,
+    "output": ""
+  },
+  {
+    "name": "stride_i8.ub",
+    "compile_rc": 0,
+    "run_rc": 3,
+    "output": ""
+  },
+  {
+    "name": "stride_struct.ub",
+    "compile_rc": 0,
+    "run_rc": 48,
+    "output": ""
+  },
+  {
+    "name": "stride_tuple.ub",
+    "compile_rc": 0,
+    "run_rc": 32,
+    "output": ""
+  },
+  {
+    "name": "stride_u8.ub",
+    "compile_rc": 0,
+    "run_rc": 2,
+    "output": ""
+  },
+  {
+    "name": "struct_layout.ub",
+    "compile_rc": 0,
+    "run_rc": 0,
+    "output": "8 16 24\n"
+  },
+  {
+    "name": "zero.ub",
+    "compile_rc": 0,
+    "run_rc": 42,
+    "output": ""
+  }
+]

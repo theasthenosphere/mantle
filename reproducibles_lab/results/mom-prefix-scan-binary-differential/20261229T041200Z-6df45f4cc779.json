@@ -1,0 +1,11 @@
+{
+  "schema": 1,
+  "id": "mom-prefix-scan-binary-differential",
+  "recorded_at": "20261229T041200Z",
+  "commit": "11091c357bd4d8c6252a66b8469199e54676438a",
+  "seed_sha256": "8496df30c6aee917f71a17cd4ddb761a73620c23d771c4fb118b001c862b0299",
+  "status": "expected-outcome-reproduced",
+  "observations": 11,
+  "unit": "9 sampled lifted native values and 2 explicit typed/bounds outcomes.",
+  "receipt_file_sha256": "6df45f4cc779dc0979e56363804a36d09b023a6a0dd7680844fa226c8091940d"
+}

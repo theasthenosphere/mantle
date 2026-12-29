@@ -1,0 +1,30 @@
+{
+  "schema": 1,
+  "id": "opencode-recorded-native-fixtures",
+  "title": "OpenCode-derived offline native fixtures",
+  "category": "native-ports",
+  "claim": "122 native executable groups reproduce frozen reference outcomes for 3,632 finite OpenCode-derived session/turn, text, wildcard, replay and reach-state cases.",
+  "limits": "Frozen synthetic previously captured reference, not independently regenerating full upstream JS oracle in this module. No actual provider traffic or tool execution, no full native OpenCode, async scheduling or escaping closure support.",
+  "status": "runnable",
+  "mantle": {
+    "commit": "b814a7f566ceceab9200dc52f57935a03a721d69",
+    "seed_sha256": "c01f13a4ca2e93d3f76bbe5ed881944a9871249342f69422a533a17586898892",
+    "seed_path": "ubeloer_primitives/self_compiler/bootstrap/seeds/rc2.seed"
+  },
+  "dependencies": [
+    "git"
+  ],
+  "expected": "All 122 groups compile/run exit 0, 3632 embedded fixture cases, no emitted failures.",
+  "expected_checks": 3632,
+  "provenance": [
+    {
+      "archive": "2026-12-23_opencode_b814a7f-regression.tar.xz",
+      "sha256": "183eca8bde8c8615cd6b690234a6320c2932f5b214d994685f0d130c29e2cfcf",
+      "kind": "Generated synthetic native test source with recorded oracle expectations"
+    },
+    {
+      "upstream": "https://github.com/sst/opencode/tree/6d2a5ab17aa49e062314f83bd55898dfb36a6505",
+      "license": "MIT notice retained; source-derived translations are altered"
+    }
+  ]
+}

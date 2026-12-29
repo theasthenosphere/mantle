@@ -1,0 +1,30 @@
+{
+  "schema": 1,
+  "id": "mom-prefix-scan-bridge",
+  "title": "Native/lifted bounded prefix scan",
+  "category": "mom",
+  "claim": "Independent native Mantle, original GCC and MOM-materialized Linux ELF all compute the same bounded modular prefix sums.",
+  "limits": "Host-only, pure functions; not CUDA execution, general application lift, performance, or OS parity.",
+  "status": "runnable",
+  "mantle": {
+    "commit": "11091c357bd4d8c6252a66b8469199e54676438a",
+    "seed_sha256": "8496df30c6aee917f71a17cd4ddb761a73620c23d771c4fb118b001c862b0299",
+    "seed_path": "ubeloer_primitives/self_compiler/bootstrap/seeds/rc2.seed"
+  },
+  "dependencies": [
+    "git",
+    "gcc",
+    "bash",
+    "objdump",
+    "sha256sum"
+  ],
+  "expected": "Mantle exit 42 (192 checks), 576/576 original C and 576/576 native MOM materialized cases.",
+  "provenance": [
+    {
+      "archive": "Mantle-prefix-scan-bridge-11091c3.tar.xz",
+      "sha256": "6afab0937b727610aec230d878a3db018b53fd46f73f5e4736aea89fec85a196",
+      "kind": "Independent evidence; authored fixtures, no proprietary source"
+    }
+  ],
+  "expected_checks": 1344
+}

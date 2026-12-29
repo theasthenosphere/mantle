@@ -1,0 +1,11 @@
+{
+  "schema": 1,
+  "id": "os-crypto-primitive-oracles",
+  "recorded_at": "20261229T041200Z",
+  "commit": "a6eb9fbbfad82df3c94b0f87d9cdf3063a9c98b4",
+  "seed_sha256": "8496df30c6aee917f71a17cd4ddb761a73620c23d771c4fb118b001c862b0299",
+  "status": "expected-outcome-reproduced",
+  "observations": 12,
+  "unit": "12 unittest methods pass without skips.",
+  "receipt_file_sha256": "da89e3f5c682eb5b8cf011c3400828c273410cec663f572448c2d3489ff77470"
+}

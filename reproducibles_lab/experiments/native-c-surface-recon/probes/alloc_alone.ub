@@ -1,0 +1,1 @@
+fn main()->i32 { let p=__ubeloer_alloc(64) as usize; if p>0 {42}else{0} }

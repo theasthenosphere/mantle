@@ -1,0 +1,30 @@
+{
+  "schema": 1,
+  "id": "cuda-tiled-transpose-host",
+  "title": "Tiled transpose host phase model",
+  "category": "cuda-host-semantics",
+  "claim": "Native Sigil reproduces padded/unpadded and diagonal transpose schedules, 36 cases, independent Python row/column reference.",
+  "limits": "CPU-only ordered phases. Shared-bank mapping is analytical; digest comparisons not collision proof; no GPU timing.",
+  "status": "runnable",
+  "mantle": {
+    "commit": "2592e1bc8f3d8c1bd526194717310f9b71fb4e2c",
+    "seed_sha256": "7a422c5697e3c274c6b085f81b8bef7f16e05820c4949300ba60719669f4a57f",
+    "seed_path": "ubeloer_primitives/self_compiler/bootstrap/seeds/rc2.seed"
+  },
+  "dependencies": [
+    "git"
+  ],
+  "expected": "36 digests match; 437,040 internal payload/write-count checks.",
+  "provenance": [
+    {
+      "archive": "2026-12-27_Mantle_CUDA_transpose.tar.xz",
+      "sha256": "dc7d182c5fd3b22652ae9847cb8ee2c8f65bb8027bfe7dc132477691dd583122",
+      "kind": "Independent native port and oracle"
+    },
+    {
+      "upstream": "https://github.com/NVIDIA/cuda-samples/tree/0ec046d5e99d7214cc8e9fbac2cc1e66f3019878/cpp/6_Performance/transpose/transpose.cu",
+      "license": "BSD-3-Clause; notice retained; translation identified"
+    }
+  ],
+  "expected_checks": 437040
+}

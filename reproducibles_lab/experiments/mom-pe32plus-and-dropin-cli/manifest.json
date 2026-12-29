@@ -1,0 +1,26 @@
+{
+  "schema": 1,
+  "id": "mom-pe32plus-and-dropin-cli",
+  "title": "Windows PE32+ structural lifting, 3-North-Star drop-in CLI, and fail-closed boundaries",
+  "category": "mom",
+  "claim": "At 5c742432, PE32+ ordinal-only exports, .pdata inter-function E9 tail calls, F3 POPCNT/REP RIP-relative .rdata, multi-block DIR64 relocations into NOBITS .bss, and tools/mantle_dropin.py across 3-North-Star ELF64 and PE32+ kernels match independent Python oracles on both MicroopInterpreter and materialized native Linux ELF64, while 9 malformed/unsupported boundaries fail closed with concrete diagnostics and JSON exit codes.",
+  "limits": "Synthetic PE32+ images and GCC ms_abi/SysV kernels, not arbitrary Windows desktop EXEs, external Win32 DLL/CRT runtime resolution, or syscall emulation. Negative checks reproduce expected fail-closed rejections and are not positive feature passes.",
+  "status": "runnable",
+  "mantle": {
+    "commit": "5c7424329d2e3c60374e6fff9793ccb832e0e693",
+    "seed_sha256": "8496df30c6aee917f71a17cd4ddb761a73620c23d771c4fb118b001c862b0299",
+    "seed_path": "ubeloer_primitives/self_compiler/bootstrap/seeds/rc2.seed"
+  },
+  "dependencies": [
+    "git",
+    "gcc"
+  ],
+  "expected": "26/26 observations (17 positive ELF64/PE32+ interpreter+native parity checks and 9 expected fail-closed boundary rejections).",
+  "provenance": [
+    {
+      "kind": "Authored independent lab runner and C/machine-code fixtures pinned to public commit 5c7424329d2e3c60374e6fff9793ccb832e0e693",
+      "origin": "Mantle quad-channel Antigravity PE32+/drop-in CLI capability and boundary showcase"
+    }
+  ],
+  "expected_checks": 26
+}

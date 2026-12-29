@@ -1,0 +1,26 @@
+{
+  "schema": 1,
+  "id": "native-pointer-memory-boundaries",
+  "title": "Native raw pointer, byte width and memory boundaries",
+  "category": "native-codegen",
+  "claim": "At b814, prior byte-width/guard-page/struct-stride/memcmp diagnostics resolve and targeted memory operations match original outcomes.",
+  "limits": "Native layout not C ABI; raw pointer use explicit. Guard pages in the experiment process only, no external memory. One bare memcpy unresolved as expected; not general safety proof.",
+  "status": "runnable",
+  "mantle": {
+    "commit": "b814a7f566ceceab9200dc52f57935a03a721d69",
+    "seed_sha256": "c01f13a4ca2e93d3f76bbe5ed881944a9871249342f69422a533a17586898892",
+    "seed_path": "ubeloer_primitives/self_compiler/bootstrap/seeds/rc2.seed"
+  },
+  "dependencies": [
+    "git"
+  ],
+  "expected": "24 compile/run rows match status and stdout, 1 unresolved bare memcpy 91. Original narrative improperly counted 24 total; archived CSV has 25.",
+  "expected_checks": 25,
+  "provenance": [
+    {
+      "archive": "2026-12-23_cr02_b814a7f-regression.tar.xz",
+      "sha256": "bbfcc6a9b3124ab921747b2f0a51ec533de35a383a7dc76056ea811ba6bee526",
+      "kind": "Authored synthetic native fixtures; embedded mem.ub is source from owner project, retain upstream license review"
+    }
+  ]
+}

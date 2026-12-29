@@ -1,0 +1,1 @@
+fn main()->i32 {let base=__ubeloer_syscall6(9,0,4096,3,34,-1,0) as usize; let src=base as *mut u8; let dst=(base+64) as *mut u8; let s1=src.offset(1); let s2=src.offset(2); *src=11; *s1=22; *s2=33; memcpy(dst,src as *const u8,3);let d1=dst.offset(1);let d2=dst.offset(2);if *dst==11 && *d1==22 && *d2==33 {42}else{1}}

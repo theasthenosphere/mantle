@@ -1,0 +1,11 @@
+{
+  "schema": 1,
+  "id": "mom-pe32plus-and-dropin-cli",
+  "recorded_at": "20261229T053058Z",
+  "commit": "5c7424329d2e3c60374e6fff9793ccb832e0e693",
+  "seed_sha256": "8496df30c6aee917f71a17cd4ddb761a73620c23d771c4fb118b001c862b0299",
+  "status": "expected-outcome-reproduced",
+  "observations": 26,
+  "unit": "26/26 observations (17 positive ELF64/PE32+ interpreter+native parity checks and 9 expected fail-closed boundary rejections).",
+  "receipt_canonical_sha256": "f60ae2fdecc62a2e6345fd3b4e7e5610ba4e448eb74e1dcb19cbe2dc6799852a"
+}

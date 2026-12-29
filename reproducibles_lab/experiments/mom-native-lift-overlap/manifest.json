@@ -1,0 +1,31 @@
+{
+  "schema": 1,
+  "id": "mom-native-lift-overlap",
+  "title": "Native inference and lift coverage boundary",
+  "category": "mom",
+  "claim": "Native compiler emits and runs scalar/FP/inference sample; integer qdot lifter materializes both compiler and GCC input; exact historical FP/SIMD/whole-ELF/syscall boundaries recorded.",
+  "limits": "Selected pure integer functions are executed after lift; other lifts/materialization failures expected, no original syscall execution, no cross-OS application or GEODE claim.",
+  "status": "runnable",
+  "mantle": {
+    "commit": "11091c357bd4d8c6252a66b8469199e54676438a",
+    "seed_sha256": "8496df30c6aee917f71a17cd4ddb761a73620c23d771c4fb118b001c862b0299",
+    "seed_path": "ubeloer_primitives/self_compiler/bootstrap/seeds/rc2.seed"
+  },
+  "dependencies": [
+    "git",
+    "gcc",
+    "bash",
+    "objdump",
+    "readelf",
+    "sha256sum"
+  ],
+  "expected": "13 historical input panels incl two qdot native RAX42; remaining failures match recorded lift/materialization boundary.",
+  "expected_checks": 13,
+  "provenance": [
+    {
+      "archive": "Mantle-lift-native-overlap-11091c3.tar.xz",
+      "sha256": "1b3312a1d156745068e3da54073cf0091d7481f25b10ab458614a0d63a1b4d27",
+      "kind": "Authored independent C and native fixtures"
+    }
+  ]
+}

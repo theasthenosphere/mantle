@@ -1,0 +1,27 @@
+{
+  "schema": 1,
+  "id": "mom-elf-pe-native-dropin",
+  "title": "Scalar ELF and PE native materialization",
+  "category": "mom",
+  "claim": "Independent C, Python integer oracle, MOM interpreter and native lifted ELF agree for pure scalar function; Linux and Microsoft x64 ABI source fixtures.",
+  "limits": "Synthetic GCC-generated ELF64 relocatable and PE32+ packaged fixture, not arbitrary Windows EXEs or system ABI compatibility.",
+  "status": "runnable",
+  "mantle": {
+    "commit": "a6eb9fbbfad82df3c94b0f87d9cdf3063a9c98b4",
+    "seed_sha256": "8496df30c6aee917f71a17cd4ddb761a73620c23d771c4fb118b001c862b0299",
+    "seed_path": "ubeloer_primitives/self_compiler/bootstrap/seeds/rc2.seed"
+  },
+  "dependencies": [
+    "git",
+    "gcc"
+  ],
+  "expected": "32/32 exact; 16 per source format.",
+  "provenance": [
+    {
+      "archive": "Mantle-targeted-dropin-a6eb9fbb.tar.xz",
+      "sha256": "f2b7ae7bfa299b45154d91cc85becfec2f545b0b29af94c3ffb78f4c249fa244",
+      "kind": "Authored C test and independently observed receipts; checkout provides fixture helpers"
+    }
+  ],
+  "expected_checks": 32
+}

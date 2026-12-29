@@ -1,0 +1,31 @@
+{
+  "schema": 1,
+  "id": "utf8-readonly-and-string-surface",
+  "title": "UTF-8 read-only port and historical string surface",
+  "category": "native-ports",
+  "claim": "Native byte-vector UTF8 port exactly matches original C utf8.h output for 14 read-only APIs on 410 paired texts; 49 direct language probes record boundaries.",
+  "limits": "Not full mutable UTF8 library or built-in Unicode semantics. 36 of 49 historical built-in probes mismatched; this historical failure is expected, not an assertion against later compilers.",
+  "status": "runnable",
+  "mantle": {
+    "commit": "6db101210fe11815a0c88545299ab8448b400c9c",
+    "seed_sha256": "e97ad206d2951cd96bacc87f41741c15ed3de5ebe1f4a24bbb0c1d1621ba152e",
+    "seed_path": "ubeloer_primitives/self_compiler/bootstrap/seeds/rc2.seed"
+  },
+  "dependencies": [
+    "git",
+    "cc"
+  ],
+  "expected": "18,326 rows exact; historical 13/49 direct probes pass. 36 historical limitations retained.",
+  "provenance": [
+    {
+      "archive": "UBELoER-UTF8-01-20261225.tar.xz",
+      "sha256": "bff46d3e3e6d5c77c166aedd64760f0fbb9af6b41ac3d5db7010045524c3cc9d",
+      "kind": "Authored native port, synthetic generator, original C header oracle"
+    },
+    {
+      "upstream": "https://github.com/sheredom/utf8.h/tree/470c80dabf32bbb92ec98aa8efe423f72c2d877e",
+      "license": "Unlicense retained"
+    }
+  ],
+  "expected_checks": 18375
+}

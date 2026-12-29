@@ -1,0 +1,11 @@
+{
+  "schema": 1,
+  "id": "opencode-recorded-native-fixtures",
+  "recorded_at": "20261229T041200Z",
+  "commit": "b814a7f566ceceab9200dc52f57935a03a721d69",
+  "seed_sha256": "c01f13a4ca2e93d3f76bbe5ed881944a9871249342f69422a533a17586898892",
+  "status": "expected-outcome-reproduced",
+  "observations": 3632,
+  "unit": "All 122 groups compile/run exit 0, 3632 embedded fixture cases, no emitted failures.",
+  "receipt_file_sha256": "c02ccac5f640ac74b701f9e0e7cd133b748c1e599928239dfac7529a7b4a88f4"
+}

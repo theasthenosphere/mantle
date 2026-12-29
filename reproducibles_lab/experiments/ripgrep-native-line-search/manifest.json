@@ -1,0 +1,31 @@
+{
+  "schema": 1,
+  "id": "ripgrep-native-line-search",
+  "title": "Ripgrep-derived single-file search",
+  "category": "native-ports",
+  "claim": "Native fixed search matches ripgrep finite corpus; original native regex arm historically matches only 194/348 and the mismatches are retained.",
+  "limits": "Single explicitly named file, no recursive traversal or full Rust app, regex mismatch expected at historical pin; does not claim parity in error outputs or large file handling.",
+  "status": "runnable",
+  "mantle": {
+    "commit": "f24d1f204c4893ade9ac37216ffcaefa05001c7e",
+    "seed_sha256": "d0dc0d185fa17c85cc70bf51ecd547850fb1b8edb3eba124a77045308c537563",
+    "seed_path": "ubeloer_primitives/self_compiler/bootstrap/seeds/rc2.seed"
+  },
+  "dependencies": [
+    "git",
+    "rg"
+  ],
+  "expected": "261/261 literal and 194/348 regex, 154 historical mismatches, oracle ripgrep 15.2.0 rev e89fff89ac.",
+  "expected_checks": 609,
+  "provenance": [
+    {
+      "archive": "ripgrep-surface-f24d-20261223.tar.xz",
+      "sha256": "78a1802162c6f38dcb0303b61002db3eccba15ac413638ce73ba40ae7203de8a",
+      "kind": "Authored native behavioral test, no upstream Rust source redistributed"
+    },
+    {
+      "upstream": "https://github.com/BurntSushi/ripgrep/tree/e89fff89ac9af12e8d4ce9d5fd07beb408ca730f",
+      "license": "No Rust source redistributed; installed executable only as oracle"
+    }
+  ]
+}

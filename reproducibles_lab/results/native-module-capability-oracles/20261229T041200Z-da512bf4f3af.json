@@ -1,0 +1,11 @@
+{
+  "schema": 1,
+  "id": "native-module-capability-oracles",
+  "recorded_at": "20261229T041200Z",
+  "commit": "a6eb9fbbfad82df3c94b0f87d9cdf3063a9c98b4",
+  "seed_sha256": "8496df30c6aee917f71a17cd4ddb761a73620c23d771c4fb118b001c862b0299",
+  "status": "expected-outcome-reproduced",
+  "observations": 135,
+  "unit": "57 native + 6 legacy SHA3, 56 north-star, 16 extension cases pass.",
+  "receipt_file_sha256": "da512bf4f3af21bae3970ce974b5be988c45db5c643a60ed7f090a515d94b47d"
+}

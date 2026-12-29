@@ -1,0 +1,11 @@
+{
+  "schema": 1,
+  "id": "utf8-readonly-and-string-surface",
+  "recorded_at": "20261229T041200Z",
+  "commit": "6db101210fe11815a0c88545299ab8448b400c9c",
+  "seed_sha256": "e97ad206d2951cd96bacc87f41741c15ed3de5ebe1f4a24bbb0c1d1621ba152e",
+  "status": "expected-outcome-reproduced",
+  "observations": 18375,
+  "unit": "18,326 rows exact; historical 13/49 direct probes pass. 36 historical limitations retained.",
+  "receipt_file_sha256": "daf813c8b7bde2c89788accd7e6dc2a80cbf927e0f6cec3e3ebb037745cfbd04"
+}

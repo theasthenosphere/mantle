@@ -1,0 +1,11 @@
+{
+  "schema": 1,
+  "id": "fzf-v1-native-differential",
+  "recorded_at": "20261229T041200Z",
+  "commit": "f24d1f204c4893ade9ac37216ffcaefa05001c7e",
+  "seed_sha256": "d0dc0d185fa17c85cc70bf51ecd547850fb1b8edb3eba124a77045308c537563",
+  "status": "expected-outcome-reproduced",
+  "observations": 2304,
+  "unit": "2,208/2,208 raw cases and 96/96 CLI ordering; Unicode table 49,792 bytes and pinned hash.",
+  "receipt_file_sha256": "71dc7aab1ec178cf802291db73a63f32dd33586d59e487168cc301f798ef032c"
+}

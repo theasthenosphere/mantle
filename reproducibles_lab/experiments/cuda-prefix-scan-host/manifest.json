@@ -1,0 +1,31 @@
+{
+  "schema": 1,
+  "id": "cuda-prefix-scan-host",
+  "title": "Batched exclusive scan host phase model",
+  "category": "cuda-host-semantics",
+  "claim": "Native Sigil scans 85 cases, original unchanged upstream NVIDIA host C++ oracle and Python streaming prefix reference agree.",
+  "limits": "CPU only, not CUDA or GPU concurrency. Historical original compiled scan MOM did not complete, separate issue.",
+  "status": "runnable",
+  "mantle": {
+    "commit": "66accfacceb34b1bd0435faa3244feaf2425bd93",
+    "seed_sha256": "d9285232acdee67cd303d835efcc764e25678bc48f749ac6a00b7081464344eb",
+    "seed_path": "ubeloer_primitives/self_compiler/bootstrap/seeds/rc2.seed"
+  },
+  "dependencies": [
+    "git",
+    "g++"
+  ],
+  "expected": "85/85 digests; native direct checks 2,979,840 output cells.",
+  "provenance": [
+    {
+      "archive": "2026-12-27_Mantle_CUDA_scan.tar.xz",
+      "sha256": "8fd3a98373ff1d49f047fd9f395f501df80159716f6e6503e4e4dd503360046f",
+      "kind": "Independent native port and oracle"
+    },
+    {
+      "upstream": "https://github.com/NVIDIA/cuda-samples/tree/0ec046d5e99d7214cc8e9fbac2cc1e66f3019878/cpp/2_Concepts_and_Techniques/scan/scan.cu",
+      "license": "BSD-3-Clause; notice retained; translation identified"
+    }
+  ],
+  "expected_checks": 2979840
+}

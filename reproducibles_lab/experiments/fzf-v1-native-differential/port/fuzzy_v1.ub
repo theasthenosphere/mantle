@@ -1,0 +1,126 @@
+// Native UBELoER translation of fzf FuzzyMatchV1 and calculateScore.
+// fzf copyright Junegunn Choi; MIT license accompanies archive.
+// Inputs are valid UTF-8. Default matching scheme; Unicode class/lower/normalization
+// table derived from pinned Go Unicode and fzf NormalizeRunes.
+fn read_u32(v: &Vec<u8>,p:usize)->i64 {
+    (v[p] as i64)+(v[p+1] as i64)*256+(v[p+2] as i64)*65536+(v[p+3] as i64)*16777216
+}
+fn prop(v:&Vec<u8>,c:i64,field:usize)->i64 {
+    let mut lo:usize=0;
+    let mut hi:usize=v.len()/16;
+    while lo+1<hi {
+        let m:usize=(lo+hi)/2;
+        if read_u32(v,m*16)<=c {lo=m;} else {hi=m;}
+    }
+    read_u32(v,lo*16+field*4)
+}
+fn fold(v:&Vec<u8>,c:i64,sensitive:bool,normalize:bool)->i64 {
+    let mut x=c;
+    if !sensitive {x=x+prop(v,x,2)-1114112;}
+    if normalize {x=x+prop(v,x,3)-1114112;}
+    x
+}
+fn decode(v:&Vec<u8>,a:usize,b:usize)->Vec<i64> {
+    let mut out:Vec<i64>=Vec::new();
+    let mut p=a;
+    while p<b {
+        let c=v[p] as i64;
+        p=p+1;
+        let mut rune=c;
+        let mut n:i64=0;
+        if c>=240 {rune=c&7;n=3;} else if c>=224 {rune=c&15;n=2;} else if c>=192 {rune=c&31;n=1;}
+        while n>0 && p<b {rune=rune*64+((v[p] as i64)&63); p=p+1;n=n-1;}
+        out.push(rune);
+    }
+    out
+}
+fn idx(i:i64,n:i64,f:bool)->usize { if f {i as usize} else {(n-i-1) as usize} }
+fn bonus(prev:i64,c:i64)->i64 {
+    if c>=1 {
+        if prev==0 {return 10;}
+        if prev==2 {return 9;}
+        if prev==1 {return 8;}
+    }
+    if (prev==3 && c==4)||(prev!=6 && c==6) {return 7;}
+    if c==1||c==2 {return 8;}
+    if c==0 {return 10;}
+    0
+}
+fn match_v1(table:&Vec<u8>,t:&Vec<i64>,p:&Vec<i64>,sensitive:bool,normalize:bool,forward:bool) {
+    let n=t.len() as i64;
+    let m=p.len() as i64;
+    if m==0 {println!("0 0 0");return;}
+    let mut i:i64=0; let mut j:i64=0;let mut start:i64= -1;let mut end:i64= -1;
+    while i<n {
+        if fold(table,t[idx(i,n,forward)],sensitive,normalize)==fold(table,p[idx(j,m,forward)],sensitive,normalize) {
+            if start<0 {start=i;}
+            j=j+1;
+            if j==m {end=i+1;break;}
+        }
+        i=i+1;
+    }
+    if end<0 {println!("-1 -1 0");return;}
+    j=m-1; i=end-1;
+    while i>=start {
+        if fold(table,t[idx(i,n,forward)],sensitive,normalize)==fold(table,p[idx(j,m,forward)],sensitive,normalize) {
+            j=j-1;
+            if j<0 {start=i;break;}
+        }
+        i=i-1;
+    }
+    if !forward {let s=n-end;end=n-start;start=s;}
+    let mut prev:i64=0;
+    if start>0 {prev=prop(table,t[(start-1) as usize],1);}
+    let mut score:i64=0;let mut gap=false;let mut consecutive:i64=0;let mut first:i64=0;
+    let mut positions:Vec<i64>=Vec::new();
+    j=0;i=start;
+    while i<end {
+        let c=t[i as usize];
+        let class=prop(table,c,1);
+        if fold(table,c,sensitive,normalize)==fold(table,p[j as usize],sensitive,normalize) {
+            positions.push(i);score=score+16;
+            let mut b=bonus(prev,class);
+            if consecutive==0 {first=b;} else {
+               if b>=8 && b>first {first=b;}
+               if first>b {b=first;}
+               if b<4 {b=4;}
+            }
+            if j==0 {score=score+b*2;} else {score=score+b;}
+            gap=false;consecutive=consecutive+1;j=j+1;
+        } else {
+            if gap {score=score-1;} else {score=score-3;}
+            gap=true;consecutive=0;first=0;
+        }
+        prev=class;i=i+1;
+    }
+    println!("{} {} {}",start,end,score);
+    let mut k:usize=0;
+    while k<positions.len(){println!("{}",positions[k]);k=k+1;}
+}
+fn run(v:&Vec<u8>,table:&Vec<u8>)->i32 {
+    let flags=(v[0] as i64)-48;
+    let mut p:usize=2;
+    while p<v.len(){if v[p]==10{break;}p=p+1;}
+    let pattern=decode(v,2,p);
+    let text=decode(v,p+1,v.len());
+    // Optional CLI simple pattern policy: do not accent-fold a query which contains
+    // explicitly accent-foldable runes (after lowercase). NFC/NFD alternatives
+    // are outside this port. Flags 0..7 still exercise the raw V1 API.
+    let mut normalize=(flags&2)!=0;
+    if (flags&8)!=0 && normalize {
+        let mut k:usize=0;
+        while k<pattern.len() {
+            let c=fold(table,pattern[k],false,false);
+            if prop(table,c,3)!=1114112 {normalize=false;break;}
+            k=k+1;
+        }
+    }
+    match_v1(table,&text,&pattern,(flags&1)!=0,normalize,(flags&4)!=0);
+    0
+}
+fn main()->i32 {
+    match std::fs::read("case.txt") {
+      Ok(v)=>{match std::fs::read("unicode.bin"){Ok(table)=>run(&v,&table),Err(_)=>1,}},
+      Err(_)=>1,
+    }
+}

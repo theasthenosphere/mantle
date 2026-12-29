@@ -1,0 +1,28 @@
+{
+  "schema": 1,
+  "id": "mom-width-and-division",
+  "title": "MOM integer width, division, and geometry parity",
+  "category": "mom",
+  "claim": "At 66accfa previously accepted width and wide division errors eliminated; native GCC/assembly reference and MOM interpreter agree across 441 observed cases.",
+  "limits": "Interpreter parity, not native materializer; older O1/O2 alignment NOP and Os INC fail closed. No full instruction set or whole-program claim.",
+  "status": "runnable",
+  "mantle": {
+    "commit": "66accfacceb34b1bd0435faa3244feaf2425bd93",
+    "seed_sha256": "d9285232acdee67cd303d835efcc764e25678bc48f749ac6a00b7081464344eb",
+    "seed_path": "ubeloer_primitives/self_compiler/bootstrap/seeds/rc2.seed"
+  },
+  "dependencies": [
+    "git",
+    "gcc",
+    "objdump"
+  ],
+  "expected": "21/21 width, 154/154 conventional plus wide division, 266/266 geometry at O0/O1.",
+  "expected_checks": 441,
+  "provenance": [
+    {
+      "archive": "2026-12-27_Mantle_66accfa_MOM_replay.tar.xz",
+      "sha256": "4d1c176b0495cbb003f5759e39848bc42b66ae195d2a7cb8726d6c593ca0766e",
+      "kind": "Authored independent C and assembly fixtures"
+    }
+  ]
+}

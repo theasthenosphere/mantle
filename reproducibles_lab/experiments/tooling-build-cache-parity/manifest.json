@@ -1,0 +1,25 @@
+{
+  "schema": 1,
+  "id": "tooling-build-cache-parity",
+  "title": "Release build-wrapper content-addressed cache and fail-closed guard parity",
+  "category": "diagnostics",
+  "claim": "At 5c742432, tools/ubeloer_build.py --cache-dir produces bit-identical verified ELF64 release artifacts across uncached, cold-miss, and warm-hit builds (without spawning the compiler on warm hits), invalidates on source edits, quarantines corrupt cache entries, and enforces Linux x86-64, MAX_SOURCE_BYTES, and executable-compiler preflight guards fail-closed even on a valid pre-populated cache.",
+  "limits": "Measures in-process build-wrapper reuse only; does not claim compiled-program runtime acceleration or protect against an untrusted/hostile cache directory.",
+  "status": "runnable",
+  "mantle": {
+    "commit": "5c7424329d2e3c60374e6fff9793ccb832e0e693",
+    "seed_sha256": "8496df30c6aee917f71a17cd4ddb761a73620c23d771c4fb118b001c862b0299",
+    "seed_path": "ubeloer_primitives/self_compiler/bootstrap/seeds/rc2.seed"
+  },
+  "dependencies": [
+    "git"
+  ],
+  "expected": "9/9 observations (5 positive cache parity/invalidation/recovery checks and 4 expected fail-closed cache-hit preflight guard rejections).",
+  "provenance": [
+    {
+      "kind": "Authored independent lab runner pinned to public commit 5c7424329d2e3c60374e6fff9793ccb832e0e693",
+      "origin": "Mantle quad-channel Antigravity build-wrapper cache and guard-parity showcase"
+    }
+  ],
+  "expected_checks": 9
+}

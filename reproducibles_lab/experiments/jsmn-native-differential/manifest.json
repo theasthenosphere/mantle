@@ -1,0 +1,31 @@
+{
+  "schema": 1,
+  "id": "jsmn-native-differential",
+  "title": "JSMN JSON tokenizer native port differential",
+  "category": "native-ports",
+  "claim": "Native tokenizer matches original MIT JSMN C token state and output under four parsing modes, including incomplete and malformed input.",
+  "limits": "Finite 546 sequences per mode; tokenizer is not complete standards validator, no general C ABI or arbitrary fabricated parser state safety.",
+  "status": "runnable",
+  "mantle": {
+    "commit": "7bc05b58a39c1e3cd7ebc4819cd04f8f5b718c25",
+    "seed_sha256": "3b28eba69dae43be55198afd5fc21928ae6c49b619489a9dfe95e36132bf14f4",
+    "seed_path": "ubeloer_primitives/self_compiler/bootstrap/seeds/rc2.seed"
+  },
+  "dependencies": [
+    "git",
+    "gcc"
+  ],
+  "expected": "2,184/2,184 differential sequences across four modes; native execution exit 0.",
+  "provenance": [
+    {
+      "archive": "2026-12-22_Cairn-JSMN-native-port.tar.xz",
+      "sha256": "4e9d95e3b09d8eb0fbc67a35a536e9690bc2655eaf83b77c6e95d79a691c9f82",
+      "kind": "Authored conversion, test runner and actual upstream oracle; added explicit process status check"
+    },
+    {
+      "upstream": "https://github.com/zserge/jsmn/tree/25647e692c7906b96ffd2b05ca54c097948e879c",
+      "license": "MIT, jsmn/LICENSE retained"
+    }
+  ],
+  "expected_checks": 2184
+}

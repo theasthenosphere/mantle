@@ -1,0 +1,11 @@
+{
+  "schema": 1,
+  "id": "jsmn-native-differential",
+  "recorded_at": "20261229T041200Z",
+  "commit": "7bc05b58a39c1e3cd7ebc4819cd04f8f5b718c25",
+  "seed_sha256": "3b28eba69dae43be55198afd5fc21928ae6c49b619489a9dfe95e36132bf14f4",
+  "status": "expected-outcome-reproduced",
+  "observations": 2184,
+  "unit": "2,184/2,184 differential sequences across four modes; native execution exit 0.",
+  "receipt_file_sha256": "9d36ed3119211af4cc79b543009cf53e0ae43bf714e191fa72f12b072cabe47a"
+}

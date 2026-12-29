@@ -1,0 +1,31 @@
+{
+  "schema": 1,
+  "id": "opencode-native-json-responses",
+  "title": "Native OpenCode-style JSON responses",
+  "category": "native-ports",
+  "claim": "135 synthetic projected response JSON objects tokenize against original C JSMN and native eight-field extraction matches independent Python JSON.",
+  "limits": "Only synthetic IDs and five fixed schema strings; no real conversations, providers, tool calls or full schema validation. Derived fields/aggregates not all per-call details.",
+  "status": "runnable",
+  "mantle": {
+    "commit": "7bc05b58a39c1e3cd7ebc4819cd04f8f5b718c25",
+    "seed_sha256": "3b28eba69dae43be55198afd5fc21928ae6c49b619489a9dfe95e36132bf14f4",
+    "seed_path": "ubeloer_primitives/self_compiler/bootstrap/seeds/rc2.seed"
+  },
+  "dependencies": [
+    "git",
+    "gcc"
+  ],
+  "expected": "135/135 token sequences 6315 token tuples and 39483 bytes; 135/135 response projections 1080 fields.",
+  "expected_checks": 270,
+  "provenance": [
+    {
+      "archive": "2026-12-22_Cairn-JSMN-native-port.tar.xz",
+      "sha256": "4e9d95e3b09d8eb0fbc67a35a536e9690bc2655eaf83b77c6e95d79a691c9f82",
+      "kind": "Synthetic response subset only (response objects unchanged, unrelated fields excluded), authored native code and actual C oracle"
+    },
+    {
+      "upstream": "https://github.com/zserge/jsmn/tree/25647e692c7906b96ffd2b05ca54c097948e879c",
+      "license": "MIT retained"
+    }
+  ]
+}

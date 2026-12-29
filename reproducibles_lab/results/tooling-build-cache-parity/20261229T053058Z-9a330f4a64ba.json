@@ -1,0 +1,11 @@
+{
+  "schema": 1,
+  "id": "tooling-build-cache-parity",
+  "recorded_at": "20261229T053058Z",
+  "commit": "5c7424329d2e3c60374e6fff9793ccb832e0e693",
+  "seed_sha256": "8496df30c6aee917f71a17cd4ddb761a73620c23d771c4fb118b001c862b0299",
+  "status": "expected-outcome-reproduced",
+  "observations": 9,
+  "unit": "9/9 observations (5 positive cache parity/invalidation/recovery checks and 4 expected fail-closed cache-hit preflight guard rejections).",
+  "receipt_canonical_sha256": "9a330f4a64ba244392adfd5d9d1eb66a41329ceefa2dbe7838aeaebb2877867a"
+}

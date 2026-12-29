@@ -1,0 +1,67 @@
+struct Entry { id:i32,vf:i32,vt:i32,tombstone:bool,embedding:Vec<f32> }
+fn contains(at:i32,vf:i32,vt:i32)->bool {
+ if vf!=0&&at<vf{return false;}
+ if vt!=0&&at>=vt{return false;}
+ true
+}
+fn vec_for(seed:i64)->Vec<f32> {
+ let mut v:Vec<f32>=Vec::new();
+ let mut state:i64=seed;
+ let mut sum:f64=0.0;
+ let mut i:usize=0;
+ while i<384{
+   state=(state*48271)%2147483647;
+   let z:f32=((state%2001)-1000) as f32;
+   v.push(z);sum=sum+(z as f64)*(z as f64);i=i+1;
+ }
+ let norm:f64=sum.sqrt();
+ i=0;
+ while i<384 {v[i]=((v[i] as f64)/norm) as f32;i=i+1;}
+ v
+}
+fn dot(a:&Vec<f32>,b:&Vec<f32>)->f32 {
+ let mut s:f32=0.0;let mut i:usize=0;
+ while i<384{s=s+a[i]*b[i];i=i+1;}
+ s
+}
+fn topk(entries:&Vec<Entry>,q:&Vec<f32>,at:i32,live:bool)->i32{
+ let mut chosen:Vec<i32>=Vec::new();
+ let mut k:usize=0;
+ while k<5 {
+  let mut best:f32=-2.0;let mut id:i32=-1;let mut i:usize=0;
+  while i<entries.len(){
+   let e:&Entry=&entries[i];let mut seen:bool=false;let mut j:usize=0;
+   while j<chosen.len(){if chosen[j]==e.id {seen=true;}j=j+1;}
+   if !seen&&contains(at,e.vf,e.vt)&&(!live||!e.tombstone){
+    let score:f32=dot(&e.embedding,q);
+    if score>best {best=score;id=e.id;}
+   }
+   i=i+1;
+  }
+  if id<0{return 1;}
+  chosen.push(id);println!("{}",id);println!("{}",best);
+  k=k+1;
+ }
+ 0
+}
+fn main()->i32{
+ let mut entries:Vec<Entry>=Vec::new();
+ let mut i:i32=0;
+ while i<32{
+  let vf:i32=if i%3==0{15}else{1};
+  let vt:i32=if i%4==0{14}else{0};
+  let tombstone:bool=i%5==0;
+  let embedding:Vec<f32>=vec_for(1001+i as i64);
+  entries.push(Entry{id:i,vf:vf,vt:vt,tombstone:tombstone,embedding:embedding});
+  i=i+1;
+ }
+ let mut q:i32=0;
+ while q<8{
+  let v:Vec<f32>=vec_for(2001+q as i64);
+  let a:i32=topk(&entries,&v,21,true);
+  let b:i32=topk(&entries,&v,5,false);
+  if a!=0||b!=0{return 1;}
+  q=q+1;
+ }
+ 0
+}

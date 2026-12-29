@@ -1,0 +1,11 @@
+{
+  "schema": 1,
+  "id": "native-pointer-memory-boundaries",
+  "recorded_at": "20261229T041200Z",
+  "commit": "b814a7f566ceceab9200dc52f57935a03a721d69",
+  "seed_sha256": "c01f13a4ca2e93d3f76bbe5ed881944a9871249342f69422a533a17586898892",
+  "status": "expected-outcome-reproduced",
+  "observations": 25,
+  "unit": "24 compile/run rows match status and stdout, 1 unresolved bare memcpy 91. Original narrative improperly counted 24 total; archived CSV has 25.",
+  "receipt_file_sha256": "2ca8dd2cc5eba6c9ced9b655d767f7ea5fc3c4968358f17f51cc0d18f4cc530c"
+}

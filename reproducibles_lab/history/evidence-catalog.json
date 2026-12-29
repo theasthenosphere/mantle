@@ -1,0 +1,869 @@
+[
+  {
+    "archive_sequence": 1,
+    "archive": "2026-12-28_Mantle_3eb5673_borrow_regression.tar.xz",
+    "sha256": "04d7ec26898bd7757f5f789dd0d13ce4671ed8fe5768e8600ea25e092fb4bd45",
+    "bytes": 16864,
+    "modules": [
+      "borrow-escape-appendix"
+    ],
+    "classification": "historical-evidence",
+    "notes": "Associated prior evidence, not independently re-executed archive-for-archive. Module manifests identify current exact runnable pin."
+  },
+  {
+    "archive_sequence": 2,
+    "archive": "2026-12-28_MANTLE_CUDA_TILED_MATMUL_3ebc405.tar.xz",
+    "sha256": "808468e4e5306a2bae64e837bc50f5333ad199a5e5c92b58060367373d3df140",
+    "bytes": 49204,
+    "modules": [
+      "cuda-tiled-matmul-host",
+      "release-verification-appendix"
+    ],
+    "classification": "historical-evidence",
+    "notes": "Associated prior evidence, not independently re-executed archive-for-archive. Module manifests identify current exact runnable pin."
+  },
+  {
+    "archive_sequence": 3,
+    "archive": "2026-12-27_Mantle_CUDA_scan.tar.xz",
+    "sha256": "8fd3a98373ff1d49f047fd9f395f501df80159716f6e6503e4e4dd503360046f",
+    "bytes": 11176,
+    "modules": [
+      "cuda-prefix-scan-host",
+      "mom-original-scan-memory-parity"
+    ],
+    "classification": "historical-evidence",
+    "notes": "Associated prior evidence, not independently re-executed archive-for-archive. Module manifests identify current exact runnable pin."
+  },
+  {
+    "archive_sequence": 4,
+    "archive": "2026-12-27_Mantle_66accfa_MOM_replay.tar.xz",
+    "sha256": "4d1c176b0495cbb003f5759e39848bc42b66ae195d2a7cb8726d6c593ca0766e",
+    "bytes": 5596,
+    "modules": [
+      "mom-width-and-division"
+    ],
+    "classification": "historical-evidence",
+    "notes": "Associated prior evidence, not independently re-executed archive-for-archive. Module manifests identify current exact runnable pin."
+  },
+  {
+    "archive_sequence": 5,
+    "archive": "2026-12-27_Mantle_3005f7b_independent.tar.xz",
+    "sha256": "e7790ae51276f3d35edfe3661ebc4ca3b9433bc83764cd2b07dade79aec180ca",
+    "bytes": 23888,
+    "modules": [
+      "mom-width-and-division",
+      "release-verification-appendix"
+    ],
+    "classification": "historical-evidence",
+    "notes": "Associated prior evidence, not independently re-executed archive-for-archive. Module manifests identify current exact runnable pin."
+  },
+  {
+    "archive_sequence": 6,
+    "archive": "2026-12-27_Mantle_CUDA_transpose.tar.xz",
+    "sha256": "dc7d182c5fd3b22652ae9847cb8ee2c8f65bb8027bfe7dc132477691dd583122",
+    "bytes": 12240,
+    "modules": [
+      "cuda-tiled-transpose-host"
+    ],
+    "classification": "historical-evidence",
+    "notes": "Associated prior evidence, not independently re-executed archive-for-archive. Module manifests identify current exact runnable pin."
+  },
+  {
+    "archive_sequence": 7,
+    "archive": "2026-12-27_Mantle_native_northstar_smoke.tar.xz",
+    "sha256": "a4a9a6f612df67fffa134abe79fc3ba2af4181f3cc09214f92b16dfb67c9c475",
+    "bytes": 2972,
+    "modules": [
+      "native-chain-and-inference-smoke",
+      "native-module-capability-oracles"
+    ],
+    "classification": "historical-evidence",
+    "notes": "Associated prior evidence, not independently re-executed archive-for-archive. Module manifests identify current exact runnable pin."
+  },
+  {
+    "archive_sequence": 8,
+    "archive": "2026-12-27_UBELoER_ffbe896_public_seed_verified.tar.xz",
+    "sha256": "3ba7f1ce2234c13194d3fdde4ee2b9063b688fa23c39ddc00019d86a6dcf6442",
+    "bytes": 15464,
+    "modules": [
+      "release-verification-appendix"
+    ],
+    "classification": "historical-evidence",
+    "notes": "Associated prior evidence, not independently re-executed archive-for-archive. Module manifests identify current exact runnable pin."
+  },
+  {
+    "archive_sequence": 9,
+    "archive": "2026-12-27_UBELoER_5f14b13_public_seed_verification.tar.xz",
+    "sha256": "1878f57f028bd8639621240020425ba97f94ed22fce0bb87d407e0adf3bb44d7",
+    "bytes": 14168,
+    "modules": [
+      "release-verification-appendix"
+    ],
+    "classification": "historical-evidence",
+    "notes": "Associated prior evidence, not independently re-executed archive-for-archive. Module manifests identify current exact runnable pin."
+  },
+  {
+    "archive_sequence": 11,
+    "archive": "2026-12-26_UBELoER-8ea1332-northstar-audit.tar.xz",
+    "sha256": "215b93c3c3f2f62ceb80b604ee1ed7a6b98451b2647be96658e1de11ea4f68ee",
+    "bytes": 54276,
+    "modules": [
+      "native-chain-and-inference-smoke",
+      "native-module-capability-oracles",
+      "os-crypto-primitive-oracles"
+    ],
+    "classification": "historical-evidence",
+    "notes": "Associated prior evidence, not independently re-executed archive-for-archive. Module manifests identify current exact runnable pin."
+  },
+  {
+    "archive_sequence": 12,
+    "archive": "2026-12-25_UBELoER_40e7f95_maturity_gate.tar.xz",
+    "sha256": "d454a5b2d96ced72ad95b7e13035ffdcc644d9a21a35357d9a6eda2e66c88034",
+    "bytes": 34804,
+    "modules": [
+      "release-verification-appendix",
+      "ripgrep-native-line-search"
+    ],
+    "classification": "historical-evidence",
+    "notes": "Associated prior evidence, not independently re-executed archive-for-archive. Module manifests identify current exact runnable pin."
+  },
+  {
+    "archive_sequence": 13,
+    "archive": "2026-12-25_UBELoER_a6d933a_toolchain_gate.tar.xz",
+    "sha256": "fde263b913dcab8ad796615f09b5738c6fd081081d155dd3707cdf472f15d255",
+    "bytes": 30896,
+    "modules": [
+      "release-verification-appendix",
+      "ripgrep-native-line-search"
+    ],
+    "classification": "historical-evidence",
+    "notes": "Associated prior evidence, not independently re-executed archive-for-archive. Module manifests identify current exact runnable pin."
+  },
+  {
+    "archive_sequence": 14,
+    "archive": "2026-12-25_UBELoER_6d8f86a_seed_and_ripgrep.tar.xz",
+    "sha256": "7c275cdf0f9122d2799e8f084dbb40d470736624a8b9c21d37b3e34fd2f6c928",
+    "bytes": 34420,
+    "modules": [
+      "release-verification-appendix",
+      "ripgrep-native-line-search"
+    ],
+    "classification": "historical-evidence",
+    "notes": "Associated prior evidence, not independently re-executed archive-for-archive. Module manifests identify current exact runnable pin."
+  },
+  {
+    "archive_sequence": 15,
+    "archive": "2026-12-25_UBELoER_d5f470f_published_seed_gate.tar.xz",
+    "sha256": "4b195d2099dc2eefee9c359f0a325d4606bf4f42cef8946548964ebd46bec102",
+    "bytes": 29148,
+    "modules": [
+      "release-verification-appendix",
+      "ripgrep-native-line-search"
+    ],
+    "classification": "historical-evidence",
+    "notes": "Associated prior evidence, not independently re-executed archive-for-archive. Module manifests identify current exact runnable pin."
+  },
+  {
+    "archive_sequence": 16,
+    "archive": "UBELoER-b8de11d-20261225.tar.xz",
+    "sha256": "c7185d9bad83964aa2f9bbed7b54b7ebfc8ff47ce7d6ff62826a963d4640393e",
+    "bytes": 2066296,
+    "modules": [
+      "fzf-v1-native-differential",
+      "opencode-recorded-native-fixtures",
+      "release-verification-appendix",
+      "stamtide-temporal-and-ranking"
+    ],
+    "classification": "historical-evidence",
+    "notes": "Associated prior evidence, not independently re-executed archive-for-archive. Module manifests identify current exact runnable pin."
+  },
+  {
+    "archive_sequence": 17,
+    "archive": "UBELoER-6db1012-20261224.tar.xz",
+    "sha256": "02c7f9af8f94314b07d4d164096b5ce0d7a9fa2770695ce9ac403793a08fa902",
+    "bytes": 21468,
+    "modules": [
+      "release-verification-appendix"
+    ],
+    "classification": "historical-evidence",
+    "notes": "Associated prior evidence, not independently re-executed archive-for-archive. Module manifests identify current exact runnable pin."
+  },
+  {
+    "archive_sequence": 18,
+    "archive": "UBELoER-0c2e70e-20261224.tar.xz",
+    "sha256": "c65c185251a4665794f316344e38bfdc8568056def153e53707bbffb196f24ab",
+    "bytes": 23100,
+    "modules": [
+      "release-verification-appendix"
+    ],
+    "classification": "historical-evidence",
+    "notes": "Associated prior evidence, not independently re-executed archive-for-archive. Module manifests identify current exact runnable pin."
+  },
+  {
+    "archive_sequence": 19,
+    "archive": "UBELoER-0720278-20261224.tar.xz",
+    "sha256": "a845a0d5a04c7957e8940170fe5eaa340192ce4271c461d2a45f5c9d1e10b309",
+    "bytes": 162280,
+    "modules": [
+      "inih-native-differential",
+      "jsmn-native-differential",
+      "opencode-recorded-native-fixtures",
+      "release-verification-appendix",
+      "stamtide-temporal-and-ranking"
+    ],
+    "classification": "historical-evidence",
+    "notes": "Associated prior evidence, not independently re-executed archive-for-archive. Module manifests identify current exact runnable pin."
+  },
+  {
+    "archive_sequence": 20,
+    "archive": "UBELoER-1948337-targeted-20261224.tar.xz",
+    "sha256": "5092e6ec5c1163b50e848cfa8706189d400ec75dbc7aa56d25558b7aaf98b6ad",
+    "bytes": 9600,
+    "modules": [
+      "release-verification-appendix"
+    ],
+    "classification": "historical-evidence",
+    "notes": "Associated prior evidence, not independently re-executed archive-for-archive. Module manifests identify current exact runnable pin."
+  },
+  {
+    "archive_sequence": 21,
+    "archive": "UBELoER-3422b0b-20261224.tar.xz",
+    "sha256": "001fc5d751397f2f462a847cdf2f186edc239d00c283cf0c70d8792fce8baa7c",
+    "bytes": 1657656,
+    "modules": [
+      "fzf-v1-native-differential",
+      "inih-native-differential",
+      "jsmn-native-differential",
+      "opencode-recorded-native-fixtures",
+      "release-verification-appendix",
+      "stamtide-temporal-and-ranking"
+    ],
+    "classification": "historical-evidence",
+    "notes": "Associated prior evidence, not independently re-executed archive-for-archive. Module manifests identify current exact runnable pin."
+  },
+  {
+    "archive_sequence": 22,
+    "archive": "f24d-regression-20261223.tar.xz",
+    "sha256": "144a8e8b65d5a5c2a09e9cca937890192823353065455c70b4cee96815a1dc9c",
+    "bytes": 699492,
+    "modules": [
+      "fzf-v1-native-differential",
+      "inih-native-differential",
+      "jsmn-native-differential",
+      "opencode-recorded-native-fixtures",
+      "release-verification-appendix",
+      "stamtide-temporal-and-ranking",
+      "tinyexpr-native-differential"
+    ],
+    "classification": "historical-evidence",
+    "notes": "Associated prior evidence, not independently re-executed archive-for-archive. Module manifests identify current exact runnable pin."
+  },
+  {
+    "archive_sequence": 23,
+    "archive": "2026-12-23_stamtide_b814a7f-regression.tar.xz",
+    "sha256": "63aae2846a8ed0c0d8e02082142a18c3d95aac22c86bc17e3a7f1f5c675b4363",
+    "bytes": 27380,
+    "modules": [
+      "stamtide-temporal-and-ranking"
+    ],
+    "classification": "historical-evidence",
+    "notes": "Associated prior evidence, not independently re-executed archive-for-archive. Module manifests identify current exact runnable pin."
+  },
+  {
+    "archive_sequence": 25,
+    "archive": "CAIRN-UBELoER-r15-dfd512a-fixpoint-20261222.tar.xz",
+    "sha256": "9c684066f04883dbfdc2f8c6864971ea865162b019175e120291121ae5db008b",
+    "bytes": 514160,
+    "modules": [
+      "jsmn-native-differential",
+      "native-c-surface-recon",
+      "opencode-recorded-native-fixtures",
+      "release-verification-appendix",
+      "stamtide-temporal-and-ranking",
+      "tinyexpr-native-differential"
+    ],
+    "classification": "historical-evidence",
+    "notes": "Associated prior evidence, not independently re-executed archive-for-archive. Module manifests identify current exact runnable pin."
+  },
+  {
+    "archive_sequence": 26,
+    "archive": "CAIRN-UBELoER-r8-3bf6c02-retest-20261222.tar.xz",
+    "sha256": "ca71086d6c5ce8f3bee2ab56d3e6e8ecf67d36cdaf647663998b153931b166f1",
+    "bytes": 533440,
+    "modules": [
+      "jsmn-native-differential",
+      "native-c-surface-recon",
+      "opencode-recorded-native-fixtures",
+      "release-verification-appendix",
+      "stamtide-temporal-and-ranking",
+      "tinyexpr-native-differential"
+    ],
+    "classification": "historical-evidence",
+    "notes": "Associated prior evidence, not independently re-executed archive-for-archive. Module manifests identify current exact runnable pin."
+  },
+  {
+    "archive_sequence": 27,
+    "archive": "CAIRN-UBELOER-interim-85b44cd-20261222.tar.xz",
+    "sha256": "083afff75c59662c31eb35d67016fb33bfe0cc7e935c99b18c547cf6357a6080",
+    "bytes": 4112,
+    "modules": [
+      "native-c-surface-recon",
+      "release-verification-appendix"
+    ],
+    "classification": "historical-evidence",
+    "notes": "Associated prior evidence, not independently re-executed archive-for-archive. Module manifests identify current exact runnable pin."
+  },
+  {
+    "archive_sequence": 28,
+    "archive": "stamtide-7bc05b5-regression.tar.xz",
+    "sha256": "15a75ca193e0cdc4f6d1fa557ef21138bec1aaebf935c404b110eb497c5dd197",
+    "bytes": 24072,
+    "modules": [
+      "stamtide-temporal-and-ranking"
+    ],
+    "classification": "historical-evidence",
+    "notes": "Associated prior evidence, not independently re-executed archive-for-archive. Module manifests identify current exact runnable pin."
+  },
+  {
+    "archive_sequence": 29,
+    "archive": "2026-12-22_STAM-TIDE_d0f77ac_regression.tar.xz",
+    "sha256": "f99f131c0ff20169ec9d0f112227bab558310745631d3b0242e99c0c8b9e5021",
+    "bytes": 20772,
+    "modules": [
+      "stamtide-temporal-and-ranking"
+    ],
+    "classification": "historical-evidence",
+    "notes": "Associated prior evidence, not independently re-executed archive-for-archive. Module manifests identify current exact runnable pin."
+  },
+  {
+    "archive_sequence": 30,
+    "archive": "2026-12-22_STAM-TIDE_old_seed_expanded.tar.xz",
+    "sha256": "ba39c83411cbaef2fdb9cbffb560436e90c129bf1e67cd49da40650180614e5e",
+    "bytes": 15444,
+    "modules": [
+      "stamtide-temporal-and-ranking"
+    ],
+    "classification": "historical-evidence",
+    "notes": "Associated prior evidence, not independently re-executed archive-for-archive. Module manifests identify current exact runnable pin."
+  },
+  {
+    "archive_sequence": 31,
+    "archive": "2026-12-22_0640_STAM-TIDE_TinyExpr_baseline_recheck.tar.xz",
+    "sha256": "f2e583e2ebf56599861a6a6289babe66183058215454f10182b0a5a34b58a867",
+    "bytes": 15112,
+    "modules": [
+      "stamtide-temporal-and-ranking",
+      "tinyexpr-native-differential"
+    ],
+    "classification": "historical-evidence",
+    "notes": "Associated prior evidence, not independently re-executed archive-for-archive. Module manifests identify current exact runnable pin."
+  },
+  {
+    "archive_sequence": 32,
+    "archive": "2026-12-21_UBELoER_STAM-TIDE_pilot.zip",
+    "sha256": "b2b84e4bdb98c2682df52ff57bb7975ae225ae640a89baef563175de7bba0c54",
+    "bytes": 14763,
+    "modules": [
+      "stamtide-temporal-and-ranking"
+    ],
+    "classification": "historical-evidence",
+    "notes": "Associated prior evidence, not independently re-executed archive-for-archive. Module manifests identify current exact runnable pin."
+  },
+  {
+    "archive_sequence": 33,
+    "archive": "ripgrep-surface-f24d-20261223.tar.xz",
+    "sha256": "78a1802162c6f38dcb0303b61002db3eccba15ac413638ce73ba40ae7203de8a",
+    "bytes": 20236,
+    "modules": [
+      "ripgrep-native-line-search"
+    ],
+    "classification": "historical-evidence",
+    "notes": "Associated prior evidence, not independently re-executed archive-for-archive. Module manifests identify current exact runnable pin."
+  },
+  {
+    "archive_sequence": 34,
+    "archive": "fzf-port-f24d-20261223.tar.xz",
+    "sha256": "2e43a6155e4a9b1013ad29e8187f90ee84792ec20f2c1901bb00bca67a9a3907",
+    "bytes": 552328,
+    "modules": [
+      "fzf-v1-native-differential"
+    ],
+    "classification": "historical-evidence",
+    "notes": "Associated prior evidence, not independently re-executed archive-for-archive. Module manifests identify current exact runnable pin."
+  },
+  {
+    "archive_sequence": 35,
+    "archive": "2026-12-23_opencode_b814a7f-regression.tar.xz",
+    "sha256": "183eca8bde8c8615cd6b690234a6320c2932f5b214d994685f0d130c29e2cfcf",
+    "bytes": 173252,
+    "modules": [
+      "opencode-native-json-responses",
+      "opencode-recorded-native-fixtures"
+    ],
+    "classification": "historical-evidence",
+    "notes": "Associated prior evidence, not independently re-executed archive-for-archive. Module manifests identify current exact runnable pin."
+  },
+  {
+    "archive_sequence": 36,
+    "archive": "opencode-7bc05b5-regression.tar.xz",
+    "sha256": "8acf3c690e8bdf38ea8a8ec7c2ca998dd3384cf425c0535cda752b33b21d735e",
+    "bytes": 146272,
+    "modules": [
+      "opencode-recorded-native-fixtures"
+    ],
+    "classification": "historical-evidence",
+    "notes": "Associated prior evidence, not independently re-executed archive-for-archive. Module manifests identify current exact runnable pin."
+  },
+  {
+    "archive_sequence": 37,
+    "archive": "2026-12-22_OpenCode_d0f77ac_regression.tar.xz",
+    "sha256": "4639f63a161eb301023f6de0d860b50d8713bc24ee61a81e5d7513b73914ce93",
+    "bytes": 140820,
+    "modules": [
+      "opencode-recorded-native-fixtures"
+    ],
+    "classification": "historical-evidence",
+    "notes": "Associated prior evidence, not independently re-executed archive-for-archive. Module manifests identify current exact runnable pin."
+  },
+  {
+    "archive_sequence": 38,
+    "archive": "2026-12-22_OpenCode_UBELoER_checkpoint01.tar.xz",
+    "sha256": "41970295c8228e56caeb102f8cdb0bfc1b414fdf44a8dec82f3652d49e01e1ca",
+    "bytes": 750652,
+    "modules": [
+      "opencode-recorded-native-fixtures"
+    ],
+    "classification": "historical-evidence",
+    "notes": "Associated prior evidence, not independently re-executed archive-for-archive. Module manifests identify current exact runnable pin."
+  },
+  {
+    "archive_sequence": 39,
+    "archive": "UBELoER-UTF8-01-20261225.tar.xz",
+    "sha256": "bff46d3e3e6d5c77c166aedd64760f0fbb9af6b41ac3d5db7010045524c3cc9d",
+    "bytes": 143244,
+    "modules": [
+      "utf8-readonly-and-string-surface"
+    ],
+    "classification": "historical-evidence",
+    "notes": "Associated prior evidence, not independently re-executed archive-for-archive. Module manifests identify current exact runnable pin."
+  },
+  {
+    "archive_sequence": 40,
+    "archive": "inih-port-f24d-20261223.tar.xz",
+    "sha256": "9627f9abfd5045bd8300de44096e9d05f8cd39f282626050d7cb316dc66ba64a",
+    "bytes": 75220,
+    "modules": [
+      "inih-native-differential"
+    ],
+    "classification": "historical-evidence",
+    "notes": "Associated prior evidence, not independently re-executed archive-for-archive. Module manifests identify current exact runnable pin."
+  },
+  {
+    "archive_sequence": 41,
+    "archive": "2026-12-23_recon_b814a7f-regression.tar.xz",
+    "sha256": "b57d68a1d50f36ebc789cfe4f8c5e1b093a835c12fca3db6759219eeaf3954a3",
+    "bytes": 25976,
+    "modules": [
+      "native-c-surface-recon"
+    ],
+    "classification": "historical-evidence",
+    "notes": "Associated prior evidence, not independently re-executed archive-for-archive. Module manifests identify current exact runnable pin."
+  },
+  {
+    "archive_sequence": 42,
+    "archive": "2026-12-23_cr02_b814a7f-regression.tar.xz",
+    "sha256": "bbfcc6a9b3124ab921747b2f0a51ec533de35a383a7dc76056ea811ba6bee526",
+    "bytes": 9220,
+    "modules": [
+      "native-pointer-memory-boundaries"
+    ],
+    "classification": "historical-evidence",
+    "notes": "Associated prior evidence, not independently re-executed archive-for-archive. Module manifests identify current exact runnable pin."
+  },
+  {
+    "archive_sequence": 43,
+    "archive": "2026-12-23_jsmn_b814a7f-regression.tar.xz",
+    "sha256": "b937c598c1b4e456a04a201417f665f287957e722baf33e945eed43e5db70b57",
+    "bytes": 121508,
+    "modules": [
+      "jsmn-native-differential",
+      "opencode-native-json-responses"
+    ],
+    "classification": "historical-evidence",
+    "notes": "Associated prior evidence, not independently re-executed archive-for-archive. Module manifests identify current exact runnable pin."
+  },
+  {
+    "archive_sequence": 44,
+    "archive": "2026-12-23_tinyexpr_b814a7f-regression.tar.xz",
+    "sha256": "e7df5ff0ac0df7a6b1a88838625d6a0bd55d16f306c40ae812e1cdf1d16d78a8",
+    "bytes": 121596,
+    "modules": [
+      "tinyexpr-native-differential"
+    ],
+    "classification": "historical-evidence",
+    "notes": "Associated prior evidence, not independently re-executed archive-for-archive. Module manifests identify current exact runnable pin."
+  },
+  {
+    "archive_sequence": 45,
+    "archive": "CAIRN-CR02-4b6f216-20261223.tar.xz",
+    "sha256": "66d962c83ff0eed48f5402e4eb1f31aafc0d632482d4d43a6bb6d16328de25e8",
+    "bytes": 6972,
+    "modules": [
+      "native-pointer-memory-boundaries"
+    ],
+    "classification": "historical-evidence",
+    "notes": "Associated prior evidence, not independently re-executed archive-for-archive. Module manifests identify current exact runnable pin."
+  },
+  {
+    "archive_sequence": 46,
+    "archive": "CAIRN-UBELoER-C-replacement-recon-20261222.tar.xz",
+    "sha256": "dee6edddb7258ca1bdbdfa9a0ff069e785bb6efa0ce55c8ac2d2a5ee5e8ae342",
+    "bytes": 8040,
+    "modules": [
+      "native-c-surface-recon"
+    ],
+    "classification": "historical-evidence",
+    "notes": "Associated prior evidence, not independently re-executed archive-for-archive. Module manifests identify current exact runnable pin."
+  },
+  {
+    "archive_sequence": 47,
+    "archive": "2026-12-22_Cairn-JSMN-native-port.tar.xz",
+    "sha256": "4e9d95e3b09d8eb0fbc67a35a536e9690bc2655eaf83b77c6e95d79a691c9f82",
+    "bytes": 110108,
+    "modules": [
+      "jsmn-native-differential",
+      "opencode-native-json-responses"
+    ],
+    "classification": "historical-evidence",
+    "notes": "Associated prior evidence, not independently re-executed archive-for-archive. Module manifests identify current exact runnable pin."
+  },
+  {
+    "archive_sequence": 48,
+    "archive": "tinyexpr-7bc05b5-regression.tar.xz",
+    "sha256": "95abe181977b313e14c59ac21916f45f3fc29927bf5a7091b94822f260cf1d28",
+    "bytes": 116852,
+    "modules": [
+      "tinyexpr-native-differential"
+    ],
+    "classification": "historical-evidence",
+    "notes": "Associated prior evidence, not independently re-executed archive-for-archive. Module manifests identify current exact runnable pin."
+  },
+  {
+    "archive_sequence": 49,
+    "archive": "2026-12-22_TinyExpr_d0f77ac_causal_regression.tar.xz",
+    "sha256": "8ab377f67860df00cc4d6eb2656f100dd5a86e8b6e628bd17e068a9d7dc69566",
+    "bytes": 239568,
+    "modules": [
+      "tinyexpr-native-differential"
+    ],
+    "classification": "historical-evidence",
+    "notes": "Associated prior evidence, not independently re-executed archive-for-archive. Module manifests identify current exact runnable pin."
+  },
+  {
+    "archive_sequence": 50,
+    "archive": "2026-12-22_8256722_TinyExpr_preflight_build_blocker.tar.xz",
+    "sha256": "3ee5d67829c13bf4bd1bd47cf86f1184dcf6c7b7e0804838bf94af7e20e15b14",
+    "bytes": 391336,
+    "modules": [
+      "tinyexpr-native-differential"
+    ],
+    "classification": "historical-evidence",
+    "notes": "Associated prior evidence, not independently re-executed archive-for-archive. Module manifests identify current exact runnable pin."
+  },
+  {
+    "archive_sequence": 51,
+    "archive": "2026-12-21_TinyExpr_UBELoER_port.tar.xz",
+    "sha256": "2e2b260c33f40760710eed0c69a14e96bcbb4e8dbd41cf996aeddea9d7d42c54",
+    "bytes": 29612,
+    "modules": [
+      "tinyexpr-native-differential"
+    ],
+    "classification": "historical-evidence",
+    "notes": "Associated prior evidence, not independently re-executed archive-for-archive. Module manifests identify current exact runnable pin."
+  },
+  {
+    "archive_sequence": 52,
+    "archive": "Mantle-targeted-dropin-a6eb9fbb.tar.xz",
+    "sha256": "f2b7ae7bfa299b45154d91cc85becfec2f545b0b29af94c3ffb78f4c249fa244",
+    "bytes": 6844,
+    "modules": [
+      "mom-elf-pe-native-dropin"
+    ],
+    "classification": "historical-evidence",
+    "notes": "Associated prior evidence, not independently re-executed archive-for-archive. Module manifests identify current exact runnable pin."
+  },
+  {
+    "archive_sequence": 53,
+    "archive": "Mantle-prefix-scan-differential-11091c3.tar.xz",
+    "sha256": "f60763a8bc02b2d519802dd2f3b34f86bc7acb8059cce327554a93ab5818c748",
+    "bytes": 19192,
+    "modules": [
+      "mom-prefix-scan-binary-differential"
+    ],
+    "classification": "historical-evidence",
+    "notes": "Associated prior evidence, not independently re-executed archive-for-archive. Module manifests identify current exact runnable pin."
+  },
+  {
+    "archive_sequence": 54,
+    "archive": "Mantle-prefix-scan-bridge-11091c3.tar.xz",
+    "sha256": "6afab0937b727610aec230d878a3db018b53fd46f73f5e4736aea89fec85a196",
+    "bytes": 12280,
+    "modules": [
+      "mom-prefix-scan-bridge"
+    ],
+    "classification": "historical-evidence",
+    "notes": "Associated prior evidence, not independently re-executed archive-for-archive. Module manifests identify current exact runnable pin."
+  },
+  {
+    "archive_sequence": 55,
+    "archive": "Mantle-lift-native-overlap-11091c3.tar.xz",
+    "sha256": "1b3312a1d156745068e3da54073cf0091d7481f25b10ab458614a0d63a1b4d27",
+    "bytes": 4256,
+    "modules": [
+      "mom-native-lift-overlap"
+    ],
+    "classification": "historical-evidence",
+    "notes": "Associated prior evidence, not independently re-executed archive-for-archive. Module manifests identify current exact runnable pin."
+  },
+  {
+    "archive_sequence": 56,
+    "archive": "Mantle-maturity-audit-20261228-7e54bae.tar.xz",
+    "sha256": "b78310dcdae69d424edf37ff3a4a804eefcb90805000b1daa81a42fab96f8f9d",
+    "bytes": 9224,
+    "modules": [
+      "checker-cache-20261228",
+      "native-chain-and-inference-smoke",
+      "native-module-capability-oracles",
+      "os-crypto-primitive-oracles"
+    ],
+    "classification": "historical-evidence",
+    "notes": "Associated prior evidence, not independently re-executed archive-for-archive. Module manifests identify current exact runnable pin."
+  },
+  {
+    "archive_sequence": 58,
+    "archive": "2026-12-28_MANTLE_OVERNIGHT_0c442ac_VERIFICATION.tar.xz",
+    "sha256": "6697ee8292f2e7540d9bee5d935414da1a77eb3331ca497d9d11e59ee1363875",
+    "bytes": 3418772,
+    "modules": [
+      "release-verification-appendix"
+    ],
+    "classification": "historical-evidence",
+    "notes": "Associated prior evidence, not independently re-executed archive-for-archive. Module manifests identify current exact runnable pin."
+  },
+  {
+    "archive_sequence": 59,
+    "archive": "2026-12-28_MANTLE_b46b5a5_PUBLIC_VERIFICATION.tar.xz",
+    "sha256": "1fb3ac842f721df2d6d164e33362af613f280f7054f51d2c283e0900218b1869",
+    "bytes": 3414036,
+    "modules": [
+      "release-verification-appendix"
+    ],
+    "classification": "historical-evidence",
+    "notes": "Associated prior evidence, not independently re-executed archive-for-archive. Module manifests identify current exact runnable pin."
+  },
+  {
+    "archive_sequence": 60,
+    "archive": "2026-12-28_MANTLE_7a720ba_PUBLIC_VERIFICATION.tar.xz",
+    "sha256": "b5e3d30a1938c3424215f3c7b9166a9e289d17bbc9f31343c874a89f1126d720",
+    "bytes": 3410860,
+    "modules": [
+      "release-verification-appendix"
+    ],
+    "classification": "historical-evidence",
+    "notes": "Associated prior evidence, not independently re-executed archive-for-archive. Module manifests identify current exact runnable pin."
+  },
+  {
+    "archive_sequence": 61,
+    "archive": "2026-12-28_MANTLE_859e9f2_PUBLIC_VERIFICATION.tar.xz",
+    "sha256": "738e0aac1d4f0b6325c5485a2c35d00c246eaec6b66b9137872a24b16b0c98ec",
+    "bytes": 3409196,
+    "modules": [
+      "release-verification-appendix"
+    ],
+    "classification": "historical-evidence",
+    "notes": "Associated prior evidence, not independently re-executed archive-for-archive. Module manifests identify current exact runnable pin."
+  },
+  {
+    "archive_sequence": 62,
+    "archive": "2026-12-28_MANTLE_bed3009_PUBLIC_VERIFICATION.tar.xz",
+    "sha256": "b50f8560238fec7d0236c0a360d227ad629f9bad849f4cf7e7ac74c8e3fae919",
+    "bytes": 3406604,
+    "modules": [
+      "release-verification-appendix"
+    ],
+    "classification": "historical-evidence",
+    "notes": "Associated prior evidence, not independently re-executed archive-for-archive. Module manifests identify current exact runnable pin."
+  },
+  {
+    "archive_sequence": 63,
+    "archive": "2026-12-28_MANTLE_2fe20a7_PUBLIC_VERIFICATION.tar.xz",
+    "sha256": "d54631c12d6ce400defc8b7c5db344b8008550fd4bedee8c1bd9eccb45621421",
+    "bytes": 3403784,
+    "modules": [
+      "release-verification-appendix"
+    ],
+    "classification": "historical-evidence",
+    "notes": "Associated prior evidence, not independently re-executed archive-for-archive. Module manifests identify current exact runnable pin."
+  },
+  {
+    "archive_sequence": 64,
+    "archive": "2026-12-28_MANTLE_ec2724a_PUBLIC_VERIFICATION.tar.xz",
+    "sha256": "dc531fe4f541de86edcbdf1088b3683de0cdf719d8db750cc15cdd4fe2e3f25f",
+    "bytes": 3401404,
+    "modules": [
+      "release-verification-appendix"
+    ],
+    "classification": "historical-evidence",
+    "notes": "Associated prior evidence, not independently re-executed archive-for-archive. Module manifests identify current exact runnable pin."
+  },
+  {
+    "archive_sequence": 65,
+    "archive": "2026-12-28_MANTLE_962bb16_PUBLIC_VERIFICATION.tar.xz",
+    "sha256": "a59c2aedb649b4da9ef58c882728fb40ea3c7ed290e614826e5527b60d34284c",
+    "bytes": 3403600,
+    "modules": [
+      "native-integer-output-comparison",
+      "release-verification-appendix"
+    ],
+    "classification": "historical-evidence",
+    "notes": "Associated prior evidence, not independently re-executed archive-for-archive. Module manifests identify current exact runnable pin."
+  },
+  {
+    "archive_sequence": 66,
+    "archive": "2026-12-28_MANTLE_962bb16_BRANCH_SPOT.tar.xz",
+    "sha256": "93c24ab1ed3fd975580cb02b54adc9c2520b671e9b6a40874a597972692e5fe7",
+    "bytes": 3389868,
+    "modules": [
+      "native-integer-output-comparison",
+      "release-verification-appendix"
+    ],
+    "classification": "historical-evidence",
+    "notes": "Associated prior evidence, not independently re-executed archive-for-archive. Module manifests identify current exact runnable pin."
+  },
+  {
+    "archive_sequence": 67,
+    "archive": "2026-12-28_MANTLE_NATIVE_OUTPUT_COMPARISON.tar.xz",
+    "sha256": "2ddaa982efc84c0c004ab449b4dd618770e88c2e7823c0e4e4b032b0a3b0120b",
+    "bytes": 17272,
+    "modules": [
+      "native-integer-output-comparison"
+    ],
+    "classification": "historical-evidence",
+    "notes": "Associated prior evidence, not independently re-executed archive-for-archive. Module manifests identify current exact runnable pin."
+  },
+  {
+    "archive_sequence": 68,
+    "archive": "2026-12-28_MANTLE_6ffa568_PUBLIC_VERIFICATION.tar.xz",
+    "sha256": "1e3c7909f077c07f739917be05356f06e42e9aaf9cc1abc7f8f52f49b6e44dca",
+    "bytes": 3419160,
+    "modules": [
+      "release-verification-appendix"
+    ],
+    "classification": "historical-evidence",
+    "notes": "Associated prior evidence, not independently re-executed archive-for-archive. Module manifests identify current exact runnable pin."
+  },
+  {
+    "archive_sequence": 69,
+    "archive": "2026-12-28_MANTLE_718b000_PUBLIC_VERIFICATION.tar.xz",
+    "sha256": "7cf0202c98aaf48152a30eb623836d1dc8a23c7575d7132eb02fce17c71b02e7",
+    "bytes": 3413676,
+    "modules": [
+      "release-verification-appendix"
+    ],
+    "classification": "historical-evidence",
+    "notes": "Associated prior evidence, not independently re-executed archive-for-archive. Module manifests identify current exact runnable pin."
+  },
+  {
+    "archive_sequence": 70,
+    "archive": "2026-12-28_MANTLE_9efb2f3_PUBLIC_VERIFICATION.tar.xz",
+    "sha256": "d05ce429b0cec2842b88a5356b83c34cfff67a57299c3fccf95a9bc476d79caa",
+    "bytes": 3413676,
+    "modules": [
+      "release-verification-appendix"
+    ],
+    "classification": "historical-evidence",
+    "notes": "Associated prior evidence, not independently re-executed archive-for-archive. Module manifests identify current exact runnable pin."
+  },
+  {
+    "archive_sequence": 71,
+    "archive": "2026-12-27_MANTLE_076763f_PUBLIC_VERIFICATION.tar.xz",
+    "sha256": "844aa5ed0a978bf213c652e0b3c9c5fc7460413692c0a4463b6b9945c3eac4e2",
+    "bytes": 3407568,
+    "modules": [
+      "release-verification-appendix"
+    ],
+    "classification": "historical-evidence",
+    "notes": "Associated prior evidence, not independently re-executed archive-for-archive. Module manifests identify current exact runnable pin."
+  },
+  {
+    "archive_sequence": 72,
+    "archive": "2026-12-27_MANTLE_ae1f48c_PUBLIC_VERIFICATION.tar.xz",
+    "sha256": "6ed2c4551fae162cf0bd4a9723ac9196359cb030b4f35019e9a151f1107f3f57",
+    "bytes": 3411552,
+    "modules": [
+      "release-verification-appendix"
+    ],
+    "classification": "historical-evidence",
+    "notes": "Associated prior evidence, not independently re-executed archive-for-archive. Module manifests identify current exact runnable pin."
+  },
+  {
+    "archive_sequence": 73,
+    "archive": "2026-12-27_MANTLE_581607c_PUBLIC_VERIFICATION.tar.xz",
+    "sha256": "b32daaeaf40689ebcbcd357ff9ad747dab8c29f3950fe587bbb8d618bbd90abe",
+    "bytes": 3486264,
+    "modules": [
+      "release-verification-appendix"
+    ],
+    "classification": "historical-evidence",
+    "notes": "Associated prior evidence, not independently re-executed archive-for-archive. Module manifests identify current exact runnable pin."
+  },
+  {
+    "archive_sequence": 75,
+    "archive": "2026-12-27_Mantle_83a9dcb_full_gate.tar.xz",
+    "sha256": "b8dd67c2852c5370f3991317636f2672789b40e1ca0df0f8842b9414f2f0bbfd",
+    "bytes": 39152,
+    "modules": [
+      "mom-original-scan-memory-parity",
+      "release-verification-appendix"
+    ],
+    "classification": "historical-evidence",
+    "notes": "Associated prior evidence, not independently re-executed archive-for-archive. Module manifests identify current exact runnable pin."
+  },
+  {
+    "archive_sequence": 76,
+    "archive": "2026-12-27_Mantle_83a9dcb_spot_gate.tar.xz",
+    "sha256": "e78f33d11e015081de4daf0ed8e09132364d46543cf517dbfe07ab06f575ab74",
+    "bytes": 3164,
+    "modules": [
+      "mom-original-scan-memory-parity",
+      "release-verification-appendix"
+    ],
+    "classification": "historical-evidence",
+    "notes": "Associated prior evidence, not independently re-executed archive-for-archive. Module manifests identify current exact runnable pin."
+  },
+  {
+    "archive_sequence": 77,
+    "archive": "UBELoER_7c213f7_MOM_Independent_20261226.tar.xz",
+    "sha256": "a40e277f28e68f4b5b1043f6e6559fa54edcd775f1d6d2a4b655729f3d49483d",
+    "bytes": 3544,
+    "modules": [
+      "mom-width-and-division"
+    ],
+    "classification": "historical-evidence",
+    "notes": "Associated prior evidence, not independently re-executed archive-for-archive. Module manifests identify current exact runnable pin."
+  },
+  {
+    "archive_sequence": 78,
+    "archive": "2026-12-26_UBELoER_277bdc_CUDA_daily_intake.tar.xz",
+    "sha256": "ce5832c145b3648a0b25a1f0234c1fa91437a93c99598c0fcca0fe2a529848ad",
+    "bytes": 32316,
+    "modules": [
+      "native-chain-and-inference-smoke",
+      "native-module-capability-oracles",
+      "os-crypto-primitive-oracles",
+      "release-verification-appendix"
+    ],
+    "classification": "historical-evidence",
+    "notes": "Associated prior evidence, not independently re-executed archive-for-archive. Module manifests identify current exact runnable pin."
+  }
+]

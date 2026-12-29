@@ -1,0 +1,11 @@
+{
+  "schema": 1,
+  "id": "tinyexpr-native-differential",
+  "recorded_at": "20261229T041200Z",
+  "commit": "b814a7f566ceceab9200dc52f57935a03a721d69",
+  "seed_sha256": "c01f13a4ca2e93d3f76bbe5ed881944a9871249342f69422a533a17586898892",
+  "status": "expected-outcome-reproduced",
+  "observations": 1652,
+  "unit": "826/826 unique expression observations in each of 2 source variants; no assertion of independent additional examples.",
+  "receipt_file_sha256": "fd7526289b350fcda8412e10bf1871db2eba8d9358938703a2d21204a31a4848"
+}

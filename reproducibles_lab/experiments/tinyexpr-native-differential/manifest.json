@@ -1,0 +1,31 @@
+{
+  "schema": 1,
+  "id": "tinyexpr-native-differential",
+  "title": "TinyExpr numeric-expression port differential",
+  "category": "native-ports",
+  "claim": "Native TinyExpr translation and software-exp workaround both match pinned original C expressions on 826 cases each at b814, with numeric tolerance.",
+  "limits": "Finite expression observations; abs tolerance 1e-14 and rel 1e-12; NaN class not bit-exact, subnormals weakly tested, no full arbitrary bindings/error offsets/full C API/libm parity. Prior old seed had 7 failures.",
+  "status": "runnable",
+  "mantle": {
+    "commit": "b814a7f566ceceab9200dc52f57935a03a721d69",
+    "seed_sha256": "c01f13a4ca2e93d3f76bbe5ed881944a9871249342f69422a533a17586898892",
+    "seed_path": "ubeloer_primitives/self_compiler/bootstrap/seeds/rc2.seed"
+  },
+  "dependencies": [
+    "git",
+    "gcc"
+  ],
+  "expected": "826/826 unique expression observations in each of 2 source variants; no assertion of independent additional examples.",
+  "provenance": [
+    {
+      "archive": "2026-12-23_tinyexpr_b814a7f-regression.tar.xz",
+      "sha256": "e7df5ff0ac0df7a6b1a88838625d6a0bd55d16f306c40ae812e1cdf1d16d78a8",
+      "kind": "Independent port and actual original oracle; require native process exit 0 and full line count"
+    },
+    {
+      "upstream": "https://github.com/codeplea/tinyexpr/tree/ba2e32bbcc2d1e644a7e132d24c2f542821cabe0",
+      "license": "zlib, LICENSE retained, altered ports marked"
+    }
+  ],
+  "expected_checks": 1652
+}

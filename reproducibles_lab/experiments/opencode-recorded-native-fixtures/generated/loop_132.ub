@@ -1,0 +1,69 @@
+// Translation of OpenCode ai/src/loop.ts pendingCalls, stepAssistant, stepMessages, nextRequest,
+// and core/src/session/runner/index.ts reach. Typed offline projection of already-decoded records.
+// Model calls/text payloads/native metadata use interned IDs; no external execution or network.
+// Content kind: 1=tool call, 0=other. Role 1=user, 2=assistant content, 3=tool result.
+// finish_length true => no pending calls. choice 0=unset, 1=auto, 2=required, 3=tool, 4=other.
+struct Part {kind:i32,id:i32,name:i32,ns:i32,payload:i32,native:i32,hosted:bool}
+struct Pending {id:i32,name:i32,ns:i32,payload:i32,native:i32,invalid:bool,raw:i32}
+struct Frame {role:i32,kind:i32,id:i32,name:i32,ns:i32,payload:i32,native:i32}
+struct Request {choice:i32,parallel:bool,frames:Vec<Frame>}
+fn pending_calls(content:&Vec<Part>,invalid:&Vec<Part>,finish_length:bool)->Vec<Pending> {
+ let mut list:Vec<Pending>=Vec::new();if finish_length {return list;}
+ let mut k:usize=0;
+ while k<content.len(){let item:&Part=&content[k];if item.kind==1 && !item.hosted {
+ list.push(Pending{id:item.id,name:item.name,ns:item.ns,payload:item.payload,native:item.native,invalid:false,raw:0});}k=k+1;}
+ k=0;
+ while k<invalid.len(){let item:&Part=&invalid[k];list.push(Pending{id:item.id,name:item.name,ns:item.ns,payload:0,native:0,invalid:true,raw:item.payload});k=k+1;}
+ list
+}
+fn next_request(req:&Request,content:&Vec<Part>,calls:&Vec<Pending>,results:&Vec<i32>)->Request {
+ let mut frames:Vec<Frame>=Vec::new();
+ let mut j:usize=0;
+ while j<req.frames.len(){let q:&Frame=&req.frames[j];frames.push(Frame{role:q.role,kind:q.kind,id:q.id,name:q.name,ns:q.ns,payload:q.payload,native:q.native});j=j+1;}
+ // A role-2 marker preserves the assistant message even when it has no content.
+ frames.push(Frame{role:2,kind:-1,id:0,name:0,ns:0,payload:0,native:0});
+ j=0;while j<content.len(){let p:&Part=&content[j];frames.push(Frame{role:2,kind:p.kind,id:p.id,name:p.name,ns:p.ns,payload:p.payload,native:p.native});j=j+1;}
+ j=0;while j<calls.len(){let q:&Pending=&calls[j];if q.invalid {frames.push(Frame{role:2,kind:1,id:q.id,name:q.name,ns:q.ns,payload:0,native:0});}j=j+1;}
+ j=0;while j<calls.len(){let q:&Pending=&calls[j];frames.push(Frame{role:3,kind:1,id:q.id,name:q.name,ns:q.ns,payload:results[j],native:q.native});j=j+1;}
+ let mut choice:i32=req.choice;if choice==2 || choice==3{choice=1;}
+ Request{choice:choice,parallel:req.parallel,frames:frames}
+}
+// Position: 0 Fresh, 1 Continue, 2 BetweenTurns; Reach: 1 control, 2 steer, 3 input.
+fn reach(position:i32,entering:bool,steer_only:bool)->i32 {
+ if position==1 {if entering{return 1;}return 2;}
+ if steer_only{return 1;}3
+}
+fn lc_132()->i32 {let content:Vec<Part>=vec![Part{kind:0,id:0,name:0,ns:0,payload:10,native:0,hosted:false}];let invalid:Vec<Part>=vec![Part{kind:1,id:100,name:1,ns:1,payload:200,native:0,hosted:false},Part{kind:1,id:101,name:3,ns:1,payload:201,native:0,hosted:false}];let calls:Vec<Pending>=pending_calls(&content,&invalid,false);if calls.len()!=2{return 1;}
+if calls[0].id!=100 || calls[0].name!=1 || calls[0].ns!=1 || calls[0].payload!=0 || calls[0].native!=0 || calls[0].invalid!=true || calls[0].raw!=200{return 2;}
+if calls[1].id!=101 || calls[1].name!=3 || calls[1].ns!=1 || calls[1].payload!=0 || calls[1].native!=0 || calls[1].invalid!=true || calls[1].raw!=201{return 2;}
+let req:Request=Request{choice:4,parallel:true,frames:vec![Frame{role:1,kind:0,id:0,name:0,ns:0,payload:88,native:0}]};let res:Vec<i32>=vec![900,901]; let out:Request=next_request(&req,&content,&calls,&res);if out.choice!=4 || out.parallel!=true || out.frames.len()!=7{return 3;}
+if out.frames[0].role!=1 || out.frames[0].kind!=0 || out.frames[0].id!=0 || out.frames[0].name!=0 || out.frames[0].ns!=0 || out.frames[0].payload!=88 || out.frames[0].native!=0 {return 4;}
+if out.frames[1].role!=2 || out.frames[1].kind!=-1 || out.frames[1].id!=0 || out.frames[1].name!=0 || out.frames[1].ns!=0 || out.frames[1].payload!=0 || out.frames[1].native!=0 {return 4;}
+if out.frames[2].role!=2 || out.frames[2].kind!=0 || out.frames[2].id!=0 || out.frames[2].name!=0 || out.frames[2].ns!=0 || out.frames[2].payload!=10 || out.frames[2].native!=0 {return 4;}
+if out.frames[3].role!=2 || out.frames[3].kind!=1 || out.frames[3].id!=100 || out.frames[3].name!=1 || out.frames[3].ns!=1 || out.frames[3].payload!=0 || out.frames[3].native!=0 {return 4;}
+if out.frames[4].role!=2 || out.frames[4].kind!=1 || out.frames[4].id!=101 || out.frames[4].name!=3 || out.frames[4].ns!=1 || out.frames[4].payload!=0 || out.frames[4].native!=0 {return 4;}
+if out.frames[5].role!=3 || out.frames[5].kind!=1 || out.frames[5].id!=100 || out.frames[5].name!=1 || out.frames[5].ns!=1 || out.frames[5].payload!=900 || out.frames[5].native!=0 {return 4;}
+if out.frames[6].role!=3 || out.frames[6].kind!=1 || out.frames[6].id!=101 || out.frames[6].name!=3 || out.frames[6].ns!=1 || out.frames[6].payload!=901 || out.frames[6].native!=0 {return 4;}
+0 }
+
+fn lc_133()->i32 {let content:Vec<Part>=Vec::new();let invalid:Vec<Part>=vec![Part{kind:1,id:100,name:1,ns:1,payload:200,native:0,hosted:false}];let calls:Vec<Pending>=pending_calls(&content,&invalid,false);if calls.len()!=1{return 1;}
+if calls[0].id!=100 || calls[0].name!=1 || calls[0].ns!=1 || calls[0].payload!=0 || calls[0].native!=0 || calls[0].invalid!=true || calls[0].raw!=200{return 2;}
+let req:Request=Request{choice:4,parallel:true,frames:vec![Frame{role:1,kind:0,id:0,name:0,ns:0,payload:88,native:0}]};let res:Vec<i32>=vec![900]; let out:Request=next_request(&req,&content,&calls,&res);if out.choice!=4 || out.parallel!=true || out.frames.len()!=4{return 3;}
+if out.frames[0].role!=1 || out.frames[0].kind!=0 || out.frames[0].id!=0 || out.frames[0].name!=0 || out.frames[0].ns!=0 || out.frames[0].payload!=88 || out.frames[0].native!=0 {return 4;}
+if out.frames[1].role!=2 || out.frames[1].kind!=-1 || out.frames[1].id!=0 || out.frames[1].name!=0 || out.frames[1].ns!=0 || out.frames[1].payload!=0 || out.frames[1].native!=0 {return 4;}
+if out.frames[2].role!=2 || out.frames[2].kind!=1 || out.frames[2].id!=100 || out.frames[2].name!=1 || out.frames[2].ns!=1 || out.frames[2].payload!=0 || out.frames[2].native!=0 {return 4;}
+if out.frames[3].role!=3 || out.frames[3].kind!=1 || out.frames[3].id!=100 || out.frames[3].name!=1 || out.frames[3].ns!=1 || out.frames[3].payload!=900 || out.frames[3].native!=0 {return 4;}
+0 }
+
+fn lc_134()->i32 {let content:Vec<Part>=vec![Part{kind:0,id:0,name:0,ns:0,payload:10,native:0,hosted:false},Part{kind:0,id:0,name:0,ns:0,payload:11,native:0,hosted:false},Part{kind:1,id:3,name:6,ns:0,payload:9,native:1,hosted:false}];let invalid:Vec<Part>=vec![Part{kind:1,id:100,name:2,ns:3,payload:200,native:0,hosted:false},Part{kind:1,id:101,name:8,ns:0,payload:201,native:0,hosted:false},Part{kind:1,id:102,name:6,ns:0,payload:202,native:0,hosted:false}];let calls:Vec<Pending>=pending_calls(&content,&invalid,true);if calls.len()!=0{return 1;}
+let req:Request=Request{choice:2,parallel:false,frames:vec![Frame{role:1,kind:0,id:0,name:0,ns:0,payload:88,native:0}]};let res:Vec<i32>=Vec::new(); let out:Request=next_request(&req,&content,&calls,&res);if out.choice!=1 || out.parallel!=false || out.frames.len()!=5{return 3;}
+if out.frames[0].role!=1 || out.frames[0].kind!=0 || out.frames[0].id!=0 || out.frames[0].name!=0 || out.frames[0].ns!=0 || out.frames[0].payload!=88 || out.frames[0].native!=0 {return 4;}
+if out.frames[1].role!=2 || out.frames[1].kind!=-1 || out.frames[1].id!=0 || out.frames[1].name!=0 || out.frames[1].ns!=0 || out.frames[1].payload!=0 || out.frames[1].native!=0 {return 4;}
+if out.frames[2].role!=2 || out.frames[2].kind!=0 || out.frames[2].id!=0 || out.frames[2].name!=0 || out.frames[2].ns!=0 || out.frames[2].payload!=10 || out.frames[2].native!=0 {return 4;}
+if out.frames[3].role!=2 || out.frames[3].kind!=0 || out.frames[3].id!=0 || out.frames[3].name!=0 || out.frames[3].ns!=0 || out.frames[3].payload!=11 || out.frames[3].native!=0 {return 4;}
+if out.frames[4].role!=2 || out.frames[4].kind!=1 || out.frames[4].id!=3 || out.frames[4].name!=6 || out.frames[4].ns!=0 || out.frames[4].payload!=9 || out.frames[4].native!=1 {return 4;}
+0 }
+fn main()->i32 {let mut fails:i32=0;let mut status:i32=0;
+status=lc_132();if status!=0 {println!("{} {}",132,status);fails=fails+1;}
+status=lc_133();if status!=0 {println!("{} {}",133,status);fails=fails+1;}
+status=lc_134();if status!=0 {println!("{} {}",134,status);fails=fails+1;}fails}

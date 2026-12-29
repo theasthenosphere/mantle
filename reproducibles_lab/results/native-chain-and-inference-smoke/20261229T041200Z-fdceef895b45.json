@@ -1,0 +1,11 @@
+{
+  "schema": 1,
+  "id": "native-chain-and-inference-smoke",
+  "recorded_at": "20261229T041200Z",
+  "commit": "ffbe896fe2a369feb67c266e20dbe5a7a93b2e42",
+  "seed_sha256": "7a422c5697e3c274c6b085f81b8bef7f16e05820c4949300ba60719669f4a57f",
+  "status": "expected-outcome-reproduced",
+  "observations": 2,
+  "unit": "Server/client exit 0, height=2 balances 75/15/10 checkpoint match; tiny inference exits 0 and starts hi.",
+  "receipt_file_sha256": "fdceef895b457416ae16f53be5e7b5a2a8309e8d30ac276140e470c9ac12d340"
+}

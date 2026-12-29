@@ -1,0 +1,11 @@
+{
+  "schema": 1,
+  "id": "cuda-tiled-transpose-host",
+  "recorded_at": "20261229T041200Z",
+  "commit": "2592e1bc8f3d8c1bd526194717310f9b71fb4e2c",
+  "seed_sha256": "7a422c5697e3c274c6b085f81b8bef7f16e05820c4949300ba60719669f4a57f",
+  "status": "expected-outcome-reproduced",
+  "observations": 437040,
+  "unit": "36 digests match; 437,040 internal payload/write-count checks.",
+  "receipt_file_sha256": "a83ec01845f5b2d0077dd74b4967f711799dd09a5351448ef01014827f9eea72"
+}

@@ -1,0 +1,32 @@
+{
+  "schema": 1,
+  "id": "mom-original-scan-memory-parity",
+  "title": "MOM original C++ scan memory parity",
+  "category": "mom",
+  "claim": "83a9dcb lifts original CUDA Samples C++ host scan at O0/O1/O2 and matches C++ output, preserves source bytes and guards, plus memory CMP32 targeted correctness.",
+  "limits": "MOM interpreter memory model and small host buffers, not native materialization test, full application, or CUDA/GPU execution. Earlier 66accfa stalls/mismatches separately historical.",
+  "status": "runnable",
+  "mantle": {
+    "commit": "83a9dcbde5151dfcf59bfdaeaa6fca5850a4a81f",
+    "seed_sha256": "0cb24ae582dfc307728cbe2e1c4c1d2244c28bc9c3e03022b1e0c7f77820f2b2",
+    "seed_path": "ubeloer_primitives/self_compiler/bootstrap/seeds/rc2.seed"
+  },
+  "dependencies": [
+    "git",
+    "gcc",
+    "g++"
+  ],
+  "expected": "36/36 CMP32 plus 45/45 scan at each of O0/O1/O2.",
+  "expected_checks": 171,
+  "provenance": [
+    {
+      "archive": "2026-12-27_Mantle_83a9dcb_full_gate.tar.xz",
+      "sha256": "b8dd67c2852c5370f3991317636f2672789b40e1ca0df0f8842b9414f2f0bbfd",
+      "kind": "Independent original-host-binary conversion oracle"
+    },
+    {
+      "upstream": "https://github.com/NVIDIA/cuda-samples/tree/0ec046d5e99d7214cc8e9fbac2cc1e66f3019878/cpp/2_Concepts_and_Techniques/scan",
+      "license": "NVIDIA BSD-3-Clause retained"
+    }
+  ]
+}

@@ -1,0 +1,31 @@
+{
+  "schema": 1,
+  "id": "mom-prefix-scan-binary-differential",
+  "title": "Prefix scan machine-code differential",
+  "category": "mom",
+  "claim": "Nine sampled native MOM output values match reference; measure static function body sizes and instruction counts for GCC, direct compiler, and MOM. Typed array and safe bounds semantics reproduced.",
+  "limits": "Static body code sizes are not whole-program costs or dynamic timing. C UB not executed; native OOB guard expected. Code bytes vary by GCC version.",
+  "status": "runnable",
+  "mantle": {
+    "commit": "11091c357bd4d8c6252a66b8469199e54676438a",
+    "seed_sha256": "8496df30c6aee917f71a17cd4ddb761a73620c23d771c4fb118b001c862b0299",
+    "seed_path": "ubeloer_primitives/self_compiler/bootstrap/seeds/rc2.seed"
+  },
+  "dependencies": [
+    "git",
+    "gcc",
+    "bash",
+    "objdump",
+    "readelf",
+    "sha256sum"
+  ],
+  "expected": "9 sampled lifted native values and 2 explicit typed/bounds outcomes.",
+  "expected_checks": 11,
+  "provenance": [
+    {
+      "archive": "Mantle-prefix-scan-differential-11091c3.tar.xz",
+      "sha256": "f60763a8bc02b2d519802dd2f3b34f86bc7acb8059cce327554a93ab5818c748",
+      "kind": "Authored independent C and native fixtures"
+    }
+  ]
+}

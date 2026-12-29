@@ -1,0 +1,11 @@
+{
+  "schema": 1,
+  "id": "opencode-native-json-responses",
+  "recorded_at": "20261229T041200Z",
+  "commit": "7bc05b58a39c1e3cd7ebc4819cd04f8f5b718c25",
+  "seed_sha256": "3b28eba69dae43be55198afd5fc21928ae6c49b619489a9dfe95e36132bf14f4",
+  "status": "expected-outcome-reproduced",
+  "observations": 270,
+  "unit": "135/135 token sequences 6315 token tuples and 39483 bytes; 135/135 response projections 1080 fields.",
+  "receipt_file_sha256": "c9f3c7ef9d6f618b1a714af185eedf0a8b173db92607394b5bebb9ff8eae704e"
+}

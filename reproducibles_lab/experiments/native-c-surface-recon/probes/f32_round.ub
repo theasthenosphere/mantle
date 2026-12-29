@@ -1,0 +1,1 @@
+fn main()->i32 { let x: f32=16777216.0; let y: f32=1.0; let z:f32=x+y; if z==x {42}else{0} }

@@ -1,0 +1,8 @@
+fn typed(a:u32,b:u32,c:u32,d:u32,k:u32) -> u32 {
+    let x:[u32;4]=[a,b,c,d];
+    let mut acc:u32=0u32;
+    let mut i:u32=0u32;
+    while i<=k { acc=acc+x[i as usize]; i=i+1; }
+    acc
+}
+fn main() -> i32 { if typed(4294967295u32,1u32,2u32,4294967295u32,3u32)==1u32 { 42 } else { 1 } }

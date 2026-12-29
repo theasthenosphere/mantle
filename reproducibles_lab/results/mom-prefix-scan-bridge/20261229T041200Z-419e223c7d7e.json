@@ -1,0 +1,11 @@
+{
+  "schema": 1,
+  "id": "mom-prefix-scan-bridge",
+  "recorded_at": "20261229T041200Z",
+  "commit": "11091c357bd4d8c6252a66b8469199e54676438a",
+  "seed_sha256": "8496df30c6aee917f71a17cd4ddb761a73620c23d771c4fb118b001c862b0299",
+  "status": "expected-outcome-reproduced",
+  "observations": 1344,
+  "unit": "Mantle exit 42 (192 checks), 576/576 original C and 576/576 native MOM materialized cases.",
+  "receipt_file_sha256": "419e223c7d7e2d90746dbc9b4cd427df508eff82c586c3bcb62e151d1828cd43"
+}

@@ -1,0 +1,11 @@
+{
+  "schema": 1,
+  "id": "mom-original-scan-memory-parity",
+  "recorded_at": "20261229T041200Z",
+  "commit": "83a9dcbde5151dfcf59bfdaeaa6fca5850a4a81f",
+  "seed_sha256": "0cb24ae582dfc307728cbe2e1c4c1d2244c28bc9c3e03022b1e0c7f77820f2b2",
+  "status": "expected-outcome-reproduced",
+  "observations": 171,
+  "unit": "36/36 CMP32 plus 45/45 scan at each of O0/O1/O2.",
+  "receipt_file_sha256": "dd41d819b09909a96b5ab5a80d336e8f68cb6d9fcca4a6277e868ebfe93678c6"
+}

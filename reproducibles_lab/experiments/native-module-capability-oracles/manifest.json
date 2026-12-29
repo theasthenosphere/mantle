@@ -1,0 +1,25 @@
+{
+  "schema": 1,
+  "id": "native-module-capability-oracles",
+  "title": "Native ledger, inference and north-star oracles",
+  "category": "native-northstars",
+  "claim": "Pinned public scripts generate independent Python/hash/math oracles and compile/execute native module fixtures incl cryptographic and inference components; legacy SHA3 regressions included.",
+  "limits": "Public repository oracle suites separately labeled; not independent newly authored lab tests, production security, trained real-model throughput or bare-metal OS execution.",
+  "status": "runnable",
+  "mantle": {
+    "commit": "a6eb9fbbfad82df3c94b0f87d9cdf3063a9c98b4",
+    "seed_sha256": "8496df30c6aee917f71a17cd4ddb761a73620c23d771c4fb118b001c862b0299",
+    "seed_path": "ubeloer_primitives/self_compiler/bootstrap/seeds/rc2.seed"
+  },
+  "dependencies": [
+    "git"
+  ],
+  "expected": "57 native + 6 legacy SHA3, 56 north-star, 16 extension cases pass.",
+  "expected_checks": 135,
+  "provenance": [
+    {
+      "upstream": "https://github.com/theasthenosphere/mantle/tree/a6eb9fbbfad82df3c94b0f87d9cdf3063a9c98b4",
+      "license": "Apache-2.0 public repository; test sources not redistributed, executed from pinned checkout"
+    }
+  ]
+}

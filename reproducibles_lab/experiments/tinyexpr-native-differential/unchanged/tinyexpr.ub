@@ -1,0 +1,158 @@
+// Altered UBELoER port of TinyExpr (Lewis Van Winkle, Zlib); see LICENSE.
+// AST arena indices replace C's flexible array/union/callback representation.
+struct Node { op:i32, a:i32, b:i32, value:f64 }
+struct State { src:String, pos:usize, tok:i32, val:f64, depth:i32, bad:bool, nodes:Vec<Node> }
+fn peek(s:&State)->i32 {
+ if s.pos>=s.src.len() {return 0;}
+ s.src.as_bytes()[s.pos] as i32
+}
+fn digit(c:i32)->bool { c>=48 && c<=57 }
+fn alpha(c:i32)->bool { (c>=65 && c<=90)||(c>=97 && c<=122) }
+fn hex(c:i32)->i32 { if digit(c) {return c-48;} if c>=65&&c<=70{return c-55;} if c>=97&&c<=102{return c-87;} -1 }
+fn powi(a:f64,n:i64)->f64 {
+ let mut x:f64=a; let mut e:i64=n; let mut v:f64=1.0;
+ if e<0 {e=0-e;x=1.0/x;}
+ while e>0 {if e%2==1 {v=v*x;} e=e/2; x=x*x;}
+ v
+}
+fn fpow(a:f64,b:f64)->f64 {
+ if b==0.0{return 1.0;} if a==0.0 {if b<0.0{return 1.0/0.0;}return 0.0;}
+ if b>=-1000000.0 && b<=1000000.0 && (b as i64) as f64==b {return powi(a,b as i64);}
+ if a<0.0{return 0.0/0.0;}
+ (b*a.ln()).exp()
+}
+fn number(s:&mut State) {
+ let mut v:f64=0.0; let mut e:i64=0; let mut d:i32=0;
+ if peek(s)==48 && s.pos+2<s.src.len() {
+  let n:i32=s.src.as_bytes()[s.pos+1] as i32;
+  if (n==120||n==88)&&hex(s.src.as_bytes()[s.pos+2] as i32)>=0 {
+   s.pos=s.pos+2;
+   while hex(peek(s))>=0 {v=v*16.0+hex(peek(s)) as f64;s.pos=s.pos+1;}
+   s.val=v;s.tok=100;return;
+  }
+ }
+ while digit(peek(s)) {v=v*10.0+(peek(s)-48) as f64;s.pos=s.pos+1;d=d+1;}
+ if peek(s)==46 {s.pos=s.pos+1;while digit(peek(s)){v=v*10.0+(peek(s)-48) as f64;s.pos=s.pos+1;d=d+1;e=e-1;}}
+ if d==0 {s.tok=0;s.bad=true;return;}
+ if peek(s)==101||peek(s)==69 {
+  let old:usize=s.pos;s.pos=s.pos+1;let mut sign:i64=1;let mut ex:i64=0;
+  if peek(s)==43{s.pos=s.pos+1;}else{if peek(s)==45{s.pos=s.pos+1;sign=-1;}}
+  if digit(peek(s)){while digit(peek(s)){if ex<100000000{ex=ex*10+(peek(s)-48) as i64;}s.pos=s.pos+1;} e=e+sign*ex;}
+  else{s.pos=old;}
+ }
+ if e!=0&&v!=0.0 {if e<0 && e>=-22 {v=v/powi(10.0,0-e);}else{v=v*fpow(10.0,e as f64);}}
+ s.val=v;s.tok=100;
+}
+fn namecode(n:&String)->i32 {
+ if n=="abs"{return 201;} if n=="acos"{return 202;} if n=="asin"{return 203;}
+ if n=="atan"{return 204;} if n=="atan2"{return 205;} if n=="ceil"{return 206;}
+ if n=="cos"{return 207;} if n=="cosh"{return 208;} if n=="e"{return 209;}
+ if n=="exp"{return 210;} if n=="fac"{return 211;} if n=="floor"{return 212;}
+ if n=="ln"{return 213;} if n=="log"||n=="log10"{return 214;}
+ if n=="ncr"{return 215;} if n=="npr"{return 216;} if n=="pi"{return 217;}
+ if n=="pow"{return 218;} if n=="sin"{return 219;} if n=="sinh"{return 220;}
+ if n=="sqrt"{return 221;} if n=="tan"{return 222;} if n=="tanh"{return 223;}
+ if n=="x"{return 301;} if n=="y"{return 302;} 0
+}
+fn next(s:&mut State) {
+ let mut c:i32=peek(s);
+ while c==32||c==9||c==10||c==13{s.pos=s.pos+1;c=peek(s);}
+ if c==0{s.tok=-1;return;}
+ if digit(c)||c==46{number(s);return;}
+ if alpha(c){
+  let mut n:String=String::new();
+  while alpha(peek(s))||digit(peek(s))||peek(s)==95{n.push(peek(s) as char);s.pos=s.pos+1;}
+  s.tok=namecode(&n);if s.tok==0{s.bad=true;}return;
+ }
+ s.pos=s.pos+1;
+ s.tok=c;
+ if c==33||c==60||c==62||c==61 {
+  if peek(s)==61{s.pos=s.pos+1;s.tok=c+100;} else {if c==61{s.bad=true;}}
+ } else {if c==38||c==124{if peek(s)==c{s.pos=s.pos+1;s.tok=c+100;}else{s.bad=true;}}
+ else{if c!=43&&c!=45&&c!=42&&c!=47&&c!=94&&c!=37&&c!=40&&c!=41&&c!=44{s.bad=true;}}}
+}
+fn precedence(t:i32)->i32 {
+ if t==44{return 1;} if t==224{return 2;} if t==138{return 3;}
+ if t==161||t==133{return 4;} if t==60||t==62||t==160||t==162{return 5;}
+ if t==43||t==45{return 6;} if t==42||t==47||t==37{return 7;} if t==94{return 8;} 0
+}
+fn node(s:&mut State, op:i32,a:i32,b:i32,v:f64)->i32 {
+ let index:i32=s.nodes.len() as i32;s.nodes.push(Node{op:op,a:a,b:b,value:v});index
+}
+fn base(s:&mut State)->i32 {
+ let t:i32=s.tok;
+ if t==100{let val:f64=s.val;next(s);return node(s,100,-1,-1,val);}
+ if t==40{next(s);let n:i32=expr(s,1);if s.tok!=41{s.bad=true;}else{next(s);}return n;}
+ if t==301||t==302{next(s);return node(s,t,-1,-1,0.0);}
+ if t>=201&&t<=223 {
+  next(s);
+  if t==209||t==217{if s.tok==40{next(s);if s.tok!=41{s.bad=true;}else{next(s);}}return node(s,t,-1,-1,0.0);}
+  if t==205||t==215||t==216||t==218 {
+   if s.tok!=40{s.bad=true;return -1;} next(s);
+   let a:i32=expr(s,2);if s.tok!=44{s.bad=true;return -1;}next(s);
+   let b:i32=expr(s,2);if s.tok!=41{s.bad=true;}else{next(s);}return node(s,t,a,b,0.0);
+  }
+  let a:i32=power(s);return node(s,t,a,-1,0.0);
+ }
+ s.bad=true; -1
+}
+fn power(s:&mut State)->i32 {
+ let mut sign:i32=1;let mut logical:i32=0;
+ while s.tok==43||s.tok==45||s.tok==33{
+  if s.tok==33{if logical==1{logical=2;}else{logical=1;}}
+  else{if logical==0&&s.tok==45{sign=0-sign;}} next(s);
+ }
+ if s.depth>=512{s.bad=true;return -1;} s.depth=s.depth+1;
+ let mut a:i32=base(s);s.depth=s.depth-1;
+ if logical!=0{a=node(s,400+logical,a,-1,0.0);}
+ if sign==-1{a=node(s,403,a,-1,0.0);} a
+}
+fn expr(s:&mut State,p:i32)->i32 {
+ let mut a:i32=power(s);
+ while !s.bad&&precedence(s.tok)>=p {
+  let op:i32=s.tok;let prec:i32=precedence(op);next(s);
+  let b:i32=expr(s,prec+1);a=node(s,op,a,b,0.0);
+ }
+ a
+}
+fn nz(v:bool)->f64{if v{1.0}else{0.0}}
+fn fac(a:f64)->f64 {if !(a>=0.0){return 0.0/0.0;} if a>=21.0{return 1.0/0.0;}let mut r:f64=1.0;let mut i:i32=1;while i<=a as i32{r=r*i as f64;i=i+1;}r}
+fn ncr(a:f64,b:f64)->f64 {if !(a>=0.0)||!(b>=0.0)||a<b{return 0.0/0.0;}if a>4294967295.0{return 1.0/0.0;}let mut k:i64=b as i64;let n:i64=a as i64;if k>n-k{k=n-k;}let mut i:i64=1;let mut v:f64=1.0;while i<=k{v=v*(n-k+i) as f64/i as f64;if v>=18446744073709551616.0{return 1.0/0.0;}i=i+1;}v}
+fn atan(x:f64)->f64 {
+ let a:f64=x.abs();let mut z:f64=a;let mut inv:bool=false;
+ if z>1.0 {inv=true;z=1.0/z;} let mut off:f64=0.0;
+ if z>0.414213562373095 {z=(z-1.0)/(z+1.0);off=0.7853981633974483;}
+ let mut t:f64=z;let mut v:f64=z;let mut i:i32=1;
+ while i<32{t=0.0-t*z*z;v=v+t/(2*i+1) as f64;i=i+1;}
+ v=v+off;if inv{v=1.5707963267948966-v;}if x<0.0{return 0.0-v;}v
+}
+fn atan2(y:f64,x:f64)->f64 {if x>0.0{return atan(y/x);}if x<0.0{if y<0.0{return atan(y/x)-3.141592653589793;}return atan(y/x)+3.141592653589793;}if y>0.0{return 1.5707963267948966;}if y<0.0{return -1.5707963267948966;}0.0}
+fn fmod_safe(a:f64,b:f64)->f64 {
+ if b==0.0 || a!=a || b!=b || a.abs()==1.0/0.0{return 0.0/0.0;}
+ if b.abs()==1.0/0.0{return a;}
+ return a%b;
+}
+fn eval(s:&State,id:i32,x:f64,y:f64)->f64 {
+ if id<0{return 0.0/0.0;}
+ let n:&Node=&s.nodes[id as usize];let t:i32=n.op;
+ if t==100{return n.value;}if t==301{return x;}if t==302{return y;}if t==209{return 2.718281828459045;}if t==217{return 3.141592653589793;}
+ let a:f64=eval(s,n.a,x,y);
+ let b:f64=if n.b>=0 {eval(s,n.b,x,y)}else{0.0};
+ if t==43{return a+b;}if t==45{return a-b;}if t==42{return a*b;}if t==47{return a/b;}if t==94||t==218{return fpow(a,b);}
+ if t==37 {return fmod_safe(a,b); }if t==44{return b;}
+ if t==60{return nz(a<b);}if t==62{return nz(a>b);}if t==160{return nz(a<=b);}if t==162{return nz(a>=b);}
+ if t==161{return nz(a==b);}if t==133{return nz(a!=b);}if t==138{return nz(a!=0.0&&b!=0.0);}if t==224{return nz(a!=0.0||b!=0.0);}
+ if t==401{return nz(a==0.0);}if t==402{return nz(a!=0.0);}if t==403{return 0.0-a;}
+ if t==201{return a.abs();}if t==202{return 1.5707963267948966-atan2(a,(1.0-a*a).sqrt());}if t==203{return atan2(a,(1.0-a*a).sqrt());}
+ if t==204{return atan(a);}if t==205{return atan2(a,b);}if t==206{return a.ceil();}if t==207{return a.cos();}
+ if t==208{return (a.exp()+(0.0-a).exp())/2.0;}if t==210{return a.exp();}if t==211{return fac(a);}if t==212{return a.floor();}
+ if t==213{return a.ln();}if t==214{return a.ln()/2.302585092994046;}if t==215{return ncr(a,b);}if t==216{return ncr(a,b)*fac(b);}
+ if t==219{return a.sin();}if t==220{return (a.exp()-(0.0-a).exp())/2.0;}if t==221{return a.sqrt();}
+ if t==222{return a.sin()/a.cos();}if t==223{return a.tanh();}0.0/0.0
+}
+fn interp(src:&str,x:f64,y:f64)->f64 {
+ let mut s:State=State{src:String::from(src),pos:0,tok:0,val:0.0,depth:0,bad:false,nodes:Vec::new()};
+ next(&mut s);let root:i32=expr(&mut s,1);
+ if s.bad||s.tok!=-1{return 0.0/0.0;}eval(&s,root,x,y)
+}
+fn main()->i32 {println!("{}",interp("2+3*4",0.0,0.0));println!("{}",interp("cos(0)+sin(pi/2)",0.0,0.0));println!("{}",interp("x+y*3",2.0,4.0));0}

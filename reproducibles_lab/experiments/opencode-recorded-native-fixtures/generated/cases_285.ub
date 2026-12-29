@@ -1,0 +1,115 @@
+// Native translation of packages/util/src/session-turn.ts, OpenCode 6d2a5ab.
+// IDs interned by caller; message kinds encoded user=1, synthetic=2, assistant=3, idle=4, other=0.
+// Optional numeric values explicitly tagged. Content reduced to UTF-16 reasoning length at boundary.
+struct Msg { id:i32, kind:i32, created:i64, completed:i64, has_completed:bool, first:i64, has_first:bool, streamed:i64, has_streamed:bool, output:i64, reasoning:i64, has_content:bool, reasoning_chars:i64 }
+struct Measure { present:bool, value:f64 }
+fn imax0(v:i64)->i64 { if v<0 {return 0;} v }
+fn fmax0(v:f64)->f64 { if v<0.0 {return 0.0;} v }
+fn legacy(ms:&Vec<Msg>)->bool {
+ let mut i:usize=0;
+ while i<ms.len() { if ms[i].kind==4 {return false;} i=i+1; } true
+}
+fn find_index(ms:&Vec<Msg>, id:i32)->i64 { let mut i:usize=0; while i<ms.len(){if ms[i].id==id {return i as i64;} i=i+1;} -1 }
+fn input_index(ms:&Vec<Msg>, end:i64, old:bool)->i64 {
+ let mut input:i64=-1;
+ let mut i:i64=end-1;
+ while i>=0 {
+  let m:&Msg=&ms[i as usize];
+  if m.kind==4 {return input;}
+  if m.kind==1 || m.kind==2 {if old {return i;} input=i;}
+  i=i-1;
+ }
+ input
+}
+fn duration(ms:&Vec<Msg>, m:&Msg, idx:i64, old:bool)->i64 {
+ if !m.has_completed {return 0;}
+ let mut end:i64=idx;
+ if end == -1 {end=ms.len() as i64;}
+ let input:i64=input_index(ms,end,old);
+ let mut start:i64=m.created;
+ if input>=0 {start=ms[input as usize].created;}
+ imax0(m.completed-start)
+}
+fn step_tokens(m:&Msg)->i64 {m.output+m.reasoning}
+fn hidden_reasoning(m:&Msg)->bool {m.reasoning>0 && m.has_content && m.reasoning_chars<m.reasoning}
+fn tokens_per_second(ms:&Vec<Msg>, idx:i64, old:bool)->Measure {
+ let mut end:i64=idx+1; if idx == -1 {end=ms.len() as i64;}
+ let mut i:i64=input_index(ms,end,old)+1;
+ let mut total:i64=0;
+ let mut count:i64=0;
+ let mut output:i64=0;
+ while i<end {
+  let m:&Msg=&ms[i as usize];
+  if m.kind==3 {
+   count=count+1;
+   if !m.has_streamed {return Measure{present:false,value:0.0};}
+   let request:i64=imax0(m.streamed-m.created);
+   let mut elapsed:i64=request;
+   if m.has_first && !hidden_reasoning(m) {
+    let decode:i64=imax0(m.streamed-m.first);
+    if (step_tokens(m) as f64) <= ((decode as f64)/1000.0)*3000.0 {elapsed=decode;}
+   }
+   total=total+elapsed; output=output+step_tokens(m);
+  }
+  i=i+1;
+ }
+ if count==0 || output<=0 || total<=0 {return Measure{present:false,value:0.0};}
+ Measure{present:true,value:(output as f64)/((total as f64)/1000.0)}
+}
+fn cache_hit(has_cache:bool,input:f64,read:f64,write:f64)->Measure {
+ if !has_cache {return Measure{present:false,value:0.0};}
+ let r:f64=fmax0(read); let prompt:f64=fmax0(input)+r+fmax0(write);
+ if prompt<=0.0 {return Measure{present:false,value:0.0};}
+ let raw:f64=(r/prompt)*100.0;
+ if raw>=99.0 && raw<100.0 {return Measure{present:true,value:((raw*10.0) as i64 as f64)/10.0};}
+ Measure{present:true,value:((raw+0.5) as i64 as f64)}
+}
+fn near(a:f64,b:f64)->bool { let mut delta:f64=a-b; if delta<0.0 {delta=0.0-delta;} delta<0.00000001 }
+
+fn case_285()->i32 {let mut r:Measure=cache_hit(true,6191.0,87006.0,4.0);if !(r.present && near(r.value,93.0)) {return 4;} 0 }
+
+fn case_286()->i32 {let mut r:Measure=cache_hit(true,8142.0,97715.0,75.0);if !(r.present && near(r.value,92.0)) {return 4;} 0 }
+
+fn case_287()->i32 {let mut r:Measure=cache_hit(true,7540.0,21572.0,55.0);if !(r.present && near(r.value,74.0)) {return 4;} 0 }
+
+fn case_288()->i32 {let mut r:Measure=cache_hit(true,5081.0,53145.0,26.0);if !(r.present && near(r.value,91.0)) {return 4;} 0 }
+
+fn case_289()->i32 {let mut r:Measure=cache_hit(true,5348.0,29111.0,36.0);if !(r.present && near(r.value,84.0)) {return 4;} 0 }
+
+fn case_290()->i32 {let mut r:Measure=cache_hit(true,2595.0,29148.0,75.0);if !(r.present && near(r.value,92.0)) {return 4;} 0 }
+
+fn case_291()->i32 {let mut r:Measure=cache_hit(true,2306.0,27952.0,37.0);if !(r.present && near(r.value,92.0)) {return 4;} 0 }
+
+fn case_292()->i32 {let mut r:Measure=cache_hit(true,1741.0,1169.0,99.0);if !(r.present && near(r.value,39.0)) {return 4;} 0 }
+
+fn case_293()->i32 {let mut r:Measure=cache_hit(true,3567.0,35749.0,20.0);if !(r.present && near(r.value,91.0)) {return 4;} 0 }
+
+fn case_294()->i32 {let mut r:Measure=cache_hit(true,4946.0,6640.0,83.0);if !(r.present && near(r.value,57.0)) {return 4;} 0 }
+
+fn case_295()->i32 {let mut r:Measure=cache_hit(true,5431.0,29399.0,8.0);if !(r.present && near(r.value,84.0)) {return 4;} 0 }
+
+fn case_296()->i32 {let mut r:Measure=cache_hit(true,7095.0,60144.0,27.0);if !(r.present && near(r.value,89.0)) {return 4;} 0 }
+
+fn case_297()->i32 {let mut r:Measure=cache_hit(true,7814.0,52032.0,4.0);if !(r.present && near(r.value,87.0)) {return 4;} 0 }
+
+fn case_298()->i32 {let mut r:Measure=cache_hit(true,3071.0,81550.0,26.0);if !(r.present && near(r.value,96.0)) {return 4;} 0 }
+
+fn case_299()->i32 {let mut r:Measure=cache_hit(true,614.0,12750.0,89.0);if !(r.present && near(r.value,95.0)) {return 4;} 0 }
+fn main()->i32 {let mut failures:i32=0;let mut r:i32=0;
+r=case_285(); if r!=0 {println!("{} {}",285,r); failures=failures+1;}
+r=case_286(); if r!=0 {println!("{} {}",286,r); failures=failures+1;}
+r=case_287(); if r!=0 {println!("{} {}",287,r); failures=failures+1;}
+r=case_288(); if r!=0 {println!("{} {}",288,r); failures=failures+1;}
+r=case_289(); if r!=0 {println!("{} {}",289,r); failures=failures+1;}
+r=case_290(); if r!=0 {println!("{} {}",290,r); failures=failures+1;}
+r=case_291(); if r!=0 {println!("{} {}",291,r); failures=failures+1;}
+r=case_292(); if r!=0 {println!("{} {}",292,r); failures=failures+1;}
+r=case_293(); if r!=0 {println!("{} {}",293,r); failures=failures+1;}
+r=case_294(); if r!=0 {println!("{} {}",294,r); failures=failures+1;}
+r=case_295(); if r!=0 {println!("{} {}",295,r); failures=failures+1;}
+r=case_296(); if r!=0 {println!("{} {}",296,r); failures=failures+1;}
+r=case_297(); if r!=0 {println!("{} {}",297,r); failures=failures+1;}
+r=case_298(); if r!=0 {println!("{} {}",298,r); failures=failures+1;}
+r=case_299(); if r!=0 {println!("{} {}",299,r); failures=failures+1;}
+failures
+}

@@ -1,0 +1,11 @@
+{
+  "schema": 1,
+  "id": "inih-native-differential",
+  "recorded_at": "20261229T041200Z",
+  "commit": "f24d1f204c4893ade9ac37216ffcaefa05001c7e",
+  "seed_sha256": "d0dc0d185fa17c85cc70bf51ecd547850fb1b8edb3eba124a77045308c537563",
+  "status": "expected-outcome-reproduced",
+  "observations": 3800,
+  "unit": "3,800/3,800 independent mode/case executions; no mismatched traces.",
+  "receipt_file_sha256": "a4c59321b1cf5bd47e823b90faef1012cd51a5d041b348d72655ea4cd6c41a61"
+}

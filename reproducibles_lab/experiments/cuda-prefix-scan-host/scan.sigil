@@ -1,0 +1,125 @@
+// Host phase-model translation of CUDA Samples scan.cu (license in bundle).
+// Exact mod-2^32 arithmetic, separate read and write phases for CTA barriers.
+fn scan1_exclusive(src: &Vec<u32>) -> Vec<u32> {
+    let size=src.len();
+    let mut s:Vec<u32>=Vec::new();
+    let mut pending:Vec<u32>=Vec::new();
+    let mut result:Vec<u32>=Vec::new();
+    let mut i:usize=0;
+    while i<size { s.push(0); pending.push(0); i+=1; }
+    i=0;
+    while i<size {s.push(src[i]);i+=1;}
+    let mut off:usize=1;
+    while off<size {
+        // CTA synchronizes before loads; all threads read prior phase.
+        i=0;
+        while i<size {
+            pending[i]=s[size+i].wrapping_add(s[size+i-off]);
+            i+=1;
+        }
+        // CTA synchronizes before stores.
+        i=0;
+        while i<size {s[size+i]=pending[i];i+=1;}
+        off=off*2;
+    }
+    i=0;
+    while i<size {result.push(s[size+i].wrapping_sub(src[i]));i+=1;}
+    result
+}
+fn scan4_block(src:&Vec<u32>,start:usize,n:usize, dst:&mut Vec<u32>) -> u32 {
+    let lanes=n/4;
+    let mut totals:Vec<u32>=Vec::new();
+    let mut lane:usize=0;
+    while lane<lanes {
+        let p=start+lane*4;
+        let a=src[p];
+        let b=a.wrapping_add(src[p+1]);
+        let c=b.wrapping_add(src[p+2]);
+        let d=c.wrapping_add(src[p+3]);
+        totals.push(d);
+        dst[p]=0;dst[p+1]=a;dst[p+2]=b;dst[p+3]=c;
+        lane+=1;
+    }
+    let offsets=scan1_exclusive(&totals);
+    lane=0;
+    while lane<lanes {
+        let p=start+lane*4;
+        let q=offsets[lane];
+        dst[p]=dst[p].wrapping_add(q);
+        dst[p+1]=dst[p+1].wrapping_add(q);
+        dst[p+2]=dst[p+2].wrapping_add(q);
+        dst[p+3]=dst[p+3].wrapping_add(q);
+        lane+=1;
+    }
+    offsets[lanes-1].wrapping_add(totals[lanes-1])
+}
+fn pattern(i:usize,p:usize)->u32 {
+    if p==0 {return 0;}
+    if p==1 {return 1;}
+    if p==2 {return 0xffffffff;}
+    if p==3 {if i%2==0 {return 0x80000000;} return 0xffffffff;}
+    (((i as i64)*2654435761+12345)%4294967296) as u32
+}
+fn run(n:usize,batch:usize,pat:usize)->i32 {
+    let count=n*batch;
+    let mut src:Vec<u32>=Vec::new();
+    let mut dst:Vec<u32>=Vec::new();
+    let mut i:usize=0;
+    while i<count {src.push(pattern(i,pat));dst.push(0);i+=1;}
+    let mut a:usize=0;
+    while a<batch {
+        let base=a*n;
+        if n<=1024 {
+            scan4_block(&src,base,n,&mut dst);
+        } else {
+            let blocks=n/1024;
+            let mut sums:Vec<u32>=Vec::new();
+            let mut block:usize=0;
+            while block<blocks {
+                sums.push(scan4_block(&src,base+block*1024,1024,&mut dst));
+                block+=1;
+            }
+            let shifts=scan1_exclusive(&sums);
+            block=0;
+            while block<blocks {
+                let shift=shifts[block];
+                let mut j:usize=0;
+                while j<1024 {
+                    let p=base+block*1024+j;
+                    dst[p]=dst[p].wrapping_add(shift);
+                    j+=1;
+                }
+                block+=1;
+            }
+        }
+        a+=1;
+    }
+    let mut hash:i64=0;
+    let mut acc:u32=0;
+    i=0;
+    while i<count {
+        if i%n==0 {acc=0;}
+        if dst[i]!=acc {
+            println!("FAIL {} {} {} {} {} {}",n,batch,pat,i,dst[i] as i64,acc as i64);
+            return 1;
+        }
+        hash=(hash*1009+(dst[i] as i64))%2147483647;
+        acc=acc.wrapping_add(src[i]);i+=1;
+    }
+    println!("{} {} {} {}",n,batch,pat,hash);
+    0
+}
+fn main()->i32 {
+    let ns:[usize;17]=[4,8,16,32,64,128,256,512,1024,2048,4096,8192,16384,32768,65536,131072,262144];
+    let mut k:usize=0;
+    while k<17 {
+        let n=ns[k];
+        let mut batch:usize=2;
+        if n<1024 {batch=1024/n;}
+        if n>=65536 {batch=1;}
+        let mut p:usize=0;
+        while p<5 {if run(n,batch,p)!=0 {return 1;} p+=1;}
+        k+=1;
+    }
+    0
+}

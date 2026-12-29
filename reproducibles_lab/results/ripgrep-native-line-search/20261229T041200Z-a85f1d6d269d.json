@@ -1,0 +1,11 @@
+{
+  "schema": 1,
+  "id": "ripgrep-native-line-search",
+  "recorded_at": "20261229T041200Z",
+  "commit": "f24d1f204c4893ade9ac37216ffcaefa05001c7e",
+  "seed_sha256": "d0dc0d185fa17c85cc70bf51ecd547850fb1b8edb3eba124a77045308c537563",
+  "status": "expected-outcome-reproduced",
+  "observations": 609,
+  "unit": "261/261 literal and 194/348 regex, 154 historical mismatches, oracle ripgrep 15.2.0 rev e89fff89ac.",
+  "receipt_file_sha256": "a85f1d6d269d4bf51767ae09f2a0c299866a08b37c4fb8301ae42cc513afdd6c"
+}

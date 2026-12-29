@@ -1,0 +1,43 @@
+struct Entry { id:i32, vf:i32, vt:i32, tombstone:bool, supersedes:i32, superseded_by:i32, embedding:Vec<f64> }
+fn contains(at:i32,vf:i32,vt:i32)->bool { if vf != 0 && at < vf { return false; } if vt != 0 && at >= vt { return false; } true }
+fn dot(a:&Vec<f64>,b:&Vec<f64>)->f64 {
+ let mut i:usize=0;
+ let mut s:f64=0.0;
+ while i < a.len() { s=s+a[i]*b[i]; i=i+1; }
+ s
+}
+fn top(entries:&Vec<Entry>, q:&Vec<f64>, at:i32, live:bool)->i32 {
+ let mut best:f64= -2.0;
+ let mut id:i32=0;
+ let mut i:usize=0;
+ while i < entries.len() {
+   let e:&Entry=&entries[i];
+   if contains(at,e.vf,e.vt) && (!live || !e.tombstone) {
+      let s:f64=dot(&e.embedding,q);
+      if s>best { best=s; id=e.id; }
+   }
+   i=i+1;
+ }
+ id
+}
+fn main()->i32 {
+ let q:Vec<f64>=vec![1.0,0.0];
+ let mut entries:Vec<Entry>=Vec::new();
+ let old:Entry=Entry{id:1,vf:1,vt:0,tombstone:false,supersedes:0,superseded_by:0,embedding:vec![1.0,0.0]};
+ let new:Entry=Entry{id:2,vf:15,vt:0,tombstone:false,supersedes:0,superseded_by:0,embedding:vec![0.8,0.6]};
+ let decoy:Entry=Entry{id:3,vf:1,vt:0,tombstone:false,supersedes:0,superseded_by:0,embedding:vec![0.0,1.0]};
+ entries.push(old);
+ entries.push(new);
+ entries.push(decoy);
+ let unclean:i32=top(&entries,&q,21,true);
+ entries[0].vt=14;
+ entries[0].tombstone=true;
+ entries[0].superseded_by=2;
+ entries[1].supersedes=1;
+ let cur:i32=top(&entries,&q,21,true);
+ let hist:i32=top(&entries,&q,5,false);
+ println!("{}",unclean);
+ println!("{}",cur);
+ println!("{}",hist);
+ if unclean==1 && cur==2 && hist==1 && entries[0].superseded_by==2 && entries[1].supersedes==1 { return 0; } 1
+}

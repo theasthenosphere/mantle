@@ -1,0 +1,36 @@
+{
+  "schema": 1,
+  "id": "native-integer-output-comparison",
+  "title": "Native integer output comparison: Mantle, GCC and Rust",
+  "category": "native-codegen",
+  "claim": "Same bounded 128\u00d710 integer outputs match across direct Mantle ELF object linked to harness, C/C++ and Rust optimization levels. Record symbol byte sizes.",
+  "limits": "Synthetic integer kernels only, not whole-language ranking; runtime harness is C for reference; timing from historical report not generalized. Rust checks division traps per its contract.",
+  "status": "runnable",
+  "mantle": {
+    "commit": "6ffa56804c40e3f1c69e6f7b5101f5cfb9cb6464",
+    "seed_sha256": "7c73e7f2dea527357eaa46bc3b77add183e76ff1898faa6d0150c8f12b0ce3ec",
+    "seed_path": "ubeloer_primitives/self_compiler/bootstrap/seeds/rc2.seed"
+  },
+  "dependencies": [
+    "git",
+    "gcc",
+    "g++",
+    "rustc",
+    "nm",
+    "objcopy"
+  ],
+  "expected": "13 compiler configurations \u00d7 128 rows \u00d7 10 named values; identical timing-workload checksums. Record symbol bytes, no speed superiority assertion.",
+  "expected_checks": 16640,
+  "provenance": [
+    {
+      "archive": "2026-12-28_MANTLE_NATIVE_OUTPUT_COMPARISON.tar.xz",
+      "sha256": "2ddaa982efc84c0c004ab449b4dd618770e88c2e7823c0e4e4b032b0a3b0120b",
+      "kind": "Authored synthetic kernel source and comparison harness, historical benchmark methodology"
+    },
+    {
+      "toolchain": "GCC/G++ 14.2.0 and rustc 1.85.0 x86_64-unknown-linux-gnu",
+      "rustc_archive_sha256": "7436f13797475082cd87aa65547449e01659d6a810b4cd5f8aedc48bb9f89dfb",
+      "rust_std_archive_sha256": "285e105d25ebdf501341238d4c0594ecdda50ec9078f45095f793a736b1f1ac2"
+    }
+  ]
+}

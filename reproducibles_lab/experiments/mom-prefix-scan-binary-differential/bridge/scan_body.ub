@@ -1,0 +1,29 @@
+fn scan4(a:u64,b:u64,c:u64,d:u64) -> u64 {
+    let x = [a,b,c,d];
+    let mut acc:u64=0u64;
+    let mut out:u64=0u64;
+    let mut i:usize=0;
+    while i<4 {
+        acc=(acc+x[i]) & 65535u64;
+        out=out|(acc << (16u64*(i as u64)));
+        i=i+1;
+    }
+    out
+}
+fn scan4_scalar(a:u64,b:u64,c:u64,d:u64) -> u64 {
+    let p0:u64=a&65535u64;
+    let p1:u64=(p0+b)&65535u64;
+    let p2:u64=(p1+c)&65535u64;
+    let p3:u64=(p2+d)&65535u64;
+    p0|(p1<<16)|(p2<<32)|(p3<<48)
+}
+fn scan32(a:u32,b:u32,c:u32,d:u32,k:u32) -> u32 {
+    let x = [a,b,c,d];
+    let mut acc:u32=0u32;
+    let mut i:u32=0u32;
+    while i<=k {
+        acc=acc+x[i as usize];
+        i=i+1;
+    }
+    acc
+}

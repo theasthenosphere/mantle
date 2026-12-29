@@ -1,0 +1,4803 @@
+{
+  "fixtures": [
+    {
+      "response": {
+        "message": {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "tool-call",
+              "id": 1,
+              "name": 10,
+              "namespace": 1,
+              "input": {
+                "id": 42
+              },
+              "native": 0,
+              "providerExecuted": false
+            },
+            {
+              "type": "tool-call",
+              "id": 2,
+              "name": 7,
+              "namespace": 2,
+              "input": {
+                "id": 38
+              },
+              "native": 2,
+              "providerExecuted": true
+            },
+            {
+              "type": "tool-call",
+              "id": 3,
+              "name": 9,
+              "namespace": 1,
+              "input": {
+                "id": 43
+              },
+              "native": 2,
+              "providerExecuted": true
+            }
+          ]
+        },
+        "finish": {
+          "reason": "tool-calls"
+        }
+      }
+    },
+    {
+      "response": {
+        "message": {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "tool-call",
+              "id": 1,
+              "name": 2,
+              "namespace": 1,
+              "input": {
+                "id": 34
+              },
+              "native": 0,
+              "providerExecuted": true
+            },
+            {
+              "type": "tool-call",
+              "id": 2,
+              "name": 8,
+              "namespace": 3,
+              "input": {
+                "id": 7
+              },
+              "native": 0,
+              "providerExecuted": false
+            }
+          ]
+        },
+        "finish": {
+          "reason": "tool-calls"
+        }
+      }
+    },
+    {
+      "response": {
+        "message": {
+          "role": "assistant",
+          "content": []
+        },
+        "finish": {
+          "reason": "length"
+        }
+      }
+    },
+    {
+      "response": {
+        "message": {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "tool-call",
+              "id": 1,
+              "name": 2,
+              "namespace": 3,
+              "input": {
+                "id": 42
+              },
+              "native": 1,
+              "providerExecuted": false
+            },
+            {
+              "type": "tool-call",
+              "id": 2,
+              "name": 4,
+              "namespace": 2,
+              "input": {
+                "id": 48
+              },
+              "native": 1,
+              "providerExecuted": true
+            },
+            {
+              "type": "text",
+              "text": 12
+            },
+            {
+              "type": "tool-call",
+              "id": 4,
+              "name": 8,
+              "namespace": 3,
+              "input": {
+                "id": 36
+              },
+              "native": 0,
+              "providerExecuted": true
+            }
+          ]
+        },
+        "finish": {
+          "reason": "tool-calls"
+        }
+      }
+    },
+    {
+      "response": {
+        "message": {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "tool-call",
+              "id": 1,
+              "name": 9,
+              "namespace": 3,
+              "input": {
+                "id": 25
+              },
+              "native": 0,
+              "providerExecuted": true
+            }
+          ]
+        },
+        "finish": {
+          "reason": "length"
+        }
+      }
+    },
+    {
+      "response": {
+        "message": {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "text",
+              "text": 10
+            },
+            {
+              "type": "tool-call",
+              "id": 2,
+              "name": 6,
+              "namespace": 3,
+              "input": {
+                "id": 36
+              },
+              "native": 1,
+              "providerExecuted": true
+            },
+            {
+              "type": "tool-call",
+              "id": 3,
+              "name": 5,
+              "namespace": 3,
+              "input": {
+                "id": 21
+              },
+              "native": 1,
+              "providerExecuted": false
+            }
+          ]
+        },
+        "finish": {
+          "reason": "tool-calls"
+        }
+      }
+    },
+    {
+      "response": {
+        "message": {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "tool-call",
+              "id": 1,
+              "name": 8,
+              "namespace": 2,
+              "input": {
+                "id": 22
+              },
+              "native": 0,
+              "providerExecuted": false
+            },
+            {
+              "type": "tool-call",
+              "id": 2,
+              "name": 4,
+              "namespace": 3,
+              "input": {
+                "id": 42
+              },
+              "native": 2,
+              "providerExecuted": false
+            },
+            {
+              "type": "text",
+              "text": 12
+            },
+            {
+              "type": "tool-call",
+              "id": 4,
+              "name": 1,
+              "namespace": 1,
+              "input": {
+                "id": 36
+              },
+              "native": 0,
+              "providerExecuted": false
+            },
+            {
+              "type": "tool-call",
+              "id": 5,
+              "name": 2,
+              "namespace": 3,
+              "input": {
+                "id": 19
+              },
+              "native": 2,
+              "providerExecuted": true
+            }
+          ]
+        },
+        "finish": {
+          "reason": "tool-calls"
+        }
+      }
+    },
+    {
+      "response": {
+        "message": {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "tool-call",
+              "id": 1,
+              "name": 4,
+              "namespace": 1,
+              "input": {
+                "id": 37
+              },
+              "native": 0,
+              "providerExecuted": true
+            }
+          ]
+        },
+        "finish": {
+          "reason": "tool-calls"
+        }
+      }
+    },
+    {
+      "response": {
+        "message": {
+          "role": "assistant",
+          "content": []
+        },
+        "finish": {
+          "reason": "length"
+        }
+      }
+    },
+    {
+      "response": {
+        "message": {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "tool-call",
+              "id": 1,
+              "name": 9,
+              "namespace": 0,
+              "input": {
+                "id": 7
+              },
+              "native": 2,
+              "providerExecuted": false
+            },
+            {
+              "type": "tool-call",
+              "id": 2,
+              "name": 5,
+              "namespace": 1,
+              "input": {
+                "id": 41
+              },
+              "native": 0,
+              "providerExecuted": true
+            },
+            {
+              "type": "text",
+              "text": 12
+            },
+            {
+              "type": "tool-call",
+              "id": 4,
+              "name": 6,
+              "namespace": 1,
+              "input": {
+                "id": 50
+              },
+              "native": 2,
+              "providerExecuted": true
+            },
+            {
+              "type": "text",
+              "text": 14
+            }
+          ]
+        },
+        "finish": {
+          "reason": "tool-calls"
+        }
+      }
+    },
+    {
+      "response": {
+        "message": {
+          "role": "assistant",
+          "content": []
+        },
+        "finish": {
+          "reason": "tool-calls"
+        }
+      }
+    },
+    {
+      "response": {
+        "message": {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "tool-call",
+              "id": 1,
+              "name": 5,
+              "namespace": 1,
+              "input": {
+                "id": 39
+              },
+              "native": 0,
+              "providerExecuted": true
+            },
+            {
+              "type": "tool-call",
+              "id": 2,
+              "name": 9,
+              "namespace": 1,
+              "input": {
+                "id": 8
+              },
+              "native": 2,
+              "providerExecuted": false
+            }
+          ]
+        },
+        "finish": {
+          "reason": "tool-calls"
+        }
+      }
+    },
+    {
+      "response": {
+        "message": {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "tool-call",
+              "id": 1,
+              "name": 3,
+              "namespace": 3,
+              "input": {
+                "id": 37
+              },
+              "native": 1,
+              "providerExecuted": false
+            },
+            {
+              "type": "text",
+              "text": 11
+            },
+            {
+              "type": "tool-call",
+              "id": 3,
+              "name": 10,
+              "namespace": 1,
+              "input": {
+                "id": 15
+              },
+              "native": 1,
+              "providerExecuted": false
+            },
+            {
+              "type": "tool-call",
+              "id": 4,
+              "name": 8,
+              "namespace": 1,
+              "input": {
+                "id": 31
+              },
+              "native": 0,
+              "providerExecuted": true
+            }
+          ]
+        },
+        "finish": {
+          "reason": "tool-calls"
+        }
+      }
+    },
+    {
+      "response": {
+        "message": {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "tool-call",
+              "id": 1,
+              "name": 10,
+              "namespace": 3,
+              "input": {
+                "id": 29
+              },
+              "native": 2,
+              "providerExecuted": false
+            },
+            {
+              "type": "tool-call",
+              "id": 2,
+              "name": 10,
+              "namespace": 1,
+              "input": {
+                "id": 42
+              },
+              "native": 0,
+              "providerExecuted": true
+            },
+            {
+              "type": "tool-call",
+              "id": 3,
+              "name": 3,
+              "namespace": 1,
+              "input": {
+                "id": 49
+              },
+              "native": 0,
+              "providerExecuted": false
+            },
+            {
+              "type": "tool-call",
+              "id": 4,
+              "name": 2,
+              "namespace": 1,
+              "input": {
+                "id": 30
+              },
+              "native": 1,
+              "providerExecuted": false
+            },
+            {
+              "type": "text",
+              "text": 14
+            }
+          ]
+        },
+        "finish": {
+          "reason": "tool-calls"
+        }
+      }
+    },
+    {
+      "response": {
+        "message": {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "tool-call",
+              "id": 1,
+              "name": 9,
+              "namespace": 3,
+              "input": {
+                "id": 16
+              },
+              "native": 0,
+              "providerExecuted": false
+            },
+            {
+              "type": "tool-call",
+              "id": 2,
+              "name": 9,
+              "namespace": 1,
+              "input": {
+                "id": 42
+              },
+              "native": 1,
+              "providerExecuted": true
+            }
+          ]
+        },
+        "finish": {
+          "reason": "tool-calls"
+        }
+      }
+    },
+    {
+      "response": {
+        "message": {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "tool-call",
+              "id": 1,
+              "name": 8,
+              "namespace": 0,
+              "input": {
+                "id": 43
+              },
+              "native": 2,
+              "providerExecuted": true
+            },
+            {
+              "type": "text",
+              "text": 11
+            }
+          ]
+        },
+        "finish": {
+          "reason": "length"
+        }
+      }
+    },
+    {
+      "response": {
+        "message": {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "text",
+              "text": 10
+            }
+          ]
+        },
+        "finish": {
+          "reason": "tool-calls"
+        }
+      }
+    },
+    {
+      "response": {
+        "message": {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "tool-call",
+              "id": 1,
+              "name": 2,
+              "namespace": 2,
+              "input": {
+                "id": 8
+              },
+              "native": 0,
+              "providerExecuted": true
+            }
+          ]
+        },
+        "finish": {
+          "reason": "tool-calls"
+        }
+      }
+    },
+    {
+      "response": {
+        "message": {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "tool-call",
+              "id": 1,
+              "name": 5,
+              "namespace": 1,
+              "input": {
+                "id": 48
+              },
+              "native": 1,
+              "providerExecuted": false
+            }
+          ]
+        },
+        "finish": {
+          "reason": "length"
+        }
+      }
+    },
+    {
+      "response": {
+        "message": {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "tool-call",
+              "id": 1,
+              "name": 4,
+              "namespace": 2,
+              "input": {
+                "id": 39
+              },
+              "native": 1,
+              "providerExecuted": false
+            },
+            {
+              "type": "tool-call",
+              "id": 2,
+              "name": 7,
+              "namespace": 0,
+              "input": {
+                "id": 35
+              },
+              "native": 2,
+              "providerExecuted": true
+            },
+            {
+              "type": "tool-call",
+              "id": 3,
+              "name": 9,
+              "namespace": 1,
+              "input": {
+                "id": 13
+              },
+              "native": 1,
+              "providerExecuted": false
+            }
+          ]
+        },
+        "finish": {
+          "reason": "tool-calls"
+        }
+      }
+    },
+    {
+      "response": {
+        "message": {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "tool-call",
+              "id": 1,
+              "name": 3,
+              "namespace": 0,
+              "input": {
+                "id": 24
+              },
+              "native": 2,
+              "providerExecuted": false
+            },
+            {
+              "type": "text",
+              "text": 11
+            },
+            {
+              "type": "text",
+              "text": 12
+            }
+          ]
+        },
+        "finish": {
+          "reason": "tool-calls"
+        }
+      }
+    },
+    {
+      "response": {
+        "message": {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "text",
+              "text": 10
+            },
+            {
+              "type": "text",
+              "text": 11
+            },
+            {
+              "type": "text",
+              "text": 12
+            },
+            {
+              "type": "tool-call",
+              "id": 4,
+              "name": 4,
+              "namespace": 3,
+              "input": {
+                "id": 23
+              },
+              "native": 1,
+              "providerExecuted": true
+            },
+            {
+              "type": "tool-call",
+              "id": 5,
+              "name": 7,
+              "namespace": 2,
+              "input": {
+                "id": 28
+              },
+              "native": 1,
+              "providerExecuted": false
+            }
+          ]
+        },
+        "finish": {
+          "reason": "length"
+        }
+      }
+    },
+    {
+      "response": {
+        "message": {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "tool-call",
+              "id": 1,
+              "name": 2,
+              "namespace": 0,
+              "input": {
+                "id": 43
+              },
+              "native": 0,
+              "providerExecuted": false
+            }
+          ]
+        },
+        "finish": {
+          "reason": "length"
+        }
+      }
+    },
+    {
+      "response": {
+        "message": {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "tool-call",
+              "id": 1,
+              "name": 4,
+              "namespace": 3,
+              "input": {
+                "id": 22
+              },
+              "native": 2,
+              "providerExecuted": true
+            },
+            {
+              "type": "text",
+              "text": 11
+            }
+          ]
+        },
+        "finish": {
+          "reason": "tool-calls"
+        }
+      }
+    },
+    {
+      "response": {
+        "message": {
+          "role": "assistant",
+          "content": []
+        },
+        "finish": {
+          "reason": "tool-calls"
+        }
+      }
+    },
+    {
+      "response": {
+        "message": {
+          "role": "assistant",
+          "content": []
+        },
+        "finish": {
+          "reason": "length"
+        }
+      }
+    },
+    {
+      "response": {
+        "message": {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "text",
+              "text": 10
+            },
+            {
+              "type": "tool-call",
+              "id": 2,
+              "name": 10,
+              "namespace": 3,
+              "input": {
+                "id": 19
+              },
+              "native": 2,
+              "providerExecuted": false
+            },
+            {
+              "type": "tool-call",
+              "id": 3,
+              "name": 5,
+              "namespace": 2,
+              "input": {
+                "id": 11
+              },
+              "native": 1,
+              "providerExecuted": true
+            }
+          ]
+        },
+        "finish": {
+          "reason": "tool-calls"
+        }
+      }
+    },
+    {
+      "response": {
+        "message": {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "tool-call",
+              "id": 1,
+              "name": 4,
+              "namespace": 1,
+              "input": {
+                "id": 33
+              },
+              "native": 2,
+              "providerExecuted": true
+            },
+            {
+              "type": "text",
+              "text": 11
+            },
+            {
+              "type": "text",
+              "text": 12
+            }
+          ]
+        },
+        "finish": {
+          "reason": "length"
+        }
+      }
+    },
+    {
+      "response": {
+        "message": {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "tool-call",
+              "id": 1,
+              "name": 10,
+              "namespace": 0,
+              "input": {
+                "id": 43
+              },
+              "native": 2,
+              "providerExecuted": true
+            },
+            {
+              "type": "tool-call",
+              "id": 2,
+              "name": 6,
+              "namespace": 3,
+              "input": {
+                "id": 20
+              },
+              "native": 0,
+              "providerExecuted": true
+            },
+            {
+              "type": "tool-call",
+              "id": 3,
+              "name": 3,
+              "namespace": 0,
+              "input": {
+                "id": 22
+              },
+              "native": 2,
+              "providerExecuted": true
+            },
+            {
+              "type": "tool-call",
+              "id": 4,
+              "name": 9,
+              "namespace": 3,
+              "input": {
+                "id": 45
+              },
+              "native": 0,
+              "providerExecuted": true
+            },
+            {
+              "type": "tool-call",
+              "id": 5,
+              "name": 2,
+              "namespace": 2,
+              "input": {
+                "id": 40
+              },
+              "native": 0,
+              "providerExecuted": false
+            }
+          ]
+        },
+        "finish": {
+          "reason": "tool-calls"
+        }
+      }
+    },
+    {
+      "response": {
+        "message": {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "tool-call",
+              "id": 1,
+              "name": 6,
+              "namespace": 1,
+              "input": {
+                "id": 14
+              },
+              "native": 0,
+              "providerExecuted": false
+            },
+            {
+              "type": "text",
+              "text": 11
+            },
+            {
+              "type": "tool-call",
+              "id": 3,
+              "name": 2,
+              "namespace": 2,
+              "input": {
+                "id": 27
+              },
+              "native": 2,
+              "providerExecuted": true
+            },
+            {
+              "type": "text",
+              "text": 13
+            }
+          ]
+        },
+        "finish": {
+          "reason": "tool-calls"
+        }
+      }
+    },
+    {
+      "response": {
+        "message": {
+          "role": "assistant",
+          "content": []
+        },
+        "finish": {
+          "reason": "tool-calls"
+        }
+      }
+    },
+    {
+      "response": {
+        "message": {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "tool-call",
+              "id": 1,
+              "name": 8,
+              "namespace": 3,
+              "input": {
+                "id": 39
+              },
+              "native": 0,
+              "providerExecuted": true
+            },
+            {
+              "type": "tool-call",
+              "id": 2,
+              "name": 3,
+              "namespace": 3,
+              "input": {
+                "id": 26
+              },
+              "native": 2,
+              "providerExecuted": false
+            },
+            {
+              "type": "tool-call",
+              "id": 3,
+              "name": 3,
+              "namespace": 3,
+              "input": {
+                "id": 19
+              },
+              "native": 2,
+              "providerExecuted": true
+            },
+            {
+              "type": "text",
+              "text": 13
+            },
+            {
+              "type": "tool-call",
+              "id": 5,
+              "name": 6,
+              "namespace": 2,
+              "input": {
+                "id": 28
+              },
+              "native": 1,
+              "providerExecuted": false
+            }
+          ]
+        },
+        "finish": {
+          "reason": "length"
+        }
+      }
+    },
+    {
+      "response": {
+        "message": {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "tool-call",
+              "id": 1,
+              "name": 9,
+              "namespace": 0,
+              "input": {
+                "id": 2
+              },
+              "native": 0,
+              "providerExecuted": true
+            },
+            {
+              "type": "tool-call",
+              "id": 2,
+              "name": 10,
+              "namespace": 2,
+              "input": {
+                "id": 33
+              },
+              "native": 2,
+              "providerExecuted": false
+            },
+            {
+              "type": "text",
+              "text": 12
+            },
+            {
+              "type": "text",
+              "text": 13
+            },
+            {
+              "type": "tool-call",
+              "id": 5,
+              "name": 8,
+              "namespace": 3,
+              "input": {
+                "id": 39
+              },
+              "native": 0,
+              "providerExecuted": false
+            }
+          ]
+        },
+        "finish": {
+          "reason": "tool-calls"
+        }
+      }
+    },
+    {
+      "response": {
+        "message": {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "tool-call",
+              "id": 1,
+              "name": 5,
+              "namespace": 3,
+              "input": {
+                "id": 17
+              },
+              "native": 2,
+              "providerExecuted": true
+            },
+            {
+              "type": "text",
+              "text": 11
+            },
+            {
+              "type": "tool-call",
+              "id": 3,
+              "name": 10,
+              "namespace": 0,
+              "input": {
+                "id": 9
+              },
+              "native": 1,
+              "providerExecuted": false
+            },
+            {
+              "type": "text",
+              "text": 13
+            }
+          ]
+        },
+        "finish": {
+          "reason": "tool-calls"
+        }
+      }
+    },
+    {
+      "response": {
+        "message": {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "tool-call",
+              "id": 1,
+              "name": 4,
+              "namespace": 1,
+              "input": {
+                "id": 44
+              },
+              "native": 1,
+              "providerExecuted": false
+            },
+            {
+              "type": "tool-call",
+              "id": 2,
+              "name": 2,
+              "namespace": 2,
+              "input": {
+                "id": 21
+              },
+              "native": 1,
+              "providerExecuted": false
+            },
+            {
+              "type": "tool-call",
+              "id": 3,
+              "name": 8,
+              "namespace": 1,
+              "input": {
+                "id": 32
+              },
+              "native": 0,
+              "providerExecuted": true
+            },
+            {
+              "type": "text",
+              "text": 13
+            },
+            {
+              "type": "tool-call",
+              "id": 5,
+              "name": 5,
+              "namespace": 0,
+              "input": {
+                "id": 16
+              },
+              "native": 0,
+              "providerExecuted": true
+            }
+          ]
+        },
+        "finish": {
+          "reason": "tool-calls"
+        }
+      }
+    },
+    {
+      "response": {
+        "message": {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "text",
+              "text": 10
+            },
+            {
+              "type": "tool-call",
+              "id": 2,
+              "name": 9,
+              "namespace": 0,
+              "input": {
+                "id": 30
+              },
+              "native": 2,
+              "providerExecuted": true
+            }
+          ]
+        },
+        "finish": {
+          "reason": "tool-calls"
+        }
+      }
+    },
+    {
+      "response": {
+        "message": {
+          "role": "assistant",
+          "content": []
+        },
+        "finish": {
+          "reason": "tool-calls"
+        }
+      }
+    },
+    {
+      "response": {
+        "message": {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "tool-call",
+              "id": 1,
+              "name": 10,
+              "namespace": 1,
+              "input": {
+                "id": 32
+              },
+              "native": 1,
+              "providerExecuted": true
+            },
+            {
+              "type": "tool-call",
+              "id": 2,
+              "name": 4,
+              "namespace": 0,
+              "input": {
+                "id": 25
+              },
+              "native": 1,
+              "providerExecuted": true
+            },
+            {
+              "type": "text",
+              "text": 12
+            },
+            {
+              "type": "text",
+              "text": 13
+            },
+            {
+              "type": "text",
+              "text": 14
+            }
+          ]
+        },
+        "finish": {
+          "reason": "tool-calls"
+        }
+      }
+    },
+    {
+      "response": {
+        "message": {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "tool-call",
+              "id": 1,
+              "name": 9,
+              "namespace": 1,
+              "input": {
+                "id": 20
+              },
+              "native": 1,
+              "providerExecuted": false
+            },
+            {
+              "type": "tool-call",
+              "id": 2,
+              "name": 10,
+              "namespace": 1,
+              "input": {
+                "id": 36
+              },
+              "native": 0,
+              "providerExecuted": false
+            },
+            {
+              "type": "tool-call",
+              "id": 3,
+              "name": 3,
+              "namespace": 1,
+              "input": {
+                "id": 37
+              },
+              "native": 1,
+              "providerExecuted": false
+            },
+            {
+              "type": "tool-call",
+              "id": 4,
+              "name": 8,
+              "namespace": 3,
+              "input": {
+                "id": 9
+              },
+              "native": 1,
+              "providerExecuted": false
+            }
+          ]
+        },
+        "finish": {
+          "reason": "tool-calls"
+        }
+      }
+    },
+    {
+      "response": {
+        "message": {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "tool-call",
+              "id": 1,
+              "name": 5,
+              "namespace": 1,
+              "input": {
+                "id": 29
+              },
+              "native": 0,
+              "providerExecuted": true
+            },
+            {
+              "type": "text",
+              "text": 11
+            },
+            {
+              "type": "tool-call",
+              "id": 3,
+              "name": 7,
+              "namespace": 1,
+              "input": {
+                "id": 8
+              },
+              "native": 2,
+              "providerExecuted": true
+            }
+          ]
+        },
+        "finish": {
+          "reason": "tool-calls"
+        }
+      }
+    },
+    {
+      "response": {
+        "message": {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "text",
+              "text": 10
+            },
+            {
+              "type": "tool-call",
+              "id": 2,
+              "name": 8,
+              "namespace": 1,
+              "input": {
+                "id": 30
+              },
+              "native": 1,
+              "providerExecuted": false
+            },
+            {
+              "type": "tool-call",
+              "id": 3,
+              "name": 7,
+              "namespace": 2,
+              "input": {
+                "id": 38
+              },
+              "native": 2,
+              "providerExecuted": true
+            },
+            {
+              "type": "tool-call",
+              "id": 4,
+              "name": 5,
+              "namespace": 0,
+              "input": {
+                "id": 4
+              },
+              "native": 1,
+              "providerExecuted": true
+            },
+            {
+              "type": "tool-call",
+              "id": 5,
+              "name": 4,
+              "namespace": 1,
+              "input": {
+                "id": 36
+              },
+              "native": 0,
+              "providerExecuted": false
+            }
+          ]
+        },
+        "finish": {
+          "reason": "tool-calls"
+        }
+      }
+    },
+    {
+      "response": {
+        "message": {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "tool-call",
+              "id": 1,
+              "name": 5,
+              "namespace": 0,
+              "input": {
+                "id": 10
+              },
+              "native": 2,
+              "providerExecuted": true
+            },
+            {
+              "type": "text",
+              "text": 11
+            },
+            {
+              "type": "tool-call",
+              "id": 3,
+              "name": 9,
+              "namespace": 2,
+              "input": {
+                "id": 43
+              },
+              "native": 0,
+              "providerExecuted": false
+            },
+            {
+              "type": "text",
+              "text": 13
+            },
+            {
+              "type": "text",
+              "text": 14
+            }
+          ]
+        },
+        "finish": {
+          "reason": "tool-calls"
+        }
+      }
+    },
+    {
+      "response": {
+        "message": {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "tool-call",
+              "id": 1,
+              "name": 5,
+              "namespace": 3,
+              "input": {
+                "id": 19
+              },
+              "native": 1,
+              "providerExecuted": false
+            },
+            {
+              "type": "text",
+              "text": 11
+            },
+            {
+              "type": "tool-call",
+              "id": 3,
+              "name": 5,
+              "namespace": 0,
+              "input": {
+                "id": 48
+              },
+              "native": 2,
+              "providerExecuted": false
+            }
+          ]
+        },
+        "finish": {
+          "reason": "length"
+        }
+      }
+    },
+    {
+      "response": {
+        "message": {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "tool-call",
+              "id": 1,
+              "name": 1,
+              "namespace": 1,
+              "input": {
+                "id": 11
+              },
+              "native": 1,
+              "providerExecuted": true
+            },
+            {
+              "type": "tool-call",
+              "id": 2,
+              "name": 7,
+              "namespace": 2,
+              "input": {
+                "id": 32
+              },
+              "native": 2,
+              "providerExecuted": false
+            },
+            {
+              "type": "tool-call",
+              "id": 3,
+              "name": 5,
+              "namespace": 1,
+              "input": {
+                "id": 16
+              },
+              "native": 0,
+              "providerExecuted": true
+            },
+            {
+              "type": "tool-call",
+              "id": 4,
+              "name": 6,
+              "namespace": 2,
+              "input": {
+                "id": 14
+              },
+              "native": 2,
+              "providerExecuted": false
+            },
+            {
+              "type": "tool-call",
+              "id": 5,
+              "name": 7,
+              "namespace": 3,
+              "input": {
+                "id": 26
+              },
+              "native": 0,
+              "providerExecuted": true
+            }
+          ]
+        },
+        "finish": {
+          "reason": "tool-calls"
+        }
+      }
+    },
+    {
+      "response": {
+        "message": {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "tool-call",
+              "id": 1,
+              "name": 10,
+              "namespace": 3,
+              "input": {
+                "id": 38
+              },
+              "native": 1,
+              "providerExecuted": true
+            },
+            {
+              "type": "tool-call",
+              "id": 2,
+              "name": 3,
+              "namespace": 0,
+              "input": {
+                "id": 13
+              },
+              "native": 0,
+              "providerExecuted": true
+            },
+            {
+              "type": "tool-call",
+              "id": 3,
+              "name": 10,
+              "namespace": 0,
+              "input": {
+                "id": 30
+              },
+              "native": 0,
+              "providerExecuted": false
+            },
+            {
+              "type": "tool-call",
+              "id": 4,
+              "name": 3,
+              "namespace": 3,
+              "input": {
+                "id": 11
+              },
+              "native": 0,
+              "providerExecuted": true
+            }
+          ]
+        },
+        "finish": {
+          "reason": "tool-calls"
+        }
+      }
+    },
+    {
+      "response": {
+        "message": {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "tool-call",
+              "id": 1,
+              "name": 4,
+              "namespace": 1,
+              "input": {
+                "id": 50
+              },
+              "native": 1,
+              "providerExecuted": false
+            },
+            {
+              "type": "text",
+              "text": 11
+            },
+            {
+              "type": "tool-call",
+              "id": 3,
+              "name": 1,
+              "namespace": 2,
+              "input": {
+                "id": 6
+              },
+              "native": 2,
+              "providerExecuted": true
+            },
+            {
+              "type": "tool-call",
+              "id": 4,
+              "name": 1,
+              "namespace": 0,
+              "input": {
+                "id": 44
+              },
+              "native": 2,
+              "providerExecuted": true
+            },
+            {
+              "type": "tool-call",
+              "id": 5,
+              "name": 2,
+              "namespace": 2,
+              "input": {
+                "id": 21
+              },
+              "native": 0,
+              "providerExecuted": true
+            }
+          ]
+        },
+        "finish": {
+          "reason": "tool-calls"
+        }
+      }
+    },
+    {
+      "response": {
+        "message": {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "text",
+              "text": 10
+            }
+          ]
+        },
+        "finish": {
+          "reason": "tool-calls"
+        }
+      }
+    },
+    {
+      "response": {
+        "message": {
+          "role": "assistant",
+          "content": []
+        },
+        "finish": {
+          "reason": "tool-calls"
+        }
+      }
+    },
+    {
+      "response": {
+        "message": {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "tool-call",
+              "id": 1,
+              "name": 10,
+              "namespace": 0,
+              "input": {
+                "id": 37
+              },
+              "native": 0,
+              "providerExecuted": false
+            }
+          ]
+        },
+        "finish": {
+          "reason": "tool-calls"
+        }
+      }
+    },
+    {
+      "response": {
+        "message": {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "tool-call",
+              "id": 1,
+              "name": 10,
+              "namespace": 1,
+              "input": {
+                "id": 7
+              },
+              "native": 0,
+              "providerExecuted": false
+            },
+            {
+              "type": "text",
+              "text": 11
+            }
+          ]
+        },
+        "finish": {
+          "reason": "tool-calls"
+        }
+      }
+    },
+    {
+      "response": {
+        "message": {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "tool-call",
+              "id": 1,
+              "name": 7,
+              "namespace": 2,
+              "input": {
+                "id": 24
+              },
+              "native": 1,
+              "providerExecuted": false
+            },
+            {
+              "type": "tool-call",
+              "id": 2,
+              "name": 5,
+              "namespace": 0,
+              "input": {
+                "id": 39
+              },
+              "native": 2,
+              "providerExecuted": true
+            },
+            {
+              "type": "tool-call",
+              "id": 3,
+              "name": 8,
+              "namespace": 2,
+              "input": {
+                "id": 23
+              },
+              "native": 2,
+              "providerExecuted": false
+            },
+            {
+              "type": "tool-call",
+              "id": 4,
+              "name": 9,
+              "namespace": 1,
+              "input": {
+                "id": 15
+              },
+              "native": 2,
+              "providerExecuted": true
+            }
+          ]
+        },
+        "finish": {
+          "reason": "tool-calls"
+        }
+      }
+    },
+    {
+      "response": {
+        "message": {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "tool-call",
+              "id": 1,
+              "name": 1,
+              "namespace": 0,
+              "input": {
+                "id": 34
+              },
+              "native": 2,
+              "providerExecuted": false
+            },
+            {
+              "type": "text",
+              "text": 11
+            },
+            {
+              "type": "tool-call",
+              "id": 3,
+              "name": 8,
+              "namespace": 3,
+              "input": {
+                "id": 9
+              },
+              "native": 0,
+              "providerExecuted": true
+            },
+            {
+              "type": "tool-call",
+              "id": 4,
+              "name": 8,
+              "namespace": 1,
+              "input": {
+                "id": 25
+              },
+              "native": 2,
+              "providerExecuted": false
+            }
+          ]
+        },
+        "finish": {
+          "reason": "tool-calls"
+        }
+      }
+    },
+    {
+      "response": {
+        "message": {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "tool-call",
+              "id": 1,
+              "name": 9,
+              "namespace": 0,
+              "input": {
+                "id": 48
+              },
+              "native": 0,
+              "providerExecuted": false
+            },
+            {
+              "type": "tool-call",
+              "id": 2,
+              "name": 5,
+              "namespace": 1,
+              "input": {
+                "id": 49
+              },
+              "native": 1,
+              "providerExecuted": false
+            },
+            {
+              "type": "tool-call",
+              "id": 3,
+              "name": 9,
+              "namespace": 2,
+              "input": {
+                "id": 37
+              },
+              "native": 2,
+              "providerExecuted": false
+            }
+          ]
+        },
+        "finish": {
+          "reason": "tool-calls"
+        }
+      }
+    },
+    {
+      "response": {
+        "message": {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "tool-call",
+              "id": 1,
+              "name": 1,
+              "namespace": 2,
+              "input": {
+                "id": 22
+              },
+              "native": 0,
+              "providerExecuted": true
+            },
+            {
+              "type": "text",
+              "text": 11
+            },
+            {
+              "type": "tool-call",
+              "id": 3,
+              "name": 3,
+              "namespace": 0,
+              "input": {
+                "id": 16
+              },
+              "native": 1,
+              "providerExecuted": false
+            },
+            {
+              "type": "tool-call",
+              "id": 4,
+              "name": 7,
+              "namespace": 2,
+              "input": {
+                "id": 4
+              },
+              "native": 2,
+              "providerExecuted": false
+            },
+            {
+              "type": "text",
+              "text": 14
+            }
+          ]
+        },
+        "finish": {
+          "reason": "tool-calls"
+        }
+      }
+    },
+    {
+      "response": {
+        "message": {
+          "role": "assistant",
+          "content": []
+        },
+        "finish": {
+          "reason": "length"
+        }
+      }
+    },
+    {
+      "response": {
+        "message": {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "text",
+              "text": 10
+            },
+            {
+              "type": "tool-call",
+              "id": 2,
+              "name": 10,
+              "namespace": 3,
+              "input": {
+                "id": 25
+              },
+              "native": 2,
+              "providerExecuted": true
+            }
+          ]
+        },
+        "finish": {
+          "reason": "tool-calls"
+        }
+      }
+    },
+    {
+      "response": {
+        "message": {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "tool-call",
+              "id": 1,
+              "name": 6,
+              "namespace": 0,
+              "input": {
+                "id": 13
+              },
+              "native": 1,
+              "providerExecuted": true
+            },
+            {
+              "type": "tool-call",
+              "id": 2,
+              "name": 5,
+              "namespace": 3,
+              "input": {
+                "id": 46
+              },
+              "native": 0,
+              "providerExecuted": true
+            },
+            {
+              "type": "text",
+              "text": 12
+            },
+            {
+              "type": "tool-call",
+              "id": 4,
+              "name": 1,
+              "namespace": 3,
+              "input": {
+                "id": 48
+              },
+              "native": 2,
+              "providerExecuted": false
+            },
+            {
+              "type": "tool-call",
+              "id": 5,
+              "name": 9,
+              "namespace": 1,
+              "input": {
+                "id": 45
+              },
+              "native": 2,
+              "providerExecuted": false
+            }
+          ]
+        },
+        "finish": {
+          "reason": "tool-calls"
+        }
+      }
+    },
+    {
+      "response": {
+        "message": {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "tool-call",
+              "id": 1,
+              "name": 9,
+              "namespace": 2,
+              "input": {
+                "id": 32
+              },
+              "native": 2,
+              "providerExecuted": false
+            },
+            {
+              "type": "tool-call",
+              "id": 2,
+              "name": 7,
+              "namespace": 1,
+              "input": {
+                "id": 29
+              },
+              "native": 0,
+              "providerExecuted": false
+            }
+          ]
+        },
+        "finish": {
+          "reason": "tool-calls"
+        }
+      }
+    },
+    {
+      "response": {
+        "message": {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "tool-call",
+              "id": 1,
+              "name": 1,
+              "namespace": 3,
+              "input": {
+                "id": 8
+              },
+              "native": 1,
+              "providerExecuted": false
+            },
+            {
+              "type": "tool-call",
+              "id": 2,
+              "name": 4,
+              "namespace": 3,
+              "input": {
+                "id": 21
+              },
+              "native": 0,
+              "providerExecuted": true
+            },
+            {
+              "type": "tool-call",
+              "id": 3,
+              "name": 10,
+              "namespace": 2,
+              "input": {
+                "id": 38
+              },
+              "native": 1,
+              "providerExecuted": false
+            }
+          ]
+        },
+        "finish": {
+          "reason": "length"
+        }
+      }
+    },
+    {
+      "response": {
+        "message": {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "tool-call",
+              "id": 1,
+              "name": 9,
+              "namespace": 0,
+              "input": {
+                "id": 11
+              },
+              "native": 2,
+              "providerExecuted": true
+            },
+            {
+              "type": "tool-call",
+              "id": 2,
+              "name": 8,
+              "namespace": 0,
+              "input": {
+                "id": 46
+              },
+              "native": 0,
+              "providerExecuted": true
+            }
+          ]
+        },
+        "finish": {
+          "reason": "tool-calls"
+        }
+      }
+    },
+    {
+      "response": {
+        "message": {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "tool-call",
+              "id": 1,
+              "name": 4,
+              "namespace": 0,
+              "input": {
+                "id": 45
+              },
+              "native": 2,
+              "providerExecuted": false
+            },
+            {
+              "type": "text",
+              "text": 11
+            },
+            {
+              "type": "text",
+              "text": 12
+            },
+            {
+              "type": "tool-call",
+              "id": 4,
+              "name": 10,
+              "namespace": 3,
+              "input": {
+                "id": 34
+              },
+              "native": 1,
+              "providerExecuted": false
+            }
+          ]
+        },
+        "finish": {
+          "reason": "length"
+        }
+      }
+    },
+    {
+      "response": {
+        "message": {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "tool-call",
+              "id": 1,
+              "name": 7,
+              "namespace": 0,
+              "input": {
+                "id": 46
+              },
+              "native": 2,
+              "providerExecuted": true
+            },
+            {
+              "type": "text",
+              "text": 11
+            }
+          ]
+        },
+        "finish": {
+          "reason": "length"
+        }
+      }
+    },
+    {
+      "response": {
+        "message": {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "tool-call",
+              "id": 1,
+              "name": 1,
+              "namespace": 2,
+              "input": {
+                "id": 28
+              },
+              "native": 0,
+              "providerExecuted": true
+            }
+          ]
+        },
+        "finish": {
+          "reason": "tool-calls"
+        }
+      }
+    },
+    {
+      "response": {
+        "message": {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "tool-call",
+              "id": 1,
+              "name": 2,
+              "namespace": 1,
+              "input": {
+                "id": 2
+              },
+              "native": 2,
+              "providerExecuted": false
+            },
+            {
+              "type": "tool-call",
+              "id": 2,
+              "name": 10,
+              "namespace": 2,
+              "input": {
+                "id": 19
+              },
+              "native": 1,
+              "providerExecuted": true
+            },
+            {
+              "type": "tool-call",
+              "id": 3,
+              "name": 8,
+              "namespace": 0,
+              "input": {
+                "id": 15
+              },
+              "native": 1,
+              "providerExecuted": true
+            },
+            {
+              "type": "tool-call",
+              "id": 4,
+              "name": 8,
+              "namespace": 2,
+              "input": {
+                "id": 31
+              },
+              "native": 2,
+              "providerExecuted": true
+            }
+          ]
+        },
+        "finish": {
+          "reason": "length"
+        }
+      }
+    },
+    {
+      "response": {
+        "message": {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "tool-call",
+              "id": 1,
+              "name": 9,
+              "namespace": 0,
+              "input": {
+                "id": 42
+              },
+              "native": 1,
+              "providerExecuted": false
+            },
+            {
+              "type": "text",
+              "text": 11
+            },
+            {
+              "type": "tool-call",
+              "id": 3,
+              "name": 5,
+              "namespace": 0,
+              "input": {
+                "id": 35
+              },
+              "native": 1,
+              "providerExecuted": true
+            }
+          ]
+        },
+        "finish": {
+          "reason": "tool-calls"
+        }
+      }
+    },
+    {
+      "response": {
+        "message": {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "text",
+              "text": 10
+            }
+          ]
+        },
+        "finish": {
+          "reason": "tool-calls"
+        }
+      }
+    },
+    {
+      "response": {
+        "message": {
+          "role": "assistant",
+          "content": []
+        },
+        "finish": {
+          "reason": "tool-calls"
+        }
+      }
+    },
+    {
+      "response": {
+        "message": {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "tool-call",
+              "id": 1,
+              "name": 7,
+              "namespace": 2,
+              "input": {
+                "id": 24
+              },
+              "native": 2,
+              "providerExecuted": false
+            },
+            {
+              "type": "text",
+              "text": 11
+            },
+            {
+              "type": "tool-call",
+              "id": 3,
+              "name": 10,
+              "namespace": 3,
+              "input": {
+                "id": 37
+              },
+              "native": 1,
+              "providerExecuted": true
+            }
+          ]
+        },
+        "finish": {
+          "reason": "length"
+        }
+      }
+    },
+    {
+      "response": {
+        "message": {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "text",
+              "text": 10
+            },
+            {
+              "type": "tool-call",
+              "id": 2,
+              "name": 7,
+              "namespace": 3,
+              "input": {
+                "id": 6
+              },
+              "native": 2,
+              "providerExecuted": false
+            },
+            {
+              "type": "tool-call",
+              "id": 3,
+              "name": 10,
+              "namespace": 3,
+              "input": {
+                "id": 31
+              },
+              "native": 0,
+              "providerExecuted": true
+            },
+            {
+              "type": "text",
+              "text": 13
+            },
+            {
+              "type": "text",
+              "text": 14
+            }
+          ]
+        },
+        "finish": {
+          "reason": "tool-calls"
+        }
+      }
+    },
+    {
+      "response": {
+        "message": {
+          "role": "assistant",
+          "content": []
+        },
+        "finish": {
+          "reason": "tool-calls"
+        }
+      }
+    },
+    {
+      "response": {
+        "message": {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "tool-call",
+              "id": 1,
+              "name": 2,
+              "namespace": 0,
+              "input": {
+                "id": 5
+              },
+              "native": 1,
+              "providerExecuted": false
+            },
+            {
+              "type": "tool-call",
+              "id": 2,
+              "name": 2,
+              "namespace": 2,
+              "input": {
+                "id": 33
+              },
+              "native": 2,
+              "providerExecuted": true
+            },
+            {
+              "type": "tool-call",
+              "id": 3,
+              "name": 3,
+              "namespace": 1,
+              "input": {
+                "id": 44
+              },
+              "native": 1,
+              "providerExecuted": true
+            },
+            {
+              "type": "text",
+              "text": 13
+            }
+          ]
+        },
+        "finish": {
+          "reason": "length"
+        }
+      }
+    },
+    {
+      "response": {
+        "message": {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "text",
+              "text": 10
+            },
+            {
+              "type": "tool-call",
+              "id": 2,
+              "name": 4,
+              "namespace": 2,
+              "input": {
+                "id": 46
+              },
+              "native": 0,
+              "providerExecuted": false
+            },
+            {
+              "type": "tool-call",
+              "id": 3,
+              "name": 4,
+              "namespace": 0,
+              "input": {
+                "id": 5
+              },
+              "native": 2,
+              "providerExecuted": true
+            }
+          ]
+        },
+        "finish": {
+          "reason": "tool-calls"
+        }
+      }
+    },
+    {
+      "response": {
+        "message": {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "tool-call",
+              "id": 1,
+              "name": 8,
+              "namespace": 3,
+              "input": {
+                "id": 28
+              },
+              "native": 1,
+              "providerExecuted": true
+            },
+            {
+              "type": "tool-call",
+              "id": 2,
+              "name": 8,
+              "namespace": 0,
+              "input": {
+                "id": 7
+              },
+              "native": 1,
+              "providerExecuted": false
+            },
+            {
+              "type": "text",
+              "text": 12
+            },
+            {
+              "type": "tool-call",
+              "id": 4,
+              "name": 8,
+              "namespace": 3,
+              "input": {
+                "id": 17
+              },
+              "native": 1,
+              "providerExecuted": false
+            }
+          ]
+        },
+        "finish": {
+          "reason": "tool-calls"
+        }
+      }
+    },
+    {
+      "response": {
+        "message": {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "text",
+              "text": 10
+            },
+            {
+              "type": "tool-call",
+              "id": 2,
+              "name": 8,
+              "namespace": 3,
+              "input": {
+                "id": 28
+              },
+              "native": 2,
+              "providerExecuted": false
+            },
+            {
+              "type": "tool-call",
+              "id": 3,
+              "name": 1,
+              "namespace": 1,
+              "input": {
+                "id": 19
+              },
+              "native": 0,
+              "providerExecuted": true
+            },
+            {
+              "type": "tool-call",
+              "id": 4,
+              "name": 1,
+              "namespace": 3,
+              "input": {
+                "id": 10
+              },
+              "native": 0,
+              "providerExecuted": true
+            }
+          ]
+        },
+        "finish": {
+          "reason": "tool-calls"
+        }
+      }
+    },
+    {
+      "response": {
+        "message": {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "tool-call",
+              "id": 1,
+              "name": 4,
+              "namespace": 0,
+              "input": {
+                "id": 4
+              },
+              "native": 2,
+              "providerExecuted": true
+            },
+            {
+              "type": "tool-call",
+              "id": 2,
+              "name": 3,
+              "namespace": 2,
+              "input": {
+                "id": 5
+              },
+              "native": 2,
+              "providerExecuted": false
+            },
+            {
+              "type": "tool-call",
+              "id": 3,
+              "name": 2,
+              "namespace": 1,
+              "input": {
+                "id": 40
+              },
+              "native": 1,
+              "providerExecuted": true
+            },
+            {
+              "type": "text",
+              "text": 13
+            }
+          ]
+        },
+        "finish": {
+          "reason": "tool-calls"
+        }
+      }
+    },
+    {
+      "response": {
+        "message": {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "text",
+              "text": 10
+            },
+            {
+              "type": "tool-call",
+              "id": 2,
+              "name": 7,
+              "namespace": 2,
+              "input": {
+                "id": 28
+              },
+              "native": 2,
+              "providerExecuted": false
+            },
+            {
+              "type": "tool-call",
+              "id": 3,
+              "name": 6,
+              "namespace": 2,
+              "input": {
+                "id": 39
+              },
+              "native": 1,
+              "providerExecuted": false
+            },
+            {
+              "type": "tool-call",
+              "id": 4,
+              "name": 6,
+              "namespace": 2,
+              "input": {
+                "id": 49
+              },
+              "native": 2,
+              "providerExecuted": false
+            }
+          ]
+        },
+        "finish": {
+          "reason": "tool-calls"
+        }
+      }
+    },
+    {
+      "response": {
+        "message": {
+          "role": "assistant",
+          "content": []
+        },
+        "finish": {
+          "reason": "tool-calls"
+        }
+      }
+    },
+    {
+      "response": {
+        "message": {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "tool-call",
+              "id": 1,
+              "name": 4,
+              "namespace": 2,
+              "input": {
+                "id": 37
+              },
+              "native": 1,
+              "providerExecuted": false
+            },
+            {
+              "type": "text",
+              "text": 11
+            },
+            {
+              "type": "tool-call",
+              "id": 3,
+              "name": 9,
+              "namespace": 2,
+              "input": {
+                "id": 31
+              },
+              "native": 0,
+              "providerExecuted": true
+            }
+          ]
+        },
+        "finish": {
+          "reason": "length"
+        }
+      }
+    },
+    {
+      "response": {
+        "message": {
+          "role": "assistant",
+          "content": []
+        },
+        "finish": {
+          "reason": "length"
+        }
+      }
+    },
+    {
+      "response": {
+        "message": {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "tool-call",
+              "id": 1,
+              "name": 8,
+              "namespace": 0,
+              "input": {
+                "id": 30
+              },
+              "native": 1,
+              "providerExecuted": false
+            },
+            {
+              "type": "tool-call",
+              "id": 2,
+              "name": 9,
+              "namespace": 1,
+              "input": {
+                "id": 36
+              },
+              "native": 2,
+              "providerExecuted": false
+            }
+          ]
+        },
+        "finish": {
+          "reason": "tool-calls"
+        }
+      }
+    },
+    {
+      "response": {
+        "message": {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "tool-call",
+              "id": 1,
+              "name": 10,
+              "namespace": 0,
+              "input": {
+                "id": 44
+              },
+              "native": 1,
+              "providerExecuted": true
+            },
+            {
+              "type": "tool-call",
+              "id": 2,
+              "name": 2,
+              "namespace": 1,
+              "input": {
+                "id": 49
+              },
+              "native": 1,
+              "providerExecuted": false
+            }
+          ]
+        },
+        "finish": {
+          "reason": "length"
+        }
+      }
+    },
+    {
+      "response": {
+        "message": {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "tool-call",
+              "id": 1,
+              "name": 7,
+              "namespace": 3,
+              "input": {
+                "id": 9
+              },
+              "native": 1,
+              "providerExecuted": true
+            }
+          ]
+        },
+        "finish": {
+          "reason": "length"
+        }
+      }
+    },
+    {
+      "response": {
+        "message": {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "text",
+              "text": 10
+            },
+            {
+              "type": "tool-call",
+              "id": 2,
+              "name": 1,
+              "namespace": 1,
+              "input": {
+                "id": 20
+              },
+              "native": 2,
+              "providerExecuted": true
+            }
+          ]
+        },
+        "finish": {
+          "reason": "tool-calls"
+        }
+      }
+    },
+    {
+      "response": {
+        "message": {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "tool-call",
+              "id": 1,
+              "name": 6,
+              "namespace": 0,
+              "input": {
+                "id": 49
+              },
+              "native": 0,
+              "providerExecuted": false
+            },
+            {
+              "type": "tool-call",
+              "id": 2,
+              "name": 2,
+              "namespace": 1,
+              "input": {
+                "id": 7
+              },
+              "native": 1,
+              "providerExecuted": true
+            },
+            {
+              "type": "tool-call",
+              "id": 3,
+              "name": 6,
+              "namespace": 1,
+              "input": {
+                "id": 29
+              },
+              "native": 1,
+              "providerExecuted": false
+            }
+          ]
+        },
+        "finish": {
+          "reason": "tool-calls"
+        }
+      }
+    },
+    {
+      "response": {
+        "message": {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "tool-call",
+              "id": 1,
+              "name": 2,
+              "namespace": 2,
+              "input": {
+                "id": 16
+              },
+              "native": 2,
+              "providerExecuted": false
+            }
+          ]
+        },
+        "finish": {
+          "reason": "tool-calls"
+        }
+      }
+    },
+    {
+      "response": {
+        "message": {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "tool-call",
+              "id": 1,
+              "name": 7,
+              "namespace": 1,
+              "input": {
+                "id": 49
+              },
+              "native": 0,
+              "providerExecuted": true
+            },
+            {
+              "type": "tool-call",
+              "id": 2,
+              "name": 4,
+              "namespace": 1,
+              "input": {
+                "id": 30
+              },
+              "native": 1,
+              "providerExecuted": false
+            },
+            {
+              "type": "tool-call",
+              "id": 3,
+              "name": 4,
+              "namespace": 1,
+              "input": {
+                "id": 45
+              },
+              "native": 0,
+              "providerExecuted": true
+            },
+            {
+              "type": "tool-call",
+              "id": 4,
+              "name": 2,
+              "namespace": 0,
+              "input": {
+                "id": 4
+              },
+              "native": 2,
+              "providerExecuted": false
+            },
+            {
+              "type": "text",
+              "text": 14
+            }
+          ]
+        },
+        "finish": {
+          "reason": "length"
+        }
+      }
+    },
+    {
+      "response": {
+        "message": {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "text",
+              "text": 10
+            },
+            {
+              "type": "tool-call",
+              "id": 2,
+              "name": 5,
+              "namespace": 0,
+              "input": {
+                "id": 9
+              },
+              "native": 2,
+              "providerExecuted": false
+            }
+          ]
+        },
+        "finish": {
+          "reason": "tool-calls"
+        }
+      }
+    },
+    {
+      "response": {
+        "message": {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "tool-call",
+              "id": 1,
+              "name": 7,
+              "namespace": 0,
+              "input": {
+                "id": 4
+              },
+              "native": 1,
+              "providerExecuted": false
+            },
+            {
+              "type": "tool-call",
+              "id": 2,
+              "name": 3,
+              "namespace": 1,
+              "input": {
+                "id": 22
+              },
+              "native": 2,
+              "providerExecuted": true
+            },
+            {
+              "type": "tool-call",
+              "id": 3,
+              "name": 2,
+              "namespace": 1,
+              "input": {
+                "id": 12
+              },
+              "native": 1,
+              "providerExecuted": false
+            },
+            {
+              "type": "tool-call",
+              "id": 4,
+              "name": 4,
+              "namespace": 0,
+              "input": {
+                "id": 2
+              },
+              "native": 0,
+              "providerExecuted": true
+            },
+            {
+              "type": "tool-call",
+              "id": 5,
+              "name": 1,
+              "namespace": 2,
+              "input": {
+                "id": 48
+              },
+              "native": 2,
+              "providerExecuted": true
+            }
+          ]
+        },
+        "finish": {
+          "reason": "tool-calls"
+        }
+      }
+    },
+    {
+      "response": {
+        "message": {
+          "role": "assistant",
+          "content": []
+        },
+        "finish": {
+          "reason": "tool-calls"
+        }
+      }
+    },
+    {
+      "response": {
+        "message": {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "text",
+              "text": 10
+            }
+          ]
+        },
+        "finish": {
+          "reason": "tool-calls"
+        }
+      }
+    },
+    {
+      "response": {
+        "message": {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "tool-call",
+              "id": 1,
+              "name": 2,
+              "namespace": 3,
+              "input": {
+                "id": 49
+              },
+              "native": 2,
+              "providerExecuted": false
+            }
+          ]
+        },
+        "finish": {
+          "reason": "tool-calls"
+        }
+      }
+    },
+    {
+      "response": {
+        "message": {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "tool-call",
+              "id": 1,
+              "name": 6,
+              "namespace": 0,
+              "input": {
+                "id": 49
+              },
+              "native": 1,
+              "providerExecuted": false
+            },
+            {
+              "type": "text",
+              "text": 11
+            }
+          ]
+        },
+        "finish": {
+          "reason": "tool-calls"
+        }
+      }
+    },
+    {
+      "response": {
+        "message": {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "text",
+              "text": 10
+            },
+            {
+              "type": "tool-call",
+              "id": 2,
+              "name": 1,
+              "namespace": 2,
+              "input": {
+                "id": 17
+              },
+              "native": 0,
+              "providerExecuted": true
+            },
+            {
+              "type": "tool-call",
+              "id": 3,
+              "name": 10,
+              "namespace": 0,
+              "input": {
+                "id": 49
+              },
+              "native": 1,
+              "providerExecuted": false
+            },
+            {
+              "type": "text",
+              "text": 13
+            }
+          ]
+        },
+        "finish": {
+          "reason": "tool-calls"
+        }
+      }
+    },
+    {
+      "response": {
+        "message": {
+          "role": "assistant",
+          "content": []
+        },
+        "finish": {
+          "reason": "tool-calls"
+        }
+      }
+    },
+    {
+      "response": {
+        "message": {
+          "role": "assistant",
+          "content": []
+        },
+        "finish": {
+          "reason": "tool-calls"
+        }
+      }
+    },
+    {
+      "response": {
+        "message": {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "tool-call",
+              "id": 1,
+              "name": 2,
+              "namespace": 0,
+              "input": {
+                "id": 20
+              },
+              "native": 2,
+              "providerExecuted": false
+            },
+            {
+              "type": "tool-call",
+              "id": 2,
+              "name": 7,
+              "namespace": 2,
+              "input": {
+                "id": 40
+              },
+              "native": 1,
+              "providerExecuted": false
+            },
+            {
+              "type": "tool-call",
+              "id": 3,
+              "name": 2,
+              "namespace": 2,
+              "input": {
+                "id": 6
+              },
+              "native": 2,
+              "providerExecuted": true
+            }
+          ]
+        },
+        "finish": {
+          "reason": "tool-calls"
+        }
+      }
+    },
+    {
+      "response": {
+        "message": {
+          "role": "assistant",
+          "content": []
+        },
+        "finish": {
+          "reason": "length"
+        }
+      }
+    },
+    {
+      "response": {
+        "message": {
+          "role": "assistant",
+          "content": []
+        },
+        "finish": {
+          "reason": "tool-calls"
+        }
+      }
+    },
+    {
+      "response": {
+        "message": {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "tool-call",
+              "id": 1,
+              "name": 2,
+              "namespace": 2,
+              "input": {
+                "id": 44
+              },
+              "native": 1,
+              "providerExecuted": true
+            }
+          ]
+        },
+        "finish": {
+          "reason": "length"
+        }
+      }
+    },
+    {
+      "response": {
+        "message": {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "text",
+              "text": 10
+            },
+            {
+              "type": "tool-call",
+              "id": 2,
+              "name": 2,
+              "namespace": 3,
+              "input": {
+                "id": 9
+              },
+              "native": 0,
+              "providerExecuted": false
+            },
+            {
+              "type": "text",
+              "text": 12
+            },
+            {
+              "type": "tool-call",
+              "id": 4,
+              "name": 4,
+              "namespace": 3,
+              "input": {
+                "id": 29
+              },
+              "native": 0,
+              "providerExecuted": true
+            }
+          ]
+        },
+        "finish": {
+          "reason": "tool-calls"
+        }
+      }
+    },
+    {
+      "response": {
+        "message": {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "tool-call",
+              "id": 1,
+              "name": 2,
+              "namespace": 1,
+              "input": {
+                "id": 2
+              },
+              "native": 0,
+              "providerExecuted": false
+            }
+          ]
+        },
+        "finish": {
+          "reason": "length"
+        }
+      }
+    },
+    {
+      "response": {
+        "message": {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "text",
+              "text": 10
+            },
+            {
+              "type": "tool-call",
+              "id": 2,
+              "name": 9,
+              "namespace": 0,
+              "input": {
+                "id": 31
+              },
+              "native": 1,
+              "providerExecuted": true
+            },
+            {
+              "type": "tool-call",
+              "id": 3,
+              "name": 6,
+              "namespace": 1,
+              "input": {
+                "id": 43
+              },
+              "native": 1,
+              "providerExecuted": false
+            }
+          ]
+        },
+        "finish": {
+          "reason": "tool-calls"
+        }
+      }
+    },
+    {
+      "response": {
+        "message": {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "tool-call",
+              "id": 1,
+              "name": 4,
+              "namespace": 1,
+              "input": {
+                "id": 13
+              },
+              "native": 0,
+              "providerExecuted": false
+            },
+            {
+              "type": "tool-call",
+              "id": 2,
+              "name": 8,
+              "namespace": 0,
+              "input": {
+                "id": 35
+              },
+              "native": 2,
+              "providerExecuted": false
+            },
+            {
+              "type": "text",
+              "text": 12
+            },
+            {
+              "type": "tool-call",
+              "id": 4,
+              "name": 4,
+              "namespace": 3,
+              "input": {
+                "id": 35
+              },
+              "native": 0,
+              "providerExecuted": true
+            },
+            {
+              "type": "tool-call",
+              "id": 5,
+              "name": 2,
+              "namespace": 3,
+              "input": {
+                "id": 49
+              },
+              "native": 2,
+              "providerExecuted": true
+            }
+          ]
+        },
+        "finish": {
+          "reason": "length"
+        }
+      }
+    },
+    {
+      "response": {
+        "message": {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "text",
+              "text": 10
+            },
+            {
+              "type": "text",
+              "text": 11
+            },
+            {
+              "type": "tool-call",
+              "id": 3,
+              "name": 5,
+              "namespace": 3,
+              "input": {
+                "id": 34
+              },
+              "native": 1,
+              "providerExecuted": false
+            }
+          ]
+        },
+        "finish": {
+          "reason": "tool-calls"
+        }
+      }
+    },
+    {
+      "response": {
+        "message": {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "tool-call",
+              "id": 1,
+              "name": 2,
+              "namespace": 0,
+              "input": {
+                "id": 48
+              },
+              "native": 1,
+              "providerExecuted": false
+            },
+            {
+              "type": "tool-call",
+              "id": 2,
+              "name": 3,
+              "namespace": 0,
+              "input": {
+                "id": 12
+              },
+              "native": 1,
+              "providerExecuted": false
+            },
+            {
+              "type": "text",
+              "text": 12
+            },
+            {
+              "type": "text",
+              "text": 13
+            },
+            {
+              "type": "tool-call",
+              "id": 5,
+              "name": 6,
+              "namespace": 0,
+              "input": {
+                "id": 34
+              },
+              "native": 2,
+              "providerExecuted": false
+            }
+          ]
+        },
+        "finish": {
+          "reason": "tool-calls"
+        }
+      }
+    },
+    {
+      "response": {
+        "message": {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "text",
+              "text": 10
+            },
+            {
+              "type": "tool-call",
+              "id": 2,
+              "name": 6,
+              "namespace": 0,
+              "input": {
+                "id": 50
+              },
+              "native": 0,
+              "providerExecuted": true
+            }
+          ]
+        },
+        "finish": {
+          "reason": "tool-calls"
+        }
+      }
+    },
+    {
+      "response": {
+        "message": {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "tool-call",
+              "id": 1,
+              "name": 6,
+              "namespace": 1,
+              "input": {
+                "id": 18
+              },
+              "native": 1,
+              "providerExecuted": false
+            },
+            {
+              "type": "tool-call",
+              "id": 2,
+              "name": 4,
+              "namespace": 0,
+              "input": {
+                "id": 36
+              },
+              "native": 0,
+              "providerExecuted": true
+            },
+            {
+              "type": "tool-call",
+              "id": 3,
+              "name": 4,
+              "namespace": 0,
+              "input": {
+                "id": 26
+              },
+              "native": 2,
+              "providerExecuted": true
+            },
+            {
+              "type": "tool-call",
+              "id": 4,
+              "name": 8,
+              "namespace": 1,
+              "input": {
+                "id": 31
+              },
+              "native": 2,
+              "providerExecuted": true
+            },
+            {
+              "type": "tool-call",
+              "id": 5,
+              "name": 4,
+              "namespace": 3,
+              "input": {
+                "id": 49
+              },
+              "native": 2,
+              "providerExecuted": true
+            }
+          ]
+        },
+        "finish": {
+          "reason": "length"
+        }
+      }
+    },
+    {
+      "response": {
+        "message": {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "tool-call",
+              "id": 1,
+              "name": 9,
+              "namespace": 3,
+              "input": {
+                "id": 6
+              },
+              "native": 1,
+              "providerExecuted": false
+            },
+            {
+              "type": "tool-call",
+              "id": 2,
+              "name": 7,
+              "namespace": 0,
+              "input": {
+                "id": 28
+              },
+              "native": 1,
+              "providerExecuted": true
+            },
+            {
+              "type": "tool-call",
+              "id": 3,
+              "name": 10,
+              "namespace": 0,
+              "input": {
+                "id": 46
+              },
+              "native": 0,
+              "providerExecuted": false
+            }
+          ]
+        },
+        "finish": {
+          "reason": "tool-calls"
+        }
+      }
+    },
+    {
+      "response": {
+        "message": {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "tool-call",
+              "id": 1,
+              "name": 4,
+              "namespace": 0,
+              "input": {
+                "id": 4
+              },
+              "native": 0,
+              "providerExecuted": true
+            },
+            {
+              "type": "tool-call",
+              "id": 2,
+              "name": 7,
+              "namespace": 0,
+              "input": {
+                "id": 36
+              },
+              "native": 0,
+              "providerExecuted": false
+            }
+          ]
+        },
+        "finish": {
+          "reason": "tool-calls"
+        }
+      }
+    },
+    {
+      "response": {
+        "message": {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "tool-call",
+              "id": 1,
+              "name": 8,
+              "namespace": 3,
+              "input": {
+                "id": 43
+              },
+              "native": 1,
+              "providerExecuted": true
+            },
+            {
+              "type": "tool-call",
+              "id": 2,
+              "name": 10,
+              "namespace": 2,
+              "input": {
+                "id": 41
+              },
+              "native": 2,
+              "providerExecuted": false
+            }
+          ]
+        },
+        "finish": {
+          "reason": "tool-calls"
+        }
+      }
+    },
+    {
+      "response": {
+        "message": {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "tool-call",
+              "id": 1,
+              "name": 6,
+              "namespace": 0,
+              "input": {
+                "id": 2
+              },
+              "native": 2,
+              "providerExecuted": true
+            },
+            {
+              "type": "tool-call",
+              "id": 2,
+              "name": 5,
+              "namespace": 3,
+              "input": {
+                "id": 3
+              },
+              "native": 1,
+              "providerExecuted": false
+            },
+            {
+              "type": "text",
+              "text": 12
+            },
+            {
+              "type": "text",
+              "text": 13
+            }
+          ]
+        },
+        "finish": {
+          "reason": "tool-calls"
+        }
+      }
+    },
+    {
+      "response": {
+        "message": {
+          "role": "assistant",
+          "content": []
+        },
+        "finish": {
+          "reason": "length"
+        }
+      }
+    },
+    {
+      "response": {
+        "message": {
+          "role": "assistant",
+          "content": []
+        },
+        "finish": {
+          "reason": "tool-calls"
+        }
+      }
+    },
+    {
+      "response": {
+        "message": {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "text",
+              "text": 10
+            },
+            {
+              "type": "text",
+              "text": 11
+            },
+            {
+              "type": "tool-call",
+              "id": 3,
+              "name": 1,
+              "namespace": 1,
+              "input": {
+                "id": 17
+              },
+              "native": 1,
+              "providerExecuted": true
+            },
+            {
+              "type": "tool-call",
+              "id": 4,
+              "name": 7,
+              "namespace": 0,
+              "input": {
+                "id": 46
+              },
+              "native": 1,
+              "providerExecuted": true
+            },
+            {
+              "type": "tool-call",
+              "id": 5,
+              "name": 8,
+              "namespace": 2,
+              "input": {
+                "id": 47
+              },
+              "native": 2,
+              "providerExecuted": false
+            }
+          ]
+        },
+        "finish": {
+          "reason": "length"
+        }
+      }
+    },
+    {
+      "response": {
+        "message": {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "tool-call",
+              "id": 1,
+              "name": 3,
+              "namespace": 0,
+              "input": {
+                "id": 1
+              },
+              "native": 0,
+              "providerExecuted": true
+            },
+            {
+              "type": "tool-call",
+              "id": 2,
+              "name": 1,
+              "namespace": 1,
+              "input": {
+                "id": 50
+              },
+              "native": 2,
+              "providerExecuted": true
+            },
+            {
+              "type": "tool-call",
+              "id": 3,
+              "name": 8,
+              "namespace": 1,
+              "input": {
+                "id": 25
+              },
+              "native": 1,
+              "providerExecuted": false
+            }
+          ]
+        },
+        "finish": {
+          "reason": "tool-calls"
+        }
+      }
+    },
+    {
+      "response": {
+        "message": {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "tool-call",
+              "id": 1,
+              "name": 6,
+              "namespace": 1,
+              "input": {
+                "id": 7
+              },
+              "native": 2,
+              "providerExecuted": false
+            },
+            {
+              "type": "tool-call",
+              "id": 2,
+              "name": 5,
+              "namespace": 3,
+              "input": {
+                "id": 4
+              },
+              "native": 2,
+              "providerExecuted": true
+            },
+            {
+              "type": "tool-call",
+              "id": 3,
+              "name": 1,
+              "namespace": 1,
+              "input": {
+                "id": 44
+              },
+              "native": 1,
+              "providerExecuted": false
+            },
+            {
+              "type": "tool-call",
+              "id": 4,
+              "name": 4,
+              "namespace": 3,
+              "input": {
+                "id": 7
+              },
+              "native": 0,
+              "providerExecuted": false
+            },
+            {
+              "type": "tool-call",
+              "id": 5,
+              "name": 3,
+              "namespace": 2,
+              "input": {
+                "id": 25
+              },
+              "native": 1,
+              "providerExecuted": true
+            }
+          ]
+        },
+        "finish": {
+          "reason": "tool-calls"
+        }
+      }
+    },
+    {
+      "response": {
+        "message": {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "text",
+              "text": 10
+            },
+            {
+              "type": "tool-call",
+              "id": 2,
+              "name": 10,
+              "namespace": 1,
+              "input": {
+                "id": 43
+              },
+              "native": 0,
+              "providerExecuted": true
+            },
+            {
+              "type": "tool-call",
+              "id": 3,
+              "name": 2,
+              "namespace": 3,
+              "input": {
+                "id": 44
+              },
+              "native": 0,
+              "providerExecuted": true
+            },
+            {
+              "type": "tool-call",
+              "id": 4,
+              "name": 6,
+              "namespace": 3,
+              "input": {
+                "id": 25
+              },
+              "native": 1,
+              "providerExecuted": false
+            },
+            {
+              "type": "text",
+              "text": 14
+            }
+          ]
+        },
+        "finish": {
+          "reason": "tool-calls"
+        }
+      }
+    },
+    {
+      "response": {
+        "message": {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "tool-call",
+              "id": 1,
+              "name": 4,
+              "namespace": 1,
+              "input": {
+                "id": 33
+              },
+              "native": 0,
+              "providerExecuted": true
+            },
+            {
+              "type": "tool-call",
+              "id": 2,
+              "name": 6,
+              "namespace": 2,
+              "input": {
+                "id": 8
+              },
+              "native": 1,
+              "providerExecuted": true
+            }
+          ]
+        },
+        "finish": {
+          "reason": "tool-calls"
+        }
+      }
+    },
+    {
+      "response": {
+        "message": {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "text",
+              "text": 10
+            },
+            {
+              "type": "tool-call",
+              "id": 2,
+              "name": 10,
+              "namespace": 2,
+              "input": {
+                "id": 27
+              },
+              "native": 2,
+              "providerExecuted": false
+            },
+            {
+              "type": "text",
+              "text": 12
+            }
+          ]
+        },
+        "finish": {
+          "reason": "tool-calls"
+        }
+      }
+    },
+    {
+      "response": {
+        "message": {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "tool-call",
+              "id": 1,
+              "name": 2,
+              "namespace": 3,
+              "input": {
+                "id": 17
+              },
+              "native": 0,
+              "providerExecuted": true
+            },
+            {
+              "type": "text",
+              "text": 11
+            },
+            {
+              "type": "tool-call",
+              "id": 3,
+              "name": 1,
+              "namespace": 1,
+              "input": {
+                "id": 34
+              },
+              "native": 2,
+              "providerExecuted": true
+            },
+            {
+              "type": "tool-call",
+              "id": 4,
+              "name": 1,
+              "namespace": 0,
+              "input": {
+                "id": 13
+              },
+              "native": 0,
+              "providerExecuted": false
+            }
+          ]
+        },
+        "finish": {
+          "reason": "length"
+        }
+      }
+    },
+    {
+      "response": {
+        "message": {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "tool-call",
+              "id": 1,
+              "name": 9,
+              "namespace": 3,
+              "input": {
+                "id": 31
+              },
+              "native": 1,
+              "providerExecuted": true
+            },
+            {
+              "type": "text",
+              "text": 11
+            },
+            {
+              "type": "text",
+              "text": 12
+            },
+            {
+              "type": "text",
+              "text": 13
+            }
+          ]
+        },
+        "finish": {
+          "reason": "tool-calls"
+        }
+      }
+    },
+    {
+      "response": {
+        "message": {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "text",
+              "text": 10
+            },
+            {
+              "type": "tool-call",
+              "id": 2,
+              "name": 6,
+              "namespace": 0,
+              "input": {
+                "id": 17
+              },
+              "native": 2,
+              "providerExecuted": true
+            },
+            {
+              "type": "text",
+              "text": 12
+            }
+          ]
+        },
+        "finish": {
+          "reason": "tool-calls"
+        }
+      }
+    },
+    {
+      "response": {
+        "message": {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "tool-call",
+              "id": 1,
+              "name": 3,
+              "namespace": 2,
+              "input": {
+                "id": 25
+              },
+              "native": 0,
+              "providerExecuted": false
+            }
+          ]
+        },
+        "finish": {
+          "reason": "tool-calls"
+        }
+      }
+    },
+    {
+      "response": {
+        "message": {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "tool-call",
+              "id": 1,
+              "name": 7,
+              "namespace": 1,
+              "input": {
+                "id": 47
+              },
+              "native": 1,
+              "providerExecuted": false
+            },
+            {
+              "type": "tool-call",
+              "id": 2,
+              "name": 8,
+              "namespace": 2,
+              "input": {
+                "id": 16
+              },
+              "native": 2,
+              "providerExecuted": true
+            }
+          ]
+        },
+        "finish": {
+          "reason": "tool-calls"
+        }
+      }
+    },
+    {
+      "response": {
+        "message": {
+          "role": "assistant",
+          "content": []
+        },
+        "finish": {
+          "reason": "length"
+        }
+      }
+    },
+    {
+      "response": {
+        "message": {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "text",
+              "text": 10
+            },
+            {
+              "type": "tool-call",
+              "id": 2,
+              "name": 2,
+              "namespace": 1,
+              "input": {
+                "id": 43
+              },
+              "native": 1,
+              "providerExecuted": true
+            }
+          ]
+        },
+        "finish": {
+          "reason": "tool-calls"
+        }
+      }
+    },
+    {
+      "response": {
+        "message": {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "tool-call",
+              "id": 1,
+              "name": 7,
+              "namespace": 3,
+              "input": {
+                "id": 22
+              },
+              "native": 2,
+              "providerExecuted": true
+            },
+            {
+              "type": "tool-call",
+              "id": 2,
+              "name": 7,
+              "namespace": 2,
+              "input": {
+                "id": 11
+              },
+              "native": 0,
+              "providerExecuted": false
+            },
+            {
+              "type": "text",
+              "text": 12
+            },
+            {
+              "type": "text",
+              "text": 13
+            },
+            {
+              "type": "text",
+              "text": 14
+            }
+          ]
+        },
+        "finish": {
+          "reason": "tool-calls"
+        }
+      }
+    },
+    {
+      "response": {
+        "message": {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "tool-call",
+              "id": 1,
+              "name": 3,
+              "namespace": 3,
+              "input": {
+                "id": 41
+              },
+              "native": 0,
+              "providerExecuted": false
+            },
+            {
+              "type": "tool-call",
+              "id": 2,
+              "name": 4,
+              "namespace": 1,
+              "input": {
+                "id": 35
+              },
+              "native": 1,
+              "providerExecuted": false
+            },
+            {
+              "type": "tool-call",
+              "id": 3,
+              "name": 5,
+              "namespace": 3,
+              "input": {
+                "id": 12
+              },
+              "native": 1,
+              "providerExecuted": true
+            },
+            {
+              "type": "tool-call",
+              "id": 4,
+              "name": 2,
+              "namespace": 3,
+              "input": {
+                "id": 3
+              },
+              "native": 1,
+              "providerExecuted": false
+            },
+            {
+              "type": "tool-call",
+              "id": 5,
+              "name": 1,
+              "namespace": 3,
+              "input": {
+                "id": 3
+              },
+              "native": 1,
+              "providerExecuted": true
+            }
+          ]
+        },
+        "finish": {
+          "reason": "length"
+        }
+      }
+    },
+    {
+      "response": {
+        "message": {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "tool-call",
+              "id": 1,
+              "name": 10,
+              "namespace": 0,
+              "input": {
+                "id": 29
+              },
+              "native": 2,
+              "providerExecuted": true
+            },
+            {
+              "type": "tool-call",
+              "id": 2,
+              "name": 2,
+              "namespace": 2,
+              "input": {
+                "id": 3
+              },
+              "native": 0,
+              "providerExecuted": true
+            },
+            {
+              "type": "text",
+              "text": 12
+            },
+            {
+              "type": "tool-call",
+              "id": 4,
+              "name": 9,
+              "namespace": 0,
+              "input": {
+                "id": 45
+              },
+              "native": 1,
+              "providerExecuted": false
+            }
+          ]
+        },
+        "finish": {
+          "reason": "tool-calls"
+        }
+      }
+    },
+    {
+      "response": {
+        "message": {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "tool-call",
+              "id": 1,
+              "name": 6,
+              "namespace": 1,
+              "input": {
+                "id": 24
+              },
+              "native": 0,
+              "providerExecuted": true
+            },
+            {
+              "type": "tool-call",
+              "id": 2,
+              "name": 6,
+              "namespace": 3,
+              "input": {
+                "id": 48
+              },
+              "native": 1,
+              "providerExecuted": true
+            },
+            {
+              "type": "tool-call",
+              "id": 3,
+              "name": 2,
+              "namespace": 0,
+              "input": {
+                "id": 28
+              },
+              "native": 1,
+              "providerExecuted": false
+            },
+            {
+              "type": "tool-call",
+              "id": 4,
+              "name": 6,
+              "namespace": 2,
+              "input": {
+                "id": 46
+              },
+              "native": 2,
+              "providerExecuted": true
+            }
+          ]
+        },
+        "finish": {
+          "reason": "length"
+        }
+      }
+    },
+    {
+      "response": {
+        "message": {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "tool-call",
+              "id": 1,
+              "name": 1,
+              "namespace": 2,
+              "input": {
+                "id": 46
+              },
+              "native": 2,
+              "providerExecuted": false
+            }
+          ]
+        },
+        "finish": {
+          "reason": "tool-calls"
+        }
+      }
+    },
+    {
+      "response": {
+        "message": {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "tool-call",
+              "id": 1,
+              "name": 7,
+              "namespace": 2,
+              "input": {
+                "id": 48
+              },
+              "native": 0,
+              "providerExecuted": true
+            },
+            {
+              "type": "text",
+              "text": 11
+            },
+            {
+              "type": "tool-call",
+              "id": 3,
+              "name": 1,
+              "namespace": 1,
+              "input": {
+                "id": 25
+              },
+              "native": 1,
+              "providerExecuted": false
+            },
+            {
+              "type": "tool-call",
+              "id": 4,
+              "name": 4,
+              "namespace": 0,
+              "input": {
+                "id": 20
+              },
+              "native": 2,
+              "providerExecuted": false
+            }
+          ]
+        },
+        "finish": {
+          "reason": "tool-calls"
+        }
+      }
+    },
+    {
+      "response": {
+        "message": {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "text",
+              "text": 10
+            }
+          ]
+        },
+        "finish": {
+          "reason": "tool-calls"
+        }
+      }
+    },
+    {
+      "response": {
+        "message": {
+          "role": "assistant",
+          "content": []
+        },
+        "finish": {
+          "reason": "tool-calls"
+        }
+      }
+    },
+    {
+      "response": {
+        "message": {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "text",
+              "text": 10
+            },
+            {
+              "type": "text",
+              "text": 11
+            },
+            {
+              "type": "tool-call",
+              "id": 3,
+              "name": 6,
+              "namespace": 0,
+              "input": {
+                "id": 9
+              },
+              "native": 1,
+              "providerExecuted": false
+            }
+          ]
+        },
+        "finish": {
+          "reason": "length"
+        }
+      }
+    }
+  ]
+}

@@ -1,0 +1,11 @@
+{
+  "schema": 1,
+  "id": "native-integer-output-comparison",
+  "recorded_at": "20261229T041200Z",
+  "commit": "6ffa56804c40e3f1c69e6f7b5101f5cfb9cb6464",
+  "seed_sha256": "7c73e7f2dea527357eaa46bc3b77add183e76ff1898faa6d0150c8f12b0ce3ec",
+  "status": "expected-outcome-reproduced",
+  "observations": 16640,
+  "unit": "13 compiler configurations \u00d7 128 rows \u00d7 10 named values; identical timing-workload checksums. Record symbol bytes, no speed superiority assertion.",
+  "receipt_file_sha256": "4f6f47a49c724a2dedfe3e5b84283bdb2812855d9dda07b3575ac540f9743db2"
+}

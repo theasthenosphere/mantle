@@ -1,0 +1,31 @@
+{
+  "schema": 1,
+  "id": "native-c-surface-recon",
+  "title": "C-to-native language and layout reconnaissance",
+  "category": "native-codegen",
+  "claim": "31 tested historical C-replacement surface probes record native behavior and expected differences, including native vs C layout, file operations, iterator, pointer and call semantics.",
+  "limits": "Native layout not C-compatible by default; specific union and repr(C)/extern/asm gaps remain at historical pin. Some raw operations defined only by native contract. Not whole C transpiler or production memory safety.",
+  "status": "runnable",
+  "mantle": {
+    "commit": "b814a7f566ceceab9200dc52f57935a03a721d69",
+    "seed_sha256": "c01f13a4ca2e93d3f76bbe5ed881944a9871249342f69422a533a17586898892",
+    "seed_path": "ubeloer_primitives/self_compiler/bootstrap/seeds/rc2.seed"
+  },
+  "dependencies": [
+    "git",
+    "gcc"
+  ],
+  "expected": "31 native expected status/stdout/stderr rows; separate C layout reference 4 8 12 4.",
+  "expected_checks": 32,
+  "provenance": [
+    {
+      "archive": "2026-12-23_recon_b814a7f-regression.tar.xz",
+      "sha256": "b57d68a1d50f36ebc789cfe4f8c5e1b093a835c12fca3db6759219eeaf3954a3",
+      "kind": "Authored probes and public compiler selected corpus; local fixture paths made relative"
+    },
+    {
+      "upstream": "https://github.com/theasthenosphere/mantle/tree/c6f38202d7dd411bbf1b2014788f865580f2e105",
+      "license": "Owner public repo Apache-2.0; retain license after review"
+    }
+  ]
+}

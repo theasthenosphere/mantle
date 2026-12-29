@@ -1,0 +1,21 @@
+use std::fs;
+use std::regex;
+fn search(s:&str,r:&regex::Regex)->i32 {
+ let raw=s.as_bytes();let len:usize=s.len();let mut i:usize=0;let mut line:String=String::new();let mut n:usize=1;let mut found:bool=false;
+ while i<len {
+  let b:u8=raw[i];
+  if b==10 || i+1==len {
+    if b!=10 {line.push(b as char);}
+    if r.is_match(line.as_str()) {println!("{}:{}",n,line);found=true;}
+    line=String::new();n=n+1;
+  }else{line.push(b as char);}
+  i=i+1;
+ }
+ if found {0}else{1}
+}
+fn main()->i32 {
+ let args=std::env::args();
+ if args.len()!=3{return 2;}
+ let pattern:String=args[1].clone();let path:String=args[2].clone();let r=regex::Regex::new(pattern.as_str());
+ match fs::read_to_string(path.as_str()) {Ok(content)=>search(content.as_str(),&r),Err(_)=>2}
+}

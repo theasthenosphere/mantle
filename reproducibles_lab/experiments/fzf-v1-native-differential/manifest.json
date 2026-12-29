@@ -1,0 +1,38 @@
+{
+  "schema": 1,
+  "id": "fzf-v1-native-differential",
+  "title": "fzf V1 native matching and bounded filter ordering",
+  "category": "native-ports",
+  "claim": "Native V1 matching engine matches original actual Go fzf oracle on 2,208 cases and native scores sorted by reference order on 96 actual CLI filter panels.",
+  "limits": "V1 not default V2, bounded simple queries, no interactive terminal/streaming/full extended search. Native ranking uses Python sort; generated Unicode table is data not runtime code.",
+  "status": "runnable",
+  "mantle": {
+    "commit": "f24d1f204c4893ade9ac37216ffcaefa05001c7e",
+    "seed_sha256": "d0dc0d185fa17c85cc70bf51ecd547850fb1b8edb3eba124a77045308c537563",
+    "seed_path": "ubeloer_primitives/self_compiler/bootstrap/seeds/rc2.seed"
+  },
+  "dependencies": [
+    "git",
+    "go"
+  ],
+  "inputs": {
+    "fzf_source": "Clean public fzf checkout at 9438a918fbdefe05b1ead1fcfe598d906c3011f1"
+  },
+  "expected": "2,208/2,208 raw cases and 96/96 CLI ordering; Unicode table 49,792 bytes and pinned hash.",
+  "expected_checks": 2304,
+  "provenance": [
+    {
+      "archive": "fzf-port-f24d-20261223.tar.xz",
+      "sha256": "2e43a6155e4a9b1013ad29e8187f90ee84792ec20f2c1901bb00bca67a9a3907",
+      "kind": "Authored native source port, Go wrapper and generated case scripts"
+    },
+    {
+      "upstream": "https://github.com/junegunn/fzf/tree/9438a918fbdefe05b1ead1fcfe598d906c3011f1",
+      "license": "MIT notice retained; original source separate clean checkout"
+    },
+    {
+      "toolchain": "Go 1.27.5 linux/amd64",
+      "archive_sha256": "174b28eaedab04ef98bf14ee72d24122d14f66fcde618c76028b61d9f88fff91"
+    }
+  ]
+}

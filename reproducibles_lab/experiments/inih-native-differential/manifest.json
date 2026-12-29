@@ -1,0 +1,31 @@
+{
+  "schema": 1,
+  "id": "inih-native-differential",
+  "title": "INI parser native port differential",
+  "category": "native-ports",
+  "claim": "Native INI parser matches original pinned inih C callback trace in 8 modes \u00d7 475 cases.",
+  "limits": "Fixed callback adapter and bounded file input; no general arbitrary callback ABI, custom allocators, binary NUL input or complete library claim.",
+  "status": "runnable",
+  "mantle": {
+    "commit": "f24d1f204c4893ade9ac37216ffcaefa05001c7e",
+    "seed_sha256": "d0dc0d185fa17c85cc70bf51ecd547850fb1b8edb3eba124a77045308c537563",
+    "seed_path": "ubeloer_primitives/self_compiler/bootstrap/seeds/rc2.seed"
+  },
+  "dependencies": [
+    "git",
+    "cc"
+  ],
+  "expected": "3,800/3,800 independent mode/case executions; no mismatched traces.",
+  "provenance": [
+    {
+      "archive": "inih-port-f24d-20261223.tar.xz",
+      "sha256": "9627f9abfd5045bd8300de44096e9d05f8cd39f282626050d7cb316dc66ba64a",
+      "kind": "Independent source translation and actual upstream oracle"
+    },
+    {
+      "upstream": "https://github.com/benhoyt/inih/tree/523093ea012a3591550a676f9d811557a1243ee0",
+      "license": "BSD-3-Clause, LICENSE.txt retained"
+    }
+  ],
+  "expected_checks": 3800
+}

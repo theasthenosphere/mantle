@@ -1,0 +1,221 @@
+// Native translation of packages/util/src/session-turn.ts, OpenCode 6d2a5ab.
+// IDs interned by caller; message kinds encoded user=1, synthetic=2, assistant=3, idle=4, other=0.
+// Optional numeric values explicitly tagged. Content reduced to UTF-16 reasoning length at boundary.
+struct Msg { id:i32, kind:i32, created:i64, completed:i64, has_completed:bool, first:i64, has_first:bool, streamed:i64, has_streamed:bool, output:i64, reasoning:i64, has_content:bool, reasoning_chars:i64 }
+struct Measure { present:bool, value:f64 }
+fn imax0(v:i64)->i64 { if v<0 {return 0;} v }
+fn fmax0(v:f64)->f64 { if v<0.0 {return 0.0;} v }
+fn legacy(ms:&Vec<Msg>)->bool {
+ let mut i:usize=0;
+ while i<ms.len() { if ms[i].kind==4 {return false;} i=i+1; } true
+}
+fn find_index(ms:&Vec<Msg>, id:i32)->i64 { let mut i:usize=0; while i<ms.len(){if ms[i].id==id {return i as i64;} i=i+1;} -1 }
+fn input_index(ms:&Vec<Msg>, end:i64, old:bool)->i64 {
+ let mut input:i64=-1;
+ let mut i:i64=end-1;
+ while i>=0 {
+  let m:&Msg=&ms[i as usize];
+  if m.kind==4 {return input;}
+  if m.kind==1 || m.kind==2 {if old {return i;} input=i;}
+  i=i-1;
+ }
+ input
+}
+fn duration(ms:&Vec<Msg>, m:&Msg, idx:i64, old:bool)->i64 {
+ if !m.has_completed {return 0;}
+ let mut end:i64=idx;
+ if end == -1 {end=ms.len() as i64;}
+ let input:i64=input_index(ms,end,old);
+ let mut start:i64=m.created;
+ if input>=0 {start=ms[input as usize].created;}
+ imax0(m.completed-start)
+}
+fn step_tokens(m:&Msg)->i64 {m.output+m.reasoning}
+fn hidden_reasoning(m:&Msg)->bool {m.reasoning>0 && m.has_content && m.reasoning_chars<m.reasoning}
+fn tokens_per_second(ms:&Vec<Msg>, idx:i64, old:bool)->Measure {
+ let mut end:i64=idx+1; if idx == -1 {end=ms.len() as i64;}
+ let mut i:i64=input_index(ms,end,old)+1;
+ let mut total:i64=0;
+ let mut count:i64=0;
+ let mut output:i64=0;
+ while i<end {
+  let m:&Msg=&ms[i as usize];
+  if m.kind==3 {
+   count=count+1;
+   if !m.has_streamed {return Measure{present:false,value:0.0};}
+   let request:i64=imax0(m.streamed-m.created);
+   let mut elapsed:i64=request;
+   if m.has_first && !hidden_reasoning(m) {
+    let decode:i64=imax0(m.streamed-m.first);
+    if (step_tokens(m) as f64) <= ((decode as f64)/1000.0)*3000.0 {elapsed=decode;}
+   }
+   total=total+elapsed; output=output+step_tokens(m);
+  }
+  i=i+1;
+ }
+ if count==0 || output<=0 || total<=0 {return Measure{present:false,value:0.0};}
+ Measure{present:true,value:(output as f64)/((total as f64)/1000.0)}
+}
+fn cache_hit(has_cache:bool,input:f64,read:f64,write:f64)->Measure {
+ if !has_cache {return Measure{present:false,value:0.0};}
+ let r:f64=fmax0(read); let prompt:f64=fmax0(input)+r+fmax0(write);
+ if prompt<=0.0 {return Measure{present:false,value:0.0};}
+ let raw:f64=(r/prompt)*100.0;
+ if raw>=99.0 && raw<100.0 {return Measure{present:true,value:((raw*10.0) as i64 as f64)/10.0};}
+ Measure{present:true,value:((raw+0.5) as i64 as f64)}
+}
+fn near(a:f64,b:f64)->bool { let mut delta:f64=a-b; if delta<0.0 {delta=0.0-delta;} delta<0.00000001 }
+
+fn case_45()->i32 { let mut ms:Vec<Msg>=Vec::new();
+ms.push(Msg{id:0,kind:3,created:32,completed:0,has_completed:false,first:95,has_first:true,streamed:1077,has_streamed:true,output:384,reasoning:3,has_content:true,reasoning_chars:132});
+ms.push(Msg{id:1,kind:0,created:1197,completed:0,has_completed:false,first:0,has_first:false,streamed:0,has_streamed:false,output:0,reasoning:0,has_content:false,reasoning_chars:0});
+ms.push(Msg{id:2,kind:1,created:2006,completed:0,has_completed:false,first:0,has_first:false,streamed:0,has_streamed:false,output:0,reasoning:0,has_content:false,reasoning_chars:0});
+ms.push(Msg{id:3,kind:4,created:3021,completed:0,has_completed:false,first:0,has_first:false,streamed:0,has_streamed:false,output:0,reasoning:0,has_content:false,reasoning_chars:0});
+ms.push(Msg{id:4,kind:3,created:4051,completed:4983,has_completed:true,first:0,has_first:false,streamed:0,has_streamed:false,output:2535,reasoning:61,has_content:false,reasoning_chars:0});
+ms.push(Msg{id:5,kind:0,created:5226,completed:0,has_completed:false,first:0,has_first:false,streamed:0,has_streamed:false,output:0,reasoning:0,has_content:false,reasoning_chars:0});
+ms.push(Msg{id:6,kind:4,created:6087,completed:0,has_completed:false,first:0,has_first:false,streamed:0,has_streamed:false,output:0,reasoning:0,has_content:false,reasoning_chars:0});
+ms.push(Msg{id:7,kind:3,created:7203,completed:0,has_completed:false,first:7647,has_first:true,streamed:0,has_streamed:false,output:1579,reasoning:25,has_content:true,reasoning_chars:102});
+ms.push(Msg{id:8,kind:0,created:8153,completed:0,has_completed:false,first:0,has_first:false,streamed:0,has_streamed:false,output:0,reasoning:0,has_content:false,reasoning_chars:0});
+ms.push(Msg{id:9,kind:1,created:9066,completed:0,has_completed:false,first:0,has_first:false,streamed:0,has_streamed:false,output:0,reasoning:0,has_content:false,reasoning_chars:0});
+let mut m:Msg=Msg{id:6,kind:4,created:6087,completed:0,has_completed:false,first:0,has_first:false,streamed:0,has_streamed:false,output:0,reasoning:0,has_content:false,reasoning_chars:0}; let mut tidx:i64=6; let mut l:bool=legacy(&ms); let d:i64=duration(&ms,&m,tidx,l); let mut r:Measure=tokens_per_second(&ms,tidx,l); if legacy(&ms)!=false {return 1;} if d!=0 {return 2;} if !(!r.present) {return 3;} 0 }
+
+fn case_46()->i32 { let mut ms:Vec<Msg>=Vec::new();
+ms.push(Msg{id:0,kind:3,created:147,completed:472,has_completed:true,first:615,has_first:true,streamed:935,has_streamed:true,output:1000,reasoning:4,has_content:true,reasoning_chars:89});
+ms.push(Msg{id:1,kind:3,created:1288,completed:1407,has_completed:true,first:1295,has_first:true,streamed:1729,has_streamed:true,output:0,reasoning:0,has_content:true,reasoning_chars:49});
+ms.push(Msg{id:2,kind:4,created:2262,completed:0,has_completed:false,first:0,has_first:false,streamed:0,has_streamed:false,output:0,reasoning:0,has_content:false,reasoning_chars:0});
+let mut m:Msg=Msg{id:1,kind:3,created:1288,completed:1407,has_completed:true,first:1295,has_first:true,streamed:1729,has_streamed:true,output:0,reasoning:0,has_content:true,reasoning_chars:49}; let mut tidx:i64=find_index(&ms,m.id); let mut l:bool=legacy(&ms); let d:i64=duration(&ms,&m,tidx,l); let mut r:Measure=tokens_per_second(&ms,tidx,l); if legacy(&ms)!=false {return 1;} if d!=119 {return 2;} if !(r.present && near(r.value,821.6039279869067)) {return 3;} 0 }
+
+fn case_47()->i32 { let mut ms:Vec<Msg>=Vec::new();
+ms.push(Msg{id:0,kind:3,created:4,completed:210,has_completed:true,first:96,has_first:true,streamed:829,has_streamed:true,output:0,reasoning:0,has_content:false,reasoning_chars:0});
+ms.push(Msg{id:1,kind:4,created:1115,completed:0,has_completed:false,first:0,has_first:false,streamed:0,has_streamed:false,output:0,reasoning:0,has_content:false,reasoning_chars:0});
+ms.push(Msg{id:2,kind:3,created:2133,completed:3508,has_completed:true,first:2359,has_first:true,streamed:0,has_streamed:false,output:1757,reasoning:59,has_content:true,reasoning_chars:45});
+ms.push(Msg{id:3,kind:3,created:3253,completed:0,has_completed:false,first:0,has_first:false,streamed:3373,has_streamed:true,output:1301,reasoning:36,has_content:false,reasoning_chars:0});
+ms.push(Msg{id:4,kind:3,created:4203,completed:4617,has_completed:true,first:4979,has_first:true,streamed:4337,has_streamed:true,output:179,reasoning:68,has_content:false,reasoning_chars:0});
+ms.push(Msg{id:5,kind:3,created:5039,completed:0,has_completed:false,first:5882,has_first:true,streamed:5202,has_streamed:true,output:2718,reasoning:76,has_content:true,reasoning_chars:6});
+ms.push(Msg{id:6,kind:0,created:6117,completed:0,has_completed:false,first:0,has_first:false,streamed:0,has_streamed:false,output:0,reasoning:0,has_content:false,reasoning_chars:0});
+let mut m:Msg=Msg{id:3,kind:3,created:3253,completed:0,has_completed:false,first:0,has_first:false,streamed:3373,has_streamed:true,output:1301,reasoning:36,has_content:false,reasoning_chars:0}; let mut tidx:i64=3; let mut l:bool=legacy(&ms); let d:i64=duration(&ms,&m,tidx,l); let mut r:Measure=tokens_per_second(&ms,tidx,l); if legacy(&ms)!=false {return 1;} if d!=0 {return 2;} if !(!r.present) {return 3;} 0 }
+
+fn case_48()->i32 { let mut ms:Vec<Msg>=Vec::new();
+ms.push(Msg{id:0,kind:3,created:285,completed:857,has_completed:true,first:528,has_first:true,streamed:0,has_streamed:false,output:1346,reasoning:37,has_content:true,reasoning_chars:137});
+ms.push(Msg{id:1,kind:1,created:1198,completed:0,has_completed:false,first:0,has_first:false,streamed:0,has_streamed:false,output:0,reasoning:0,has_content:false,reasoning_chars:0});
+ms.push(Msg{id:2,kind:1,created:2198,completed:0,has_completed:false,first:0,has_first:false,streamed:0,has_streamed:false,output:0,reasoning:0,has_content:false,reasoning_chars:0});
+ms.push(Msg{id:3,kind:3,created:3190,completed:4092,has_completed:true,first:3567,has_first:true,streamed:3736,has_streamed:true,output:575,reasoning:4,has_content:true,reasoning_chars:28});
+ms.push(Msg{id:4,kind:3,created:4045,completed:5496,has_completed:true,first:0,has_first:false,streamed:0,has_streamed:false,output:2086,reasoning:58,has_content:true,reasoning_chars:93});
+ms.push(Msg{id:5,kind:2,created:5263,completed:0,has_completed:false,first:0,has_first:false,streamed:0,has_streamed:false,output:0,reasoning:0,has_content:false,reasoning_chars:0});
+ms.push(Msg{id:6,kind:3,created:6194,completed:6602,has_completed:true,first:6259,has_first:true,streamed:7029,has_streamed:true,output:2579,reasoning:60,has_content:true,reasoning_chars:1});
+ms.push(Msg{id:7,kind:3,created:7014,completed:7264,has_completed:true,first:0,has_first:false,streamed:7804,has_streamed:true,output:430,reasoning:39,has_content:false,reasoning_chars:0});
+ms.push(Msg{id:8,kind:2,created:8002,completed:0,has_completed:false,first:0,has_first:false,streamed:0,has_streamed:false,output:0,reasoning:0,has_content:false,reasoning_chars:0});
+ms.push(Msg{id:9,kind:1,created:9255,completed:0,has_completed:false,first:0,has_first:false,streamed:0,has_streamed:false,output:0,reasoning:0,has_content:false,reasoning_chars:0});
+let mut m:Msg=Msg{id:0,kind:3,created:285,completed:857,has_completed:true,first:528,has_first:true,streamed:0,has_streamed:false,output:1346,reasoning:37,has_content:true,reasoning_chars:137}; let mut tidx:i64=0; let mut l:bool=legacy(&ms); let d:i64=duration(&ms,&m,tidx,l); let mut r:Measure=tokens_per_second(&ms,tidx,l); if legacy(&ms)!=true {return 1;} if d!=572 {return 2;} if !(!r.present) {return 3;} 0 }
+
+fn case_49()->i32 { let mut ms:Vec<Msg>=Vec::new();
+ms.push(Msg{id:0,kind:4,created:71,completed:0,has_completed:false,first:0,has_first:false,streamed:0,has_streamed:false,output:0,reasoning:0,has_content:false,reasoning_chars:0});
+ms.push(Msg{id:1,kind:3,created:1068,completed:1636,has_completed:true,first:1323,has_first:true,streamed:0,has_streamed:false,output:631,reasoning:18,has_content:true,reasoning_chars:45});
+ms.push(Msg{id:2,kind:3,created:2236,completed:2992,has_completed:true,first:2450,has_first:true,streamed:2941,has_streamed:true,output:1544,reasoning:56,has_content:true,reasoning_chars:112});
+ms.push(Msg{id:3,kind:0,created:3201,completed:0,has_completed:false,first:0,has_first:false,streamed:0,has_streamed:false,output:0,reasoning:0,has_content:false,reasoning_chars:0});
+ms.push(Msg{id:4,kind:3,created:4024,completed:4717,has_completed:true,first:0,has_first:false,streamed:4565,has_streamed:true,output:0,reasoning:0,has_content:false,reasoning_chars:0});
+ms.push(Msg{id:5,kind:3,created:5231,completed:6001,has_completed:true,first:5678,has_first:true,streamed:0,has_streamed:false,output:1222,reasoning:88,has_content:true,reasoning_chars:33});
+ms.push(Msg{id:6,kind:3,created:6132,completed:7475,has_completed:true,first:6232,has_first:true,streamed:6706,has_streamed:true,output:1016,reasoning:52,has_content:false,reasoning_chars:0});
+ms.push(Msg{id:7,kind:2,created:7049,completed:0,has_completed:false,first:0,has_first:false,streamed:0,has_streamed:false,output:0,reasoning:0,has_content:false,reasoning_chars:0});
+ms.push(Msg{id:8,kind:3,created:8260,completed:9614,has_completed:true,first:0,has_first:false,streamed:8525,has_streamed:true,output:0,reasoning:0,has_content:false,reasoning_chars:0});
+ms.push(Msg{id:9,kind:1,created:9127,completed:0,has_completed:false,first:0,has_first:false,streamed:0,has_streamed:false,output:0,reasoning:0,has_content:false,reasoning_chars:0});
+let mut m:Msg=Msg{id:999,kind:3,created:12000,completed:14000,has_completed:true,first:0,has_first:false,streamed:13000,has_streamed:true,output:50,reasoning:10,has_content:false,reasoning_chars:0}; let mut tidx:i64=find_index(&ms,m.id); let mut l:bool=false; let d:i64=duration(&ms,&m,tidx,l); let mut r:Measure=tokens_per_second(&ms,tidx,l); if legacy(&ms)!=false {return 1;} if d!=6951 {return 2;} if !(!r.present) {return 3;} 0 }
+
+fn case_50()->i32 { let mut ms:Vec<Msg>=Vec::new();
+ms.push(Msg{id:0,kind:3,created:163,completed:0,has_completed:false,first:1019,has_first:true,streamed:0,has_streamed:false,output:1805,reasoning:12,has_content:true,reasoning_chars:12});
+ms.push(Msg{id:1,kind:1,created:1021,completed:0,has_completed:false,first:0,has_first:false,streamed:0,has_streamed:false,output:0,reasoning:0,has_content:false,reasoning_chars:0});
+ms.push(Msg{id:2,kind:3,created:2012,completed:0,has_completed:false,first:0,has_first:false,streamed:0,has_streamed:false,output:586,reasoning:87,has_content:true,reasoning_chars:10});
+ms.push(Msg{id:3,kind:2,created:3003,completed:0,has_completed:false,first:0,has_first:false,streamed:0,has_streamed:false,output:0,reasoning:0,has_content:false,reasoning_chars:0});
+let mut m:Msg=Msg{id:999,kind:3,created:12000,completed:14000,has_completed:true,first:0,has_first:false,streamed:13000,has_streamed:true,output:50,reasoning:10,has_content:false,reasoning_chars:0}; let mut tidx:i64=find_index(&ms,m.id); let mut l:bool=false; let d:i64=duration(&ms,&m,tidx,l); let mut r:Measure=tokens_per_second(&ms,tidx,l); if legacy(&ms)!=true {return 1;} if d!=12979 {return 2;} if !(!r.present) {return 3;} 0 }
+
+fn case_51()->i32 { let mut ms:Vec<Msg>=Vec::new();
+ms.push(Msg{id:0,kind:1,created:40,completed:0,has_completed:false,first:0,has_first:false,streamed:0,has_streamed:false,output:0,reasoning:0,has_content:false,reasoning_chars:0});
+ms.push(Msg{id:1,kind:1,created:1241,completed:0,has_completed:false,first:0,has_first:false,streamed:0,has_streamed:false,output:0,reasoning:0,has_content:false,reasoning_chars:0});
+let mut m:Msg=Msg{id:0,kind:1,created:40,completed:0,has_completed:false,first:0,has_first:false,streamed:0,has_streamed:false,output:0,reasoning:0,has_content:false,reasoning_chars:0}; let mut tidx:i64=find_index(&ms,m.id); let mut l:bool=legacy(&ms); let d:i64=duration(&ms,&m,tidx,l); let mut r:Measure=tokens_per_second(&ms,tidx,l); if legacy(&ms)!=true {return 1;} if d!=0 {return 2;} if !(!r.present) {return 3;} 0 }
+
+fn case_52()->i32 { let mut ms:Vec<Msg>=Vec::new();
+ms.push(Msg{id:0,kind:3,created:156,completed:1198,has_completed:true,first:0,has_first:false,streamed:688,has_streamed:true,output:2817,reasoning:17,has_content:false,reasoning_chars:0});
+ms.push(Msg{id:1,kind:3,created:1220,completed:0,has_completed:false,first:1543,has_first:true,streamed:1470,has_streamed:true,output:1309,reasoning:94,has_content:false,reasoning_chars:0});
+ms.push(Msg{id:2,kind:1,created:2032,completed:0,has_completed:false,first:0,has_first:false,streamed:0,has_streamed:false,output:0,reasoning:0,has_content:false,reasoning_chars:0});
+ms.push(Msg{id:3,kind:3,created:3146,completed:4350,has_completed:true,first:3263,has_first:true,streamed:3944,has_streamed:true,output:1441,reasoning:9,has_content:true,reasoning_chars:39});
+ms.push(Msg{id:4,kind:0,created:4088,completed:0,has_completed:false,first:0,has_first:false,streamed:0,has_streamed:false,output:0,reasoning:0,has_content:false,reasoning_chars:0});
+ms.push(Msg{id:5,kind:3,created:5214,completed:0,has_completed:false,first:5454,has_first:true,streamed:5619,has_streamed:true,output:2770,reasoning:47,has_content:false,reasoning_chars:0});
+let mut m:Msg=Msg{id:5,kind:3,created:5214,completed:0,has_completed:false,first:5454,has_first:true,streamed:5619,has_streamed:true,output:2770,reasoning:47,has_content:false,reasoning_chars:0}; let mut tidx:i64=5; let mut l:bool=true; let d:i64=duration(&ms,&m,tidx,l); let mut r:Measure=tokens_per_second(&ms,tidx,l); if legacy(&ms)!=true {return 1;} if d!=0 {return 2;} if !(r.present && near(r.value,3929.0976058931856)) {return 3;} 0 }
+
+fn case_53()->i32 { let mut ms:Vec<Msg>=Vec::new();
+ms.push(Msg{id:0,kind:3,created:149,completed:937,has_completed:true,first:0,has_first:false,streamed:655,has_streamed:true,output:488,reasoning:22,has_content:false,reasoning_chars:0});
+let mut m:Msg=Msg{id:0,kind:3,created:149,completed:937,has_completed:true,first:0,has_first:false,streamed:655,has_streamed:true,output:488,reasoning:22,has_content:false,reasoning_chars:0}; let mut tidx:i64=0; let mut l:bool=legacy(&ms); let d:i64=duration(&ms,&m,tidx,l); let mut r:Measure=tokens_per_second(&ms,tidx,l); if legacy(&ms)!=true {return 1;} if d!=788 {return 2;} if !(r.present && near(r.value,1007.9051383399209)) {return 3;} 0 }
+
+fn case_54()->i32 { let mut ms:Vec<Msg>=Vec::new();
+ms.push(Msg{id:0,kind:4,created:65,completed:0,has_completed:false,first:0,has_first:false,streamed:0,has_streamed:false,output:0,reasoning:0,has_content:false,reasoning_chars:0});
+ms.push(Msg{id:1,kind:1,created:1018,completed:0,has_completed:false,first:0,has_first:false,streamed:0,has_streamed:false,output:0,reasoning:0,has_content:false,reasoning_chars:0});
+ms.push(Msg{id:2,kind:1,created:2277,completed:0,has_completed:false,first:0,has_first:false,streamed:0,has_streamed:false,output:0,reasoning:0,has_content:false,reasoning_chars:0});
+ms.push(Msg{id:3,kind:4,created:3074,completed:0,has_completed:false,first:0,has_first:false,streamed:0,has_streamed:false,output:0,reasoning:0,has_content:false,reasoning_chars:0});
+ms.push(Msg{id:4,kind:2,created:4124,completed:0,has_completed:false,first:0,has_first:false,streamed:0,has_streamed:false,output:0,reasoning:0,has_content:false,reasoning_chars:0});
+ms.push(Msg{id:5,kind:0,created:5216,completed:0,has_completed:false,first:0,has_first:false,streamed:0,has_streamed:false,output:0,reasoning:0,has_content:false,reasoning_chars:0});
+ms.push(Msg{id:6,kind:1,created:6142,completed:0,has_completed:false,first:0,has_first:false,streamed:0,has_streamed:false,output:0,reasoning:0,has_content:false,reasoning_chars:0});
+ms.push(Msg{id:7,kind:0,created:7091,completed:0,has_completed:false,first:0,has_first:false,streamed:0,has_streamed:false,output:0,reasoning:0,has_content:false,reasoning_chars:0});
+ms.push(Msg{id:8,kind:1,created:8149,completed:0,has_completed:false,first:0,has_first:false,streamed:0,has_streamed:false,output:0,reasoning:0,has_content:false,reasoning_chars:0});
+ms.push(Msg{id:9,kind:0,created:9070,completed:0,has_completed:false,first:0,has_first:false,streamed:0,has_streamed:false,output:0,reasoning:0,has_content:false,reasoning_chars:0});
+let mut m:Msg=Msg{id:6,kind:1,created:6142,completed:0,has_completed:false,first:0,has_first:false,streamed:0,has_streamed:false,output:0,reasoning:0,has_content:false,reasoning_chars:0}; let mut tidx:i64=find_index(&ms,m.id); let mut l:bool=legacy(&ms); let d:i64=duration(&ms,&m,tidx,l); let mut r:Measure=tokens_per_second(&ms,tidx,l); if legacy(&ms)!=false {return 1;} if d!=0 {return 2;} if !(!r.present) {return 3;} 0 }
+
+fn case_55()->i32 { let mut ms:Vec<Msg>=Vec::new();
+ms.push(Msg{id:0,kind:1,created:95,completed:0,has_completed:false,first:0,has_first:false,streamed:0,has_streamed:false,output:0,reasoning:0,has_content:false,reasoning_chars:0});
+ms.push(Msg{id:1,kind:2,created:1208,completed:0,has_completed:false,first:0,has_first:false,streamed:0,has_streamed:false,output:0,reasoning:0,has_content:false,reasoning_chars:0});
+ms.push(Msg{id:2,kind:0,created:2094,completed:0,has_completed:false,first:0,has_first:false,streamed:0,has_streamed:false,output:0,reasoning:0,has_content:false,reasoning_chars:0});
+ms.push(Msg{id:3,kind:0,created:3149,completed:0,has_completed:false,first:0,has_first:false,streamed:0,has_streamed:false,output:0,reasoning:0,has_content:false,reasoning_chars:0});
+ms.push(Msg{id:4,kind:3,created:4261,completed:0,has_completed:false,first:4284,has_first:true,streamed:5316,has_streamed:true,output:902,reasoning:21,has_content:false,reasoning_chars:0});
+ms.push(Msg{id:5,kind:0,created:5123,completed:0,has_completed:false,first:0,has_first:false,streamed:0,has_streamed:false,output:0,reasoning:0,has_content:false,reasoning_chars:0});
+ms.push(Msg{id:6,kind:2,created:6219,completed:0,has_completed:false,first:0,has_first:false,streamed:0,has_streamed:false,output:0,reasoning:0,has_content:false,reasoning_chars:0});
+ms.push(Msg{id:7,kind:0,created:7000,completed:0,has_completed:false,first:0,has_first:false,streamed:0,has_streamed:false,output:0,reasoning:0,has_content:false,reasoning_chars:0});
+let mut m:Msg=Msg{id:2,kind:0,created:2094,completed:0,has_completed:false,first:0,has_first:false,streamed:0,has_streamed:false,output:0,reasoning:0,has_content:false,reasoning_chars:0}; let mut tidx:i64=2; let mut l:bool=legacy(&ms); let d:i64=duration(&ms,&m,tidx,l); let mut r:Measure=tokens_per_second(&ms,tidx,l); if legacy(&ms)!=true {return 1;} if d!=0 {return 2;} if !(!r.present) {return 3;} 0 }
+
+fn case_56()->i32 { let mut ms:Vec<Msg>=Vec::new();
+ms.push(Msg{id:0,kind:3,created:171,completed:773,has_completed:true,first:978,has_first:true,streamed:892,has_streamed:true,output:2987,reasoning:51,has_content:true,reasoning_chars:12});
+ms.push(Msg{id:1,kind:3,created:1088,completed:0,has_completed:false,first:0,has_first:false,streamed:1752,has_streamed:true,output:693,reasoning:39,has_content:true,reasoning_chars:78});
+ms.push(Msg{id:2,kind:3,created:2069,completed:3463,has_completed:true,first:0,has_first:false,streamed:3222,has_streamed:true,output:408,reasoning:87,has_content:false,reasoning_chars:0});
+ms.push(Msg{id:3,kind:3,created:3235,completed:4390,has_completed:true,first:0,has_first:false,streamed:4359,has_streamed:true,output:2063,reasoning:8,has_content:true,reasoning_chars:18});
+ms.push(Msg{id:4,kind:0,created:4028,completed:0,has_completed:false,first:0,has_first:false,streamed:0,has_streamed:false,output:0,reasoning:0,has_content:false,reasoning_chars:0});
+ms.push(Msg{id:5,kind:3,created:5249,completed:5345,has_completed:true,first:0,has_first:false,streamed:5970,has_streamed:true,output:1400,reasoning:14,has_content:false,reasoning_chars:0});
+ms.push(Msg{id:6,kind:1,created:6030,completed:0,has_completed:false,first:0,has_first:false,streamed:0,has_streamed:false,output:0,reasoning:0,has_content:false,reasoning_chars:0});
+ms.push(Msg{id:7,kind:0,created:7050,completed:0,has_completed:false,first:0,has_first:false,streamed:0,has_streamed:false,output:0,reasoning:0,has_content:false,reasoning_chars:0});
+let mut m:Msg=Msg{id:1,kind:3,created:1088,completed:0,has_completed:false,first:0,has_first:false,streamed:1752,has_streamed:true,output:693,reasoning:39,has_content:true,reasoning_chars:78}; let mut tidx:i64=1; let mut l:bool=legacy(&ms); let d:i64=duration(&ms,&m,tidx,l); let mut r:Measure=tokens_per_second(&ms,tidx,l); if legacy(&ms)!=true {return 1;} if d!=0 {return 2;} if !(r.present && near(r.value,2722.0216606498193)) {return 3;} 0 }
+
+fn case_57()->i32 { let mut ms:Vec<Msg>=Vec::new();
+ms.push(Msg{id:0,kind:4,created:112,completed:0,has_completed:false,first:0,has_first:false,streamed:0,has_streamed:false,output:0,reasoning:0,has_content:false,reasoning_chars:0});
+ms.push(Msg{id:1,kind:3,created:1285,completed:2064,has_completed:true,first:2112,has_first:true,streamed:1710,has_streamed:true,output:0,reasoning:0,has_content:true,reasoning_chars:39});
+ms.push(Msg{id:2,kind:1,created:2175,completed:0,has_completed:false,first:0,has_first:false,streamed:0,has_streamed:false,output:0,reasoning:0,has_content:false,reasoning_chars:0});
+ms.push(Msg{id:3,kind:3,created:3113,completed:4035,has_completed:true,first:0,has_first:false,streamed:0,has_streamed:false,output:2205,reasoning:18,has_content:true,reasoning_chars:35});
+ms.push(Msg{id:4,kind:2,created:4236,completed:0,has_completed:false,first:0,has_first:false,streamed:0,has_streamed:false,output:0,reasoning:0,has_content:false,reasoning_chars:0});
+ms.push(Msg{id:5,kind:2,created:5156,completed:0,has_completed:false,first:0,has_first:false,streamed:0,has_streamed:false,output:0,reasoning:0,has_content:false,reasoning_chars:0});
+let mut m:Msg=Msg{id:0,kind:4,created:112,completed:0,has_completed:false,first:0,has_first:false,streamed:0,has_streamed:false,output:0,reasoning:0,has_content:false,reasoning_chars:0}; let mut tidx:i64=0; let mut l:bool=false; let d:i64=duration(&ms,&m,tidx,l); let mut r:Measure=tokens_per_second(&ms,tidx,l); if legacy(&ms)!=false {return 1;} if d!=0 {return 2;} if !(!r.present) {return 3;} 0 }
+
+fn case_58()->i32 { let mut ms:Vec<Msg>=Vec::new();
+ms.push(Msg{id:0,kind:4,created:50,completed:0,has_completed:false,first:0,has_first:false,streamed:0,has_streamed:false,output:0,reasoning:0,has_content:false,reasoning_chars:0});
+ms.push(Msg{id:1,kind:1,created:1093,completed:0,has_completed:false,first:0,has_first:false,streamed:0,has_streamed:false,output:0,reasoning:0,has_content:false,reasoning_chars:0});
+ms.push(Msg{id:2,kind:4,created:2169,completed:0,has_completed:false,first:0,has_first:false,streamed:0,has_streamed:false,output:0,reasoning:0,has_content:false,reasoning_chars:0});
+ms.push(Msg{id:3,kind:2,created:3040,completed:0,has_completed:false,first:0,has_first:false,streamed:0,has_streamed:false,output:0,reasoning:0,has_content:false,reasoning_chars:0});
+let mut m:Msg=Msg{id:0,kind:4,created:50,completed:0,has_completed:false,first:0,has_first:false,streamed:0,has_streamed:false,output:0,reasoning:0,has_content:false,reasoning_chars:0}; let mut tidx:i64=0; let mut l:bool=legacy(&ms); let d:i64=duration(&ms,&m,tidx,l); let mut r:Measure=tokens_per_second(&ms,tidx,l); if legacy(&ms)!=false {return 1;} if d!=0 {return 2;} if !(!r.present) {return 3;} 0 }
+
+fn case_59()->i32 { let mut ms:Vec<Msg>=Vec::new();
+ms.push(Msg{id:0,kind:1,created:94,completed:0,has_completed:false,first:0,has_first:false,streamed:0,has_streamed:false,output:0,reasoning:0,has_content:false,reasoning_chars:0});
+ms.push(Msg{id:1,kind:3,created:1267,completed:2252,has_completed:true,first:2146,has_first:true,streamed:2108,has_streamed:true,output:0,reasoning:0,has_content:false,reasoning_chars:0});
+let mut m:Msg=Msg{id:0,kind:1,created:94,completed:0,has_completed:false,first:0,has_first:false,streamed:0,has_streamed:false,output:0,reasoning:0,has_content:false,reasoning_chars:0}; let mut tidx:i64=find_index(&ms,m.id); let mut l:bool=legacy(&ms); let d:i64=duration(&ms,&m,tidx,l); let mut r:Measure=tokens_per_second(&ms,tidx,l); if legacy(&ms)!=true {return 1;} if d!=0 {return 2;} if !(!r.present) {return 3;} 0 }
+fn main()->i32 {let mut failures:i32=0;let mut r:i32=0;
+r=case_45(); if r!=0 {println!("{} {}",45,r); failures=failures+1;}
+r=case_46(); if r!=0 {println!("{} {}",46,r); failures=failures+1;}
+r=case_47(); if r!=0 {println!("{} {}",47,r); failures=failures+1;}
+r=case_48(); if r!=0 {println!("{} {}",48,r); failures=failures+1;}
+r=case_49(); if r!=0 {println!("{} {}",49,r); failures=failures+1;}
+r=case_50(); if r!=0 {println!("{} {}",50,r); failures=failures+1;}
+r=case_51(); if r!=0 {println!("{} {}",51,r); failures=failures+1;}
+r=case_52(); if r!=0 {println!("{} {}",52,r); failures=failures+1;}
+r=case_53(); if r!=0 {println!("{} {}",53,r); failures=failures+1;}
+r=case_54(); if r!=0 {println!("{} {}",54,r); failures=failures+1;}
+r=case_55(); if r!=0 {println!("{} {}",55,r); failures=failures+1;}
+r=case_56(); if r!=0 {println!("{} {}",56,r); failures=failures+1;}
+r=case_57(); if r!=0 {println!("{} {}",57,r); failures=failures+1;}
+r=case_58(); if r!=0 {println!("{} {}",58,r); failures=failures+1;}
+r=case_59(); if r!=0 {println!("{} {}",59,r); failures=failures+1;}
+failures
+}

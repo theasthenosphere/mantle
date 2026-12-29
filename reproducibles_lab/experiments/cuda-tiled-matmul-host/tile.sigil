@@ -1,0 +1,133 @@
+// Native Mantle host phase model of NVIDIA CUDA Samples MatrixMulCUDA (BSD-3-Clause).
+// Original public source and license retained in matrixMul.cu. GPU execution is not implemented here.
+fn a_num(i: i32, p: i32) -> i32 {
+    if p == 0 { return 4; }
+    if p == 2 && i % 7 != 0 { return 0; }
+    if p == 3 { return (i % 2) * 16 - 8; }
+    (i * 13 + p * 7) % 29 - 14
+}
+fn b_num(i: i32, p: i32) -> i32 {
+    if p == 0 { return 2; }
+    if p == 2 && i % 5 != 0 { return 0; }
+    if p == 3 { return 8; }
+    (i * 17 + p * 11) % 31 - 15
+}
+fn run(m: i32, kdim: i32, n: i32, t: i32, p: i32, case_id: i32) -> i32 {
+    let mut a = [0.0f32; 4096];
+    let mut b = [0.0f32; 4096];
+    let mut c = [0.0f32; 4096];
+    let mut writes = [0i32; 4096];
+    let mut idx = 0;
+    while idx < m*kdim { a[idx] = (a_num(idx,p) as f32) / 4.0f32; idx += 1; }
+    idx = 0;
+    while idx < kdim*n { b[idx] = (b_num(idx,p) as f32) / 4.0f32; idx += 1; }
+    let mut by = 0;
+    while by*t < m {
+        let mut bx = 0;
+        while bx*t < n {
+            let mut sub = [[0.0f32; 32]; 32];
+            let mut kb = 0;
+            while kb < kdim {
+                let mut aa = [[0.0f32; 32]; 32];
+                let mut bb = [[0.0f32; 32]; 32];
+                // Phase 1: cooperative shared-memory loads. Guards extend sample to ragged tiles.
+                let mut ty = 0;
+                while ty < t {
+                    let mut tx = 0;
+                    while tx < t {
+                        if by*t+ty < m && kb+tx < kdim { aa[ty][tx] = a[(by*t+ty)*kdim+kb+tx]; }
+                        if kb+ty < kdim && bx*t+tx < n { bb[ty][tx] = b[(kb+ty)*n+bx*t+tx]; }
+                        tx += 1;
+                    }
+                    ty += 1;
+                }
+                // Phase 2: all prior loads complete; each lane accumulates its fixed Csub.
+                ty = 0;
+                while ty < t {
+                    let mut tx = 0;
+                    while tx < t {
+                        let mut kk = 0;
+                        while kk < t { sub[ty][tx] = sub[ty][tx] + aa[ty][kk] * bb[kk][tx]; kk += 1; }
+                        tx += 1;
+                    }
+                    ty += 1;
+                }
+                // Phase 3: finish all accumulators before loading next tile (CPU barrier model).
+                kb += t;
+            }
+            let mut ty = 0;
+            while ty < t {
+                let mut tx = 0;
+                while tx < t {
+                    if by*t+ty < m && bx*t+tx < n {
+                        let ci = (by*t+ty)*n+bx*t+tx;
+                        c[ci] = sub[ty][tx]; writes[ci] += 1;
+                    }
+                    tx += 1;
+                }
+                ty += 1;
+            }
+            bx += 1;
+        }
+        by += 1;
+    }
+    println!("CASE {}", case_id);
+    idx = 0;
+    while idx < m*n {
+        let scaled: i32 = (c[idx] * 16.0f32) as i32;
+        println!("{} {}", scaled, writes[idx]);
+        idx += 1;
+    }
+    0
+}
+fn main() -> i32 {
+    run(16,16,16,16,0,0);
+    run(16,16,16,16,1,1);
+    run(16,16,16,16,2,2);
+    run(16,16,16,16,3,3);
+    run(32,32,32,32,0,4);
+    run(32,32,32,32,1,5);
+    run(32,32,32,32,2,6);
+    run(32,32,32,32,3,7);
+    run(16,32,48,16,0,8);
+    run(16,32,48,16,1,9);
+    run(16,32,48,16,2,10);
+    run(16,32,48,16,3,11);
+    run(48,16,32,16,0,12);
+    run(48,16,32,16,1,13);
+    run(48,16,32,16,2,14);
+    run(48,16,32,16,3,15);
+    run(64,64,64,32,0,16);
+    run(64,64,64,32,1,17);
+    run(64,64,64,32,2,18);
+    run(64,64,64,32,3,19);
+    run(32,64,64,16,0,20);
+    run(32,64,64,16,1,21);
+    run(32,64,64,16,2,22);
+    run(32,64,64,16,3,23);
+    run(17,19,23,16,0,24);
+    run(17,19,23,16,1,25);
+    run(17,19,23,16,2,26);
+    run(17,19,23,16,3,27);
+    run(31,33,47,32,0,28);
+    run(31,33,47,32,1,29);
+    run(31,33,47,32,2,30);
+    run(31,33,47,32,3,31);
+    run(1,7,9,16,0,32);
+    run(1,7,9,16,1,33);
+    run(1,7,9,16,2,34);
+    run(1,7,9,16,3,35);
+    run(63,45,37,32,0,36);
+    run(63,45,37,32,1,37);
+    run(63,45,37,32,2,38);
+    run(63,45,37,32,3,39);
+    run(64,17,1,16,0,40);
+    run(64,17,1,16,1,41);
+    run(64,17,1,16,2,42);
+    run(64,17,1,16,3,43);
+    run(3,64,49,32,0,44);
+    run(3,64,49,32,1,45);
+    run(3,64,49,32,2,46);
+    run(3,64,49,32,3,47);
+    0
+}

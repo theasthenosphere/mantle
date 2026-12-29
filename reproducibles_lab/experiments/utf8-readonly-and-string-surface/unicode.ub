@@ -1,0 +1,123 @@
+// Native bounded UTF-8 operations, behavior modeled on sheredom/utf8.h,
+// 470c80dabf32bbb92ec98aa8efe423f72c2d877e (Unlicense).
+// A returned byte offset is used instead of an interior C pointer.
+struct Decoded { cp:i64, next:usize }
+fn b(v:&Vec<u8>,p:usize)->i64 { v[p] as i64 }
+fn get16(v:&Vec<u8>,p:usize)->usize { (b(v,p)+256*b(v,p+1)) as usize }
+fn width(x:i64)->usize {
+    if (x&248)==240 {return 4;} if (x&240)==224 {return 3;} if (x&224)==192 {return 2;} 1
+}
+fn cp_size(x:i64)->usize {if x<128{return 1;} if x<2048{return 2;} if x<65536{return 3;} 4}
+fn dec(v:&Vec<u8>,p:usize,end:usize)->Decoded {
+    let x=b(v,p); let n=width(x);
+    let mut cp=x;
+    if n==2 {cp=x&31;} else if n==3 {cp=x&15;} else if n==4 {cp=x&7;}
+    let mut i=p+1;
+    while i<p+n && i<end && b(v,i)!=0 {cp=cp*64+(b(v,i)&63);i=i+1;}
+    Decoded{cp:cp,next:i}
+}
+fn end_at(v:&Vec<u8>,a:usize,z:usize)->usize {
+    let mut p=a;while p<z && b(v,p)!=0 {p=p+1;}p
+}
+fn nlen(v:&Vec<u8>,a:usize,z:usize,n:usize)->usize {
+    let mut p=a;let mut k:usize=0;
+    while p<z && p-a<n {
+        let w=width(b(v,p)); let mut i:usize=0;
+        while i<w && p<z && p-a<n {p=p+1;i=i+1;}
+        if i<w && p-a==n {break;}
+        k=k+1;
+    }
+    k
+}
+fn nvalid(v:&Vec<u8>,a:usize,z:usize,n:usize)->i64 {
+    let mut p=a;
+    while p<z && p-a<n {
+        let x=b(v,p);let w=width(x);
+        if x<128 {p=p+1;continue;}
+        if w==1 || p+w>z || p-a+w>n {return (p-a) as i64;}
+        let mut j:usize=1;
+        while j<w {
+            if (b(v,p+j)&192)!=128 {return (p-a) as i64;}
+            j=j+1;
+        }
+        if p+w<z && p-a+w<n && (b(v,p+w)&192)==128 {return (p-a) as i64;}
+        let d=dec(v,p,z);
+        if cp_size(d.cp)!=w || d.cp>1114111 || (d.cp>=55296 && d.cp<=57343) {return (p-a) as i64;}
+        p=p+w;
+    }
+    -1
+}
+fn cmp(v:&Vec<u8>,a:usize,z:usize,c:usize,e:usize)->i64 {
+    let mut p=a;let mut q=c;
+    while p<z && q<e {
+        let x=b(v,p);let y=b(v,q);
+        if x<y{return -1;}if x>y{return 1;}p=p+1;q=q+1;
+    }
+    if p<z{return 1;}if q<e{return -1;}0
+}
+fn search(v:&Vec<u8>,a:usize,z:usize,c:usize,e:usize)->i64 {
+    if c==e{return 0;}
+    let mut p=a;
+    while p<z {
+        let mut j:usize=0;
+        while p+j<z && c+j<e && b(v,p+j)==b(v,c+j) {j=j+1;}
+        if c+j==e {return (p-a) as i64;}
+        p=dec(v,p,z).next;
+    }
+    -1
+}
+fn contains(v:&Vec<u8>,c:usize,e:usize,cp:i64)->bool {
+    let mut p=c;
+    while p<e {
+        let d=dec(v,p,e);
+        if d.cp==cp{return true;}
+        p=d.next;
+    }
+    false
+}
+fn span(v:&Vec<u8>,a:usize,z:usize,c:usize,e:usize,accept:bool)->usize {
+    let mut p=a;let mut k:usize=0;
+    while p<z {
+        let d=dec(v,p,z);
+        if contains(v,c,e,d.cp)!=accept {break;}
+        p=d.next;k=k+1;
+    }
+    k
+}
+fn find_cp(v:&Vec<u8>,a:usize,z:usize,cp:i64,last:bool)->i64 {
+    if cp==0{return (z-a) as i64;}
+    let mut p=a;let mut found:i64= -1;
+    while p<z {
+        let d=dec(v,p,z);
+        if d.cp==cp {found=(p-a) as i64;if !last{return found;}}
+        p=d.next;
+    }
+    found
+}
+fn run(v:&Vec<u8>)->i32 {
+    let mut pos:usize=0;let mut id:usize=0;
+    while pos+4<=v.len() {
+        let l=get16(v,pos);let m=get16(v,pos+2);pos=pos+4;
+        let a=pos;let c=pos+l;let tail=c+m;
+        if tail>v.len(){return 2;}
+        let z=end_at(v,a,c);let e=end_at(v,c,tail);
+        let k=nlen(v,a,z,z-a+1);
+        println!("s {} {} {} {} {} {} {} {}",id,k,z-a+1,z-a,cmp(v,a,z,c,e),search(v,a,z,c,e),span(v,a,z,c,e,true),span(v,a,z,c,e,false));
+        let mut n:usize=0;
+        while n<=z-a+1 {
+            let ns=if n<z-a{n}else{z-a};
+            println!("n {} {} {} {} {}",id,n,nlen(v,a,z,n),ns,nvalid(v,a,z,n));
+            n=n+1;
+        }
+        let mut p=a;
+        while p<z {
+            let d=dec(v,p,z);
+            println!("c {} {} {} {} {} {} {}",id,p-a,d.cp,d.next-p,cp_size(d.cp),find_cp(v,a,z,d.cp,false),find_cp(v,a,z,d.cp,true));
+            p=d.next;
+        }
+        println!("t {} {} {} {} {}",id,find_cp(v,a,z,0,false),find_cp(v,a,z,0,true),find_cp(v,a,z,1114111,false),find_cp(v,a,z,1114111,true));
+        pos=tail;id=id+1;
+    }
+    if pos==v.len(){0}else{2}
+}
+fn main()->i32 {match std::fs::read("cases.bin"){Ok(v)=>run(&v),Err(_)=>1,}}

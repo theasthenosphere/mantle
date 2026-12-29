@@ -1,0 +1,68 @@
+// Native conversion of packages/util/src/text-boundary.ts and packages/core/src/util/token.ts.
+// Preserve JS UTF-16 code-unit contract explicitly, rather than confusing bytes with code units.
+fn utf16_units(s:&String)->Vec<u16> {
+ let bytes=s.as_bytes();
+ let mut units:Vec<u16>=Vec::new();
+ let mut i:usize=0;
+ while i<s.len() {
+  let a:i32=bytes[i] as i32;
+  let mut cp:i32=a;
+  let mut n:usize=1;
+  if a>=240 {cp=((a & 7)<<18) | (((bytes[i+1] as i32)&63)<<12) | (((bytes[i+2] as i32)&63)<<6) | ((bytes[i+3] as i32)&63);n=4;}
+  else if a>=224 {cp=((a&15)<<12)|(((bytes[i+1] as i32)&63)<<6)|((bytes[i+2] as i32)&63);n=3;}
+  else if a>=192 {cp=((a&31)<<6)|((bytes[i+1] as i32)&63);n=2;}
+  if cp>=65536 {let supplementary:i32=cp-65536;units.push((55296+(supplementary>>10)) as u16);units.push((56320+(supplementary&1023)) as u16);}
+  else {units.push(cp as u16);}
+  i=i+n;
+ }
+ units
+}
+fn copy_units(text:&Vec<u16>,lo:usize,hi:usize)->Vec<u16> {
+ let mut out:Vec<u16>=Vec::new(); let mut k:usize=lo;
+ while k<hi {out.push(text[k]);k=k+1;} out
+}
+fn head(text:&Vec<u16>,limit:usize)->Vec<u16> {
+ if text.len()<=limit {return copy_units(text,0,text.len());}
+ let mut end:usize=limit;
+ if limit>0 {let cu:u16=text[limit-1];if cu>=55296 && cu<=56319 {end=end-1;}}
+ copy_units(text,0,end)
+}
+fn tail(text:&Vec<u16>,limit:usize)->Vec<u16> {
+ if text.len()<=limit {return copy_units(text,0,text.len());}
+ let mut start:usize=text.len()-limit;
+ if start<text.len() {let cu:u16=text[start];if cu>=56320 && cu<=57343 {start=start+1;}}
+ copy_units(text,start,text.len())
+}
+fn estimate(text:&Vec<u16>)->usize {(text.len()+2)/4}
+fn same(a:&Vec<u16>,b:&Vec<u16>)->bool {
+ if a.len()!=b.len(){return false;} let mut j:usize=0;while j<a.len(){if a[j]!=b[j]{return false;}j=j+1;} true
+}
+fn utfcase_0()->i32 {let s:String=String::from("");let got:Vec<u16>=utf16_units(&s);let expected:Vec<u16>=Vec::new();if same(&got,&expected){return 0;}1}
+
+fn utfcase_1()->i32 {let s:String=String::from("ascii");let got:Vec<u16>=utf16_units(&s);let expected:Vec<u16>=vec![97,115,99,105,105];if same(&got,&expected){return 0;}1}
+
+fn utfcase_2()->i32 {let s:String=String::from("é😀");let got:Vec<u16>=utf16_units(&s);let expected:Vec<u16>=vec![233,55357,56832];if same(&got,&expected){return 0;}1}
+
+fn utfcase_3()->i32 {let s:String=String::from("漢字");let got:Vec<u16>=utf16_units(&s);let expected:Vec<u16>=vec![28450,23383];if same(&got,&expected){return 0;}1}
+
+fn utfcase_4()->i32 {let s:String=String::from("a😀z");let got:Vec<u16>=utf16_units(&s);let expected:Vec<u16>=vec![97,55357,56832,122];if same(&got,&expected){return 0;}1}
+
+fn utfcase_5()->i32 {let s:String=String::from("a😀😀b");let got:Vec<u16>=utf16_units(&s);let expected:Vec<u16>=vec![97,55357,56832,55357,56832,98];if same(&got,&expected){return 0;}1}
+
+fn utfcase_6()->i32 {let s:String=String::from("😀");let got:Vec<u16>=utf16_units(&s);let expected:Vec<u16>=vec![55357,56832];if same(&got,&expected){return 0;}1}
+
+fn utfcase_7()->i32 {let s:String=String::from("👨‍👩‍👧‍👦");let got:Vec<u16>=utf16_units(&s);let expected:Vec<u16>=vec![55357,56424,8205,55357,56425,8205,55357,56423,8205,55357,56422];if same(&got,&expected){return 0;}1}
+
+fn utfcase_8()->i32 {let s:String=String::from("é");let got:Vec<u16>=utf16_units(&s);let expected:Vec<u16>=vec![101,769];if same(&got,&expected){return 0;}1}
+
+fn utfcase_9()->i32 {let s:String=String::from("𐍈");let got:Vec<u16>=utf16_units(&s);let expected:Vec<u16>=vec![55296,57160];if same(&got,&expected){return 0;}1}
+fn main()->i32 {let mut failures:i32=0;if utfcase_0()!=0 {println!("{}",0);failures=failures+1;}
+if utfcase_1()!=0 {println!("{}",1);failures=failures+1;}
+if utfcase_2()!=0 {println!("{}",2);failures=failures+1;}
+if utfcase_3()!=0 {println!("{}",3);failures=failures+1;}
+if utfcase_4()!=0 {println!("{}",4);failures=failures+1;}
+if utfcase_5()!=0 {println!("{}",5);failures=failures+1;}
+if utfcase_6()!=0 {println!("{}",6);failures=failures+1;}
+if utfcase_7()!=0 {println!("{}",7);failures=failures+1;}
+if utfcase_8()!=0 {println!("{}",8);failures=failures+1;}
+if utfcase_9()!=0 {println!("{}",9);failures=failures+1;}failures}

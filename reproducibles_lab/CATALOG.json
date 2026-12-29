@@ -1,0 +1,858 @@
+[
+  {
+    "schema": 1,
+    "id": "borrow-escape-appendix",
+    "title": "Reference provenance and escape rejection",
+    "category": "verification-appendix",
+    "claim": "Published MIR reference escape/projection tests replay five methods: rejection of local-reference escape, correct borrowed controls.",
+    "limits": "Specific static cases, not a general memory safety proof. Compiler verification appendix, not independent new capability count.",
+    "status": "runnable",
+    "mantle": {
+      "commit": "3eb5673986876bc9a67948ca9a9328de146f3eaa",
+      "seed_sha256": "6d55b2b236233a72481764841a74bd6b4968f26d47b564da55f4ebac5b7d9edc",
+      "seed_path": "ubeloer_primitives/self_compiler/bootstrap/seeds/rc2.seed"
+    },
+    "dependencies": [
+      "git"
+    ],
+    "expected": "Five unittest methods, no failures/skips.",
+    "expected_checks": 5,
+    "provenance": [
+      {
+        "upstream": "https://github.com/theasthenosphere/mantle/tree/3eb5673986876bc9a67948ca9a9328de146f3eaa",
+        "license": "Apache-2.0 repository; tests executed directly from exact public checkout"
+      }
+    ]
+  },
+  {
+    "schema": 1,
+    "id": "checker-cache-20261228",
+    "title": "Historical checker false successes",
+    "category": "diagnostics",
+    "claim": "At pinned older revision, warm checker accepts three invalid changed bodies; unresolved-symbol case also passes forced checker while native seed rejects.",
+    "limits": "Historical failure reproduction, not a current defect assertion. Expected incorrect acceptance must be reproduced exactly.",
+    "status": "runnable",
+    "mantle": {
+      "commit": "7e54baef435bfa1e3b4fd2088654f67a5c3afff7",
+      "seed_sha256": "8496df30c6aee917f71a17cd4ddb761a73620c23d771c4fb118b001c862b0299",
+      "seed_path": "ubeloer_primitives/self_compiler/bootstrap/seeds/rc2.seed"
+    },
+    "dependencies": [
+      "git"
+    ],
+    "expected": "Four cases initial=warm=0; forced 1,1,1,0 and compiler 50,82,67,91.",
+    "provenance": [
+      {
+        "archive": "Mantle-maturity-audit-20261228-7e54bae.tar.xz",
+        "sha256": "b78310dcdae69d424edf37ff3a4a804eefcb90805000b1daa81a42fab96f8f9d",
+        "kind": "Independent evidence; authored fixtures, no proprietary source"
+      }
+    ],
+    "expected_checks": 4
+  },
+  {
+    "schema": 1,
+    "id": "cuda-prefix-scan-host",
+    "title": "Batched exclusive scan host phase model",
+    "category": "cuda-host-semantics",
+    "claim": "Native Sigil scans 85 cases, original unchanged upstream NVIDIA host C++ oracle and Python streaming prefix reference agree.",
+    "limits": "CPU only, not CUDA or GPU concurrency. Historical original compiled scan MOM did not complete, separate issue.",
+    "status": "runnable",
+    "mantle": {
+      "commit": "66accfacceb34b1bd0435faa3244feaf2425bd93",
+      "seed_sha256": "d9285232acdee67cd303d835efcc764e25678bc48f749ac6a00b7081464344eb",
+      "seed_path": "ubeloer_primitives/self_compiler/bootstrap/seeds/rc2.seed"
+    },
+    "dependencies": [
+      "git",
+      "g++"
+    ],
+    "expected": "85/85 digests; native direct checks 2,979,840 output cells.",
+    "provenance": [
+      {
+        "archive": "2026-12-27_Mantle_CUDA_scan.tar.xz",
+        "sha256": "8fd3a98373ff1d49f047fd9f395f501df80159716f6e6503e4e4dd503360046f",
+        "kind": "Independent native port and oracle"
+      },
+      {
+        "upstream": "https://github.com/NVIDIA/cuda-samples/tree/0ec046d5e99d7214cc8e9fbac2cc1e66f3019878/cpp/2_Concepts_and_Techniques/scan/scan.cu",
+        "license": "BSD-3-Clause; notice retained; translation identified"
+      }
+    ],
+    "expected_checks": 2979840
+  },
+  {
+    "schema": 1,
+    "id": "cuda-tiled-matmul-host",
+    "title": "Tiled matrix multiplication host phase model",
+    "category": "cuda-host-semantics",
+    "claim": "CPU-native tiled multiplication matches separate scalar C FP32 and Python integer dyadic oracle across 48 cases.",
+    "limits": "No CUDA device, concurrent barrier semantics, performance or general FP rounding proof.",
+    "status": "runnable",
+    "mantle": {
+      "commit": "3ebc405658cc9ff23a69c040a5afbc9e9b9831ec",
+      "seed_sha256": "a153cb672143e5149e502d0e8b3cbe954357abe30408c53d37831299267b2d37",
+      "seed_path": "ubeloer_primitives/self_compiler/bootstrap/seeds/rc2.seed"
+    },
+    "dependencies": [
+      "git",
+      "gcc"
+    ],
+    "expected": "48/48 cases; 56,508 outputs and 113,016 value/write-count checks.",
+    "provenance": [
+      {
+        "archive": "2026-12-28_MANTLE_CUDA_TILED_MATMUL_3ebc405.tar.xz",
+        "sha256": "808468e4e5306a2bae64e837bc50f5333ad199a5e5c92b58060367373d3df140",
+        "kind": "Independent native port and oracle"
+      },
+      {
+        "upstream": "https://github.com/NVIDIA/cuda-samples/tree/0ec046d5e99d7214cc8e9fbac2cc1e66f3019878/cpp/0_Introduction/matrixMul/matrixMul.cu",
+        "license": "BSD-3-Clause; notice retained; translation identified"
+      }
+    ],
+    "expected_checks": 113016
+  },
+  {
+    "schema": 1,
+    "id": "cuda-tiled-transpose-host",
+    "title": "Tiled transpose host phase model",
+    "category": "cuda-host-semantics",
+    "claim": "Native Sigil reproduces padded/unpadded and diagonal transpose schedules, 36 cases, independent Python row/column reference.",
+    "limits": "CPU-only ordered phases. Shared-bank mapping is analytical; digest comparisons not collision proof; no GPU timing.",
+    "status": "runnable",
+    "mantle": {
+      "commit": "2592e1bc8f3d8c1bd526194717310f9b71fb4e2c",
+      "seed_sha256": "7a422c5697e3c274c6b085f81b8bef7f16e05820c4949300ba60719669f4a57f",
+      "seed_path": "ubeloer_primitives/self_compiler/bootstrap/seeds/rc2.seed"
+    },
+    "dependencies": [
+      "git"
+    ],
+    "expected": "36 digests match; 437,040 internal payload/write-count checks.",
+    "provenance": [
+      {
+        "archive": "2026-12-27_Mantle_CUDA_transpose.tar.xz",
+        "sha256": "dc7d182c5fd3b22652ae9847cb8ee2c8f65bb8027bfe7dc132477691dd583122",
+        "kind": "Independent native port and oracle"
+      },
+      {
+        "upstream": "https://github.com/NVIDIA/cuda-samples/tree/0ec046d5e99d7214cc8e9fbac2cc1e66f3019878/cpp/6_Performance/transpose/transpose.cu",
+        "license": "BSD-3-Clause; notice retained; translation identified"
+      }
+    ],
+    "expected_checks": 437040
+  },
+  {
+    "schema": 1,
+    "id": "fzf-v1-native-differential",
+    "title": "fzf V1 native matching and bounded filter ordering",
+    "category": "native-ports",
+    "claim": "Native V1 matching engine matches original actual Go fzf oracle on 2,208 cases and native scores sorted by reference order on 96 actual CLI filter panels.",
+    "limits": "V1 not default V2, bounded simple queries, no interactive terminal/streaming/full extended search. Native ranking uses Python sort; generated Unicode table is data not runtime code.",
+    "status": "runnable",
+    "mantle": {
+      "commit": "f24d1f204c4893ade9ac37216ffcaefa05001c7e",
+      "seed_sha256": "d0dc0d185fa17c85cc70bf51ecd547850fb1b8edb3eba124a77045308c537563",
+      "seed_path": "ubeloer_primitives/self_compiler/bootstrap/seeds/rc2.seed"
+    },
+    "dependencies": [
+      "git",
+      "go"
+    ],
+    "inputs": {
+      "fzf_source": "Clean public fzf checkout at 9438a918fbdefe05b1ead1fcfe598d906c3011f1"
+    },
+    "expected": "2,208/2,208 raw cases and 96/96 CLI ordering; Unicode table 49,792 bytes and pinned hash.",
+    "expected_checks": 2304,
+    "provenance": [
+      {
+        "archive": "fzf-port-f24d-20261223.tar.xz",
+        "sha256": "2e43a6155e4a9b1013ad29e8187f90ee84792ec20f2c1901bb00bca67a9a3907",
+        "kind": "Authored native source port, Go wrapper and generated case scripts"
+      },
+      {
+        "upstream": "https://github.com/junegunn/fzf/tree/9438a918fbdefe05b1ead1fcfe598d906c3011f1",
+        "license": "MIT notice retained; original source separate clean checkout"
+      },
+      {
+        "toolchain": "Go 1.27.5 linux/amd64",
+        "archive_sha256": "174b28eaedab04ef98bf14ee72d24122d14f66fcde618c76028b61d9f88fff91"
+      }
+    ]
+  },
+  {
+    "schema": 1,
+    "id": "inih-native-differential",
+    "title": "INI parser native port differential",
+    "category": "native-ports",
+    "claim": "Native INI parser matches original pinned inih C callback trace in 8 modes \u00d7 475 cases.",
+    "limits": "Fixed callback adapter and bounded file input; no general arbitrary callback ABI, custom allocators, binary NUL input or complete library claim.",
+    "status": "runnable",
+    "mantle": {
+      "commit": "f24d1f204c4893ade9ac37216ffcaefa05001c7e",
+      "seed_sha256": "d0dc0d185fa17c85cc70bf51ecd547850fb1b8edb3eba124a77045308c537563",
+      "seed_path": "ubeloer_primitives/self_compiler/bootstrap/seeds/rc2.seed"
+    },
+    "dependencies": [
+      "git",
+      "cc"
+    ],
+    "expected": "3,800/3,800 independent mode/case executions; no mismatched traces.",
+    "provenance": [
+      {
+        "archive": "inih-port-f24d-20261223.tar.xz",
+        "sha256": "9627f9abfd5045bd8300de44096e9d05f8cd39f282626050d7cb316dc66ba64a",
+        "kind": "Independent source translation and actual upstream oracle"
+      },
+      {
+        "upstream": "https://github.com/benhoyt/inih/tree/523093ea012a3591550a676f9d811557a1243ee0",
+        "license": "BSD-3-Clause, LICENSE.txt retained"
+      }
+    ],
+    "expected_checks": 3800
+  },
+  {
+    "schema": 1,
+    "id": "jsmn-native-differential",
+    "title": "JSMN JSON tokenizer native port differential",
+    "category": "native-ports",
+    "claim": "Native tokenizer matches original MIT JSMN C token state and output under four parsing modes, including incomplete and malformed input.",
+    "limits": "Finite 546 sequences per mode; tokenizer is not complete standards validator, no general C ABI or arbitrary fabricated parser state safety.",
+    "status": "runnable",
+    "mantle": {
+      "commit": "7bc05b58a39c1e3cd7ebc4819cd04f8f5b718c25",
+      "seed_sha256": "3b28eba69dae43be55198afd5fc21928ae6c49b619489a9dfe95e36132bf14f4",
+      "seed_path": "ubeloer_primitives/self_compiler/bootstrap/seeds/rc2.seed"
+    },
+    "dependencies": [
+      "git",
+      "gcc"
+    ],
+    "expected": "2,184/2,184 differential sequences across four modes; native execution exit 0.",
+    "provenance": [
+      {
+        "archive": "2026-12-22_Cairn-JSMN-native-port.tar.xz",
+        "sha256": "4e9d95e3b09d8eb0fbc67a35a536e9690bc2655eaf83b77c6e95d79a691c9f82",
+        "kind": "Authored conversion, test runner and actual upstream oracle; added explicit process status check"
+      },
+      {
+        "upstream": "https://github.com/zserge/jsmn/tree/25647e692c7906b96ffd2b05ca54c097948e879c",
+        "license": "MIT, jsmn/LICENSE retained"
+      }
+    ],
+    "expected_checks": 2184
+  },
+  {
+    "schema": 1,
+    "id": "mom-elf-pe-native-dropin",
+    "title": "Scalar ELF and PE native materialization",
+    "category": "mom",
+    "claim": "Independent C, Python integer oracle, MOM interpreter and native lifted ELF agree for pure scalar function; Linux and Microsoft x64 ABI source fixtures.",
+    "limits": "Synthetic GCC-generated ELF64 relocatable and PE32+ packaged fixture, not arbitrary Windows EXEs or system ABI compatibility.",
+    "status": "runnable",
+    "mantle": {
+      "commit": "a6eb9fbbfad82df3c94b0f87d9cdf3063a9c98b4",
+      "seed_sha256": "8496df30c6aee917f71a17cd4ddb761a73620c23d771c4fb118b001c862b0299",
+      "seed_path": "ubeloer_primitives/self_compiler/bootstrap/seeds/rc2.seed"
+    },
+    "dependencies": [
+      "git",
+      "gcc"
+    ],
+    "expected": "32/32 exact; 16 per source format.",
+    "provenance": [
+      {
+        "archive": "Mantle-targeted-dropin-a6eb9fbb.tar.xz",
+        "sha256": "f2b7ae7bfa299b45154d91cc85becfec2f545b0b29af94c3ffb78f4c249fa244",
+        "kind": "Authored C test and independently observed receipts; checkout provides fixture helpers"
+      }
+    ],
+    "expected_checks": 32
+  },
+  {
+    "schema": 1,
+    "id": "mom-native-lift-overlap",
+    "title": "Native inference and lift coverage boundary",
+    "category": "mom",
+    "claim": "Native compiler emits and runs scalar/FP/inference sample; integer qdot lifter materializes both compiler and GCC input; exact historical FP/SIMD/whole-ELF/syscall boundaries recorded.",
+    "limits": "Selected pure integer functions are executed after lift; other lifts/materialization failures expected, no original syscall execution, no cross-OS application or GEODE claim.",
+    "status": "runnable",
+    "mantle": {
+      "commit": "11091c357bd4d8c6252a66b8469199e54676438a",
+      "seed_sha256": "8496df30c6aee917f71a17cd4ddb761a73620c23d771c4fb118b001c862b0299",
+      "seed_path": "ubeloer_primitives/self_compiler/bootstrap/seeds/rc2.seed"
+    },
+    "dependencies": [
+      "git",
+      "gcc",
+      "bash",
+      "objdump",
+      "readelf",
+      "sha256sum"
+    ],
+    "expected": "13 historical input panels incl two qdot native RAX42; remaining failures match recorded lift/materialization boundary.",
+    "expected_checks": 13,
+    "provenance": [
+      {
+        "archive": "Mantle-lift-native-overlap-11091c3.tar.xz",
+        "sha256": "1b3312a1d156745068e3da54073cf0091d7481f25b10ab458614a0d63a1b4d27",
+        "kind": "Authored independent C and native fixtures"
+      }
+    ]
+  },
+  {
+    "schema": 1,
+    "id": "mom-original-scan-memory-parity",
+    "title": "MOM original C++ scan memory parity",
+    "category": "mom",
+    "claim": "83a9dcb lifts original CUDA Samples C++ host scan at O0/O1/O2 and matches C++ output, preserves source bytes and guards, plus memory CMP32 targeted correctness.",
+    "limits": "MOM interpreter memory model and small host buffers, not native materialization test, full application, or CUDA/GPU execution. Earlier 66accfa stalls/mismatches separately historical.",
+    "status": "runnable",
+    "mantle": {
+      "commit": "83a9dcbde5151dfcf59bfdaeaa6fca5850a4a81f",
+      "seed_sha256": "0cb24ae582dfc307728cbe2e1c4c1d2244c28bc9c3e03022b1e0c7f77820f2b2",
+      "seed_path": "ubeloer_primitives/self_compiler/bootstrap/seeds/rc2.seed"
+    },
+    "dependencies": [
+      "git",
+      "gcc",
+      "g++"
+    ],
+    "expected": "36/36 CMP32 plus 45/45 scan at each of O0/O1/O2.",
+    "expected_checks": 171,
+    "provenance": [
+      {
+        "archive": "2026-12-27_Mantle_83a9dcb_full_gate.tar.xz",
+        "sha256": "b8dd67c2852c5370f3991317636f2672789b40e1ca0df0f8842b9414f2f0bbfd",
+        "kind": "Independent original-host-binary conversion oracle"
+      },
+      {
+        "upstream": "https://github.com/NVIDIA/cuda-samples/tree/0ec046d5e99d7214cc8e9fbac2cc1e66f3019878/cpp/2_Concepts_and_Techniques/scan",
+        "license": "NVIDIA BSD-3-Clause retained"
+      }
+    ]
+  },
+  {
+    "schema": 1,
+    "id": "mom-pe32plus-and-dropin-cli",
+    "title": "Windows PE32+ structural lifting, 3-North-Star drop-in CLI, and fail-closed boundaries",
+    "category": "mom",
+    "claim": "At 5c742432, PE32+ ordinal-only exports, .pdata inter-function E9 tail calls, F3 POPCNT/REP RIP-relative .rdata, multi-block DIR64 relocations into NOBITS .bss, and tools/mantle_dropin.py across 3-North-Star ELF64 and PE32+ kernels match independent Python oracles on both MicroopInterpreter and materialized native Linux ELF64, while 9 malformed/unsupported boundaries fail closed with concrete diagnostics and JSON exit codes.",
+    "limits": "Synthetic PE32+ images and GCC ms_abi/SysV kernels, not arbitrary Windows desktop EXEs, external Win32 DLL/CRT runtime resolution, or syscall emulation. Negative checks reproduce expected fail-closed rejections and are not positive feature passes.",
+    "status": "runnable",
+    "mantle": {
+      "commit": "5c7424329d2e3c60374e6fff9793ccb832e0e693",
+      "seed_sha256": "8496df30c6aee917f71a17cd4ddb761a73620c23d771c4fb118b001c862b0299",
+      "seed_path": "ubeloer_primitives/self_compiler/bootstrap/seeds/rc2.seed"
+    },
+    "dependencies": [
+      "git",
+      "gcc"
+    ],
+    "expected": "26/26 observations (17 positive ELF64/PE32+ interpreter+native parity checks and 9 expected fail-closed boundary rejections).",
+    "provenance": [
+      {
+        "kind": "Authored independent lab runner and C/machine-code fixtures pinned to public commit 5c7424329d2e3c60374e6fff9793ccb832e0e693",
+        "origin": "Mantle quad-channel Antigravity PE32+/drop-in CLI capability and boundary showcase"
+      }
+    ],
+    "expected_checks": 26
+  },
+  {
+    "schema": 1,
+    "id": "mom-prefix-scan-binary-differential",
+    "title": "Prefix scan machine-code differential",
+    "category": "mom",
+    "claim": "Nine sampled native MOM output values match reference; measure static function body sizes and instruction counts for GCC, direct compiler, and MOM. Typed array and safe bounds semantics reproduced.",
+    "limits": "Static body code sizes are not whole-program costs or dynamic timing. C UB not executed; native OOB guard expected. Code bytes vary by GCC version.",
+    "status": "runnable",
+    "mantle": {
+      "commit": "11091c357bd4d8c6252a66b8469199e54676438a",
+      "seed_sha256": "8496df30c6aee917f71a17cd4ddb761a73620c23d771c4fb118b001c862b0299",
+      "seed_path": "ubeloer_primitives/self_compiler/bootstrap/seeds/rc2.seed"
+    },
+    "dependencies": [
+      "git",
+      "gcc",
+      "bash",
+      "objdump",
+      "readelf",
+      "sha256sum"
+    ],
+    "expected": "9 sampled lifted native values and 2 explicit typed/bounds outcomes.",
+    "expected_checks": 11,
+    "provenance": [
+      {
+        "archive": "Mantle-prefix-scan-differential-11091c3.tar.xz",
+        "sha256": "f60763a8bc02b2d519802dd2f3b34f86bc7acb8059cce327554a93ab5818c748",
+        "kind": "Authored independent C and native fixtures"
+      }
+    ]
+  },
+  {
+    "schema": 1,
+    "id": "mom-prefix-scan-bridge",
+    "title": "Native/lifted bounded prefix scan",
+    "category": "mom",
+    "claim": "Independent native Mantle, original GCC and MOM-materialized Linux ELF all compute the same bounded modular prefix sums.",
+    "limits": "Host-only, pure functions; not CUDA execution, general application lift, performance, or OS parity.",
+    "status": "runnable",
+    "mantle": {
+      "commit": "11091c357bd4d8c6252a66b8469199e54676438a",
+      "seed_sha256": "8496df30c6aee917f71a17cd4ddb761a73620c23d771c4fb118b001c862b0299",
+      "seed_path": "ubeloer_primitives/self_compiler/bootstrap/seeds/rc2.seed"
+    },
+    "dependencies": [
+      "git",
+      "gcc",
+      "bash",
+      "objdump",
+      "sha256sum"
+    ],
+    "expected": "Mantle exit 42 (192 checks), 576/576 original C and 576/576 native MOM materialized cases.",
+    "provenance": [
+      {
+        "archive": "Mantle-prefix-scan-bridge-11091c3.tar.xz",
+        "sha256": "6afab0937b727610aec230d878a3db018b53fd46f73f5e4736aea89fec85a196",
+        "kind": "Independent evidence; authored fixtures, no proprietary source"
+      }
+    ],
+    "expected_checks": 1344
+  },
+  {
+    "schema": 1,
+    "id": "mom-width-and-division",
+    "title": "MOM integer width, division, and geometry parity",
+    "category": "mom",
+    "claim": "At 66accfa previously accepted width and wide division errors eliminated; native GCC/assembly reference and MOM interpreter agree across 441 observed cases.",
+    "limits": "Interpreter parity, not native materializer; older O1/O2 alignment NOP and Os INC fail closed. No full instruction set or whole-program claim.",
+    "status": "runnable",
+    "mantle": {
+      "commit": "66accfacceb34b1bd0435faa3244feaf2425bd93",
+      "seed_sha256": "d9285232acdee67cd303d835efcc764e25678bc48f749ac6a00b7081464344eb",
+      "seed_path": "ubeloer_primitives/self_compiler/bootstrap/seeds/rc2.seed"
+    },
+    "dependencies": [
+      "git",
+      "gcc",
+      "objdump"
+    ],
+    "expected": "21/21 width, 154/154 conventional plus wide division, 266/266 geometry at O0/O1.",
+    "expected_checks": 441,
+    "provenance": [
+      {
+        "archive": "2026-12-27_Mantle_66accfa_MOM_replay.tar.xz",
+        "sha256": "4d1c176b0495cbb003f5759e39848bc42b66ae195d2a7cb8726d6c593ca0766e",
+        "kind": "Authored independent C and assembly fixtures"
+      }
+    ]
+  },
+  {
+    "schema": 1,
+    "id": "native-c-surface-recon",
+    "title": "C-to-native language and layout reconnaissance",
+    "category": "native-codegen",
+    "claim": "31 tested historical C-replacement surface probes record native behavior and expected differences, including native vs C layout, file operations, iterator, pointer and call semantics.",
+    "limits": "Native layout not C-compatible by default; specific union and repr(C)/extern/asm gaps remain at historical pin. Some raw operations defined only by native contract. Not whole C transpiler or production memory safety.",
+    "status": "runnable",
+    "mantle": {
+      "commit": "b814a7f566ceceab9200dc52f57935a03a721d69",
+      "seed_sha256": "c01f13a4ca2e93d3f76bbe5ed881944a9871249342f69422a533a17586898892",
+      "seed_path": "ubeloer_primitives/self_compiler/bootstrap/seeds/rc2.seed"
+    },
+    "dependencies": [
+      "git",
+      "gcc"
+    ],
+    "expected": "31 native expected status/stdout/stderr rows; separate C layout reference 4 8 12 4.",
+    "expected_checks": 32,
+    "provenance": [
+      {
+        "archive": "2026-12-23_recon_b814a7f-regression.tar.xz",
+        "sha256": "b57d68a1d50f36ebc789cfe4f8c5e1b093a835c12fca3db6759219eeaf3954a3",
+        "kind": "Authored probes and public compiler selected corpus; local fixture paths made relative"
+      },
+      {
+        "upstream": "https://github.com/theasthenosphere/mantle/tree/c6f38202d7dd411bbf1b2014788f865580f2e105",
+        "license": "Owner public repo Apache-2.0; retain license after review"
+      }
+    ]
+  },
+  {
+    "schema": 1,
+    "id": "native-chain-and-inference-smoke",
+    "title": "Native chain and tiny inference executable smoke",
+    "category": "native-northstars",
+    "claim": "Native chain node synchronizes a synthetic loopback checkpoint; native Llama2 CLI generates output from small deterministic binary model and tokenizer.",
+    "limits": "Synthetic two-block local network, untrained tiny model; no Internet chain, security, production inference, real model speed, or bare-metal OS.",
+    "status": "runnable",
+    "mantle": {
+      "commit": "ffbe896fe2a369feb67c266e20dbe5a7a93b2e42",
+      "seed_sha256": "7a422c5697e3c274c6b085f81b8bef7f16e05820c4949300ba60719669f4a57f",
+      "seed_path": "ubeloer_primitives/self_compiler/bootstrap/seeds/rc2.seed"
+    },
+    "dependencies": [
+      "git"
+    ],
+    "expected": "Server/client exit 0, height=2 balances 75/15/10 checkpoint match; tiny inference exits 0 and starts hi.",
+    "provenance": [
+      {
+        "archive": "2026-12-27_Mantle_native_northstar_smoke.tar.xz",
+        "sha256": "a4a9a6f612df67fffa134abe79fc3ba2af4181f3cc09214f92b16dfb67c9c475",
+        "kind": "Authored synthetic local fixtures"
+      }
+    ],
+    "expected_checks": 2
+  },
+  {
+    "schema": 1,
+    "id": "native-integer-output-comparison",
+    "title": "Native integer output comparison: Mantle, GCC and Rust",
+    "category": "native-codegen",
+    "claim": "Same bounded 128\u00d710 integer outputs match across direct Mantle ELF object linked to harness, C/C++ and Rust optimization levels. Record symbol byte sizes.",
+    "limits": "Synthetic integer kernels only, not whole-language ranking; runtime harness is C for reference; timing from historical report not generalized. Rust checks division traps per its contract.",
+    "status": "runnable",
+    "mantle": {
+      "commit": "6ffa56804c40e3f1c69e6f7b5101f5cfb9cb6464",
+      "seed_sha256": "7c73e7f2dea527357eaa46bc3b77add183e76ff1898faa6d0150c8f12b0ce3ec",
+      "seed_path": "ubeloer_primitives/self_compiler/bootstrap/seeds/rc2.seed"
+    },
+    "dependencies": [
+      "git",
+      "gcc",
+      "g++",
+      "rustc",
+      "nm",
+      "objcopy"
+    ],
+    "expected": "13 compiler configurations \u00d7 128 rows \u00d7 10 named values; identical timing-workload checksums. Record symbol bytes, no speed superiority assertion.",
+    "expected_checks": 16640,
+    "provenance": [
+      {
+        "archive": "2026-12-28_MANTLE_NATIVE_OUTPUT_COMPARISON.tar.xz",
+        "sha256": "2ddaa982efc84c0c004ab449b4dd618770e88c2e7823c0e4e4b032b0a3b0120b",
+        "kind": "Authored synthetic kernel source and comparison harness, historical benchmark methodology"
+      },
+      {
+        "toolchain": "GCC/G++ 14.2.0 and rustc 1.85.0 x86_64-unknown-linux-gnu",
+        "rustc_archive_sha256": "7436f13797475082cd87aa65547449e01659d6a810b4cd5f8aedc48bb9f89dfb",
+        "rust_std_archive_sha256": "285e105d25ebdf501341238d4c0594ecdda50ec9078f45095f793a736b1f1ac2"
+      }
+    ]
+  },
+  {
+    "schema": 1,
+    "id": "native-module-capability-oracles",
+    "title": "Native ledger, inference and north-star oracles",
+    "category": "native-northstars",
+    "claim": "Pinned public scripts generate independent Python/hash/math oracles and compile/execute native module fixtures incl cryptographic and inference components; legacy SHA3 regressions included.",
+    "limits": "Public repository oracle suites separately labeled; not independent newly authored lab tests, production security, trained real-model throughput or bare-metal OS execution.",
+    "status": "runnable",
+    "mantle": {
+      "commit": "a6eb9fbbfad82df3c94b0f87d9cdf3063a9c98b4",
+      "seed_sha256": "8496df30c6aee917f71a17cd4ddb761a73620c23d771c4fb118b001c862b0299",
+      "seed_path": "ubeloer_primitives/self_compiler/bootstrap/seeds/rc2.seed"
+    },
+    "dependencies": [
+      "git"
+    ],
+    "expected": "57 native + 6 legacy SHA3, 56 north-star, 16 extension cases pass.",
+    "expected_checks": 135,
+    "provenance": [
+      {
+        "upstream": "https://github.com/theasthenosphere/mantle/tree/a6eb9fbbfad82df3c94b0f87d9cdf3063a9c98b4",
+        "license": "Apache-2.0 public repository; test sources not redistributed, executed from pinned checkout"
+      }
+    ]
+  },
+  {
+    "schema": 1,
+    "id": "native-pointer-memory-boundaries",
+    "title": "Native raw pointer, byte width and memory boundaries",
+    "category": "native-codegen",
+    "claim": "At b814, prior byte-width/guard-page/struct-stride/memcmp diagnostics resolve and targeted memory operations match original outcomes.",
+    "limits": "Native layout not C ABI; raw pointer use explicit. Guard pages in the experiment process only, no external memory. One bare memcpy unresolved as expected; not general safety proof.",
+    "status": "runnable",
+    "mantle": {
+      "commit": "b814a7f566ceceab9200dc52f57935a03a721d69",
+      "seed_sha256": "c01f13a4ca2e93d3f76bbe5ed881944a9871249342f69422a533a17586898892",
+      "seed_path": "ubeloer_primitives/self_compiler/bootstrap/seeds/rc2.seed"
+    },
+    "dependencies": [
+      "git"
+    ],
+    "expected": "24 compile/run rows match status and stdout, 1 unresolved bare memcpy 91. Original narrative improperly counted 24 total; archived CSV has 25.",
+    "expected_checks": 25,
+    "provenance": [
+      {
+        "archive": "2026-12-23_cr02_b814a7f-regression.tar.xz",
+        "sha256": "bbfcc6a9b3124ab921747b2f0a51ec533de35a383a7dc76056ea811ba6bee526",
+        "kind": "Authored synthetic native fixtures; embedded mem.ub is source from owner project, retain upstream license review"
+      }
+    ]
+  },
+  {
+    "schema": 1,
+    "id": "opencode-native-json-responses",
+    "title": "Native OpenCode-style JSON responses",
+    "category": "native-ports",
+    "claim": "135 synthetic projected response JSON objects tokenize against original C JSMN and native eight-field extraction matches independent Python JSON.",
+    "limits": "Only synthetic IDs and five fixed schema strings; no real conversations, providers, tool calls or full schema validation. Derived fields/aggregates not all per-call details.",
+    "status": "runnable",
+    "mantle": {
+      "commit": "7bc05b58a39c1e3cd7ebc4819cd04f8f5b718c25",
+      "seed_sha256": "3b28eba69dae43be55198afd5fc21928ae6c49b619489a9dfe95e36132bf14f4",
+      "seed_path": "ubeloer_primitives/self_compiler/bootstrap/seeds/rc2.seed"
+    },
+    "dependencies": [
+      "git",
+      "gcc"
+    ],
+    "expected": "135/135 token sequences 6315 token tuples and 39483 bytes; 135/135 response projections 1080 fields.",
+    "expected_checks": 270,
+    "provenance": [
+      {
+        "archive": "2026-12-22_Cairn-JSMN-native-port.tar.xz",
+        "sha256": "4e9d95e3b09d8eb0fbc67a35a536e9690bc2655eaf83b77c6e95d79a691c9f82",
+        "kind": "Synthetic response subset only (response objects unchanged, unrelated fields excluded), authored native code and actual C oracle"
+      },
+      {
+        "upstream": "https://github.com/zserge/jsmn/tree/25647e692c7906b96ffd2b05ca54c097948e879c",
+        "license": "MIT retained"
+      }
+    ]
+  },
+  {
+    "schema": 1,
+    "id": "opencode-recorded-native-fixtures",
+    "title": "OpenCode-derived offline native fixtures",
+    "category": "native-ports",
+    "claim": "122 native executable groups reproduce frozen reference outcomes for 3,632 finite OpenCode-derived session/turn, text, wildcard, replay and reach-state cases.",
+    "limits": "Frozen synthetic previously captured reference, not independently regenerating full upstream JS oracle in this module. No actual provider traffic or tool execution, no full native OpenCode, async scheduling or escaping closure support.",
+    "status": "runnable",
+    "mantle": {
+      "commit": "b814a7f566ceceab9200dc52f57935a03a721d69",
+      "seed_sha256": "c01f13a4ca2e93d3f76bbe5ed881944a9871249342f69422a533a17586898892",
+      "seed_path": "ubeloer_primitives/self_compiler/bootstrap/seeds/rc2.seed"
+    },
+    "dependencies": [
+      "git"
+    ],
+    "expected": "All 122 groups compile/run exit 0, 3632 embedded fixture cases, no emitted failures.",
+    "expected_checks": 3632,
+    "provenance": [
+      {
+        "archive": "2026-12-23_opencode_b814a7f-regression.tar.xz",
+        "sha256": "183eca8bde8c8615cd6b690234a6320c2932f5b214d994685f0d130c29e2cfcf",
+        "kind": "Generated synthetic native test source with recorded oracle expectations"
+      },
+      {
+        "upstream": "https://github.com/sst/opencode/tree/6d2a5ab17aa49e062314f83bd55898dfb36a6505",
+        "license": "MIT notice retained; source-derived translations are altered"
+      }
+    ]
+  },
+  {
+    "schema": 1,
+    "id": "os-crypto-primitive-oracles",
+    "title": "OS/crypto primitive encoding and userspace semantics",
+    "category": "native-northstars",
+    "claim": "Pinned public tests independently replay privileged instruction encodings, volatile MMIO surrogate, atomic width and operations, zeroize, constant-time helper, carry arithmetic, ChaCha20 block/XOR/stateful RNG.",
+    "limits": "Privileged opcodes inspected never executed. MMIO is normal mapped-memory surrogate, not real device; no OS boot, SMP kernel, full side-channel security or production crypto certificate.",
+    "status": "runnable",
+    "mantle": {
+      "commit": "a6eb9fbbfad82df3c94b0f87d9cdf3063a9c98b4",
+      "seed_sha256": "8496df30c6aee917f71a17cd4ddb761a73620c23d771c4fb118b001c862b0299",
+      "seed_path": "ubeloer_primitives/self_compiler/bootstrap/seeds/rc2.seed"
+    },
+    "dependencies": [
+      "git",
+      "objdump"
+    ],
+    "expected": "12 unittest methods pass without skips.",
+    "expected_checks": 12,
+    "provenance": [
+      {
+        "upstream": "https://github.com/theasthenosphere/mantle/tree/a6eb9fbbfad82df3c94b0f87d9cdf3063a9c98b4",
+        "license": "Apache-2.0 public repository; test sources not redistributed, executed from pinned checkout"
+      }
+    ]
+  },
+  {
+    "schema": 1,
+    "id": "release-verification-appendix",
+    "title": "Pinned release consistency appendix",
+    "category": "verification-appendix",
+    "claim": "Replay existing corpus, explicit rejects and MOM closed-loop benchmark at historical pinned commit as a consistency reference only.",
+    "limits": "This is the compiler verification corpus, not new capability proof; self-consistency, no full self-bootstrap or formal proof, no runtime performance claim.",
+    "status": "runnable",
+    "mantle": {
+      "commit": "0c442ac3d13ba5431d5473b5d53b47e43cfb0e49",
+      "seed_sha256": "1a464c674fde3f7438cdf4b049007dbc624e30c0d602bfde40e0bd0ee2cf334e",
+      "seed_path": "ubeloer_primitives/self_compiler/bootstrap/seeds/rc2.seed"
+    },
+    "dependencies": [
+      "git",
+      "bash"
+    ],
+    "expected": "1,627 corpus zero diffs, 182 rejects zero failures, 950 closed-loop cases on 25 programs.",
+    "expected_checks": 2759,
+    "provenance": [
+      {
+        "upstream": "https://github.com/theasthenosphere/mantle/tree/0c442ac3d13ba5431d5473b5d53b47e43cfb0e49",
+        "license": "Public repo Apache-2.0; corpus not redistributed"
+      }
+    ]
+  },
+  {
+    "schema": 1,
+    "id": "ripgrep-native-line-search",
+    "title": "Ripgrep-derived single-file search",
+    "category": "native-ports",
+    "claim": "Native fixed search matches ripgrep finite corpus; original native regex arm historically matches only 194/348 and the mismatches are retained.",
+    "limits": "Single explicitly named file, no recursive traversal or full Rust app, regex mismatch expected at historical pin; does not claim parity in error outputs or large file handling.",
+    "status": "runnable",
+    "mantle": {
+      "commit": "f24d1f204c4893ade9ac37216ffcaefa05001c7e",
+      "seed_sha256": "d0dc0d185fa17c85cc70bf51ecd547850fb1b8edb3eba124a77045308c537563",
+      "seed_path": "ubeloer_primitives/self_compiler/bootstrap/seeds/rc2.seed"
+    },
+    "dependencies": [
+      "git",
+      "rg"
+    ],
+    "expected": "261/261 literal and 194/348 regex, 154 historical mismatches, oracle ripgrep 15.2.0 rev e89fff89ac.",
+    "expected_checks": 609,
+    "provenance": [
+      {
+        "archive": "ripgrep-surface-f24d-20261223.tar.xz",
+        "sha256": "78a1802162c6f38dcb0303b61002db3eccba15ac413638ce73ba40ae7203de8a",
+        "kind": "Authored native behavioral test, no upstream Rust source redistributed"
+      },
+      {
+        "upstream": "https://github.com/BurntSushi/ripgrep/tree/e89fff89ac9af12e8d4ce9d5fd07beb408ca730f",
+        "license": "No Rust source redistributed; installed executable only as oracle"
+      }
+    ]
+  },
+  {
+    "schema": 1,
+    "id": "stamtide-temporal-and-ranking",
+    "title": "STAM/TIDE temporal semantics and local ranking",
+    "category": "native-ports",
+    "claim": "Native temporal interval fixtures match old/new reference contracts, distinguish exclusivity mismatch; local supersession and retrieval plus 384D synthetic numerical ranking and frontmatter are reproducible.",
+    "limits": "Frozen original temporal/frontmatter expected values; independent numeric oracle recomputed from synthetic vectors. No full memory service, embeddings, live data, file persistence or general model ranking.",
+    "status": "runnable",
+    "mantle": {
+      "commit": "b814a7f566ceceab9200dc52f57935a03a721d69",
+      "seed_sha256": "c01f13a4ca2e93d3f76bbe5ed881944a9871249342f69422a533a17586898892",
+      "seed_path": "ubeloer_primitives/self_compiler/bootstrap/seeds/rc2.seed"
+    },
+    "dependencies": [
+      "git"
+    ],
+    "python_packages": [
+      "numpy"
+    ],
+    "expected": "256 old and 256 current temporal assertions; intentional 8/256 disagreement applying new oracle to old contract; 80/80 ranks and score tolerance; 16 frontmatter cases and two retrieval/supersession fixtures.",
+    "expected_checks": 866,
+    "provenance": [
+      {
+        "archive": "2026-12-23_stamtide_b814a7f-regression.tar.xz",
+        "sha256": "63aae2846a8ed0c0d8e02082142a18c3d95aac22c86bc17e3a7f1f5c675b4363",
+        "kind": "Authored native synthetic fixtures from user project, publish only after owner license review"
+      },
+      {
+        "upstream_commit": "04c922b2de6812b2fb61098dd92f2ec36e8adb47",
+        "license": "Owner review required; no upstream Python redistributed"
+      }
+    ]
+  },
+  {
+    "schema": 1,
+    "id": "tinyexpr-native-differential",
+    "title": "TinyExpr numeric-expression port differential",
+    "category": "native-ports",
+    "claim": "Native TinyExpr translation and software-exp workaround both match pinned original C expressions on 826 cases each at b814, with numeric tolerance.",
+    "limits": "Finite expression observations; abs tolerance 1e-14 and rel 1e-12; NaN class not bit-exact, subnormals weakly tested, no full arbitrary bindings/error offsets/full C API/libm parity. Prior old seed had 7 failures.",
+    "status": "runnable",
+    "mantle": {
+      "commit": "b814a7f566ceceab9200dc52f57935a03a721d69",
+      "seed_sha256": "c01f13a4ca2e93d3f76bbe5ed881944a9871249342f69422a533a17586898892",
+      "seed_path": "ubeloer_primitives/self_compiler/bootstrap/seeds/rc2.seed"
+    },
+    "dependencies": [
+      "git",
+      "gcc"
+    ],
+    "expected": "826/826 unique expression observations in each of 2 source variants; no assertion of independent additional examples.",
+    "provenance": [
+      {
+        "archive": "2026-12-23_tinyexpr_b814a7f-regression.tar.xz",
+        "sha256": "e7df5ff0ac0df7a6b1a88838625d6a0bd55d16f306c40ae812e1cdf1d16d78a8",
+        "kind": "Independent port and actual original oracle; require native process exit 0 and full line count"
+      },
+      {
+        "upstream": "https://github.com/codeplea/tinyexpr/tree/ba2e32bbcc2d1e644a7e132d24c2f542821cabe0",
+        "license": "zlib, LICENSE retained, altered ports marked"
+      }
+    ],
+    "expected_checks": 1652
+  },
+  {
+    "schema": 1,
+    "id": "tooling-build-cache-parity",
+    "title": "Release build-wrapper content-addressed cache and fail-closed guard parity",
+    "category": "diagnostics",
+    "claim": "At 5c742432, tools/ubeloer_build.py --cache-dir produces bit-identical verified ELF64 release artifacts across uncached, cold-miss, and warm-hit builds (without spawning the compiler on warm hits), invalidates on source edits, quarantines corrupt cache entries, and enforces Linux x86-64, MAX_SOURCE_BYTES, and executable-compiler preflight guards fail-closed even on a valid pre-populated cache.",
+    "limits": "Measures in-process build-wrapper reuse only; does not claim compiled-program runtime acceleration or protect against an untrusted/hostile cache directory.",
+    "status": "runnable",
+    "mantle": {
+      "commit": "5c7424329d2e3c60374e6fff9793ccb832e0e693",
+      "seed_sha256": "8496df30c6aee917f71a17cd4ddb761a73620c23d771c4fb118b001c862b0299",
+      "seed_path": "ubeloer_primitives/self_compiler/bootstrap/seeds/rc2.seed"
+    },
+    "dependencies": [
+      "git"
+    ],
+    "expected": "9/9 observations (5 positive cache parity/invalidation/recovery checks and 4 expected fail-closed cache-hit preflight guard rejections).",
+    "provenance": [
+      {
+        "kind": "Authored independent lab runner pinned to public commit 5c7424329d2e3c60374e6fff9793ccb832e0e693",
+        "origin": "Mantle quad-channel Antigravity build-wrapper cache and guard-parity showcase"
+      }
+    ],
+    "expected_checks": 9
+  },
+  {
+    "schema": 1,
+    "id": "utf8-readonly-and-string-surface",
+    "title": "UTF-8 read-only port and historical string surface",
+    "category": "native-ports",
+    "claim": "Native byte-vector UTF8 port exactly matches original C utf8.h output for 14 read-only APIs on 410 paired texts; 49 direct language probes record boundaries.",
+    "limits": "Not full mutable UTF8 library or built-in Unicode semantics. 36 of 49 historical built-in probes mismatched; this historical failure is expected, not an assertion against later compilers.",
+    "status": "runnable",
+    "mantle": {
+      "commit": "6db101210fe11815a0c88545299ab8448b400c9c",
+      "seed_sha256": "e97ad206d2951cd96bacc87f41741c15ed3de5ebe1f4a24bbb0c1d1621ba152e",
+      "seed_path": "ubeloer_primitives/self_compiler/bootstrap/seeds/rc2.seed"
+    },
+    "dependencies": [
+      "git",
+      "cc"
+    ],
+    "expected": "18,326 rows exact; historical 13/49 direct probes pass. 36 historical limitations retained.",
+    "provenance": [
+      {
+        "archive": "UBELoER-UTF8-01-20261225.tar.xz",
+        "sha256": "bff46d3e3e6d5c77c166aedd64760f0fbb9af6b41ac3d5db7010045524c3cc9d",
+        "kind": "Authored native port, synthetic generator, original C header oracle"
+      },
+      {
+        "upstream": "https://github.com/sheredom/utf8.h/tree/470c80dabf32bbb92ec98aa8efe423f72c2d877e",
+        "license": "Unlicense retained"
+      }
+    ],
+    "expected_checks": 18375
+  }
+]

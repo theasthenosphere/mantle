@@ -1,0 +1,26 @@
+{
+  "schema": 1,
+  "id": "native-chain-and-inference-smoke",
+  "title": "Native chain and tiny inference executable smoke",
+  "category": "native-northstars",
+  "claim": "Native chain node synchronizes a synthetic loopback checkpoint; native Llama2 CLI generates output from small deterministic binary model and tokenizer.",
+  "limits": "Synthetic two-block local network, untrained tiny model; no Internet chain, security, production inference, real model speed, or bare-metal OS.",
+  "status": "runnable",
+  "mantle": {
+    "commit": "ffbe896fe2a369feb67c266e20dbe5a7a93b2e42",
+    "seed_sha256": "7a422c5697e3c274c6b085f81b8bef7f16e05820c4949300ba60719669f4a57f",
+    "seed_path": "ubeloer_primitives/self_compiler/bootstrap/seeds/rc2.seed"
+  },
+  "dependencies": [
+    "git"
+  ],
+  "expected": "Server/client exit 0, height=2 balances 75/15/10 checkpoint match; tiny inference exits 0 and starts hi.",
+  "provenance": [
+    {
+      "archive": "2026-12-27_Mantle_native_northstar_smoke.tar.xz",
+      "sha256": "a4a9a6f612df67fffa134abe79fc3ba2af4181f3cc09214f92b16dfb67c9c475",
+      "kind": "Authored synthetic local fixtures"
+    }
+  ],
+  "expected_checks": 2
+}

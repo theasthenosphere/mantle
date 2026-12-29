@@ -1,0 +1,11 @@
+{
+  "schema": 1,
+  "id": "cuda-prefix-scan-host",
+  "recorded_at": "20261229T041200Z",
+  "commit": "66accfacceb34b1bd0435faa3244feaf2425bd93",
+  "seed_sha256": "d9285232acdee67cd303d835efcc764e25678bc48f749ac6a00b7081464344eb",
+  "status": "expected-outcome-reproduced",
+  "observations": 2979840,
+  "unit": "85/85 digests; native direct checks 2,979,840 output cells.",
+  "receipt_file_sha256": "55d32ef6f75d3a8ea819f1be9606936c2f44fa5a63987be1765086e139ffc080"
+}

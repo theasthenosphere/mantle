@@ -1,0 +1,11 @@
+{
+  "schema": 1,
+  "id": "borrow-escape-appendix",
+  "recorded_at": "20261229T041200Z",
+  "commit": "3eb5673986876bc9a67948ca9a9328de146f3eaa",
+  "seed_sha256": "6d55b2b236233a72481764841a74bd6b4968f26d47b564da55f4ebac5b7d9edc",
+  "status": "expected-outcome-reproduced",
+  "observations": 5,
+  "unit": "Five unittest methods, no failures/skips.",
+  "receipt_file_sha256": "d5beb4610e85b92e98a5abb190d531b8a4bf28e8751d3d3f065e6787209426c3"
+}

@@ -1,0 +1,26 @@
+{
+  "schema": 1,
+  "id": "os-crypto-primitive-oracles",
+  "title": "OS/crypto primitive encoding and userspace semantics",
+  "category": "native-northstars",
+  "claim": "Pinned public tests independently replay privileged instruction encodings, volatile MMIO surrogate, atomic width and operations, zeroize, constant-time helper, carry arithmetic, ChaCha20 block/XOR/stateful RNG.",
+  "limits": "Privileged opcodes inspected never executed. MMIO is normal mapped-memory surrogate, not real device; no OS boot, SMP kernel, full side-channel security or production crypto certificate.",
+  "status": "runnable",
+  "mantle": {
+    "commit": "a6eb9fbbfad82df3c94b0f87d9cdf3063a9c98b4",
+    "seed_sha256": "8496df30c6aee917f71a17cd4ddb761a73620c23d771c4fb118b001c862b0299",
+    "seed_path": "ubeloer_primitives/self_compiler/bootstrap/seeds/rc2.seed"
+  },
+  "dependencies": [
+    "git",
+    "objdump"
+  ],
+  "expected": "12 unittest methods pass without skips.",
+  "expected_checks": 12,
+  "provenance": [
+    {
+      "upstream": "https://github.com/theasthenosphere/mantle/tree/a6eb9fbbfad82df3c94b0f87d9cdf3063a9c98b4",
+      "license": "Apache-2.0 public repository; test sources not redistributed, executed from pinned checkout"
+    }
+  ]
+}

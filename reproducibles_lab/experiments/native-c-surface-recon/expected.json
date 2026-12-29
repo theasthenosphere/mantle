@@ -1,0 +1,281 @@
+[
+  {
+    "name": "atomic_contention_corpus",
+    "kind": "corpus",
+    "expected_rc": 42,
+    "compile_rc": 0,
+    "run_rc": 42,
+    "stdout": "",
+    "stderr": ""
+  },
+  {
+    "name": "volatile_corpus",
+    "kind": "corpus",
+    "expected_rc": 42,
+    "compile_rc": 0,
+    "run_rc": 42,
+    "stdout": "",
+    "stderr": ""
+  },
+  {
+    "name": "simdint_corpus",
+    "kind": "corpus",
+    "expected_rc": 42,
+    "compile_rc": 0,
+    "run_rc": 42,
+    "stdout": "",
+    "stderr": ""
+  },
+  {
+    "name": "simdpd_corpus",
+    "kind": "corpus",
+    "expected_rc": 42,
+    "compile_rc": 0,
+    "run_rc": 42,
+    "stdout": "",
+    "stderr": ""
+  },
+  {
+    "name": "threadjoin",
+    "kind": "corpus",
+    "expected_rc": 42,
+    "compile_rc": 0,
+    "run_rc": 42,
+    "stdout": "",
+    "stderr": ""
+  },
+  {
+    "name": "alloccopyrealloc",
+    "kind": "corpus",
+    "expected_rc": 5,
+    "compile_rc": 0,
+    "run_rc": 5,
+    "stdout": "",
+    "stderr": ""
+  },
+  {
+    "name": "env_args_ok",
+    "kind": "corpus",
+    "expected_rc": 34,
+    "compile_rc": 0,
+    "run_rc": 34,
+    "stdout": "",
+    "stderr": ""
+  },
+  {
+    "name": "fsread1",
+    "kind": "corpus",
+    "expected_rc": 42,
+    "compile_rc": 0,
+    "run_rc": 42,
+    "stdout": "",
+    "stderr": ""
+  },
+  {
+    "name": "bstaticmutptr_rust",
+    "kind": "corpus",
+    "expected_rc": 8,
+    "compile_rc": 0,
+    "run_rc": 8,
+    "stdout": "",
+    "stderr": ""
+  },
+  {
+    "name": "p_float_nonfinite_negzero_semantics",
+    "kind": "corpus",
+    "expected_rc": 0,
+    "compile_rc": 0,
+    "run_rc": 0,
+    "stdout": "eq\nneg-lt-pos\n",
+    "stderr": ""
+  },
+  {
+    "name": "fs_qualified",
+    "kind": "new",
+    "expected_rc": 3,
+    "compile_rc": 0,
+    "run_rc": 3,
+    "stdout": "",
+    "stderr": ""
+  },
+  {
+    "name": "fs_alias",
+    "kind": "new",
+    "expected_rc": 3,
+    "compile_rc": 0,
+    "run_rc": 3,
+    "stdout": "",
+    "stderr": ""
+  },
+  {
+    "name": "stored_iterator",
+    "kind": "new",
+    "expected_rc": 1,
+    "compile_rc": 0,
+    "run_rc": 1,
+    "stdout": "",
+    "stderr": ""
+  },
+  {
+    "name": "raw_pointer_offset",
+    "kind": "new",
+    "expected_rc": 42,
+    "compile_rc": 0,
+    "run_rc": 42,
+    "stdout": "",
+    "stderr": ""
+  },
+  {
+    "name": "size_of",
+    "kind": "new",
+    "expected_rc": 4,
+    "compile_rc": 0,
+    "run_rc": 8,
+    "stdout": "",
+    "stderr": ""
+  },
+  {
+    "name": "align_of",
+    "kind": "new",
+    "expected_rc": 8,
+    "compile_rc": 0,
+    "run_rc": 8,
+    "stdout": "",
+    "stderr": ""
+  },
+  {
+    "name": "layout",
+    "kind": "new",
+    "expected_rc": 0,
+    "compile_rc": 0,
+    "run_rc": 0,
+    "stdout": "8 16\n",
+    "stderr": ""
+  },
+  {
+    "name": "union",
+    "kind": "new",
+    "expected_rc": 42,
+    "compile_rc": 0,
+    "run_rc": 0,
+    "stdout": "",
+    "stderr": ""
+  },
+  {
+    "name": "native_fnptr",
+    "kind": "new",
+    "expected_rc": 42,
+    "compile_rc": 0,
+    "run_rc": 42,
+    "stdout": "",
+    "stderr": ""
+  },
+  {
+    "name": "f32_round",
+    "kind": "new",
+    "expected_rc": 42,
+    "compile_rc": 0,
+    "run_rc": 42,
+    "stdout": "",
+    "stderr": ""
+  },
+  {
+    "name": "alloc_release",
+    "kind": "new",
+    "expected_rc": 42,
+    "compile_rc": 0,
+    "run_rc": 42,
+    "stdout": "",
+    "stderr": ""
+  },
+  {
+    "name": "bounds",
+    "kind": "negative",
+    "expected_rc": null,
+    "compile_rc": 0,
+    "run_rc": 101,
+    "stdout": "",
+    "stderr": "thread 'main' panicked: index out of bounds\n"
+  },
+  {
+    "name": "raw_ref_no_marker",
+    "kind": "new",
+    "expected_rc": 42,
+    "compile_rc": 0,
+    "run_rc": 42,
+    "stdout": "",
+    "stderr": ""
+  },
+  {
+    "name": "layout_repr_c",
+    "kind": null,
+    "expected_rc": null,
+    "compile_rc": 50,
+    "run_rc": null,
+    "stdout": null,
+    "stderr": null
+  },
+  {
+    "name": "ptr_offset_mmap",
+    "kind": null,
+    "expected_rc": null,
+    "compile_rc": 0,
+    "run_rc": 0,
+    "stdout": "16\n",
+    "stderr": ""
+  },
+  {
+    "name": "ptr_byte_addr",
+    "kind": null,
+    "expected_rc": null,
+    "compile_rc": 0,
+    "run_rc": 42,
+    "stdout": "",
+    "stderr": ""
+  },
+  {
+    "name": "size_bare",
+    "kind": null,
+    "expected_rc": null,
+    "compile_rc": 0,
+    "run_rc": 8,
+    "stdout": "",
+    "stderr": ""
+  },
+  {
+    "name": "align_core",
+    "kind": null,
+    "expected_rc": null,
+    "compile_rc": 0,
+    "run_rc": 8,
+    "stdout": "",
+    "stderr": ""
+  },
+  {
+    "name": "asm_nop",
+    "kind": null,
+    "expected_rc": null,
+    "compile_rc": 91,
+    "run_rc": null,
+    "stdout": null,
+    "stderr": null
+  },
+  {
+    "name": "alloc_alone",
+    "kind": null,
+    "expected_rc": null,
+    "compile_rc": 0,
+    "run_rc": 42,
+    "stdout": "",
+    "stderr": ""
+  },
+  {
+    "name": "extern_signature",
+    "kind": null,
+    "expected_rc": null,
+    "compile_rc": 50,
+    "run_rc": null,
+    "stdout": null,
+    "stderr": null
+  }
+]

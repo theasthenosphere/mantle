@@ -1,0 +1,1 @@
+fn main()->i32 {let base=__ubeloer_syscall6(9,0,4096,3,34,-1,0) as usize; let p=base as *mut u8;let q=p.offset(1);let r=p.offset(2); *p=11;*q=22;*r=33;let whole=base as *const u64;println!("{} {} {} {}",*p as u64,*q as u64,*r as u64,*whole);0}

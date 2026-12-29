@@ -1,0 +1,11 @@
+{
+  "schema": 1,
+  "id": "cuda-tiled-matmul-host",
+  "recorded_at": "20261229T041200Z",
+  "commit": "3ebc405658cc9ff23a69c040a5afbc9e9b9831ec",
+  "seed_sha256": "a153cb672143e5149e502d0e8b3cbe954357abe30408c53d37831299267b2d37",
+  "status": "expected-outcome-reproduced",
+  "observations": 113016,
+  "unit": "48/48 cases; 56,508 outputs and 113,016 value/write-count checks.",
+  "receipt_file_sha256": "65a84366f96527a8ca66c44977cffc4eafde2f066aa9ced3657112cf34f2e305"
+}

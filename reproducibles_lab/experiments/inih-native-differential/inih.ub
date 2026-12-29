@@ -1,0 +1,134 @@
+// Native UBELoER translation of inih, Copyright (C) 2009-2025, Ben Hoyt.
+// SPDX-License-Identifier: BSD-3-Clause. See LICENSE.txt.
+// File-backed parser with the report-only callback adapted to stdout for differential testing.
+// Input is assumed NUL-free. Pass spans into immutable input rather than modifying line buffers.
+
+fn byte(v: &Vec<u8>, p: usize) -> i64 { v[p] as i64 }
+fn ws(c: i64) -> bool { c == 32 || (c >= 9 && c <= 13) }
+fn left(v: &Vec<u8>, a: usize, b: usize) -> usize {
+    let mut p = a;
+    while p < b { if !ws(byte(v,p)) { break; } p = p + 1; }
+    p
+}
+fn right(v: &Vec<u8>, a: usize, b: usize) -> usize {
+    let mut p = b;
+    while p > a { if !ws(byte(v,p-1)) { break; } p = p - 1; }
+    p
+}
+fn find(v: &Vec<u8>, a: usize, b: usize, mode: i64, inline_comments: bool) -> usize {
+    let mut p = a;
+    let mut was_space = false;
+    while p < b {
+        let c = byte(v,p);
+        if mode == 1 && c == 93 { break; }
+        if mode == 2 && (c == 61 || c == 58) { break; }
+        if inline_comments && was_space && c == 59 { break; }
+        was_space = ws(c);
+        p = p + 1;
+    }
+    p
+}
+fn span(v: &Vec<u8>, a: usize, b: usize) {
+    println!("{}", b-a);
+    let mut p = a;
+    while p < b {
+        println!("{}", byte(v,p));
+        p = p + 1;
+    }
+}
+fn event(v: &Vec<u8>, line: usize, sa: usize, sb: usize, na: usize, nb: usize, va: usize, vb: usize, null_name: bool, null_value: bool) -> bool {
+    println!("event");
+    println!("{}", line);
+    span(v,sa,sb);
+    if null_name { println!("null"); } else { span(v,na,nb); }
+    if null_value { println!("null"); } else { span(v,va,vb); }
+    if !null_name && nb-na == 6 {
+        if byte(v,na)==114 && byte(v,na+1)==101 && byte(v,na+2)==106 && byte(v,na+3)==101 && byte(v,na+4)==99 && byte(v,na+5)==116 { return false; }
+    }
+    true
+}
+fn parse(v: &Vec<u8>, multiline: bool, bom: bool, inline_comments: bool, stop: bool, allow_no_value: bool, call_section: bool) -> usize {
+    let n = v.len();
+    let mut pos: usize = 0;
+    let mut line: usize = 0;
+    let mut error: usize = 0;
+    let mut sa: usize = 0;
+    let mut sb: usize = 0;
+    let mut pa: usize = 0;
+    let mut pb: usize = 0;
+    while pos < n {
+        line = line + 1;
+        let base = pos;
+        while pos < n && pos-base < 199 {
+            pos = pos + 1;
+            if byte(v,pos-1)==10 { break; }
+        }
+        let end = pos;
+        if pos-base == 199 && byte(v,pos-1)!=10 {
+            if pos < n {
+                if error==0 { error=line; }
+                while pos < n {
+                    pos = pos + 1;
+                    if byte(v,pos-1)==10 { break; }
+                }
+            }
+            if stop && error!=0 { break; }
+        }
+        let mut a = base;
+        if bom && line==1 && end-base>=3 {
+            if byte(v,base)==239 && byte(v,base+1)==187 && byte(v,base+2)==191 { a=base+3; }
+        }
+        a = left(v,a,end);
+        let b = right(v,a,end);
+        if a < b {
+            let first = byte(v,a);
+            if first == 59 || first == 35 {
+                // whole-line comment
+            } else if multiline && pb>pa && a>base {
+                let finish = right(v,a,find(v,a,b,0,inline_comments));
+                if !event(v,line,sa,sb,pa,pb,a,finish,false,false) && error==0 { error=line; }
+            } else if first == 91 {
+                let q = find(v,a+1,b,1,inline_comments);
+                if q<b && byte(v,q)==93 {
+                    sa=a+1;
+                    sb=q;
+                    if sb-sa>49 { sb=sa+49; }
+                    pa=0;
+                    pb=0;
+                    if call_section {
+                        if !event(v,line,sa,sb,0,0,0,0,true,true) && error==0 {error=line;}
+                    }
+                } else if error==0 { error=line; }
+            } else {
+                let q = find(v,a,b,2,inline_comments);
+                if q<b && (byte(v,q)==61 || byte(v,q)==58) {
+                    pa=a;
+                    pb=right(v,a,q);
+                    if multiline && pb-pa>49 { pb=pa+49; }
+                    let finish = find(v,q+1,b,0,inline_comments);
+                    let va = left(v,q+1,finish);
+                    let vb = right(v,va,finish);
+                    if !event(v,line,sa,sb,pa,pb,va,vb,false,false) && error==0 {error=line;}
+                } else if allow_no_value {
+                    pa=a;
+                    pb=right(v,a,q);
+                    if multiline && pb-pa>49 { pb=pa+49; }
+                    if !event(v,line,sa,sb,pa,pb,0,0,false,true) && error==0 {error=line;}
+                } else if error==0 {error=line;}
+            }
+        }
+        if stop && error!=0 {break;}
+    }
+    error
+}
+fn main() -> i32 {
+    match std::fs::read("input.ini") {
+        Ok(v) => {
+            let error = parse(&v,true,true,true,false,false,false);
+            println!("return");
+            println!("{}",error);
+            0
+        }
+        Err(_) => { println!("return"); println!("-1"); 0 }
+    }
+}

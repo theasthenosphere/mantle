@@ -1,0 +1,11 @@
+{
+  "schema": 1,
+  "id": "mom-elf-pe-native-dropin",
+  "recorded_at": "20261229T041200Z",
+  "commit": "a6eb9fbbfad82df3c94b0f87d9cdf3063a9c98b4",
+  "seed_sha256": "8496df30c6aee917f71a17cd4ddb761a73620c23d771c4fb118b001c862b0299",
+  "status": "expected-outcome-reproduced",
+  "observations": 32,
+  "unit": "32/32 exact; 16 per source format.",
+  "receipt_file_sha256": "d3e5a238adafdc224bb4219aa57ca119c40fdca95017bd153750378fe0780bb8"
+}

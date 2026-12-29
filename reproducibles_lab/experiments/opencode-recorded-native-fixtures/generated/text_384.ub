@@ -1,0 +1,110 @@
+// Native conversion of packages/util/src/text-boundary.ts and packages/core/src/util/token.ts.
+// Preserve JS UTF-16 code-unit contract explicitly, rather than confusing bytes with code units.
+fn utf16_units(s:&String)->Vec<u16> {
+ let bytes=s.as_bytes();
+ let mut units:Vec<u16>=Vec::new();
+ let mut i:usize=0;
+ while i<s.len() {
+  let a:i32=bytes[i] as i32;
+  let mut cp:i32=a;
+  let mut n:usize=1;
+  if a>=240 {cp=((a & 7)<<18) | (((bytes[i+1] as i32)&63)<<12) | (((bytes[i+2] as i32)&63)<<6) | ((bytes[i+3] as i32)&63);n=4;}
+  else if a>=224 {cp=((a&15)<<12)|(((bytes[i+1] as i32)&63)<<6)|((bytes[i+2] as i32)&63);n=3;}
+  else if a>=192 {cp=((a&31)<<6)|((bytes[i+1] as i32)&63);n=2;}
+  if cp>=65536 {let supplementary:i32=cp-65536;units.push((55296+(supplementary>>10)) as u16);units.push((56320+(supplementary&1023)) as u16);}
+  else {units.push(cp as u16);}
+  i=i+n;
+ }
+ units
+}
+fn copy_units(text:&Vec<u16>,lo:usize,hi:usize)->Vec<u16> {
+ let mut out:Vec<u16>=Vec::new(); let mut k:usize=lo;
+ while k<hi {out.push(text[k]);k=k+1;} out
+}
+fn head(text:&Vec<u16>,limit:usize)->Vec<u16> {
+ if text.len()<=limit {return copy_units(text,0,text.len());}
+ let mut end:usize=limit;
+ if limit>0 {let cu:u16=text[limit-1];if cu>=55296 && cu<=56319 {end=end-1;}}
+ copy_units(text,0,end)
+}
+fn tail(text:&Vec<u16>,limit:usize)->Vec<u16> {
+ if text.len()<=limit {return copy_units(text,0,text.len());}
+ let mut start:usize=text.len()-limit;
+ if start<text.len() {let cu:u16=text[start];if cu>=56320 && cu<=57343 {start=start+1;}}
+ copy_units(text,start,text.len())
+}
+fn estimate(text:&Vec<u16>)->usize {(text.len()+2)/4}
+fn same(a:&Vec<u16>,b:&Vec<u16>)->bool {
+ if a.len()!=b.len(){return false;} let mut j:usize=0;while j<a.len(){if a[j]!=b[j]{return false;}j=j+1;} true
+}
+fn textcase_384()->i32 {let inp:Vec<u16>=vec![48598,56125,25464]; let h:Vec<u16>=head(&inp,0);let t:Vec<u16>=tail(&inp,0); let eh:Vec<u16>=Vec::new();let et:Vec<u16>=Vec::new(); if !same(&h,&eh){return 1;}if !same(&t,&et){return 2;}if estimate(&inp)!=1{return 3;} 0 }
+
+fn textcase_385()->i32 {let inp:Vec<u16>=vec![48598,56125,25464]; let h:Vec<u16>=head(&inp,1);let t:Vec<u16>=tail(&inp,1); let eh:Vec<u16>=vec![48598];let et:Vec<u16>=vec![25464]; if !same(&h,&eh){return 1;}if !same(&t,&et){return 2;}if estimate(&inp)!=1{return 3;} 0 }
+
+fn textcase_386()->i32 {let inp:Vec<u16>=vec![48598,56125,25464]; let h:Vec<u16>=head(&inp,2);let t:Vec<u16>=tail(&inp,2); let eh:Vec<u16>=vec![48598];let et:Vec<u16>=vec![56125,25464]; if !same(&h,&eh){return 1;}if !same(&t,&et){return 2;}if estimate(&inp)!=1{return 3;} 0 }
+
+fn textcase_387()->i32 {let inp:Vec<u16>=vec![48598,56125,25464]; let h:Vec<u16>=head(&inp,3);let t:Vec<u16>=tail(&inp,3); let eh:Vec<u16>=vec![48598,56125,25464];let et:Vec<u16>=vec![48598,56125,25464]; if !same(&h,&eh){return 1;}if !same(&t,&et){return 2;}if estimate(&inp)!=1{return 3;} 0 }
+
+fn textcase_388()->i32 {let inp:Vec<u16>=vec![48598,56125,25464]; let h:Vec<u16>=head(&inp,4);let t:Vec<u16>=tail(&inp,4); let eh:Vec<u16>=vec![48598,56125,25464];let et:Vec<u16>=vec![48598,56125,25464]; if !same(&h,&eh){return 1;}if !same(&t,&et){return 2;}if estimate(&inp)!=1{return 3;} 0 }
+
+fn textcase_389()->i32 {let inp:Vec<u16>=vec![48598,56125,25464]; let h:Vec<u16>=head(&inp,2);let t:Vec<u16>=tail(&inp,2); let eh:Vec<u16>=vec![48598];let et:Vec<u16>=vec![56125,25464]; if !same(&h,&eh){return 1;}if !same(&t,&et){return 2;}if estimate(&inp)!=1{return 3;} 0 }
+
+fn textcase_390()->i32 {let inp:Vec<u16>=vec![48598,56125,25464]; let h:Vec<u16>=head(&inp,3);let t:Vec<u16>=tail(&inp,3); let eh:Vec<u16>=vec![48598,56125,25464];let et:Vec<u16>=vec![48598,56125,25464]; if !same(&h,&eh){return 1;}if !same(&t,&et){return 2;}if estimate(&inp)!=1{return 3;} 0 }
+
+fn textcase_391()->i32 {let inp:Vec<u16>=vec![48598,56125,25464]; let h:Vec<u16>=head(&inp,5);let t:Vec<u16>=tail(&inp,5); let eh:Vec<u16>=vec![48598,56125,25464];let et:Vec<u16>=vec![48598,56125,25464]; if !same(&h,&eh){return 1;}if !same(&t,&et){return 2;}if estimate(&inp)!=1{return 3;} 0 }
+
+fn textcase_392()->i32 {let inp:Vec<u16>=vec![53367,62314,35777,61996]; let h:Vec<u16>=head(&inp,0);let t:Vec<u16>=tail(&inp,0); let eh:Vec<u16>=Vec::new();let et:Vec<u16>=Vec::new(); if !same(&h,&eh){return 1;}if !same(&t,&et){return 2;}if estimate(&inp)!=1{return 3;} 0 }
+
+fn textcase_393()->i32 {let inp:Vec<u16>=vec![53367,62314,35777,61996]; let h:Vec<u16>=head(&inp,1);let t:Vec<u16>=tail(&inp,1); let eh:Vec<u16>=vec![53367];let et:Vec<u16>=vec![61996]; if !same(&h,&eh){return 1;}if !same(&t,&et){return 2;}if estimate(&inp)!=1{return 3;} 0 }
+
+fn textcase_394()->i32 {let inp:Vec<u16>=vec![53367,62314,35777,61996]; let h:Vec<u16>=head(&inp,2);let t:Vec<u16>=tail(&inp,2); let eh:Vec<u16>=vec![53367,62314];let et:Vec<u16>=vec![35777,61996]; if !same(&h,&eh){return 1;}if !same(&t,&et){return 2;}if estimate(&inp)!=1{return 3;} 0 }
+
+fn textcase_395()->i32 {let inp:Vec<u16>=vec![53367,62314,35777,61996]; let h:Vec<u16>=head(&inp,3);let t:Vec<u16>=tail(&inp,3); let eh:Vec<u16>=vec![53367,62314,35777];let et:Vec<u16>=vec![62314,35777,61996]; if !same(&h,&eh){return 1;}if !same(&t,&et){return 2;}if estimate(&inp)!=1{return 3;} 0 }
+
+fn textcase_396()->i32 {let inp:Vec<u16>=vec![53367,62314,35777,61996]; let h:Vec<u16>=head(&inp,4);let t:Vec<u16>=tail(&inp,4); let eh:Vec<u16>=vec![53367,62314,35777,61996];let et:Vec<u16>=vec![53367,62314,35777,61996]; if !same(&h,&eh){return 1;}if !same(&t,&et){return 2;}if estimate(&inp)!=1{return 3;} 0 }
+
+fn textcase_397()->i32 {let inp:Vec<u16>=vec![53367,62314,35777,61996]; let h:Vec<u16>=head(&inp,3);let t:Vec<u16>=tail(&inp,3); let eh:Vec<u16>=vec![53367,62314,35777];let et:Vec<u16>=vec![62314,35777,61996]; if !same(&h,&eh){return 1;}if !same(&t,&et){return 2;}if estimate(&inp)!=1{return 3;} 0 }
+
+fn textcase_398()->i32 {let inp:Vec<u16>=vec![53367,62314,35777,61996]; let h:Vec<u16>=head(&inp,4);let t:Vec<u16>=tail(&inp,4); let eh:Vec<u16>=vec![53367,62314,35777,61996];let et:Vec<u16>=vec![53367,62314,35777,61996]; if !same(&h,&eh){return 1;}if !same(&t,&et){return 2;}if estimate(&inp)!=1{return 3;} 0 }
+
+fn textcase_399()->i32 {let inp:Vec<u16>=vec![53367,62314,35777,61996]; let h:Vec<u16>=head(&inp,6);let t:Vec<u16>=tail(&inp,6); let eh:Vec<u16>=vec![53367,62314,35777,61996];let et:Vec<u16>=vec![53367,62314,35777,61996]; if !same(&h,&eh){return 1;}if !same(&t,&et){return 2;}if estimate(&inp)!=1{return 3;} 0 }
+
+fn textcase_400()->i32 {let inp:Vec<u16>=vec![51099,55358,41605,12832,16127]; let h:Vec<u16>=head(&inp,0);let t:Vec<u16>=tail(&inp,0); let eh:Vec<u16>=Vec::new();let et:Vec<u16>=Vec::new(); if !same(&h,&eh){return 1;}if !same(&t,&et){return 2;}if estimate(&inp)!=1{return 3;} 0 }
+
+fn textcase_401()->i32 {let inp:Vec<u16>=vec![51099,55358,41605,12832,16127]; let h:Vec<u16>=head(&inp,1);let t:Vec<u16>=tail(&inp,1); let eh:Vec<u16>=vec![51099];let et:Vec<u16>=vec![16127]; if !same(&h,&eh){return 1;}if !same(&t,&et){return 2;}if estimate(&inp)!=1{return 3;} 0 }
+
+fn textcase_402()->i32 {let inp:Vec<u16>=vec![51099,55358,41605,12832,16127]; let h:Vec<u16>=head(&inp,2);let t:Vec<u16>=tail(&inp,2); let eh:Vec<u16>=vec![51099];let et:Vec<u16>=vec![12832,16127]; if !same(&h,&eh){return 1;}if !same(&t,&et){return 2;}if estimate(&inp)!=1{return 3;} 0 }
+
+fn textcase_403()->i32 {let inp:Vec<u16>=vec![51099,55358,41605,12832,16127]; let h:Vec<u16>=head(&inp,3);let t:Vec<u16>=tail(&inp,3); let eh:Vec<u16>=vec![51099,55358,41605];let et:Vec<u16>=vec![41605,12832,16127]; if !same(&h,&eh){return 1;}if !same(&t,&et){return 2;}if estimate(&inp)!=1{return 3;} 0 }
+
+fn textcase_404()->i32 {let inp:Vec<u16>=vec![51099,55358,41605,12832,16127]; let h:Vec<u16>=head(&inp,4);let t:Vec<u16>=tail(&inp,4); let eh:Vec<u16>=vec![51099,55358,41605,12832];let et:Vec<u16>=vec![55358,41605,12832,16127]; if !same(&h,&eh){return 1;}if !same(&t,&et){return 2;}if estimate(&inp)!=1{return 3;} 0 }
+
+fn textcase_405()->i32 {let inp:Vec<u16>=vec![51099,55358,41605,12832,16127]; let h:Vec<u16>=head(&inp,4);let t:Vec<u16>=tail(&inp,4); let eh:Vec<u16>=vec![51099,55358,41605,12832];let et:Vec<u16>=vec![55358,41605,12832,16127]; if !same(&h,&eh){return 1;}if !same(&t,&et){return 2;}if estimate(&inp)!=1{return 3;} 0 }
+
+fn textcase_406()->i32 {let inp:Vec<u16>=vec![51099,55358,41605,12832,16127]; let h:Vec<u16>=head(&inp,5);let t:Vec<u16>=tail(&inp,5); let eh:Vec<u16>=vec![51099,55358,41605,12832,16127];let et:Vec<u16>=vec![51099,55358,41605,12832,16127]; if !same(&h,&eh){return 1;}if !same(&t,&et){return 2;}if estimate(&inp)!=1{return 3;} 0 }
+
+fn textcase_407()->i32 {let inp:Vec<u16>=vec![51099,55358,41605,12832,16127]; let h:Vec<u16>=head(&inp,7);let t:Vec<u16>=tail(&inp,7); let eh:Vec<u16>=vec![51099,55358,41605,12832,16127];let et:Vec<u16>=vec![51099,55358,41605,12832,16127]; if !same(&h,&eh){return 1;}if !same(&t,&et){return 2;}if estimate(&inp)!=1{return 3;} 0 }
+fn main()->i32 {let mut failures:i32=0;let mut rc:i32=0;rc=textcase_384();if rc!=0 {println!("{} {}",384,rc);failures=failures+1;}
+rc=textcase_385();if rc!=0 {println!("{} {}",385,rc);failures=failures+1;}
+rc=textcase_386();if rc!=0 {println!("{} {}",386,rc);failures=failures+1;}
+rc=textcase_387();if rc!=0 {println!("{} {}",387,rc);failures=failures+1;}
+rc=textcase_388();if rc!=0 {println!("{} {}",388,rc);failures=failures+1;}
+rc=textcase_389();if rc!=0 {println!("{} {}",389,rc);failures=failures+1;}
+rc=textcase_390();if rc!=0 {println!("{} {}",390,rc);failures=failures+1;}
+rc=textcase_391();if rc!=0 {println!("{} {}",391,rc);failures=failures+1;}
+rc=textcase_392();if rc!=0 {println!("{} {}",392,rc);failures=failures+1;}
+rc=textcase_393();if rc!=0 {println!("{} {}",393,rc);failures=failures+1;}
+rc=textcase_394();if rc!=0 {println!("{} {}",394,rc);failures=failures+1;}
+rc=textcase_395();if rc!=0 {println!("{} {}",395,rc);failures=failures+1;}
+rc=textcase_396();if rc!=0 {println!("{} {}",396,rc);failures=failures+1;}
+rc=textcase_397();if rc!=0 {println!("{} {}",397,rc);failures=failures+1;}
+rc=textcase_398();if rc!=0 {println!("{} {}",398,rc);failures=failures+1;}
+rc=textcase_399();if rc!=0 {println!("{} {}",399,rc);failures=failures+1;}
+rc=textcase_400();if rc!=0 {println!("{} {}",400,rc);failures=failures+1;}
+rc=textcase_401();if rc!=0 {println!("{} {}",401,rc);failures=failures+1;}
+rc=textcase_402();if rc!=0 {println!("{} {}",402,rc);failures=failures+1;}
+rc=textcase_403();if rc!=0 {println!("{} {}",403,rc);failures=failures+1;}
+rc=textcase_404();if rc!=0 {println!("{} {}",404,rc);failures=failures+1;}
+rc=textcase_405();if rc!=0 {println!("{} {}",405,rc);failures=failures+1;}
+rc=textcase_406();if rc!=0 {println!("{} {}",406,rc);failures=failures+1;}
+rc=textcase_407();if rc!=0 {println!("{} {}",407,rc);failures=failures+1;}failures}

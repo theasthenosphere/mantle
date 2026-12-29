@@ -1,0 +1,1 @@
+fn main()->i32 {let base=__ubeloer_syscall6(9,0,4096,3,34,-1,0) as usize; let word=base as *mut u64;*word=0x1122334455667788;let p=base as *mut u8;let q=p.offset(2);*q=0xaa;println!("{}",*word);0}

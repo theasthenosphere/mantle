@@ -1,0 +1,11 @@
+{
+  "schema": 1,
+  "id": "release-verification-appendix",
+  "recorded_at": "20261229T041200Z",
+  "commit": "0c442ac3d13ba5431d5473b5d53b47e43cfb0e49",
+  "seed_sha256": "1a464c674fde3f7438cdf4b049007dbc624e30c0d602bfde40e0bd0ee2cf334e",
+  "status": "expected-outcome-reproduced",
+  "observations": 2759,
+  "unit": "1,627 corpus zero diffs, 182 rejects zero failures, 950 closed-loop cases on 25 programs.",
+  "receipt_file_sha256": "bf2541fc5a75a56325c63d1e6e1726db1d56fec239f4581959497871f95c7548"
+}

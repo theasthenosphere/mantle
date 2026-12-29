@@ -1,0 +1,95 @@
+// CPU phase model of the NVIDIA CUDA Samples transpose kernels.
+// Provenance and upstream license are retained alongside this file.
+// No CUDA runtime, GPU launch, or concurrency is simulated.
+fn payload(i: usize) -> u32 {
+    let k = i % 13;
+    if k == 0 { return 0x80000000; }
+    if k == 1 { return 0x7f800000; }
+    if k == 2 { return 0xff800000; }
+    if k == 3 { return 0x7fc01234; }
+    if k == 4 { return 0x00000001; }
+    if k == 5 { return 0xffffffff; }
+    (((i as i64) * 2654435761 + 12345) % 4294967296) as u32
+}
+fn check(w: usize, h: usize, stride: usize, diag: bool) -> i32 {
+    let n = w*h;
+    let mut src: Vec<u32> = Vec::new();
+    let mut dst: Vec<u32> = Vec::new();
+    let mut count: Vec<i64> = Vec::new();
+    let mut i: usize = 0;
+    while i < n { src.push(payload(i)); dst.push(0); count.push(0); i += 1; }
+    let gx = (w + 31)/32;
+    let gy = (h + 31)/32;
+    let mut b: usize = 0;
+    while b < gx*gy {
+        let mut x = b % gx;
+        let mut y = b / gx;
+        if diag {
+            if gx == gy && w == h {
+                y = b % gx;
+                x = ((b % gx) + (b / gx)) % gx;
+            } else {
+                y = b % gy;
+                x = ((b / gy) + y) % gx;
+            }
+        }
+        let mut tile: [u32; 1056] = [0; 1056];
+        let mut ty: usize = 0;
+        while ty < 16 {
+            let mut tx: usize = 0;
+            while tx < 32 {
+                let mut j: usize = 0;
+                while j < 32 {
+                    let r = y*32+ty+j;
+                    let c = x*32+tx;
+                    if r < h && c < w { tile[(ty+j)*stride+tx] = src[r*w+c]; }
+                    j += 16;
+                }
+                tx += 1;
+            }
+            ty += 1;
+        }
+        // All simulated lanes load before any simulated lane stores.
+        ty = 0;
+        while ty < 16 {
+            let mut tx: usize = 0;
+            while tx < 32 {
+                let mut j: usize = 0;
+                while j < 32 {
+                    let r = x*32+ty+j;
+                    let c = y*32+tx;
+                    if r < w && c < h {
+                        let p = r*h+c;
+                        dst[p] = tile[tx*stride+ty+j];
+                        count[p] += 1;
+                    }
+                    j += 16;
+                }
+                tx += 1;
+            }
+            ty += 1;
+        }
+        b += 1;
+    }
+    let mut hash: i64 = 0;
+    i = 0;
+    while i < n {
+        if count[i] != 1 || dst[i] != payload((i%h)*w+i/h) { return 1; }
+        hash = (hash*1009+(dst[i] as i64)) % 2147483647;
+        i += 1;
+    }
+    println!("{} {} {} {} {}", w,h,stride,diag as i64,hash);
+    0
+}
+fn main() -> i32 {
+    let ws: [usize; 12] = [1,3,31,32,32,33,64,64,96,65,127,768];
+    let hs: [usize; 12] = [1,5,33,32,64,31,32,64,160,67,129,128];
+    let mut k: usize = 0;
+    while k < 12 {
+        if check(ws[k],hs[k],32,false) != 0 { return 1; }
+        if check(ws[k],hs[k],33,false) != 0 { return 2; }
+        if check(ws[k],hs[k],33,true) != 0 { return 3; }
+        k += 1;
+    }
+    0
+}

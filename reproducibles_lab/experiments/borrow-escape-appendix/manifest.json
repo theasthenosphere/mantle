@@ -1,0 +1,25 @@
+{
+  "schema": 1,
+  "id": "borrow-escape-appendix",
+  "title": "Reference provenance and escape rejection",
+  "category": "verification-appendix",
+  "claim": "Published MIR reference escape/projection tests replay five methods: rejection of local-reference escape, correct borrowed controls.",
+  "limits": "Specific static cases, not a general memory safety proof. Compiler verification appendix, not independent new capability count.",
+  "status": "runnable",
+  "mantle": {
+    "commit": "3eb5673986876bc9a67948ca9a9328de146f3eaa",
+    "seed_sha256": "6d55b2b236233a72481764841a74bd6b4968f26d47b564da55f4ebac5b7d9edc",
+    "seed_path": "ubeloer_primitives/self_compiler/bootstrap/seeds/rc2.seed"
+  },
+  "dependencies": [
+    "git"
+  ],
+  "expected": "Five unittest methods, no failures/skips.",
+  "expected_checks": 5,
+  "provenance": [
+    {
+      "upstream": "https://github.com/theasthenosphere/mantle/tree/3eb5673986876bc9a67948ca9a9328de146f3eaa",
+      "license": "Apache-2.0 repository; tests executed directly from exact public checkout"
+    }
+  ]
+}

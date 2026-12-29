@@ -1,0 +1,11 @@
+{
+  "schema": 1,
+  "id": "mom-width-and-division",
+  "recorded_at": "20261229T041200Z",
+  "commit": "66accfacceb34b1bd0435faa3244feaf2425bd93",
+  "seed_sha256": "d9285232acdee67cd303d835efcc764e25678bc48f749ac6a00b7081464344eb",
+  "status": "expected-outcome-reproduced",
+  "observations": 441,
+  "unit": "21/21 width, 154/154 conventional plus wide division, 266/266 geometry at O0/O1.",
+  "receipt_file_sha256": "34391cb83192ffedaea58cbce6399886744603625a4f7c96bc87b700ab0ec317"
+}

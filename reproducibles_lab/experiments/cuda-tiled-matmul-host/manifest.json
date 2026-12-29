@@ -1,0 +1,31 @@
+{
+  "schema": 1,
+  "id": "cuda-tiled-matmul-host",
+  "title": "Tiled matrix multiplication host phase model",
+  "category": "cuda-host-semantics",
+  "claim": "CPU-native tiled multiplication matches separate scalar C FP32 and Python integer dyadic oracle across 48 cases.",
+  "limits": "No CUDA device, concurrent barrier semantics, performance or general FP rounding proof.",
+  "status": "runnable",
+  "mantle": {
+    "commit": "3ebc405658cc9ff23a69c040a5afbc9e9b9831ec",
+    "seed_sha256": "a153cb672143e5149e502d0e8b3cbe954357abe30408c53d37831299267b2d37",
+    "seed_path": "ubeloer_primitives/self_compiler/bootstrap/seeds/rc2.seed"
+  },
+  "dependencies": [
+    "git",
+    "gcc"
+  ],
+  "expected": "48/48 cases; 56,508 outputs and 113,016 value/write-count checks.",
+  "provenance": [
+    {
+      "archive": "2026-12-28_MANTLE_CUDA_TILED_MATMUL_3ebc405.tar.xz",
+      "sha256": "808468e4e5306a2bae64e837bc50f5333ad199a5e5c92b58060367373d3df140",
+      "kind": "Independent native port and oracle"
+    },
+    {
+      "upstream": "https://github.com/NVIDIA/cuda-samples/tree/0ec046d5e99d7214cc8e9fbac2cc1e66f3019878/cpp/0_Introduction/matrixMul/matrixMul.cu",
+      "license": "BSD-3-Clause; notice retained; translation identified"
+    }
+  ],
+  "expected_checks": 113016
+}

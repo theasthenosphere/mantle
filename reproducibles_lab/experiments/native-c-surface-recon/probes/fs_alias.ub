@@ -1,0 +1,1 @@
+use std::fs; fn main() -> i32 { match fs::read_to_string("sample.txt") { Ok(s) => s.len() as i32, Err(_) => 0 } }

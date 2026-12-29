@@ -1,0 +1,70 @@
+// Bounded view of the saved synthetic OpenCode response projection.
+// Tokens use JSMN_PARENT_LINKS. ASCII field names, raw comparison, integer fields.
+// Not a JSON decoder or schema validator.
+use jsmn::Token;
+pub struct ResponseView { role:i32, finish:i32, calls:i32, text:i32, executed:i32, ids:i32, names:i32, inputids:i32 }
+pub fn equals(t:&Vec<Token>,b:&Vec<u8>,ix:i32,s:&str)->bool{
+ if ix<0 {return false;}
+ let i:usize=ix as usize;
+ if t[i].end-t[i].start!=s.len() as i32 {return false;}
+ let mut j:usize=0;
+ while j<s.len() {
+  if b[(t[i].start as usize)+j]!=s.as_bytes()[j] {return false;}
+  j=j+1;
+ }
+ true
+}
+pub fn get(t:&Vec<Token>,b:&Vec<u8>,obj:i32,key:&str)->i32 {
+ if obj<0{return -1;}
+ let mut i:i32=obj+1;
+ while i<t.len() as i32 {
+  let ix:usize=i as usize;
+  if t[ix].parent==obj&&t[ix].kind==4&&response_view::equals(t,b,i,key){
+   if i+1<t.len() as i32&&t[(i+1) as usize].parent==i{return i+1;}
+   return -1;
+  }
+  i=i+1;
+ }
+ -1
+}
+pub fn integer(t:&Vec<Token>,b:&Vec<u8>,id:i32)->i32 {
+ if id<0{return 0;}
+ let ix:usize=id as usize;
+ let mut i:i32=t[ix].start;
+ let mut n:i32=0;
+ while i<t[ix].end {
+  let ch:u8=b[i as usize];
+  if ch<48||ch>57{return 0;}
+  n=n*10+(ch as i32)-48;i=i+1;
+ }
+ n
+}
+pub fn read(t:&Vec<Token>,b:&Vec<u8>)->ResponseView {
+ let m:i32=response_view::get(t,b,0,"message");
+ let f:i32=response_view::get(t,b,0,"finish");
+ let ro:i32=response_view::get(t,b,m,"role");
+ let re:i32=response_view::get(t,b,f,"reason");
+ let ar:i32=response_view::get(t,b,m,"content");
+ let mut v:ResponseView=ResponseView{role:0,finish:0,calls:0,text:0,executed:0,ids:0,names:0,inputids:0};
+ if response_view::equals(t,b,ro,"assistant"){v.role=1;}
+ if response_view::equals(t,b,re,"tool-calls"){v.finish=1;}
+ if response_view::equals(t,b,re,"length"){v.finish=2;}
+ if ar<0{return v;}
+ let mut i:i32=ar+1;
+ while i<t.len() as i32 {
+  let ix:usize=i as usize;
+  if t[ix].parent==ar&&t[ix].kind==1 {
+   let ty:i32=response_view::get(t,b,i,"type");
+   if response_view::equals(t,b,ty,"tool-call"){
+    v.calls=v.calls+1;
+    let id:i32=response_view::get(t,b,i,"id");let name:i32=response_view::get(t,b,i,"name");let p:i32=response_view::get(t,b,i,"providerExecuted");let input:i32=response_view::get(t,b,i,"input");let inputid:i32=response_view::get(t,b,input,"id");
+    v.ids=v.ids+response_view::integer(t,b,id);
+    v.names=v.names+response_view::integer(t,b,name);
+    v.inputids=v.inputids+response_view::integer(t,b,inputid);
+    if response_view::equals(t,b,p,"true"){v.executed=v.executed+1;}
+   } else if response_view::equals(t,b,ty,"text"){v.text=v.text+1;}
+  }
+  i=i+1;
+ }
+ v
+}

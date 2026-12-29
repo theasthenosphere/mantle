@@ -1,0 +1,33 @@
+{
+  "schema": 1,
+  "id": "stamtide-temporal-and-ranking",
+  "title": "STAM/TIDE temporal semantics and local ranking",
+  "category": "native-ports",
+  "claim": "Native temporal interval fixtures match old/new reference contracts, distinguish exclusivity mismatch; local supersession and retrieval plus 384D synthetic numerical ranking and frontmatter are reproducible.",
+  "limits": "Frozen original temporal/frontmatter expected values; independent numeric oracle recomputed from synthetic vectors. No full memory service, embeddings, live data, file persistence or general model ranking.",
+  "status": "runnable",
+  "mantle": {
+    "commit": "b814a7f566ceceab9200dc52f57935a03a721d69",
+    "seed_sha256": "c01f13a4ca2e93d3f76bbe5ed881944a9871249342f69422a533a17586898892",
+    "seed_path": "ubeloer_primitives/self_compiler/bootstrap/seeds/rc2.seed"
+  },
+  "dependencies": [
+    "git"
+  ],
+  "python_packages": [
+    "numpy"
+  ],
+  "expected": "256 old and 256 current temporal assertions; intentional 8/256 disagreement applying new oracle to old contract; 80/80 ranks and score tolerance; 16 frontmatter cases and two retrieval/supersession fixtures.",
+  "expected_checks": 866,
+  "provenance": [
+    {
+      "archive": "2026-12-23_stamtide_b814a7f-regression.tar.xz",
+      "sha256": "63aae2846a8ed0c0d8e02082142a18c3d95aac22c86bc17e3a7f1f5c675b4363",
+      "kind": "Authored native synthetic fixtures from user project, publish only after owner license review"
+    },
+    {
+      "upstream_commit": "04c922b2de6812b2fb61098dd92f2ec36e8adb47",
+      "license": "Owner review required; no upstream Python redistributed"
+    }
+  ]
+}
