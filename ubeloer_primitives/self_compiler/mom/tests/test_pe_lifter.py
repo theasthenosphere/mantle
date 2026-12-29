@@ -586,6 +586,254 @@ class PeLifterTests(unittest.TestCase):
         with self.assertRaisesRegex(PeLiftError, "Duplicate PE export name 'a'"):
             parse_pe32plus(bytes(pe_dup))
 
+    def test_pe32plus_rip_reloc_popcnt_rep_native_parity(self) -> None:
+        """_synthesize_pe_rip_relocs must handle F3 POPCNT (direct RIP-rel memory and
+        register forms) and REP string ops without halting subsequent RIP-relative
+        .rdata/.data relocation synthesis."""
+        import struct
+        import subprocess
+        import tempfile
+        from pathlib import Path
+
+        from ubeloer_primitives.self_compiler.mom.native_dropin import materialize_dropin_binary
+
+        def _exec_native(pe_raw: bytes, entry: str, args: list[int]) -> int:
+            elf_bytes = materialize_dropin_binary(pe_raw, entry, args, module_name="pe_rip_nat")
+            with tempfile.TemporaryDirectory(prefix="pe-rip-nat-") as td:
+                p = Path(td) / "prog"
+                p.write_bytes(elf_bytes)
+                p.chmod(0o755)
+                proc = subprocess.run([str(p)], capture_output=True, timeout=10)
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+                return struct.unpack("<q", proc.stdout)[0]
+
+        # .text = 0x1000, .edata = 0x2000, .rdata = 0x3000
+        # .rdata[0:8]   = 0xF0F00F0F5555AAAA (32 set bits)
+        # .rdata[8:12]  = 0x800000FF         (9 set bits)
+        # .rdata[12:16] = 0
+        # .rdata[16:24] = 1000               (constant addend)
+        rdata = struct.pack("<QIIQ", 0xF0F00F0F5555AAAA, 0x800000FF, 0, 1000)
+        text_rva = 0x1000
+        rdata_rva = 0x3000
+
+        def _disp(next_ip_off: int, rdata_off: int) -> bytes:
+            return struct.pack("<i", (rdata_rva + rdata_off) - (text_rva + next_ip_off))
+
+        # 1. Direct 64-bit RIP-relative POPCNT: popcnt rax, [rip + disp32]; ret
+        # F3 48 0F B8 05 <disp32> C3  (next_ip = 9)
+        code_pop64 = bytes.fromhex("f3 48 0f b8 05") + _disp(9, 0) + b"\xc3"
+        pe_pop64 = build_minimal_pe32plus(code_pop64, exports={"pop64_mem": 0}, rdata_bytes=rdata)
+        crate_pop64 = lift_pe32plus_to_mom(pe_pop64, module_name="pe_pop64")
+        self.assertEqual(run_lifted_pe_function(crate_pop64, "pop64_mem", []), 32)
+        self.assertEqual(_exec_native(pe_pop64, "pop64_mem", []), 32)
+
+        # 2. Direct 32-bit RIP-relative POPCNT: popcnt eax, [rip + disp32]; ret
+        # F3 0F B8 05 <disp32> C3  (next_ip = 8)
+        code_pop32 = bytes.fromhex("f3 0f b8 05") + _disp(8, 8) + b"\xc3"
+        pe_pop32 = build_minimal_pe32plus(code_pop32, exports={"pop32_mem": 0}, rdata_bytes=rdata)
+        crate_pop32 = lift_pe32plus_to_mom(pe_pop32, module_name="pe_pop32")
+        self.assertEqual(run_lifted_pe_function(crate_pop32, "pop32_mem", []), 9)
+        self.assertEqual(_exec_native(pe_pop32, "pop32_mem", []), 9)
+
+        # 3. Register POPCNT followed by RIP-relative .rdata add:
+        # popcnt rax, rcx (5B: F3 48 0F B8 C1)
+        # add rax, [rip + disp32] (7B: 48 03 05 <disp32>, next_ip = 12)
+        # ret (C3)
+        code_pop_then_rip = (
+            bytes.fromhex("f3 48 0f b8 c1")
+            + bytes.fromhex("48 03 05")
+            + _disp(12, 16)
+            + b"\xc3"
+        )
+        pe_pop_then = build_minimal_pe32plus(
+            code_pop_then_rip, exports={"pop_then_add": 0}, rdata_bytes=rdata
+        )
+        crate_pop_then = lift_pe32plus_to_mom(pe_pop_then, module_name="pe_pop_then")
+        self.assertEqual(run_lifted_pe_function(crate_pop_then, "pop_then_add", [0xFF0F]), 1012)
+        self.assertEqual(_exec_native(pe_pop_then, "pop_then_add", [0xFF0F]), 1012)
+
+        # 4. REP STOSB followed by RIP-relative .rdata add:
+        # push rdi (57)
+        # sub rsp, 16 (48 83 ec 10)
+        # mov rdi, rsp (48 89 e7)
+        # mov rax, rcx (48 89 c8)        ; fill byte in AL
+        # mov ecx, 8 (b9 08 00 00 00)    ; count = 8
+        # rep stosb (f3 aa)
+        # movzx eax, byte ptr [rsp+7] (0f b6 44 24 07)
+        # add rax, [rip + disp32] (48 03 05 <disp32>)
+        # add rsp, 16 (48 83 c4 10)
+        # pop rdi (5f)
+        # ret (c3)
+        prefix_rep = bytes.fromhex(
+            "57 48 83 ec 10 48 89 e7 48 89 c8 b9 08 00 00 00 f3 aa 0f b6 44 24 07"
+        )
+        next_ip_rep = len(prefix_rep) + 7
+        code_rep_then_rip = (
+            prefix_rep
+            + bytes.fromhex("48 03 05")
+            + _disp(next_ip_rep, 16)
+            + bytes.fromhex("48 83 c4 10 5f c3")
+        )
+        pe_rep = build_minimal_pe32plus(
+            code_rep_then_rip, exports={"rep_then_add": 0}, rdata_bytes=rdata
+        )
+        crate_rep = lift_pe32plus_to_mom(pe_rep, module_name="pe_rep_then")
+        self.assertEqual(run_lifted_pe_function(crate_rep, "rep_then_add", [0x2A]), 1042)
+        self.assertEqual(_exec_native(pe_rep, "rep_then_add", [0x2A]), 1042)
+
+        # 5. REP MOVSB followed by RIP-relative .rdata add:
+        # Copies 8 bytes from [rsp+8] to [rsp] via rep movsb, then reads [rsp+0] and adds .rdata[16:24]
+        # push rsi (56); push rdi (57); sub rsp, 16 (48 83 ec 10)
+        # mov qword ptr [rsp+8], rcx (48 89 4c 24 08)
+        # lea rsi, [rsp+8] (48 8d 74 24 08)
+        # mov rdi, rsp (48 89 e7)
+        # mov ecx, 8 (b9 08 00 00 00)
+        # rep movsb (f3 a4)
+        # mov rax, qword ptr [rsp] (48 8b 04 24)
+        # add rax, [rip + disp32] (48 03 05 <disp32>)
+        # add rsp, 16 (48 83 c4 10); pop rdi (5f); pop rsi (5e); ret (c3)
+        prefix_movs = bytes.fromhex(
+            "56 57 48 83 ec 10 48 89 4c 24 08 48 8d 74 24 08 48 89 e7 b9 08 00 00 00 f3 a4 48 8b 04 24"
+        )
+        next_ip_movs = len(prefix_movs) + 7
+        code_movs_then_rip = (
+            prefix_movs
+            + bytes.fromhex("48 03 05")
+            + _disp(next_ip_movs, 16)
+            + bytes.fromhex("48 83 c4 10 5f 5e c3")
+        )
+        pe_movs = build_minimal_pe32plus(
+            code_movs_then_rip, exports={"movs_then_add": 0}, rdata_bytes=rdata
+        )
+        crate_movs = lift_pe32plus_to_mom(pe_movs, module_name="pe_movs_then")
+        self.assertEqual(run_lifted_pe_function(crate_movs, "movs_then_add", [77]), 1077)
+        self.assertEqual(_exec_native(pe_movs, "movs_then_add", [77]), 1077)
+
+    def test_pe32plus_rip_reloc_popcnt_fail_closed(self) -> None:
+        """Unmapped RIP-relative POPCNT targets and non-F3 / 66 / F2 / LOCK 0F B8 forms
+        must remain fail-closed."""
+        import struct
+
+        rdata = struct.pack("<Q", 0xDEADBEEFCAFEBABE)
+        text_rva = 0x1000
+        rdata_rva = 0x3000
+
+        def _disp(next_ip_off: int, target_rva: int) -> bytes:
+            return struct.pack("<i", target_rva - (text_rva + next_ip_off))
+
+        # 1. Valid F3 POPCNT targeting an unmapped RVA (0x9000) -> fail closed
+        code_unmapped = bytes.fromhex("f3 48 0f b8 05") + _disp(9, 0x9000) + b"\xc3"
+        pe_unmapped = build_minimal_pe32plus(
+            code_unmapped, exports={"pop_unmapped": 0}, rdata_bytes=rdata
+        )
+        with self.assertRaises(PeLiftError):
+            lift_pe32plus_to_mom(pe_unmapped, module_name="pe_pop_unmapped")
+
+        # 2. Invalid 0F B8 prefix variants targeting mapped .rdata -> all fail closed
+        bad_variants = [
+            ("no_f3", bytes.fromhex("48 0f b8 05") + _disp(8, rdata_rva) + b"\xc3"),
+            ("f2_prefix", bytes.fromhex("f2 48 0f b8 05") + _disp(9, rdata_rva) + b"\xc3"),
+            ("66_f3_prefix", bytes.fromhex("66 f3 0f b8 05") + _disp(9, rdata_rva) + b"\xc3"),
+            ("lock_f3_prefix", bytes.fromhex("f0 f3 48 0f b8 05") + _disp(10, rdata_rva) + b"\xc3"),
+        ]
+        for label, code in bad_variants:
+            with self.subTest(variant=label):
+                pe_bad = build_minimal_pe32plus(code, exports={label: 0}, rdata_bytes=rdata)
+                with self.assertRaises(PeLiftError):
+                    lift_pe32plus_to_mom(pe_bad, module_name=f"pe_{label}")
+
+    def test_pe32plus_gcc_msabi_popcnt_with_rdata_table_parity(self) -> None:
+        """Real GCC -mabi=ms -O2 -mpopcnt Win64 code combining POPCNT and RIP-relative
+        .rdata table access wrapped in PE32+ matches interpreter and native execution."""
+        import shutil
+        import struct
+        import subprocess
+        import tempfile
+        from pathlib import Path
+
+        from ubeloer_primitives.self_compiler.mom.elf_lifter import parse_elf64
+        from ubeloer_primitives.self_compiler.mom.native_dropin import materialize_dropin_binary
+
+        gcc = shutil.which("gcc")
+        if gcc is None:
+            self.skipTest("gcc not installed")
+
+        c_src = """
+#include <stdint.h>
+
+static const uint64_t WEIGHTS[4] = {100ULL, 200ULL, 300ULL, 400ULL};
+
+__attribute__((ms_abi)) uint64_t pop_weight(uint64_t x, uint64_t idx) {
+    uint64_t bits = (uint64_t)__builtin_popcountll(x);
+    return bits + WEIGHTS[idx & 3ULL];
+}
+"""
+        with tempfile.TemporaryDirectory(prefix="pe-msabi-popcnt-") as td:
+            td_path = Path(td)
+            src_p = td_path / "pop_weight.c"
+            obj_p = td_path / "pop_weight.o"
+            src_p.write_text(c_src, encoding="utf-8")
+            proc = subprocess.run(
+                [
+                    gcc,
+                    "-O2",
+                    "-mpopcnt",
+                    "-fno-asynchronous-unwind-tables",
+                    "-fno-stack-protector",
+                    "-fcf-protection=none",
+                    "-c",
+                    str(src_p),
+                    "-o",
+                    str(obj_p),
+                ],
+                capture_output=True,
+                text=True,
+                timeout=30,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            elf = parse_elf64(obj_p.read_bytes())
+            text_sec = elf.sections_by_name[".text"]
+            text_bytes = bytearray(text_sec.data)
+            self.assertIn(b"\x0f\xb8", text_bytes, "expected GCC -mpopcnt to emit POPCNT (0F B8)")
+            rodata_sec = next(
+                s for name, s in elf.sections_by_name.items() if name.startswith(".rodata")
+            )
+            rdata_bytes = rodata_sec.data
+            # Patch .rela.text PC32 relocs targeting rodata into PE32+ .rdata RVA (0x3000)
+            text_rva = 0x1000
+            rdata_rva = 0x3000
+            patched = 0
+            for rel in elf.relocs_by_section.get(text_sec.index, []):
+                sym = elf.symbols[rel.r_sym]
+                if sym.st_shndx == rodata_sec.index:
+                    disp = (rdata_rva + sym.st_value + rel.r_addend) - (text_rva + rel.r_offset)
+                    struct.pack_into("<i", text_bytes, rel.r_offset, disp)
+                    patched += 1
+            self.assertGreater(patched, 0, "expected at least one .rodata relocation to patch")
+            pe_bytes = build_minimal_pe32plus(
+                bytes(text_bytes),
+                exports={"pop_weight": 0},
+                rdata_bytes=rdata_bytes,
+            )
+            crate = lift_pe32plus_to_mom(pe_bytes, module_name="pe_gcc_popcnt")
+            for x, idx, expected in [
+                (0, 0, 100),
+                (0xFF, 1, 208),
+                (0xF0F00F0F5555AAAA, 3, 432),
+            ]:
+                with self.subTest(x=hex(x), idx=idx):
+                    interp_res = run_lifted_pe_function(crate, "pop_weight", [x, idx])
+                    self.assertEqual(interp_res, expected)
+                    elf_bytes = materialize_dropin_binary(
+                        pe_bytes, "pop_weight", [x, idx], module_name="pe_gcc_popcnt_nat"
+                    )
+                    exe_p = td_path / f"pop_{idx}"
+                    exe_p.write_bytes(elf_bytes)
+                    exe_p.chmod(0o755)
+                    run_proc = subprocess.run([str(exe_p)], capture_output=True, timeout=10)
+                    self.assertEqual(run_proc.returncode, 0, run_proc.stderr)
+                    self.assertEqual(struct.unpack("<Q", run_proc.stdout)[0], expected)
+
 
 if __name__ == "__main__":
     unittest.main()

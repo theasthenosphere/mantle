@@ -624,9 +624,19 @@ def _synthesize_pe_rip_relocs(
     n = len(code)
     while pos < n:
         has_66 = False
+        has_f0 = False
+        has_f2 = False
+        has_f3 = False
         while pos < n and code[pos] in _LEGACY_PREFIXES:
-            if code[pos] == 0x66:
+            b = code[pos]
+            if b == 0x66:
                 has_66 = True
+            elif b == 0xF0:
+                has_f0 = True
+            elif b == 0xF2:
+                has_f2 = True
+            elif b == 0xF3:
+                has_f3 = True
             pos += 1
         if pos >= n:
             break
@@ -650,6 +660,9 @@ def _synthesize_pe_rip_relocs(
             pos += 1
             if op2 in _OP2_MODRM_IMM0:
                 has_modrm = True
+            elif op2 == 0xB8 and has_f3 and not has_66 and not has_f2 and not has_f0:
+                # POPCNT r32/r64, r/m32/r/m64 (strictly F3-prefixed, no 66/F2/F0)
+                has_modrm = True
             elif op2 in _OP2_MODRM_IMM1:
                 has_modrm = True
                 imm_len = 1
@@ -671,7 +684,10 @@ def _synthesize_pe_rip_relocs(
         elif op in (0xF6, 0xF7):  # group 3 (test has imm, not/neg/mul/div have 0)
             has_modrm = True
             is_group3 = True
-        elif op in (0x90, 0x98, 0x99, 0xC3, 0xC9, 0xCC) or (0x50 <= op <= 0x5F):
+        elif (
+            op in (0x90, 0x98, 0x99, 0xA4, 0xA5, 0xA6, 0xA7, 0xAA, 0xAB, 0xAC, 0xAD, 0xAE, 0xAF, 0xC3, 0xC9, 0xCC)
+            or (0x50 <= op <= 0x5F)
+        ):
             continue
         elif (0x70 <= op <= 0x7F) or op == 0xEB:  # jcc/jmp rel8
             pos += 1
