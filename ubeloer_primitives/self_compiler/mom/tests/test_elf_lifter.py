@@ -5071,6 +5071,203 @@ def test_switch_expansion_and_span_tracking_bounds() -> None:
     print("switch_expansion_and_span_tracking_bounds: PASS")
 
 
+def test_relocatable_object_switch_jump_table_parity() -> None:
+    """ET_REL clang-PIC .o switch tables resolve .rela.rodata entries and lower cleanly."""
+    import ctypes
+    import shutil
+    from ubeloer_primitives.self_compiler.mom.elf_lifter import parse_elf64
+    from ubeloer_primitives.self_compiler.mom.native_materialize import (
+        materialize_crate_to_elf64,
+    )
+
+    if not shutil.which("clang"):
+        raise unittest.SkipTest("clang required for relocatable-object switch tests")
+
+    src_text = r"""
+#include <stdint.h>
+int64_t os_dispatch(int64_t op, int64_t a, int64_t b) {
+    switch (op) {
+    case 0: return a + b;
+    case 1: return a - b;
+    case 2: return a * b;
+    case 3: return a ^ b;
+    case 4: return a | b;
+    case 5: return (a << 1) + b;
+    case 6: return (a >> 1) - b;
+    case 7: return a + b + 7;
+    default: return -1;
+    }
+}
+int64_t os_dispatch2(int64_t op, int64_t x) {
+    switch (op) {
+    case 0: return x + 1;
+    case 1: return x * 3;
+    case 2: return x ^ 0x55;
+    case 3: return ~x;
+    default: return -7;
+    }
+}
+"""
+    def exp1(op: int, a: int, b: int) -> int:
+        return {
+            0: a + b, 1: a - b, 2: a * b, 3: a ^ b,
+            4: a | b, 5: (a << 1) + b, 6: (a >> 1) - b, 7: a + b + 7,
+        }.get(op, -1)
+
+    def exp2(op: int, x: int) -> int:
+        return {0: x + 1, 1: x * 3, 2: x ^ 0x55, 3: ~x}.get(op, -7)
+
+    with tempfile.TemporaryDirectory(prefix="mom_switch_obj_") as td:
+        root = pathlib.Path(td)
+        src = root / "switch_obj.c"
+        obj = root / "switch_obj.o"
+        src.write_text(src_text)
+        subprocess.run(
+            [
+                "clang", "-O2", "-fPIC", "-fno-asynchronous-unwind-tables",
+                "-fno-stack-protector", "-c", str(src), "-o", str(obj),
+            ],
+            check=True, capture_output=True,
+        )
+        obj_bytes = obj.read_bytes()
+        parsed = parse_elf64(obj_bytes)
+        self_relocs = [rl for rls in parsed.relocs_by_section.values() for rl in rls]
+        assert any(rl.r_type == 2 for rl in self_relocs), "expected PC32 relocations in .o"
+
+        crate = lift_elf64_to_mom(
+            obj_bytes, module_name="switch_obj", fn_filter=["os_dispatch", "os_dispatch2"],
+        )
+        fns = {f.name: f for f in crate.modules[0].functions}
+        assert set(fns) == {"os_dispatch", "os_dispatch2"}
+        for fn in fns.values():
+            assert any(m.kind.name == "BR_IF" for m in fn.microops), f"{fn.name}: missing dispatch ladder"
+            assert not any(m.kind.name == "CALL_INDIRECT" for m in fn.microops)
+
+        for op, a, b in ((-1, 12, 5), (0, 12, 5), (1, 12, 5), (2, 12, 5),
+                         (3, 12, 5), (4, 12, 5), (5, 12, 5), (6, 12, 5),
+                         (7, 12, 5), (8, 12, 5)):
+            got = MicroopInterpreter().run(crate, "os_dispatch", [op, a, b])
+            assert got == exp1(op, a, b), (op, a, b, got, exp1(op, a, b))
+        for op, x in ((-1, 10), (0, 10), (1, 10), (2, 10), (3, 10), (4, 10)):
+            got = MicroopInterpreter().run(crate, "os_dispatch2", [op, x])
+            assert got == exp2(op, x), (op, x, got, exp2(op, x))
+
+        # ET_REL native Linux materialization executes ladder on host.
+        nat = root / "switch_obj_nat"
+        nat.write_bytes(materialize_crate_to_elf64(crate, "os_dispatch", [2, 12, 5]))
+        nat.chmod(0o755)
+        proc = subprocess.run([str(nat)], capture_output=True, timeout=10)
+        assert proc.returncode == 0, proc.stderr
+        assert struct.unpack("<q", proc.stdout)[0] == 60
+
+        # ET_REL with explicit in-window data_base also materializes MantleOS profile.
+        crate_mos = lift_elf64_to_mom(
+            obj_bytes, module_name="switch_obj_mos", fn_filter=["os_dispatch"],
+            data_base=0x04100000,
+        )
+        mos_bytes = materialize_crate_to_elf64(
+            crate_mos, "os_dispatch", [2, 12, 5], os_profile="mantleos",
+        )
+        assert mos_bytes.startswith(b"\x7fELF") and b"UBELoER\x00" in mos_bytes
+
+        # Writable .data table in an ET_REL object must fail closed.
+        asm = root / "switch_obj_data.s"
+        asm.write_text(r"""
+.text
+.globl sw_data
+.type sw_data,@function
+sw_data:
+    cmpq $1, %rdi
+    ja .Ldefault
+    movq %rdx, %rax
+    leaq data_table(%rip), %rcx
+    movslq (%rcx,%rdi,4), %rdx
+    addq %rcx, %rdx
+    jmp *%rdx
+.Lcase0:
+    addq %rsi, %rax
+    ret
+.Lcase1:
+    leaq (%rax,%rsi,2), %rax
+    ret
+.Ldefault:
+    movq $-1, %rax
+    ret
+.size sw_data,.-sw_data
+.data
+.align 8
+data_table:
+    .long .Lcase0 - data_table
+    .long .Lcase1 - data_table
+.section .note.GNU-stack,"",@progbits
+""")
+        asm_obj = root / "switch_obj_data.o"
+        subprocess.run(
+            ["clang", "-c", str(asm), "-o", str(asm_obj)],
+            check=True, capture_output=True,
+        )
+        try:
+            lift_elf64_to_mom(
+                asm_obj.read_bytes(), module_name="switch_obj_data", fn_filter=["sw_data"],
+            )
+        except ElfLiftError as exc:
+            assert "outside supplied read-only data ranges" in str(exc), str(exc)
+        else:
+            raise AssertionError("ET_REL writable .data switch table must fail closed")
+
+        # ET_REL target-entry ADD flags (negative .rodata rel32 offset) match
+        # native linked code: case code reads SETB/SETZ immediately.
+        pf_src = r"""
+.intel_syntax noprefix
+.text
+.globl probe
+.type probe,@function
+probe:
+  cmp rdi,1
+  ja def
+  lea r8,[rip+table]
+  movsxd rax,DWORD PTR [r8+rdi*4]
+  add rax,r8
+  jmp rax
+c0:
+  setb al
+  movzx eax,al
+  ret
+c1:
+  setz al
+  movzx eax,al
+  ret
+def:
+  mov eax,7
+  ret
+.size probe,.-probe
+.section .rodata
+.align 4
+table:
+ .long c0-table
+ .long c1-table
+.section .note.GNU-stack,"",@progbits
+"""
+        pf_s = root / "pf_flags.s"
+        pf_o = root / "pf_flags.o"
+        pf_so = root / "pf_flags.so"
+        pf_s.write_text(pf_src)
+        subprocess.run(["clang", "-c", str(pf_s), "-o", str(pf_o)], check=True, capture_output=True)
+        subprocess.run(["gcc", "-shared", str(pf_o), "-o", str(pf_so)], check=True, capture_output=True)
+        crate_pf = lift_elf64_to_mom(
+            pf_o.read_bytes(), module_name="pf_flags", fn_filter=["probe"],
+        )
+        lib_pf = ctypes.CDLL(str(pf_so))
+        lib_pf.probe.argtypes = [ctypes.c_int64]
+        lib_pf.probe.restype = ctypes.c_int64
+        for idx in (0, 1, 2):
+            want = int(lib_pf.probe(idx))
+            got = MicroopInterpreter().run(crate_pf, "probe", [idx])
+            assert got == want, f"ET_REL flags probe({idx}) MOM={got} native={want}"
+
+    print("relocatable_object_switch_jump_table_parity: PASS (multi-table ET_REL .o + flags + native/MantleOS + fail-closed)")
+
+
 def test_dead_flag_pruning_shared_tail_is_linear() -> None:
     from ubeloer_primitives.self_compiler.mom.elf_lifter import (
         _SYNTH_FLAGS_COMMENT, _prune_dead_alu_flag_cmps,
@@ -5182,4 +5379,5 @@ if __name__ == "__main__":
     test_switch_jump_table_dispatch_parity()
     test_switch_live_register_and_flag_effects()
     test_switch_expansion_and_span_tracking_bounds()
+    test_relocatable_object_switch_jump_table_parity()
     print("ALL MOM ELF LIFTER TESTS PASSED!")

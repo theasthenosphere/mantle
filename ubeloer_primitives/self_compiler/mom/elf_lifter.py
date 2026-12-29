@@ -1314,6 +1314,7 @@ def lift_function_bytes(
     readonly_data_ranges: Optional[List[Tuple[int, int, bytes]]] = None,
     switch_code_vaddr_base: Optional[int] = None,
     switch_expansion_budget: Optional[SwitchExpansionBudget] = None,
+    relocatable_switch_tables: bool = False,
 ) -> MicroopFn:
     """Decode x86-64 machine code for one function into a MOM MicroopFn. Fail-closed."""
     mops: List[Microop] = []
@@ -2646,26 +2647,45 @@ def lift_function_bytes(
                         if switch_expansion_budget is not None:
                             switch_expansion_budget.reserve(entries)
                         switch_entries_used = pending_entries
-                        table_va = (switch_code_base + _sw.lea_end + _sw.disp32) & 0xFFFFFFFFFFFFFFFF
                         # Preserve the architectural LEA base value in the lift's
                         # relocated data-address space (same value normal LEA decoding
                         # would compute) and the MOVSXD/ADD destination value per case.
                         disp_field_off = _sw.lea_end - 4
                         rel = reloc_targets.get(disp_field_off)
-                        if rel is not None and rel[0] in (R_X86_64_PC32, R_X86_64_PLT32):
-                            lea_value = (rel[1] + rel[2] + 4) & 0xFFFFFFFFFFFFFFFF
-                        elif vaddr_resolver is not None:
-                            resolved_table = vaddr_resolver(table_va)
-                            if resolved_table is None:
+                        if relocatable_switch_tables:
+                            if rel is None:
                                 raise ElfLiftError(
-                                    f"{fn_name}+0x{insn_off:x}: switch jump table LEA target "
-                                    f"0x{table_va:x} not mapped for register effects"
+                                    f"{fn_name}+0x{insn_off:x}: switch jump table LEA has no "
+                                    f"resolved data relocation"
                                 )
-                            lea_value = resolved_table & 0xFFFFFFFFFFFFFFFF
-                        else:
-                            # Direct synthetic lift_function_bytes use without a data
-                            # relocation/resolver: keep the link-time table address.
+                            rel_type, rel_sym_addr, rel_addend = rel
+                            if rel_type not in (R_X86_64_PC32, R_X86_64_PLT32):
+                                raise ElfLiftError(
+                                    f"{fn_name}+0x{insn_off:x}: unsupported switch jump table "
+                                    f"LEA relocation type {rel_type}"
+                                )
+                            table_va = (
+                                rel_sym_addr + rel_addend + 4
+                            ) & 0xFFFFFFFFFFFFFFFF
                             lea_value = table_va
+                        else:
+                            table_va = (
+                                code_vaddr_base + _sw.lea_end + _sw.disp32
+                            ) & 0xFFFFFFFFFFFFFFFF
+                            if rel is not None and rel[0] in (R_X86_64_PC32, R_X86_64_PLT32):
+                                lea_value = (rel[1] + rel[2] + 4) & 0xFFFFFFFFFFFFFFFF
+                            elif vaddr_resolver is not None:
+                                resolved_table = vaddr_resolver(table_va)
+                                if resolved_table is None:
+                                    raise ElfLiftError(
+                                        f"{fn_name}+0x{insn_off:x}: switch jump table LEA target "
+                                        f"0x{table_va:x} not mapped for register effects"
+                                    )
+                                lea_value = resolved_table & 0xFFFFFFFFFFFFFFFF
+                            else:
+                                # Direct synthetic lift_function_bytes use without a data
+                                # relocation/resolver: keep the link-time table address.
+                                lea_value = table_va
                         table_bytes = _lookup_readonly_range(
                             readonly_data_ranges, table_va, entries * 4
                         )
@@ -3343,9 +3363,16 @@ def lift_elf64_to_mom(
                 return blob_off + (vaddr - start)
         return None
 
+    # Synthetic code base for ET_REL switch lowering (linked ELF uses its real
+    # text VA). Keeping ET_REL text below the synthetic data blob matches the
+    # usual .text-before-.rodata link relative-offset sign for ADD flags; the
+    # relocatable switch path resolves tables by relocation, not raw disp.
+    synth_text_base = text_vaddr_base if linked else 0
+
     # Read-only file-backed section byte ranges for lift-time switch table reads.
-    # Linked ELF VAs are used directly; ET_REL (code_vaddr_base=None) remains
-    # fail-closed for switch tables whose entries are unresolved relocations.
+    # Linked ELF uses real VAs directly. ET_REL uses synthetic data addresses
+    # and pre-resolves 4-byte PC32/PLT32 text relocations into table offsets so
+    # the generic switch lowering can read .rodata tables in relocatable objects.
     readonly_data_ranges: List[Tuple[int, int, bytes]] = []
     if linked:
         for sec in data_sections:
@@ -3355,6 +3382,51 @@ def lift_elf64_to_mom(
             if len(sec_bytes) != sec.sh_size:
                 continue
             readonly_data_ranges.append((sec.sh_addr, sec.sh_addr + sec.sh_size, sec_bytes))
+    else:
+        sym_by_index = {sym.index: sym for sym in obj.symbols}
+        for sec in data_sections:
+            if sec.sh_type != 1 or (sec.sh_flags & 0x1):
+                continue
+            sec_bytes = bytearray(sec.data[:sec.sh_size].ljust(sec.sh_size, b"\x00"))
+            if len(sec_bytes) != sec.sh_size:
+                continue
+            range_start = synth_data_base + section_bases[sec.index]
+            relocs = sorted(obj.relocs_by_section.get(sec.index, []), key=lambda r: r.r_offset)
+            prev_end = -1
+            clean = True
+            for rl in relocs:
+                if rl.r_type == R_X86_64_64:
+                    width = 8
+                elif rl.r_type in (R_X86_64_PC32, R_X86_64_PLT32, R_X86_64_32, R_X86_64_32S):
+                    width = 4
+                else:
+                    clean = False
+                    break
+                if rl.r_offset < prev_end or rl.r_offset + width > len(sec_bytes):
+                    clean = False
+                    break
+                prev_end = rl.r_offset + width
+            if not clean:
+                continue
+            for rl in relocs:
+                if rl.r_type in (R_X86_64_PC32, R_X86_64_PLT32):
+                    sym = sym_by_index.get(rl.r_sym)
+                    if sym is not None and sym.st_shndx == text_sec.index:
+                        diff = (
+                            synth_text_base + sym.st_value + rl.r_addend
+                            - (range_start + rl.r_offset)
+                        )
+                        if -(1 << 31) <= diff < (1 << 31):
+                            struct.pack_into("<i", sec_bytes, rl.r_offset, diff)
+                            continue
+                    struct.pack_into("<I", sec_bytes, rl.r_offset, 0)
+                elif rl.r_type == R_X86_64_64:
+                    sec_bytes[rl.r_offset:rl.r_offset + 8] = b"\x00" * 8
+                else:
+                    struct.pack_into("<I", sec_bytes, rl.r_offset, 0)
+            readonly_data_ranges.append(
+                (range_start, range_start + len(sec_bytes), bytes(sec_bytes))
+            )
 
     # Resolve dynamic symbol names for import diagnostics.
     dyn_names: List[str] = []
@@ -3507,13 +3579,14 @@ def lift_elf64_to_mom(
                     fn_ids_by_section_off=placeholder,
                     relocs_by_sec_off={},
                     data_sym_addrs=None,
-                    code_vaddr_base=text_vaddr_base + start,
+                    code_vaddr_base=synth_text_base + start,
                     vaddr_resolver=_resolve_vaddr,
                     discovered_calls=discovered,
                     plt_symbol_by_vaddr=plt_symbol_by_vaddr,
                     plt_section_ranges=plt_section_ranges,
                     import_got_by_vaddr=import_got_by_vaddr,
                     readonly_data_ranges=readonly_data_ranges,
+                    relocatable_switch_tables=not linked,
                 )
             except ElfLiftError as exc:
                 raise ElfLiftError(
@@ -3564,13 +3637,14 @@ def lift_elf64_to_mom(
             fn_ids_by_section_off=fn_ids_by_section_off,
             relocs_by_sec_off=relocs_by_sec_off,
             data_sym_addrs=data_sym_addrs,
-            code_vaddr_base=(text_vaddr_base + text_off) if linked else None,
+            code_vaddr_base=synth_text_base + text_off,
             vaddr_resolver=_resolve_vaddr if linked else None,
             plt_symbol_by_vaddr=plt_symbol_by_vaddr,
             plt_section_ranges=plt_section_ranges,
             import_got_by_vaddr=import_got_by_vaddr,
             readonly_data_ranges=readonly_data_ranges,
             switch_expansion_budget=switch_expansion_budget,
+            relocatable_switch_tables=not linked,
         )
         functions.append(fn)
 
