@@ -1953,16 +1953,8 @@ __declspec(dllexport) int64_t __cdecl os_dispatch(int64_t op, int64_t x) {
         self.assertEqual(len(relocs), 1)
         self.assertEqual(data_syms, {1: 0x04100000})
 
-        # 3. Negative fail-closed cases: memory forms, 32-bit 2A/2C, extra/wrong prefixes, truncation
+        # 3. Negative fail-closed cases: 32-bit 2A/2C, extra/wrong prefixes, 0x11 reg-reg, truncation
         bad_insns = [
-            ("movsd_mem_rip", "f2 0f 10 05 00 10 00 00"),
-            ("addsd_mem_rax", "f2 0f 58 00"),
-            ("subsd_mem_disp8", "f2 0f 5c 40 08"),
-            ("mulsd_mem_sib", "f2 0f 59 04 24"),
-            ("divsd_mem_rip", "f2 0f 5e 05 00 10 00 00"),
-            ("ucomisd_mem_rax", "66 0f 2e 00"),
-            ("cvtsi2sd_mem_rax", "f2 48 0f 2a 00"),
-            ("cvttsd2si_mem_rax", "f2 48 0f 2c 00"),
             ("cvtsi2sd_32bit_no_rexw", "f2 0f 2a c0"),
             ("cvtsi2sd_32bit_rex_b", "f2 41 0f 2a c0"),
             ("cvttsd2si_32bit_no_rexw", "f2 0f 2c c0"),
@@ -2101,6 +2093,162 @@ __declspec(dllexport) int64_t __cdecl os_dispatch(int64_t op, int64_t x) {
                 pe_bad = build_minimal_pe32plus(bytes.fromhex(hex_bytes), exports={"bad_fn": 0})
                 with self.assertRaises(PeLiftError, msg=f"{label} must fail closed in lift_pe32plus_to_mom"):
                     lift_pe32plus_to_mom(pe_bad, module_name=label)
+
+    def test_pe32plus_walker_a3b_scalar_f64_mem_movq_and_self_xor(self) -> None:
+        """A3b-PE walker decodes scalar f64 memory operands (yielding RIP-relative .rdata/.data
+        relocations), reg-direct 64-bit MOVQ (66 REX.W 0F 6E/7E), and self-zeroing XORPS/XORPD
+        (reg == rm), while failing closed on non-self XOR, MOVQ memory/32-bit, 0x11 reg-reg,
+        and duplicate/conflicting/truncated forms."""
+        import struct
+        import subprocess
+        from ubeloer_primitives.self_compiler.mom.pe_lifter import (
+            _synthesize_pe_rip_relocs,
+            _walk_pe_x86_64,
+        )
+
+        # 1. Positive sequence exercising all A3b forms + 4 RIP-relative f64 refs + trailing CALL
+        seq = bytes.fromhex(
+            "0f 57 c9"                   # xorps    xmm1, xmm1
+            "45 0f 57 c0"                # xorps    xmm8, xmm8
+            "66 0f 57 c0"                # xorpd    xmm0, xmm0
+            "66 45 0f 57 ff"             # xorpd    xmm15, xmm15
+            "66 48 0f 6e c1"             # movq     xmm0, rcx
+            "66 4d 0f 6e c0"             # movq     xmm8, r8
+            "66 48 0f 7e c0"             # movq     rax, xmm0
+            "66 4d 0f 7e c1"             # movq     r9, xmm8
+            "f2 0f 10 05 00 20 00 00"    # movsd    xmm0, [rip+0x2000]  (RIP #1)
+            "f2 0f 11 05 08 20 00 00"    # movsd    [rip+0x2008], xmm0  (RIP #2)
+            "f2 0f 58 00"                # addsd    xmm0, [rax]
+            "f2 0f 5c 40 08"             # subsd    xmm0, [rax+8]
+            "f2 0f 59 04 24"             # mulsd    xmm0, [rsp]
+            "f2 0f 5e 05 10 20 00 00"    # divsd    xmm0, [rip+0x2010]  (RIP #3)
+            "66 0f 2e 05 18 20 00 00"    # ucomisd  xmm0, [rip+0x2018]  (RIP #4)
+            "f2 48 0f 2a 00"             # cvtsi2sd xmm0, [rax]
+            "f2 48 0f 2c 00"             # cvttsd2si rax, [rax]
+            "e8 10 00 00 00"             # call     +0x10
+            "c3"                         # ret
+        )
+        events = list(_walk_pe_x86_64(seq))
+        stops = [e for e in events if e[0] == "decode_stop"]
+        self.assertEqual(stops, [], f"unexpected decode_stop in valid A3b sequence: {events}")
+        insns = [e for e in events if e[0] == "insn"]
+        self.assertEqual(len(insns), 19)
+        self.assertEqual(insns[-1], ("insn", len(seq) - 1, len(seq), "term", None))
+        rip_events = [e for e in events if e[0] == "rip_disp"]
+        self.assertEqual(len(rip_events), 4)
+        rel32_events = [e for e in events if e[0] == "rel32_branch"]
+        self.assertEqual(len(rel32_events), 1)
+        self.assertEqual(rel32_events[0][1], 0xE8)
+        self.assertEqual(rel32_events[0][4], 0x10)
+
+        # 2. All 4 RIP-relative scalar f64 operands synthesize PE data relocations
+        relocs: Dict[int, object] = {}
+        data_syms: Dict[int, int] = {}
+        next_id = _synthesize_pe_rip_relocs(
+            code=seq,
+            text_rva=0x1000,
+            fn_off=0,
+            map_rva_to_data_addr=lambda rva: 0x04100000 + (rva - 0x3000) if 0x3000 <= rva < 0x4000 else None,
+            relocs_by_sec_off=relocs,
+            data_sym_addrs=data_syms,
+            next_sym_id=1,
+        )
+        self.assertEqual(next_id, 5)
+        self.assertEqual(len(relocs), 4)
+        self.assertEqual(len(data_syms), 4)
+
+        # 3. Fail-closed negative matrix for A3b boundaries
+        bad_a3b = [
+            ("movsd_store_reg_0x11", "f2 0f 11 c1"),
+            ("movq_6e_mem_rax", "66 48 0f 6e 00"),
+            ("movq_7e_mem_rax", "66 48 0f 7e 00"),
+            ("movd_6e_32bit_no_rexw", "66 0f 6e c0"),
+            ("movd_7e_32bit_no_rexw", "66 0f 7e c0"),
+            ("movq_6e_dup_66", "66 66 48 0f 6e c0"),
+            ("movq_7e_wrong_f2", "f2 48 0f 7e c0"),
+            ("xorps_non_self", "0f 57 c1"),
+            ("xorps_non_self_rex_r", "44 0f 57 c0"),
+            ("xorps_non_self_rex_b", "41 0f 57 c0"),
+            ("xorpd_non_self", "66 0f 57 c1"),
+            ("xorpd_non_self_rex", "66 44 0f 57 c0"),
+            ("xorps_mem_rax", "0f 57 00"),
+            ("xorpd_mem_rax", "66 0f 57 00"),
+            ("xorps_wrong_f2", "f2 0f 57 c0"),
+            ("xorps_wrong_f3", "f3 0f 57 c0"),
+            ("xorpd_dup_66", "66 66 0f 57 c0"),
+            ("movsd_mem_dup_f2", "f2 f2 0f 10 00"),
+            ("movsd_store_conflict_66_f2", "66 f2 0f 11 00"),
+            ("mulsd_mem_trunc_disp", "f2 0f 59 05 00 10"),
+            ("movq_trunc", "66 48 0f 6e"),
+            ("xorps_trunc", "0f 57"),
+        ]
+        for label, hex_bytes in bad_a3b:
+            with self.subTest(bad_a3b=label):
+                evs = list(_walk_pe_x86_64(bytes.fromhex(hex_bytes)))
+                self.assertEqual(evs, [("decode_stop", 0)], f"{label} must stop fail-closed at 0")
+
+        # 4. Real clang + lld-link Win64 fp_dot_i64 DLL (.rdata double weights + xorps + mulsd/addsd [rip]):
+        #    walker decodes the entire function with zero decode_stop and synthesizes all .rdata relocs.
+        #    (High-level lift_pe32plus_to_mom parity for this DLL depends on downstream A3b-ELF.)
+        if shutil.which("clang") and shutil.which("lld-link"):
+            src = r"""
+#include <stdint.h>
+int _fltused = 1;
+static const double W[4] = {1.5, -2.0, 3.25, 0.75};
+__declspec(dllexport) int64_t __cdecl fp_dot_i64(int64_t a, int64_t b, int64_t c, int64_t d) {
+    double acc = (double)a * W[0] + (double)b * W[1] + (double)c * W[2] + (double)d * W[3] + 2.5;
+    return (int64_t)acc;
+}
+"""
+            with tempfile.TemporaryDirectory(prefix="pe-a3b-fpdot-") as td:
+                td_path = Path(td)
+                c_p = td_path / "fp_dot.c"
+                o_p = td_path / "fp_dot.obj"
+                d_p = td_path / "fp_dot.dll"
+                c_p.write_text(src, encoding="utf-8")
+                r1 = subprocess.run(
+                    [
+                        "clang", "--target=x86_64-pc-windows-msvc", "-O2",
+                        "-fno-stack-protector", "-mno-stack-arg-probe", "-mno-avx", "-mno-fma",
+                        "-c", str(c_p), "-o", str(o_p),
+                    ],
+                    capture_output=True, text=True, timeout=30,
+                )
+                self.assertEqual(r1.returncode, 0, r1.stderr)
+                r2 = subprocess.run(
+                    ["lld-link", "/DLL", "/NOENTRY", "/OPT:REF", f"/OUT:{d_p}", str(o_p)],
+                    capture_output=True, text=True, timeout=30,
+                )
+                self.assertEqual(r2.returncode, 0, r2.stderr)
+                img = parse_pe32plus(d_p.read_bytes())
+                text_sec = next(s for s in img.sections if s.is_executable)
+                rdata_sec = next(s for s in img.sections if s.name == ".rdata")
+                exp = next(e for e in img.exports if e.name == "fp_dot_i64")
+                fn_off = exp.rva - text_sec.virtual_address
+                # Slice fp_dot_i64 via .pdata when present, else to virtual_size (leaf fn)
+                if img.pdata_bounds and exp.rva in img.pdata_bounds:
+                    p_end = img.pdata_bounds[exp.rva] - text_sec.virtual_address
+                else:
+                    p_end = min(len(text_sec.data), text_sec.virtual_size)
+                fn_bytes = text_sec.data[fn_off:p_end]
+                evs = list(_walk_pe_x86_64(fn_bytes))
+                self.assertEqual([e for e in evs if e[0] == "decode_stop"], [], f"fp_dot_i64 walker stopped: {evs}")
+                rips = [e for e in evs if e[0] == "rip_disp"]
+                self.assertGreaterEqual(len(rips), 4, f"expected >=4 .rdata float RIP refs, got {rips}")
+                r_map: Dict[int, object] = {}
+                d_syms: Dict[int, int] = {}
+                rd_lo = rdata_sec.virtual_address
+                rd_hi = rd_lo + max(rdata_sec.virtual_size, rdata_sec.raw_size)
+                _synthesize_pe_rip_relocs(
+                    code=fn_bytes,
+                    text_rva=text_sec.virtual_address,
+                    fn_off=fn_off,
+                    map_rva_to_data_addr=lambda rva: 0x04100000 + (rva - rd_lo) if rd_lo <= rva < rd_hi else None,
+                    relocs_by_sec_off=r_map,
+                    data_sym_addrs=d_syms,
+                    next_sym_id=1,
+                )
+                self.assertEqual(len(r_map), len(rips))
 
 
 if __name__ == "__main__":

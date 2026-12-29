@@ -690,8 +690,13 @@ def _walk_pe_x86_64(code: bytes):
             yield ("decode_stop", start_pos)
             break
         rex_w = False
+        rex_r = 0
+        rex_b = 0
         if 0x40 <= code[pos] <= 0x4F:
-            rex_w = bool(code[pos] & 0x08)
+            rex_byte = code[pos]
+            rex_w = bool(rex_byte & 0x08)
+            rex_r = (rex_byte >> 2) & 1
+            rex_b = rex_byte & 1
             pos += 1
         if pos >= n:
             yield ("decode_stop", start_pos)
@@ -701,6 +706,8 @@ def _walk_pe_x86_64(code: bytes):
         pos += 1
         has_modrm = False
         require_reg_modrm = False
+        require_mem_modrm = False
+        require_self_reg_modrm = False
         imm_len = 0
         is_group3 = False
         insn_kind = "other"
@@ -723,17 +730,27 @@ def _walk_pe_x86_64(code: bytes):
                 and prefix_count == 1
                 and has_f2
             ):
-                # Scalar f64 reg-reg: MOVSD/ADDSD/MULSD/SUBSD/DIVSD xmm, xmm (strictly single F2, mod==3)
+                # Scalar f64 reg-reg or mem: MOVSD/ADDSD/MULSD/SUBSD/DIVSD xmm, xmm/m64 (strictly single F2)
                 has_modrm = True
-                require_reg_modrm = True
+            elif op2 == 0x11 and prefix_count == 1 and has_f2:
+                # Scalar f64 store: MOVSD m64, xmm (strictly single F2, memory operand only)
+                has_modrm = True
+                require_mem_modrm = True
             elif op2 == 0x2E and prefix_count == 1 and has_66:
-                # Scalar f64 reg-reg: UCOMISD xmm, xmm (strictly single 66, mod==3)
+                # Scalar f64 reg-reg or mem: UCOMISD xmm, xmm/m64 (strictly single 66)
                 has_modrm = True
-                require_reg_modrm = True
             elif op2 in (0x2A, 0x2C) and prefix_count == 1 and has_f2 and rex_w:
-                # Scalar f64 reg-reg 64-bit conversions: CVTSI2SD xmm, r64 / CVTTSD2SI r64, xmm
+                # Scalar f64 64-bit conversions (reg or mem): CVTSI2SD xmm, r/m64 / CVTTSD2SI r64, xmm/m64
+                has_modrm = True
+            elif op2 in (0x6E, 0x7E) and prefix_count == 1 and has_66 and rex_w:
+                # Register-direct 64-bit MOVQ xmm, r64 (0x6E) / MOVQ r64, xmm (0x7E)
                 has_modrm = True
                 require_reg_modrm = True
+            elif op2 == 0x57 and (prefix_count == 0 or (prefix_count == 1 and has_66)):
+                # Self-zeroing XORPS xmm, xmm (0F 57) / XORPD xmm, xmm (66 0F 57) only
+                has_modrm = True
+                require_reg_modrm = True
+                require_self_reg_modrm = True
             elif op2 in _OP2_MODRM_IMM1:
                 has_modrm = True
                 imm_len = 1
@@ -856,6 +873,12 @@ def _walk_pe_x86_64(code: bytes):
         rm = modrm & 7
 
         if require_reg_modrm and mod != 3:
+            yield ("decode_stop", start_pos)
+            break
+        if require_mem_modrm and mod == 3:
+            yield ("decode_stop", start_pos)
+            break
+        if require_self_reg_modrm and ((rex_r << 3) | reg) != ((rex_b << 3) | rm):
             yield ("decode_stop", start_pos)
             break
 
