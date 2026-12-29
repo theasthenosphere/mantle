@@ -3913,6 +3913,220 @@ int pc32_c(uint32_t x) { return __builtin_popcount(x); }
     print("popcnt_parity: PASS (POPCNT 32/64 reg/mem + all GPRs + flags + GCC -mpopcnt + fail-closed)")
 
 
+def test_tail_call_e9_parity() -> None:
+    """GCC -O2 inter-function 0xE9 tail calls lift to CALL_DIRECT+RET on ELF64 and PE32+."""
+    from ubeloer_primitives.self_compiler.mom.elf_lifter import (
+        ElfReloc,
+        R_X86_64_PLT32,
+    )
+    from ubeloer_primitives.self_compiler.mom.microop import (
+        MicroopCrate,
+        MicroopKind,
+        MicroopModule,
+    )
+    from ubeloer_primitives.self_compiler.mom.native_materialize import (
+        materialize_crate_to_elf64,
+    )
+    from ubeloer_primitives.self_compiler.mom.pe_lifter import (
+        lift_pe32plus_to_mom,
+        run_lifted_pe_function,
+    )
+    from ubeloer_primitives.self_compiler.mom.tests.test_pe_lifter import (
+        _compile_win64_c_to_pe,
+    )
+
+    c_src = r"""
+#include <stdint.h>
+__attribute__((noinline)) int64_t tail_target(int64_t x);
+int64_t tail_entry(int64_t x) { return tail_target(x + 1); }
+__attribute__((noinline)) int64_t tail_target(int64_t x) {
+    int64_t a = x * 3 + 7;
+    int64_t b = (x ^ 0x1234) * 5 - 11;
+    int64_t c = (a << 2) ^ (b >> 1);
+    int64_t d = (c + a) * 7 ^ (b - c);
+    int64_t e = (d + b) * 3 - (a ^ c);
+    int64_t f = (e << 1) + (d >> 2) - (a * 9);
+    return (a + b + c + d + e + f) ^ (x * 13);
+}
+"""
+    mask64 = (1 << 64) - 1
+
+    def expected(x: int) -> int:
+        x += 1
+        a = x * 3 + 7
+        b = (x ^ 0x1234) * 5 - 11
+        c = (a << 2) ^ (b >> 1)
+        d = ((c + a) * 7) ^ (b - c)
+        e = (d + b) * 3 - (a ^ c)
+        f = (e << 1) + (d >> 2) - (a * 9)
+        return ((a + b + c + d + e + f) ^ (x * 13)) & mask64
+
+    def run_materialized(crate, args: int) -> int:
+        elf = materialize_crate_to_elf64(crate, "tail_entry", [args])
+        with tempfile.TemporaryDirectory(prefix="mom_tail_native_") as td:
+            p = pathlib.Path(td) / "tail_native"
+            p.write_bytes(elf)
+            p.chmod(0o755)
+            proc = subprocess.run([str(p)], capture_output=True, timeout=10)
+            assert proc.returncode == 0, proc.stderr
+            assert len(proc.stdout) == 8
+            return struct.unpack("<Q", proc.stdout)[0]
+
+    args_cases = [0, 1, 7, 42, 123456, 1 << 31]
+    with tempfile.TemporaryDirectory(prefix="mom_tail_e9_") as td:
+        root = pathlib.Path(td)
+        src = root / "tail.c"
+        obj = root / "tail.o"
+        src.write_text(c_src)
+        subprocess.run(
+            [
+                "gcc", "-O2", "-fno-asynchronous-unwind-tables",
+                "-fno-stack-protector", "-fno-pic", "-mno-sse",
+                "-c", str(src), "-o", str(obj),
+            ],
+            check=True,
+        )
+        elf_crate = lift_elf64_to_mom(obj.read_bytes(), module_name="tail_elf")
+        elf_entry = next(fn for fn in elf_crate.modules[0].functions if fn.name == "tail_entry")
+        elf_kinds = [m.kind for m in elf_entry.microops]
+        assert MicroopKind.CALL_DIRECT in elf_kinds and elf_kinds[-1] == MicroopKind.RET, (
+            f"ELF tail call not lowered to CALL_DIRECT+RET: {elf_entry.microops}"
+        )
+        interp = MicroopInterpreter()
+        for x in args_cases:
+            got = interp.run(elf_crate, "tail_entry", [x]) & mask64
+            assert got == expected(x), f"ELF tail call mismatch x={x}: {got} != {expected(x)}"
+        assert run_materialized(elf_crate, 42) == expected(42)
+
+        pe_bytes = _compile_win64_c_to_pe(c_src, "O2", pic=True)
+        pe_crate = lift_pe32plus_to_mom(pe_bytes, module_name="tail_pe")
+        pe_entry = next(fn for fn in pe_crate.modules[0].functions if fn.name == "tail_entry")
+        pe_kinds = [m.kind for m in pe_entry.microops]
+        assert MicroopKind.CALL_DIRECT in pe_kinds and pe_kinds[-1] == MicroopKind.RET, (
+            f"PE tail call not lowered to CALL_DIRECT+RET: {pe_entry.microops}"
+        )
+        for x in args_cases:
+            got = run_lifted_pe_function(pe_crate, "tail_entry", [x]) & mask64
+            assert got == expected(x), f"PE tail call mismatch x={x}: {got} != {expected(x)}"
+        assert run_materialized(pe_crate, 42) == expected(42)
+
+        # Forward direct E9 target and relocation-resolved E9 target lower identically.
+        direct = lift_function_bytes(
+            "direct_tail", bytes.fromhex("e9 0b 00 00 00"), 0, {}, {0x10: 9}, {},
+        )
+        assert [m.kind for m in direct.microops] == [MicroopKind.CALL_DIRECT, MicroopKind.RET]
+        assert direct.microops[0].operands[0].tag == "fn"
+        assert direct.microops[0].operands[0].value == 9
+        reloc = ElfReloc(
+            r_offset=1, r_sym=0, r_type=R_X86_64_PLT32, r_addend=-4, sym_name="tail_target",
+        )
+        reloc_tail = lift_function_bytes(
+            "reloc_tail", bytes.fromhex("e9 00 00 00 00"), 0, {"tail_target": 7}, {}, {1: reloc},
+        )
+        assert [m.kind for m in reloc_tail.microops] == [MicroopKind.CALL_DIRECT, MicroopKind.RET]
+        assert reloc_tail.microops[0].operands[0].value == 7
+
+        # Relocation-resolved self tail jump (including same-entry alias) must
+        # stay a BR loop to entry offset 0, not recursively CALL_DIRECT+RET.
+        self_reloc = ElfReloc(
+            r_offset=1, r_sym=0, r_type=R_X86_64_PLT32, r_addend=-4, sym_name="self_tail",
+        )
+        self_alias_reloc = ElfReloc(
+            r_offset=1, r_sym=0, r_type=R_X86_64_PLT32, r_addend=-4, sym_name="self_tail_alias",
+        )
+        self_tail = lift_function_bytes(
+            "self_tail",
+            bytes.fromhex("e9 00 00 00 00"),
+            0,
+            {"self_tail": 0, "self_tail_alias": 0},
+            {0: 0},
+            {1: self_reloc},
+        )
+        assert [m.kind for m in self_tail.microops] == [MicroopKind.BR]
+        assert self_tail.microops[0].operands[0].tag == "label"
+        assert self_tail.microops[0].operands[0].value == 0
+        alias_tail = lift_function_bytes(
+            "self_tail_alias",
+            bytes.fromhex("e9 00 00 00 00"),
+            0,
+            {"self_tail": 0, "self_tail_alias": 0},
+            {0: 0},
+            {1: self_alias_reloc},
+        )
+        assert [m.kind for m in alias_tail.microops] == [MicroopKind.BR]
+        assert alias_tail.microops[0].operands[0].value == 0
+
+        # Bounded relocation-resolved self-tail loop executes with loop BR
+        # semantics (constant interpreter call stack; first BR targets entry 0).
+        loop_code = bytes.fromhex("48 85 ff 74 08 48 ff cf e9 00 00 00 00 48 89 f8 c3")
+        loop_reloc = ElfReloc(
+            r_offset=9, r_sym=0, r_type=R_X86_64_PLT32, r_addend=-4, sym_name="self_loop_tail",
+        )
+        loop_fn = lift_function_bytes(
+            "self_loop_tail",
+            loop_code,
+            0,
+            {"self_loop_tail": 0},
+            {0: 0},
+            {9: loop_reloc},
+        )
+        assert MicroopKind.CALL_DIRECT not in [m.kind for m in loop_fn.microops]
+        assert any(
+            m.kind == MicroopKind.BR and m.operands[0].tag == "label" and m.operands[0].value == 0
+            for m in loop_fn.microops
+        )
+        loop_crate = MicroopCrate(
+            name="tail_self_loop",
+            modules=[MicroopModule(name="tail_self_loop", functions=[loop_fn])],
+        )
+        for n in (0, 1, 5, 1000):
+            assert MicroopInterpreter().run(loop_crate, "self_loop_tail", [n]) == 0
+
+        # Intra-function E9 branches/loops remain BR (including self-entry target).
+        jmp_next = lift_function_bytes("jmp_next", bytes.fromhex("e9 00 00 00 00 c3"), 0, {}, {}, {})
+        assert [m.kind for m in jmp_next.microops] == [MicroopKind.BR, MicroopKind.RET]
+        self_loop = lift_function_bytes(
+            "self_loop", bytes.fromhex("e9 fb ff ff ff"), 0, {}, {0: 0}, {},
+        )
+        assert [m.kind for m in self_loop.microops] == [MicroopKind.BR]
+
+        # Malformed, unresolved direct, and unresolved relocated tail jumps fail closed.
+        try:
+            lift_function_bytes("trunc_tail", bytes.fromhex("e9 01 02 03"), 0, {}, {}, {})
+        except ElfLiftError as exc:
+            assert "truncated jmp rel32" in str(exc)
+        else:
+            raise AssertionError("truncated jmp rel32 did not fail closed")
+        try:
+            lift_function_bytes("unresolved_tail", bytes.fromhex("e9 10 00 00 00"), 0, {}, {}, {})
+        except ElfLiftError:
+            pass
+        else:
+            raise AssertionError("unresolved direct tail JMP did not fail closed")
+
+        asm_missing = r"""
+.text
+.globl bad_tail_jmp
+.type bad_tail_jmp,@function
+bad_tail_jmp:
+    jmp __definitely_missing_tail_target
+.size bad_tail_jmp,.-bad_tail_jmp
+.section .note.GNU-stack,"",@progbits
+"""
+        s_path = root / "missing.S"
+        o_path = root / "missing.o"
+        s_path.write_text(asm_missing)
+        subprocess.run(["gcc", "-c", str(s_path), "-o", str(o_path)], check=True)
+        try:
+            lift_elf64_to_mom(o_path.read_bytes(), module_name="missing_tail")
+        except ElfLiftError as exc:
+            assert "unresolved tail JMP target symbol" in str(exc)
+        else:
+            raise AssertionError("unresolved relocated tail JMP did not fail closed")
+
+    print("tail_call_e9_parity: PASS (ELF64+PE32+ GCC -O2 tail calls + materializer + fail-closed)")
+
+
 def test_dead_alu_flag_cmp_pruning() -> None:
     """Dead synthetic ALU flag CMPs are pruned; live ones stay and branch correctly."""
     from ubeloer_primitives.self_compiler.mom.elf_lifter import _SYNTH_FLAGS_COMMENT
@@ -4009,5 +4223,6 @@ if __name__ == "__main__":
     test_compact_alu_imm8_encodings()
     test_relocatable_o_static_mut_data_initializers()
     test_atomic_xchg_xadd_cmpxchg_parity()
+    test_tail_call_e9_parity()
     test_dead_alu_flag_cmp_pruning()
     print("ALL MOM ELF LIFTER TESTS PASSED!")

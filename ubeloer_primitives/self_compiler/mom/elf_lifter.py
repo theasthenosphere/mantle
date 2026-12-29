@@ -1518,15 +1518,56 @@ def lift_function_bytes(
             branch_fixups.append((mop_idx, 0, target_off, insn_off))
             continue
 
-        # JMP rel32 (0xE9)
+        # JMP rel32 (0xE9): intra-function branch, or tail call to another lifted function.
         if op == 0xE9:
             if pos + 4 > n:
                 raise ElfLiftError(f"{fn_name}+0x{insn_off:x}: truncated jmp rel32")
+            rel_sec_off = fn_section_offset + pos
             rel = struct.unpack_from("<i", code, pos)[0]
             pos += 4
             target_off = pos + rel
+            if rel_sec_off in relocs_by_sec_off:
+                rl = relocs_by_sec_off[rel_sec_off]
+                if rl.r_type not in (R_X86_64_PC32, R_X86_64_PLT32):
+                    raise ElfLiftError(
+                        f"{fn_name}+0x{insn_off:x}: unsupported JMP reloc type {rl.r_type}"
+                    )
+                if rl.sym_name in RUNTIME_SHIM_SYMBOLS:
+                    mops.append(Microop(MicroopKind.CALL_DIRECT, [Operand.sym_ref(rl.sym_name)]))
+                    mops.append(Microop(MicroopKind.RET, []))
+                    continue
+                if rl.sym_name not in fn_ids_by_name:
+                    raise ElfLiftError(
+                        f"{fn_name}+0x{insn_off:x}: unresolved tail JMP target symbol '{rl.sym_name}'"
+                    )
+                callee_id = fn_ids_by_name[rl.sym_name]
+                self_ids = {
+                    fid
+                    for fid in (
+                        fn_ids_by_name.get(fn_name),
+                        fn_ids_by_section_off.get(fn_section_offset),
+                    )
+                    if fid is not None
+                }
+                if callee_id in self_ids:
+                    # Relocated self-entry tail jump is a constant-stack loop:
+                    # target the local entry (offset 0), not the unresolved
+                    # relocation field's placeholder displacement.
+                    mop_idx = len(mops)
+                    mops.append(Microop(MicroopKind.BR, [Operand.label(0)]))
+                    branch_fixups.append((mop_idx, 0, 0, insn_off))
+                    continue
+                mops.append(Microop(MicroopKind.CALL_DIRECT, [Operand.fn_ref(callee_id)]))
+                mops.append(Microop(MicroopKind.RET, []))
+                continue
+            target_sec_off = fn_section_offset + target_off
             if code_vaddr_base is not None:
                 _raise_if_plt_target(code_vaddr_base + target_off, insn_off, "jmp")
+            if target_sec_off != fn_section_offset and target_sec_off in fn_ids_by_section_off:
+                callee_id = fn_ids_by_section_off[target_sec_off]
+                mops.append(Microop(MicroopKind.CALL_DIRECT, [Operand.fn_ref(callee_id)]))
+                mops.append(Microop(MicroopKind.RET, []))
+                continue
             mop_idx = len(mops)
             mops.append(Microop(MicroopKind.BR, [Operand.label(0)]))
             branch_fixups.append((mop_idx, 0, target_off, insn_off))
