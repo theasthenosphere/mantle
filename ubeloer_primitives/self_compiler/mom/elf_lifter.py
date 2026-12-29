@@ -1449,9 +1449,12 @@ def lift_function_bytes(
         has_f2 = False
         has_f3 = False
         has_lock = False
+        n_66 = 0
+        n_f2 = 0
         while pos < n and code[pos] in (0x66, 0x2E, 0x64, 0x65, 0xF2, 0xF3, 0xF0):
             if code[pos] == 0x66:
                 has_66 = True
+                n_66 += 1
             elif code[pos] == 0x2E:
                 has_2e = True
             elif code[pos] == 0x64:
@@ -1460,6 +1463,7 @@ def lift_function_bytes(
                 has_gs = True
             elif code[pos] == 0xF2:
                 has_f2 = True
+                n_f2 += 1
             elif code[pos] == 0xF3:
                 has_f3 = True
             else:
@@ -1532,6 +1536,16 @@ def lift_function_bytes(
             )
             _f64_fcmp = has_66 and not has_f2 and _f64_op2 == 0x2E
             if _f64_f2 or _f64_fcmp:
+                if _f64_f2 and n_f2 != 1:
+                    raise ElfLiftError(
+                        f"{fn_name}+0x{insn_off:x}: duplicate mandatory F2 prefix on scalar f64 SSE2 "
+                        f"opcode F2 0F {_f64_op2:02x} unsupported fail-closed"
+                    )
+                if _f64_fcmp and n_66 != 1:
+                    raise ElfLiftError(
+                        f"{fn_name}+0x{insn_off:x}: duplicate mandatory 66 prefix on scalar f64 SSE2 "
+                        f"UCOMISD 66 0F 2E unsupported fail-closed"
+                    )
                 pos += 1
                 if pos >= n:
                     raise ElfLiftError(

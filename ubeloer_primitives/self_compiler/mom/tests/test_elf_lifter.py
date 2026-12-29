@@ -4666,6 +4666,11 @@ def test_scalar_f64_sse2_lift_matrix_and_parity() -> None:
         ("ucomisd_gs", "65 66 0f 2e c1 c3", "unsupported"),
         ("addsd_rexx", "f2 42 0f 58 c1 c3", "REX.X"),
         ("ucomisd_lock", "f0 66 0f 2e c1 c3", "unsupported"),
+        ("addsd_dup_f2", "f2 f2 0f 58 c1 c3", "duplicate mandatory F2"),
+        ("movsd_dup_f2", "f2 f2 0f 10 c1 c3", "duplicate mandatory F2"),
+        ("cvtsi2sd_dup_f2", "f2 f2 48 0f 2a c1 c3", "duplicate mandatory F2"),
+        ("ucomisd_dup_66", "66 66 0f 2e c1 c3", "duplicate mandatory 66"),
+        ("ucomisd_triple_66", "66 66 66 0f 2e c1 c3", "duplicate mandatory 66"),
     )
     for name, hex_code, needle in rejected:
         try:
