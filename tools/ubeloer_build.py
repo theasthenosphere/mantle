@@ -7,6 +7,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import platform
 import re
 import shutil
 import subprocess
@@ -14,6 +15,7 @@ import sys
 import tempfile
 import tomllib
 
+import ubeloer_compile
 from ubeloer_compile import default_compiler, validate_linux_elf
 
 _SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
@@ -192,6 +194,18 @@ def _store_cached_release(cache_root, key, artifact, build_json, entry_name, has
                 pass
 
 
+def _check_compile_guards(entry, compiler):
+    """Enforce ubeloer_compile.py preflight guards on both cache hits and misses."""
+    if platform.system() != "Linux" or platform.machine() not in ("x86_64", "AMD64"):
+        raise ValueError("The bundled native compiler requires Linux x86-64")
+    if entry.stat().st_size > ubeloer_compile.MAX_SOURCE_BYTES:
+        raise ValueError(
+            f"Source exceeds the native limit of {ubeloer_compile.MAX_SOURCE_BYTES} bytes"
+        )
+    if not compiler.is_file() or not os.access(compiler, os.X_OK):
+        raise ValueError("Compiler is missing or not executable")
+
+
 def build(manifest, output, cache_dir=None):
     manifest = manifest.resolve()
     root = manifest.parent
@@ -212,6 +226,7 @@ def build(manifest, output, cache_dir=None):
         raise ValueError("Output directory must be new and its parent must exist")
     cache_root = _prepare_cache_root(cache_dir)
     compiler = default_compiler()
+    _check_compile_guards(entry, compiler)
     compiler_hash = digest(compiler)
     hashes = {name: digest(path) for name, path in sorted(zip(names, paths))}
     key = (

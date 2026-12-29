@@ -359,6 +359,54 @@ class BuildContracts(unittest.TestCase):
         self.assertEqual((entry_dir / "program").stat().st_ino, staged_swapped["prog_ino"])
         verify(entry_dir, project_root=self.root, check_compiler=True)
 
+    def test_cache_hit_enforces_compile_wrapper_guards(self):
+        """Cache hits must enforce the same platform, source-size, and executable-compiler
+        guards as ubeloer_compile.py enforces on cache misses."""
+        cache_dir = self.root / "guard_cache"
+        seed = build(self.manifest, self.root / "seed", cache_dir=cache_dir)
+        verify(seed, project_root=self.root, check_compiler=True)
+
+        # 1. Non-Linux OS fails closed even with a valid pre-populated cache
+        bad_os = self.root / "bad_os"
+        with mock.patch.object(ubeloer_build.platform, "system", return_value="Darwin"):
+            with self.assertRaisesRegex(ValueError, "Linux x86-64"):
+                build(self.manifest, bad_os, cache_dir=cache_dir)
+        self.assertFalse(bad_os.exists())
+
+        # 2. Non-x86_64 architecture fails closed even with a valid pre-populated cache
+        bad_arch = self.root / "bad_arch"
+        with mock.patch.object(ubeloer_build.platform, "machine", return_value="aarch64"):
+            with self.assertRaisesRegex(ValueError, "Linux x86-64"):
+                build(self.manifest, bad_arch, cache_dir=cache_dir)
+        self.assertFalse(bad_arch.exists())
+
+        # 3. Entry source exceeding MAX_SOURCE_BYTES fails closed on cache hit
+        bad_size = self.root / "bad_size"
+        with mock.patch.object(ubeloer_build.ubeloer_compile, "MAX_SOURCE_BYTES", 4):
+            with self.assertRaisesRegex(ValueError, "Source exceeds the native limit"):
+                build(self.manifest, bad_size, cache_dir=cache_dir)
+        self.assertFalse(bad_size.exists())
+
+        # 4. Non-executable compiler (same bytes/SHA as cached key) fails closed on cache hit
+        nonexec_compiler = self.root / "nonexec_compiler"
+        nonexec_compiler.write_bytes(ubeloer_build.default_compiler().read_bytes())
+        nonexec_compiler.chmod(0o644)
+        bad_comp = self.root / "bad_comp"
+        with mock.patch.object(ubeloer_build, "default_compiler", return_value=nonexec_compiler):
+            with self.assertRaisesRegex(ValueError, "Compiler is missing or not executable"):
+                build(self.manifest, bad_comp, cache_dir=cache_dir)
+        self.assertFalse(bad_comp.exists())
+
+        # 5. Normal warm cache hit still succeeds without invoking subprocess.run
+        warm = self.root / "warm"
+        with mock.patch.object(
+            ubeloer_build.subprocess, "run", side_effect=AssertionError("expected warm cache hit")
+        ):
+            build(self.manifest, warm, cache_dir=cache_dir)
+        verify(warm, project_root=self.root, check_compiler=True)
+        self.assertEqual((warm / "program").read_bytes(), (seed / "program").read_bytes())
+        self.assertEqual((warm / "build.json").read_bytes(), (seed / "build.json").read_bytes())
+
 
 if __name__ == "__main__":
     unittest.main()
