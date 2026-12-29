@@ -1436,6 +1436,34 @@ def _emit_start_harness(
     return bytes(buf), call_rel32_pos
 
 
+_MAX_ENTRY_ARGS = 64
+_MIN_I64 = -(1 << 63)
+_MAX_U64 = (1 << 64) - 1
+
+
+def _validate_entry_args(args: Optional[List[int]]) -> List[int]:
+    if args is None:
+        return []
+    if not isinstance(args, (list, tuple)):
+        raise MaterializeError("Entry args must be a list or tuple of 64-bit integers")
+    if len(args) > _MAX_ENTRY_ARGS:
+        raise MaterializeError(
+            f"Too many entry arguments ({len(args)} > {_MAX_ENTRY_ARGS})"
+        )
+    validated: List[int] = []
+    for idx, val in enumerate(args):
+        if isinstance(val, bool) or not isinstance(val, int):
+            raise MaterializeError(
+                f"Entry argument {idx} must be an int (got {type(val).__name__})"
+            )
+        if val < _MIN_I64 or val > _MAX_U64:
+            raise MaterializeError(
+                f"Entry argument {idx} value {val} outside 64-bit integer range [{_MIN_I64}, {_MAX_U64}]"
+            )
+        validated.append(val)
+    return validated
+
+
 def materialize_crate_to_elf64(
     crate: MicroopCrate,
     entry: str,
@@ -1447,12 +1475,17 @@ def materialize_crate_to_elf64(
     if len(crate.modules) != 1:
         raise MaterializeError("Multi-module MOM crates are not yet supported by native_materialize")
     mod = crate.modules[0]
-    fn_ids_to_name = {idx: fn.name for idx, fn in enumerate(mod.functions)}
-    fn_names = {fn.name for fn in mod.functions}
+    fn_ids_to_name: Dict[int, str] = {}
+    fn_names: set[str] = set()
+    for idx, fn in enumerate(mod.functions):
+        if fn.name in fn_names:
+            raise MaterializeError(f"Duplicate function name '{fn.name}' in module '{mod.name}'")
+        fn_names.add(fn.name)
+        fn_ids_to_name[idx] = fn.name
     if entry not in fn_names:
         raise MaterializeError(f"Entry function '{entry}' not found in crate")
 
-    call_args = list(args) if args is not None else []
+    call_args = _validate_entry_args(args)
     start_stub, start_call_pos = _emit_start_harness(crate.target, call_args)
 
     code_blob = bytearray(start_stub)

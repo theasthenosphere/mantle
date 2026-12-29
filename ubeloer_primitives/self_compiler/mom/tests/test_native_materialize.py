@@ -2735,6 +2735,71 @@ int64_t qdot_relu_packed(uint64_t w_pack, uint64_t x_pack, int64_t bias) {
                     self.assertEqual(_run_materialized_native(elf_crate, entry, args), oracle)
                     self.assertEqual(_run_materialized_native(pe_crate, entry, args), oracle)
 
+    def test_duplicate_function_names_and_entry_arg_validation_fail_closed(self) -> None:
+        """Duplicate function names and malformed/out-of-range/excessive entry args fail closed."""
+        rax = Operand.reg(PhysReg(RegClass.GPR, 0))
+        fn_a = MicroopFn(name="dup_fn", microops=[Microop(MicroopKind.LOAD_IMM, [rax, Operand.imm(1)]), Microop(MicroopKind.RET, [])])
+        fn_b = MicroopFn(name="dup_fn", microops=[Microop(MicroopKind.LOAD_IMM, [rax, Operand.imm(2)]), Microop(MicroopKind.RET, [])])
+        dup_crate = MicroopCrate(
+            name="dup_c",
+            target=Target.X86_64Linux,
+            modules=[MicroopModule(name="dup_m", functions=[fn_a, fn_b], data_segment=DataSegment(data=b""))],
+        )
+        with self.assertRaisesRegex(MaterializeError, "Duplicate function name 'dup_fn'"):
+            materialize_crate_to_elf64(dup_crate, "dup_fn")
+
+        ok_crate = MicroopCrate(
+            name="ok_c",
+            target=Target.X86_64Linux,
+            modules=[MicroopModule(name="ok_m", functions=[fn_a], data_segment=DataSegment(data=b""))],
+        )
+        bad_arg_cases = [
+            ("bool_true", [True], "must be an int"),
+            ("bool_false", [False], "must be an int"),
+            ("str_arg", ["42"], "must be an int"),
+            ("float_arg", [1.5], "must be an int"),
+            ("none_arg", [None], "must be an int"),
+            ("non_seq", "123", "must be a list or tuple"),
+            ("below_i64_min", [-(1 << 63) - 1], "outside 64-bit integer range"),
+            ("above_u64_max", [1 << 64], "outside 64-bit integer range"),
+            ("too_many_args", [0] * 65, "Too many entry arguments"),
+        ]
+        for label, bad_args, regex in bad_arg_cases:
+            with self.subTest(case=label):
+                with self.assertRaisesRegex(MaterializeError, regex):
+                    materialize_crate_to_elf64(ok_crate, "dup_fn", bad_args)  # type: ignore[arg-type]
+
+    def test_64bit_edge_args_and_8arg_sysv_win64_stack_parity(self) -> None:
+        """Exact 64-bit boundary values (-2^63, 2^63-1, 2^64-1) and 8-argument SysV/Win64
+        stack-argument passing match interpreter and native ELF64 execution."""
+        c_src = """
+#include <stdint.h>
+uint64_t weighted_sum8(
+    uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3,
+    uint64_t a4, uint64_t a5, uint64_t a6, uint64_t a7
+) {
+    return a0 + a1 * 2ULL + a2 * 3ULL + a3 * 5ULL
+         + a4 * 7ULL + a5 * 11ULL + a6 * 13ULL + a7 * 17ULL;
+}
+"""
+        elf_bytes = _compile_linux_elf_obj(c_src, "O2")
+        pe_bytes = _compile_win64_c_to_pe(c_src, "O2", pic=True)
+        _, elf_crate = lift_dropin_binary(elf_bytes, module_name="sum8_elf")
+        _, pe_crate = lift_dropin_binary(pe_bytes, module_name="sum8_pe")
+
+        arg_sets = [
+            [1, 2, 3, 4, 5, 6, 7, 8],
+            [-(1 << 63), (1 << 63) - 1, (1 << 64) - 1, 0, -1, 42, -(1 << 63), (1 << 64) - 1],
+            [0x1111111111111111, 0x2222222222222222, 0x3333333333333333, 0x4444444444444444,
+             0x5555555555555555, 0x6666666666666666, 0x7777777777777777, 0x8888888888888888],
+        ]
+        for args in arg_sets:
+            with self.subTest(args=args):
+                oracle = run_dropin_crate(elf_crate, "weighted_sum8", args)
+                self.assertEqual(run_dropin_crate(pe_crate, "weighted_sum8", args), oracle)
+                self.assertEqual(_run_materialized_native(elf_crate, "weighted_sum8", args), oracle)
+                self.assertEqual(_run_materialized_native(pe_crate, "weighted_sum8", args), oracle)
+
 
 if __name__ == "__main__":
     unittest.main()
