@@ -31,7 +31,7 @@ _CACHE_META_KEYS = frozenset({
 })
 
 
-def default_compiler():
+def _default_compiler_with_digest():
     relative = (COMPILER_ROOT / "tools/CURRENT_SEED").read_text().strip()
     path = (COMPILER_ROOT / relative).resolve()
     if not path.is_relative_to(COMPILER_ROOT.resolve()):
@@ -39,9 +39,17 @@ def default_compiler():
     sums = path.parent / "SHA256SUMS"
     entries = dict(line.split(maxsplit=1)[::-1] for line in sums.read_text().splitlines() if line.strip())
     expected = entries.get(path.name)
-    if not expected or hashlib.sha256(path.read_bytes()).hexdigest() != expected:
+    actual = hashlib.sha256(path.read_bytes()).hexdigest() if expected else None
+    if not expected or actual != expected:
         raise ValueError("Compiler checksum does not match SHA256SUMS")
-    return path
+    return path, actual
+
+
+def default_compiler():
+    return _default_compiler_with_digest()[0]
+
+
+_DEFAULT_COMPILER_FN = default_compiler
 
 
 def validate_linux_elf(path):
@@ -309,8 +317,14 @@ def build(a, compiler_output, cache_info=None):
             raise BuildError("U1004", "output", "Output directory does not exist")
     if a.timeout <= 0:
         raise BuildError("U1006", "configuration", "Timeout must be positive")
+    compiler_sha256 = None
     try:
-        compiler = a.compiler.resolve() if a.compiler else default_compiler()
+        if a.compiler:
+            compiler = a.compiler.resolve()
+        elif default_compiler is _DEFAULT_COMPILER_FN:
+            compiler, compiler_sha256 = _default_compiler_with_digest()
+        else:
+            compiler = default_compiler()
         if not compiler.is_file() or not os.access(compiler, os.X_OK):
             raise ValueError("Compiler is missing or not executable")
     except (OSError, ValueError) as e:
@@ -342,7 +356,9 @@ def build(a, compiler_output, cache_info=None):
     expected_identity = None
     entry_name = None
     if use_cache:
-        expected_identity = _cache_identity(_digest(src), _digest(compiler), _wrapper_digest())
+        if compiler_sha256 is None:
+            compiler_sha256 = _digest(compiler)
+        expected_identity = _cache_identity(_digest(src), compiler_sha256, _wrapper_digest())
         entry_name = _cache_entry_name(expected_identity)
     with tempfile.TemporaryDirectory(prefix=".ubeloer-build-", dir=out.parent) as tmp:
         binary = Path(tmp) / "program"

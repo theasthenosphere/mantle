@@ -407,6 +407,36 @@ class BuildContracts(unittest.TestCase):
         self.assertEqual((warm / "program").read_bytes(), (seed / "program").read_bytes())
         self.assertEqual((warm / "build.json").read_bytes(), (seed / "build.json").read_bytes())
 
+    def test_cache_hit_hashes_default_seed_once_and_preserves_cache_key(self):
+        cache_dir = self.root / "single_pass_build_cache"
+        seed_out = build(self.manifest, self.root / "seed_out", cache_dir=cache_dir)
+        seed_path, _ = ubeloer_build.ubeloer_compile._default_compiler_with_digest()
+
+        digested_paths = []
+        real_digest = ubeloer_build.digest
+
+        def spy_digest(path):
+            digested_paths.append(Path(path).resolve())
+            return real_digest(path)
+
+        warm_out = self.root / "warm_single_pass"
+        with mock.patch.object(
+            ubeloer_build.ubeloer_compile,
+            "_default_compiler_with_digest",
+            wraps=ubeloer_build.ubeloer_compile._default_compiler_with_digest,
+        ) as spy_seed, mock.patch.object(
+            ubeloer_build, "digest", side_effect=spy_digest
+        ), mock.patch.object(
+            ubeloer_build.subprocess, "run", side_effect=AssertionError("expected warm cache hit")
+        ):
+            build(self.manifest, warm_out, cache_dir=cache_dir)
+
+        self.assertEqual(spy_seed.call_count, 1)
+        self.assertNotIn(seed_path.resolve(), digested_paths)
+        verify(warm_out, project_root=self.root, check_compiler=True)
+        self.assertEqual((warm_out / "program").read_bytes(), (seed_out / "program").read_bytes())
+        self.assertEqual((warm_out / "build.json").read_bytes(), (seed_out / "build.json").read_bytes())
+
 
 if __name__ == "__main__":
     unittest.main()

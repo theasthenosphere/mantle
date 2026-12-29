@@ -225,9 +225,14 @@ def build(manifest, output, cache_dir=None):
     if output.exists() or not output.parent.is_dir():
         raise ValueError("Output directory must be new and its parent must exist")
     cache_root = _prepare_cache_root(cache_dir)
-    compiler = default_compiler()
+    if default_compiler is ubeloer_compile.default_compiler:
+        compiler, compiler_hash = ubeloer_compile._default_compiler_with_digest()
+    else:
+        compiler = default_compiler()
+        compiler_hash = None
     _check_compile_guards(entry, compiler)
-    compiler_hash = digest(compiler)
+    if compiler_hash is None:
+        compiler_hash = digest(compiler)
     hashes = {name: digest(path) for name, path in sorted(zip(names, paths))}
     key = (
         _cache_key(config["entry"], hashes, compiler_hash, _driver_digest(), _builder_digest())

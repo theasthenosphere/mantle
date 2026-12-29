@@ -485,6 +485,46 @@ class CompileTests(unittest.TestCase):
             self.assertEqual(subprocess.run([str(out_p)]).returncode, 42)
         self.assertEqual(len(hashes), 1)
 
+    def test_cache_hit_hashes_default_seed_once_and_preserves_cache_key(self):
+        import argparse
+        import hashlib
+
+        seed_path, seed_digest = compiler._default_compiler_with_digest()
+        self.assertEqual(seed_path, compiler.default_compiler())
+        self.assertEqual(seed_digest, hashlib.sha256(seed_path.read_bytes()).hexdigest())
+
+        cache_dir = self.root / "single_pass_cache"
+        first = self.cli("--cache-dir", cache_dir, "--diagnostics-format", "json")
+        self.assertEqual(first.returncode, 0, first.stderr)
+        expected_identity = compiler._cache_identity(
+            compiler._digest(self.source), seed_digest, compiler._wrapper_digest()
+        )
+        expected_entry = compiler._cache_entry_name(expected_identity)
+        self.assertTrue((cache_dir / expected_entry).is_dir())
+
+        out_warm = self.root / "prog_single_pass"
+        args = argparse.Namespace(
+            source=self.source, output=out_warm, check=False, timings=False,
+            compiler=None, cache_dir=cache_dir, force=False, timeout=180,
+        )
+        cache_info = {}
+        digested_paths = []
+        real_digest = compiler._digest
+
+        def spy_digest(path):
+            digested_paths.append(Path(path).resolve())
+            return real_digest(path)
+
+        with patch.object(
+            compiler, "_default_compiler_with_digest", wraps=compiler._default_compiler_with_digest
+        ) as spy_seed, patch.object(compiler, "_digest", side_effect=spy_digest):
+            compiler.build(args, {"stdout": "", "stderr": "", "exit_code": None}, cache_info=cache_info)
+
+        self.assertEqual(cache_info["status"], "hit")
+        self.assertEqual(spy_seed.call_count, 1)
+        self.assertNotIn(seed_path.resolve(), digested_paths)
+        self.assertEqual(subprocess.run([str(out_warm)]).returncode, 42)
+
 
 if __name__ == "__main__":
     unittest.main()
