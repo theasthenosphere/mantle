@@ -527,12 +527,55 @@ class CompileTests(unittest.TestCase):
 
     def test_descriptor_bound_reads_reject_fifo_swaps_and_close_fd_on_fdopen_error(self):
         import argparse
-        import concurrent.futures
+        import multiprocessing
         import os
+        import time
 
         def run_with_timeout(fn, timeout=5.0):
-            with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
-                return pool.submit(fn).result(timeout=timeout)
+            ctx = multiprocessing.get_context("fork")
+            parent_conn, child_conn = ctx.Pipe(duplex=False)
+
+            def _worker():
+                try:
+                    res = fn()
+                    child_conn.send(("ok", res))
+                except BaseException as exc:
+                    child_conn.send(("err", type(exc), str(exc)))
+                finally:
+                    child_conn.close()
+
+            proc = ctx.Process(target=_worker)
+            proc.start()
+            child_conn.close()
+            try:
+                proc.join(timeout)
+                if proc.is_alive():
+                    proc.terminate()
+                    proc.join(0.5)
+                    if proc.is_alive():
+                        proc.kill()
+                        proc.join(1.0)
+                    raise TimeoutError(f"isolated worker exceeded {timeout}s timeout")
+                if not parent_conn.poll(0.1):
+                    raise RuntimeError(f"isolated worker exited with code {proc.exitcode} without result")
+                kind, *payload = parent_conn.recv()
+                if kind == "ok":
+                    return payload[0]
+                exc_type, exc_msg = payload
+                raise exc_type(exc_msg)
+            finally:
+                parent_conn.close()
+                if proc.is_alive():
+                    proc.kill()
+                    proc.join(1.0)
+
+        # 0. Meta-proof: deliberate blocking FIFO open (without O_NONBLOCK) is terminated within deadline
+        hang_fifo = self.root / "blocking_proof.fifo"
+        os.mkfifo(hang_fifo)
+        t0 = time.monotonic()
+        with self.assertRaises(TimeoutError):
+            run_with_timeout(lambda: os.open(str(hang_fifo), os.O_RDONLY), timeout=0.2)
+        self.assertLess(time.monotonic() - t0, 2.0)
 
         # 1. Valid symlink to a regular source file works cleanly with --cache-dir
         cache_dir = self.root / "sym_cache"
@@ -551,24 +594,28 @@ class CompileTests(unittest.TestCase):
         real_open = os.open
         swap_src = self.root / "swap_src.ub"
         swap_src.write_text("fn main() -> i32 { 42 }\n")
-        swapped_src = False
 
-        def swap_src_on_open(p, flags, *a, **kw):
-            nonlocal swapped_src
-            if Path(p) == swap_src.resolve() and not swapped_src:
-                swapped_src = True
-                swap_src.unlink()
-                os.mkfifo(swap_src)
-            return real_open(p, flags, *a, **kw)
+        def run_swap_src():
+            swapped = False
 
-        args_swap = argparse.Namespace(
-            source=swap_src, output=self.root / "out_swap", check=False, timings=False,
-            compiler=None, cache_dir=cache_dir, force=False, timeout=180,
-        )
-        with patch.object(compiler.os, "open", side_effect=swap_src_on_open):
-            with self.assertRaisesRegex(ValueError, "not a regular file"):
-                run_with_timeout(lambda: compiler.build(args_swap, {"stdout": "", "stderr": "", "exit_code": None}))
-        self.assertTrue(swapped_src)
+            def swap_src_on_open(p, flags, *a, **kw):
+                nonlocal swapped
+                if Path(p) == swap_src.resolve() and not swapped:
+                    swapped = True
+                    swap_src.unlink()
+                    os.mkfifo(swap_src)
+                return real_open(p, flags, *a, **kw)
+
+            args_swap = argparse.Namespace(
+                source=swap_src, output=self.root / "out_swap", check=False, timings=False,
+                compiler=None, cache_dir=cache_dir, force=False, timeout=180,
+            )
+            with patch.object(compiler.os, "open", side_effect=swap_src_on_open):
+                compiler.build(args_swap, {"stdout": "", "stderr": "", "exit_code": None})
+
+        with self.assertRaisesRegex(ValueError, "not a regular file"):
+            run_with_timeout(run_swap_src, timeout=5.0)
+        self.assertTrue(os.path.exists(swap_src) and not swap_src.is_file())
 
         # 3. Forced-swap to FIFO on os.open for default seed inside _default_compiler_with_digest()
         fake_root = self.root / "fake_compiler_root"
@@ -580,22 +627,26 @@ class CompileTests(unittest.TestCase):
         (fake_root / "seeds/SHA256SUMS").write_text(
             f"{compiler._digest_regular_file(fake_seed)}  fake.seed\n"
         )
-        swapped_seed = False
 
-        def swap_seed_on_open(p, flags, *a, **kw):
-            nonlocal swapped_seed
-            if Path(p) == fake_seed.resolve() and not swapped_seed:
-                swapped_seed = True
-                fake_seed.unlink()
-                os.mkfifo(fake_seed)
-            return real_open(p, flags, *a, **kw)
+        def run_swap_seed():
+            swapped = False
 
-        with patch.object(compiler, "COMPILER_ROOT", fake_root), patch.object(
-            compiler.os, "open", side_effect=swap_seed_on_open
-        ):
-            with self.assertRaisesRegex(ValueError, "not a regular file"):
-                run_with_timeout(compiler._default_compiler_with_digest)
-        self.assertTrue(swapped_seed)
+            def swap_seed_on_open(p, flags, *a, **kw):
+                nonlocal swapped
+                if Path(p) == fake_seed.resolve() and not swapped:
+                    swapped = True
+                    fake_seed.unlink()
+                    os.mkfifo(fake_seed)
+                return real_open(p, flags, *a, **kw)
+
+            with patch.object(compiler, "COMPILER_ROOT", fake_root), patch.object(
+                compiler.os, "open", side_effect=swap_seed_on_open
+            ):
+                compiler._default_compiler_with_digest()
+
+        with self.assertRaisesRegex(ValueError, "not a regular file"):
+            run_with_timeout(run_swap_seed, timeout=5.0)
+        self.assertTrue(os.path.exists(fake_seed) and not fake_seed.is_file())
 
         # 4. Ownership-transfer failure in os.fdopen closes the opened fd cleanly
         opened_fds = []

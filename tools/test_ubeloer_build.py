@@ -438,51 +438,102 @@ class BuildContracts(unittest.TestCase):
         self.assertEqual((warm_out / "build.json").read_bytes(), (seed_out / "build.json").read_bytes())
 
     def test_descriptor_bound_reads_reject_fifo_swaps_for_manifest_input_and_build_json(self):
-        import concurrent.futures
+        import multiprocessing
         import os
+        import time
 
         def run_with_timeout(fn, timeout=5.0):
-            with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
-                return pool.submit(fn).result(timeout=timeout)
+            ctx = multiprocessing.get_context("fork")
+            parent_conn, child_conn = ctx.Pipe(duplex=False)
+
+            def _worker():
+                try:
+                    res = fn()
+                    child_conn.send(("ok", res))
+                except BaseException as exc:
+                    child_conn.send(("err", type(exc), str(exc)))
+                finally:
+                    child_conn.close()
+
+            proc = ctx.Process(target=_worker)
+            proc.start()
+            child_conn.close()
+            try:
+                proc.join(timeout)
+                if proc.is_alive():
+                    proc.terminate()
+                    proc.join(0.5)
+                    if proc.is_alive():
+                        proc.kill()
+                        proc.join(1.0)
+                    raise TimeoutError(f"isolated worker exceeded {timeout}s timeout")
+                if not parent_conn.poll(0.1):
+                    raise RuntimeError(f"isolated worker exited with code {proc.exitcode} without result")
+                kind, *payload = parent_conn.recv()
+                if kind == "ok":
+                    return payload[0]
+                exc_type, exc_msg = payload
+                raise exc_type(exc_msg)
+            finally:
+                parent_conn.close()
+                if proc.is_alive():
+                    proc.kill()
+                    proc.join(1.0)
+
+        # 0. Meta-proof: deliberate blocking FIFO open (without O_NONBLOCK) is terminated within deadline
+        hang_fifo = self.root / "build_blocking_proof.fifo"
+        os.mkfifo(hang_fifo)
+        t0 = time.monotonic()
+        with self.assertRaises(TimeoutError):
+            run_with_timeout(lambda: os.open(str(hang_fifo), os.O_RDONLY), timeout=0.2)
+        self.assertLess(time.monotonic() - t0, 2.0)
 
         real_open = os.open
 
         # 1. Forced-swap to FIFO on manifest read in build()
         m_path = self.root / "swap_manifest.toml"
         m_path.write_text(self.manifest.read_text())
-        swapped_m = False
 
-        def swap_manifest_on_open(p, flags, *a, **kw):
-            nonlocal swapped_m
-            if Path(p) == m_path.resolve() and not swapped_m:
-                swapped_m = True
-                m_path.unlink()
-                os.mkfifo(m_path)
-            return real_open(p, flags, *a, **kw)
+        def run_swap_manifest():
+            swapped = False
 
-        with mock.patch.object(ubeloer_build.ubeloer_compile.os, "open", side_effect=swap_manifest_on_open):
-            with self.assertRaisesRegex(ValueError, "not a regular file"):
-                run_with_timeout(lambda: build(m_path, self.root / "out_m_fifo"))
-        self.assertTrue(swapped_m)
+            def swap_manifest_on_open(p, flags, *a, **kw):
+                nonlocal swapped
+                if Path(p) == m_path.resolve() and not swapped:
+                    swapped = True
+                    m_path.unlink()
+                    os.mkfifo(m_path)
+                return real_open(p, flags, *a, **kw)
+
+            with mock.patch.object(ubeloer_build.ubeloer_compile.os, "open", side_effect=swap_manifest_on_open):
+                build(m_path, self.root / "out_m_fifo")
+
+        with self.assertRaisesRegex(ValueError, "not a regular file"):
+            run_with_timeout(run_swap_manifest, timeout=5.0)
+        self.assertTrue(os.path.exists(m_path) and not m_path.is_file())
 
         # 2. Forced-swap to FIFO on declared input digest() in build()
         inp_path = self.root / "main.ub"
         orig_inp = inp_path.read_bytes()
-        swapped_i = False
 
-        def swap_input_on_open(p, flags, *a, **kw):
-            nonlocal swapped_i
-            if Path(p) == inp_path.resolve() and not swapped_i:
-                swapped_i = True
-                inp_path.unlink()
-                os.mkfifo(inp_path)
-            return real_open(p, flags, *a, **kw)
+        def run_swap_input():
+            swapped = False
+
+            def swap_input_on_open(p, flags, *a, **kw):
+                nonlocal swapped
+                if Path(p) == inp_path.resolve() and not swapped:
+                    swapped = True
+                    inp_path.unlink()
+                    os.mkfifo(inp_path)
+                return real_open(p, flags, *a, **kw)
+
+            with mock.patch.object(ubeloer_build.ubeloer_compile.os, "open", side_effect=swap_input_on_open):
+                build(self.manifest, self.root / "out_i_fifo")
 
         try:
-            with mock.patch.object(ubeloer_build.ubeloer_compile.os, "open", side_effect=swap_input_on_open):
-                with self.assertRaisesRegex(ValueError, "not a regular file"):
-                    run_with_timeout(lambda: build(self.manifest, self.root / "out_i_fifo"))
-            self.assertTrue(swapped_i)
+            with self.assertRaisesRegex(ValueError, "not a regular file"):
+                run_with_timeout(run_swap_input, timeout=5.0)
+            self.assertTrue(os.path.exists(inp_path) and not inp_path.is_file())
         finally:
             if inp_path.exists():
                 inp_path.unlink()
@@ -491,20 +542,24 @@ class BuildContracts(unittest.TestCase):
         # 3. Forced-swap to FIFO on build.json read in verify()
         rel_dir = build(self.manifest, self.root / "rel_for_fifo")
         bj_path = (rel_dir / "build.json").resolve()
-        swapped_bj = False
 
-        def swap_bj_on_open(p, flags, *a, **kw):
-            nonlocal swapped_bj
-            if Path(p) == bj_path and not swapped_bj:
-                swapped_bj = True
-                bj_path.unlink()
-                os.mkfifo(bj_path)
-            return real_open(p, flags, *a, **kw)
+        def run_swap_bj():
+            swapped = False
 
-        with mock.patch.object(ubeloer_build.ubeloer_compile.os, "open", side_effect=swap_bj_on_open):
-            with self.assertRaisesRegex(ValueError, "not a regular file"):
-                run_with_timeout(lambda: verify(rel_dir))
-        self.assertTrue(swapped_bj)
+            def swap_bj_on_open(p, flags, *a, **kw):
+                nonlocal swapped
+                if Path(p) == bj_path and not swapped:
+                    swapped = True
+                    bj_path.unlink()
+                    os.mkfifo(bj_path)
+                return real_open(p, flags, *a, **kw)
+
+            with mock.patch.object(ubeloer_build.ubeloer_compile.os, "open", side_effect=swap_bj_on_open):
+                verify(rel_dir)
+
+        with self.assertRaisesRegex(ValueError, "not a regular file"):
+            run_with_timeout(run_swap_bj, timeout=5.0)
+        self.assertTrue(os.path.exists(bj_path) and not bj_path.is_file())
 
 
 if __name__ == "__main__":
