@@ -326,6 +326,25 @@ def _check_gpr(op: Operand) -> int:
     return idx
 
 
+def _check_xmm(op: Operand) -> int:
+    if op.tag != "reg" or not isinstance(op.value, PhysReg) or op.value.cls is not RegClass.XMM:
+        raise MaterializeError(f"Expected XMM operand, got {op!r}")
+    idx = op.value.idx
+    if not (0 <= idx <= 15):
+        raise MaterializeError(f"XMM index out of range: {idx}")
+    return idx
+
+
+def _emit_sse2_rr(
+    buf: bytearray, prefix: int, op2: int, reg: int, rm: int, *, w: int = 0
+) -> None:
+    """Emit reg-reg SSE2 scalar double instruction: prefix [REX] 0F op2 ModRM(3, reg, rm)."""
+    buf.append(prefix)
+    if w or reg >= 8 or rm >= 8:
+        buf.append(_rex(w=w, r=(reg >> 3), b=(rm >> 3)))
+    buf.extend((0x0F, op2, _modrm(3, reg & 7, rm & 7)))
+
+
 def _resolve_regs_with_layout(
     buf: bytearray,
     read_regs: List[int],
@@ -451,6 +470,7 @@ def _compute_flags_live_after(mops: List[Microop]) -> List[bool]:
             elif k in (
                 MicroopKind.CMP_R,
                 MicroopKind.TEST_R,
+                MicroopKind.FCMP,
                 MicroopKind.POPCNT_R,
                 MicroopKind.ATOMIC_FADD,
                 MicroopKind.ATOMIC_CAS,
@@ -1450,6 +1470,62 @@ def _encode_function(
                 _finish_regs(buf, rplan)
             else:
                 raise MaterializeError(f"{fn.name}@{mop_idx}: unsupported CMP_R rhs {ops[1]!r}")
+            continue
+
+        if k in (
+            MicroopKind.FADD,
+            MicroopKind.FSUB,
+            MicroopKind.FMUL,
+            MicroopKind.FDIV,
+            MicroopKind.FMOV,
+            MicroopKind.FCMP,
+        ):
+            if len(ops) != 2:
+                raise MaterializeError(
+                    f"{fn.name}@{mop_idx}: {k.name} expects 2 operands, got {len(ops)}"
+                )
+            dst_x = _check_xmm(ops[0])
+            src_x = _check_xmm(ops[1])
+            if k is MicroopKind.FCMP:
+                # UCOMISD xmm1, xmm2: 66 [REX.RB] 0F 2E /r
+                _emit_sse2_rr(buf, 0x66, 0x2E, dst_x, src_x)
+            else:
+                op2 = {
+                    MicroopKind.FADD: 0x58,  # ADDSD
+                    MicroopKind.FSUB: 0x5C,  # SUBSD
+                    MicroopKind.FMUL: 0x59,  # MULSD
+                    MicroopKind.FDIV: 0x5E,  # DIVSD
+                    MicroopKind.FMOV: 0x10,  # MOVSD xmm1, xmm2
+                }[k]
+                _emit_sse2_rr(buf, 0xF2, op2, dst_x, src_x)
+            continue
+
+        if k is MicroopKind.FCVT_I2F:
+            if len(ops) != 2:
+                raise MaterializeError(
+                    f"{fn.name}@{mop_idx}: FCVT_I2F expects 2 operands, got {len(ops)}"
+                )
+            dst_x = _check_xmm(ops[0])
+            src_g = _check_gpr(ops[1])
+            vmap, rplan = _resolve_regs(buf, [src_g], [])
+            hs = vmap.get(src_g, src_g)
+            # CVTSI2SD xmm1, r64: F2 REX.W(+RB) 0F 2A /r
+            _emit_sse2_rr(buf, 0xF2, 0x2A, dst_x, hs, w=1)
+            _finish_regs(buf, rplan)
+            continue
+
+        if k is MicroopKind.FCVT_F2I:
+            if len(ops) != 2:
+                raise MaterializeError(
+                    f"{fn.name}@{mop_idx}: FCVT_F2I expects 2 operands, got {len(ops)}"
+                )
+            dst_g = _check_gpr(ops[0])
+            src_x = _check_xmm(ops[1])
+            vmap, rplan = _resolve_regs(buf, [], [dst_g])
+            hd = vmap.get(dst_g, dst_g)
+            # CVTTSD2SI r64, xmm2: F2 REX.W(+RB) 0F 2C /r
+            _emit_sse2_rr(buf, 0xF2, 0x2C, hd, src_x, w=1)
+            _finish_regs(buf, rplan)
             continue
 
         if k is MicroopKind.TEST_R:

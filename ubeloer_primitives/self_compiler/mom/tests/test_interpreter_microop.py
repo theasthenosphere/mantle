@@ -367,6 +367,116 @@ class TestMicroopSyscallSimulation:
         assert result > 0  # What: Should be a valid heap address.
 
 
+class TestMicroopInterpreterFloatF64:
+    """What: Direct interpreter regression tests for IEEE-754 FDIV and FCVT_I2F/FCVT_F2I."""
+
+    def _make_fn(self, microops):
+        fn = MicroopFn(name="main", microops=microops)
+        mod = MicroopModule(name="test", functions=[fn], data_segment=DataSegment())
+        return MicroopCrate(name="test", modules=[mod])
+
+    def test_fcvt_i2f_and_f2i_truncation_and_boundaries(self):
+        import math
+        from ubeloer_primitives.self_compiler.mom.microop import PhysReg, RegClass
+
+        xmm0 = Operand.reg(PhysReg(RegClass.XMM, 0))
+        xmm1 = Operand.reg(PhysReg(RegClass.XMM, 1))
+        xmm15 = Operand.reg(PhysReg(RegClass.XMM, 15))
+        rax = Operand.reg(RAX)
+        rdi = Operand.reg(RDI)
+        rsi = Operand.reg(RSI)
+
+        # Signed i64 -> f64 -> fdiv -> trunc toward zero -> i64
+        crate = self._make_fn([
+            Microop(MicroopKind.FCVT_I2F, (xmm0, rdi)),
+            Microop(MicroopKind.FCVT_I2F, (xmm15, rsi)),
+            Microop(MicroopKind.FDIV, (xmm0, xmm15)),
+            Microop(MicroopKind.FCVT_F2I, (rax, xmm0)),
+            Microop(MicroopKind.RET, ()),
+        ])
+        interp = MicroopInterpreter()
+        assert interp.run(crate, "main", [7, 2]) == 3
+        assert interp.run(crate, "main", [-7, 2]) == -3
+        assert interp.run(crate, "main", [0, -1]) == 0
+        assert interp.run(crate, "main", [-(1 << 63), 1]) == -(1 << 63)
+        assert interp.run(crate, "main", [(1 << 63) - 1024, 1]) == (1 << 63) - 1024
+
+        # Out-of-range (+2^63, -2^63*2, +inf, -inf, NaN) -> x86 CVTTSD2SI indefinite (-2^63)
+        indef = -(1 << 63)
+        for num, den in ((1, 0), (-1, 0), (0, 0)):
+            assert interp.run(crate, "main", [num, den]) == indef
+
+        # +2^63 via (2^62) + (2^62) -> exactly +9223372036854775808.0 -> indefinite
+        overflow_crate = self._make_fn([
+            Microop(MicroopKind.FCVT_I2F, (xmm0, rdi)),
+            Microop(MicroopKind.FMOV, (xmm1, xmm0)),
+            Microop(MicroopKind.FADD, (xmm0, xmm1)),
+            Microop(MicroopKind.FCVT_F2I, (rax, xmm0)),
+            Microop(MicroopKind.RET, ()),
+        ])
+        assert interp.run(overflow_crate, "main", [1 << 62]) == indef
+        assert interp.run(overflow_crate, "main", [-(1 << 63)]) == indef  # -2^64 -> indefinite
+
+    def test_fdiv_ieee754_signed_zero_infinities_and_nan(self):
+        import math
+        from ubeloer_primitives.self_compiler.mom.microop import PhysReg, RegClass
+
+        xmm0 = Operand.reg(PhysReg(RegClass.XMM, 0))
+        xmm1 = Operand.reg(PhysReg(RegClass.XMM, 1))
+        xmm2 = Operand.reg(PhysReg(RegClass.XMM, 2))
+        rdi = Operand.reg(RDI)
+        rsi = Operand.reg(RSI)
+        rdx = Operand.reg(RDX)
+
+        # Build signed zero via 0.0 / (-1.0) = -0.0, then divide rdi by it.
+        crate = self._make_fn([
+            Microop(MicroopKind.FCVT_I2F, (xmm0, rdi)),   # numerator
+            Microop(MicroopKind.FCVT_I2F, (xmm1, rsi)),   # 0
+            Microop(MicroopKind.FCVT_I2F, (xmm2, rdx)),   # +1 or -1 -> gives +0.0 or -0.0
+            Microop(MicroopKind.FDIV, (xmm1, xmm2)),      # xmm1 = +/-0.0
+            Microop(MicroopKind.FDIV, (xmm0, xmm1)),      # xmm0 = num / (+/-0.0)
+            Microop(MicroopKind.RET, ()),
+        ])
+        interp = MicroopInterpreter()
+        interp.run(crate, "main", [1, 0, 1])
+        assert math.isinf(interp._xmms[0]) and interp._xmms[0] > 0.0
+        interp.run(crate, "main", [1, 0, -1])
+        assert math.isinf(interp._xmms[0]) and interp._xmms[0] < 0.0
+        interp.run(crate, "main", [-1, 0, 1])
+        assert math.isinf(interp._xmms[0]) and interp._xmms[0] < 0.0
+        interp.run(crate, "main", [-1, 0, -1])
+        assert math.isinf(interp._xmms[0]) and interp._xmms[0] > 0.0
+        interp.run(crate, "main", [0, 0, 1])
+        assert math.isnan(interp._xmms[0])
+        interp.run(crate, "main", [0, 0, -1])
+        assert math.isnan(interp._xmms[0])
+
+    def test_fcvt_fail_closed_malformed_operands(self):
+        import pytest
+        from ubeloer_primitives.self_compiler.mom.microop import PhysReg, RegClass
+        from ubeloer_primitives.self_compiler.mom.interpreter import MicroopRuntimeError
+
+        xmm0 = Operand.reg(PhysReg(RegClass.XMM, 0))
+        xmm16 = Operand.reg(PhysReg(RegClass.XMM, 16))
+        rax = Operand.reg(RAX)
+        bad_ops = [
+            Microop(MicroopKind.FCVT_I2F, (xmm0,)),
+            Microop(MicroopKind.FCVT_I2F, (rax, rax)),
+            Microop(MicroopKind.FCVT_I2F, (xmm0, xmm0)),
+            Microop(MicroopKind.FCVT_I2F, (xmm16, rax)),
+            Microop(MicroopKind.FCVT_I2F, (xmm0, Operand.imm(1))),
+            Microop(MicroopKind.FCVT_F2I, (rax,)),
+            Microop(MicroopKind.FCVT_F2I, (xmm0, xmm0)),
+            Microop(MicroopKind.FCVT_F2I, (rax, rax)),
+            Microop(MicroopKind.FCVT_F2I, (rax, xmm16)),
+            Microop(MicroopKind.FCVT_F2I, (rax, Operand.imm(1))),
+        ]
+        for mop in bad_ops:
+            crate = self._make_fn([mop, Microop(MicroopKind.RET, ())])
+            with pytest.raises(MicroopRuntimeError):
+                MicroopInterpreter().run(crate, "main")
+
+
 # =============================================================================
 # FOOTER
 # =============================================================================

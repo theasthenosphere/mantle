@@ -23,6 +23,7 @@ Depends on: __future__, dataclasses, typing, struct, sys, os, ubeloer_primitives
 from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Tuple
+import math
 import struct
 
 import sys
@@ -566,7 +567,50 @@ class MicroopInterpreter:
         if k == MicroopKind.FMUL:
             return self._binary_xmm(ops, lambda a, b: a * b)
         if k == MicroopKind.FDIV:
-            return self._binary_xmm(ops, lambda a, b: a / b if b != 0 else 0.0)
+            def _ieee_fdiv(a: float, b: float) -> float:
+                if b == 0.0:
+                    if math.isnan(a) or a == 0.0:
+                        return float("nan")
+                    sign = math.copysign(1.0, a) * math.copysign(1.0, b)
+                    return math.copysign(math.inf, sign)
+                return a / b
+            return self._binary_xmm(ops, _ieee_fdiv)
+        if k == MicroopKind.FCVT_I2F:
+            if len(ops) != 2:
+                raise MicroopRuntimeError(f"FCVT_I2F expects 2 operands, got {len(ops)}")
+            if ops[0].tag != "reg" or ops[1].tag != "reg":
+                raise MicroopRuntimeError(f"FCVT_I2F requires register operands, got {ops!r}")
+            dst = self._resolve_reg(ops[0])
+            src = self._resolve_reg(ops[1])
+            if dst.cls != RegClass.XMM or not (0 <= dst.idx < len(self._xmms)):
+                raise MicroopRuntimeError(f"FCVT_I2F destination must be XMM0..XMM15, got {dst!r}")
+            if src.cls not in (RegClass.GPR, RegClass.STACK):
+                raise MicroopRuntimeError(f"FCVT_I2F source must be GPR/STACK, got {src!r}")
+            self._xmms[dst.idx] = float(self._read_gpr(src))
+            return None
+        if k == MicroopKind.FCVT_F2I:
+            if len(ops) != 2:
+                raise MicroopRuntimeError(f"FCVT_F2I expects 2 operands, got {len(ops)}")
+            if ops[0].tag != "reg" or ops[1].tag != "reg":
+                raise MicroopRuntimeError(f"FCVT_F2I requires register operands, got {ops!r}")
+            dst = self._resolve_reg(ops[0])
+            src = self._resolve_reg(ops[1])
+            if dst.cls not in (RegClass.GPR, RegClass.STACK):
+                raise MicroopRuntimeError(f"FCVT_F2I destination must be GPR/STACK, got {dst!r}")
+            if src.cls != RegClass.XMM or not (0 <= src.idx < len(self._xmms)):
+                raise MicroopRuntimeError(f"FCVT_F2I source must be XMM0..XMM15, got {src!r}")
+            val = self._xmms[src.idx]
+            if (
+                math.isnan(val)
+                or math.isinf(val)
+                or val < -9223372036854775808.0
+                or val >= 9223372036854775808.0
+            ):
+                # x86-64 CVTTSD2SI r64, xmm indefinite integer value (0x8000000000000000)
+                self._write_gpr(dst, -0x8000000000000000)
+            else:
+                self._write_gpr(dst, int(val))
+            return None
         if k == MicroopKind.FNEG:
             dst = self._resolve_reg(ops[0])
             if dst.cls == RegClass.XMM:

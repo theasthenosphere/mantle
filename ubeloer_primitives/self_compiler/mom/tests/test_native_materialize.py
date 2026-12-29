@@ -497,10 +497,10 @@ class NativeMaterializeTests(unittest.TestCase):
         self.assertEqual(_run_materialized_native(crate, "canary_fn", [77]), 77)
 
     def test_fail_closed_on_unsupported_microop_and_missing_entry(self) -> None:
-        fn = MicroopFn(name="bad", microops=[Microop(kind=MicroopKind.FADD, operands=[])])
+        fn = MicroopFn(name="bad", microops=[Microop(kind=MicroopKind.FNEG, operands=[])])
         mod = MicroopModule(name="m", functions=[fn], data_segment=DataSegment(data=b""))
         crate = MicroopCrate(name="c", target=Target.X86_64Linux, modules=[mod])
-        with self.assertRaisesRegex(MaterializeError, "unsupported MicroopKind FADD"):
+        with self.assertRaisesRegex(MaterializeError, "unsupported MicroopKind FNEG"):
             materialize_crate_to_elf64(crate, "bad")
         with self.assertRaisesRegex(MaterializeError, "Entry function 'missing' not found"):
             materialize_crate_to_elf64(crate, "missing")
@@ -761,8 +761,8 @@ uint64_t rotate_mix(uint64_t x, uint64_t k) {
 
         # Other unsupported MOM ops must remain explicitly fail-closed
         for unsupported_kind in (
-            MicroopKind.FMUL,
-            MicroopKind.FDIV,
+            MicroopKind.FNEG,
+            MicroopKind.FLOAD,
         ):
             with self.subTest(kind=unsupported_kind.name):
                 fn = MicroopFn(
@@ -3578,6 +3578,188 @@ int64_t qdot_table(uint64_t x_pack, int64_t bias) {
         ])
         with self.assertRaisesRegex(MaterializeError, "register shift count must be RCX/CL"):
             materialize_crate_to_elf64(non_rcx_crate, "non_rcx_shift")
+
+    def test_scalar_f64_sse2_parity_nan_signed_zero_conversions_and_fail_closed(self) -> None:
+        """All 8 scalar f64 microops (FADD, FSUB, FMUL, FDIV, FMOV, FCMP, FCVT_I2F, FCVT_F2I)
+        match MicroopInterpreter on native x86-64 across XMM0..XMM15, GPR0..15 + virtual GPRs,
+        IEEE-754 signed zero & div-by-zero, NaN/ordered CC_P/CC_NP, live-flag preservation,
+        conversion boundaries, and fail-closed malformed operands."""
+        rax = Operand.reg(PhysReg(RegClass.GPR, 0))
+        rdi = Operand.reg(PhysReg(RegClass.GPR, 7))
+        rsi = Operand.reg(PhysReg(RegClass.GPR, 6))
+        rdx = Operand.reg(PhysReg(RegClass.GPR, 2))
+        rcx = Operand.reg(PhysReg(RegClass.GPR, 1))
+        r12 = Operand.reg(PhysReg(RegClass.GPR, 12))
+        g16 = Operand.reg(PhysReg(RegClass.GPR, 16))
+        g17 = Operand.reg(PhysReg(RegClass.GPR, 17))
+        xmm0 = Operand.reg(PhysReg(RegClass.XMM, 0))
+        xmm1 = Operand.reg(PhysReg(RegClass.XMM, 1))
+        xmm2 = Operand.reg(PhysReg(RegClass.XMM, 2))
+        xmm8 = Operand.reg(PhysReg(RegClass.XMM, 8))
+        xmm15 = Operand.reg(PhysReg(RegClass.XMM, 15))
+        xmm16 = Operand.reg(PhysReg(RegClass.XMM, 16))
+
+        def _make_crate(name: str, mops: list[Microop]) -> MicroopCrate:
+            return MicroopCrate(
+                name=name,
+                target=Target.X86_64Linux,
+                modules=[MicroopModule(
+                    name="m",
+                    functions=[MicroopFn(name=name, microops=mops)],
+                    data_segment=DataSegment(data=b""),
+                )],
+            )
+
+        # 1. Arithmetic (FADD/FSUB/FMUL/FDIV/FMOV) + FCVT_I2F/FCVT_F2I across low/high XMM & virtual GPRs
+        #    Computes trunc(((a + b) * (c - b)) / d) using XMM0, XMM8, XMM15, g16, g17, R12.
+        arith_crate = _make_crate("f64_arith_vreg", [
+            Microop(MicroopKind.MOV_R, [g16, rdi]),
+            Microop(MicroopKind.MOV_R, [r12, rsi]),
+            Microop(MicroopKind.FCVT_I2F, [xmm0, g16]),     # xmm0 = a
+            Microop(MicroopKind.FCVT_I2F, [xmm8, r12]),     # xmm8 = b
+            Microop(MicroopKind.FCVT_I2F, [xmm15, rdx]),    # xmm15 = c
+            Microop(MicroopKind.FMOV, [xmm1, xmm0]),        # xmm1 = a
+            Microop(MicroopKind.FADD, [xmm1, xmm8]),        # xmm1 = a + b
+            Microop(MicroopKind.FSUB, [xmm15, xmm8]),       # xmm15 = c - b
+            Microop(MicroopKind.FMUL, [xmm1, xmm15]),       # xmm1 = (a + b) * (c - b)
+            Microop(MicroopKind.FCVT_I2F, [xmm2, rcx]),     # xmm2 = d
+            Microop(MicroopKind.FDIV, [xmm1, xmm2]),        # xmm1 = ((a+b)*(c-b))/d
+            Microop(MicroopKind.FCVT_F2I, [g17, xmm1]),
+            Microop(MicroopKind.MOV_R, [rax, g17]),
+            Microop(MicroopKind.RET, []),
+        ])
+        for args in (
+            [10, 3, 20, 4],
+            [-15, 4, 2, 3],
+            [7, 0, 1, 2],
+            [-7, 0, 1, 2],
+            [1, 0, 1, 0],     # +inf -> indefinite
+            [-1, 0, 1, 0],    # -inf -> indefinite
+            [0, 0, 0, 0],     # 0/0 -> NaN -> indefinite
+            [-(1 << 63), 0, 1, 1],
+            [(1 << 63) - 1024, 0, 1, 1],
+            [1 << 62, 1 << 62, 1, 1],  # +2^63 -> indefinite
+        ):
+            with self.subTest(arith_args=args):
+                oracle = run_dropin_crate(arith_crate, "f64_arith_vreg", args)
+                native = _run_materialized_native(arith_crate, "f64_arith_vreg", args)
+                self.assertEqual(native, oracle)
+
+        # 2. Signed-zero parity:
+        #    a) -0.0 == +0.0 under FCMP (CC_EQ=1, CC_P=0)
+        #    b) 1.0 / (-0.0) = -inf < 0.0 vs 1.0 / (+0.0) = +inf > 0.0 under FCMP (CC_ULT)
+        sz_crate = _make_crate("f64_signed_zero", [
+            Microop(MicroopKind.LOAD_IMM, [rax, Operand.imm(0)]),
+            Microop(MicroopKind.FCVT_I2F, [xmm0, rax]),     # xmm0 = +0.0
+            Microop(MicroopKind.FCVT_I2F, [xmm1, rdi]),     # xmm1 = denom_sign (+1 or -1)
+            Microop(MicroopKind.FMOV, [xmm8, xmm0]),        # xmm8 = +0.0
+            Microop(MicroopKind.FDIV, [xmm8, xmm1]),        # xmm8 = +0.0 or -0.0
+            Microop(MicroopKind.FCVT_I2F, [xmm2, rsi]),     # xmm2 = num (+1 or -1)
+            Microop(MicroopKind.FDIV, [xmm2, xmm8]),        # xmm2 = num / (+/-0.0) = +/-inf
+            Microop(MicroopKind.FCMP, [xmm2, xmm0]),        # compare +/-inf vs 0.0
+            Microop(MicroopKind.BR_IF, [Operand.label(11), Operand.cond(CC_ULT)]),
+            Microop(MicroopKind.LOAD_IMM, [rax, Operand.imm(100)]),  # +inf
+            Microop(MicroopKind.RET, []),
+            Microop(MicroopKind.LOAD_IMM, [rax, Operand.imm(200)]),  # -inf
+            Microop(MicroopKind.RET, []),
+        ])
+        for denom_sign, num, expected in ((1, 1, 100), (-1, 1, 200), (1, -1, 200), (-1, -1, 100)):
+            with self.subTest(denom_sign=denom_sign, num=num):
+                oracle = run_dropin_crate(sz_crate, "f64_signed_zero", [denom_sign, num])
+                native = _run_materialized_native(sz_crate, "f64_signed_zero", [denom_sign, num])
+                self.assertEqual(oracle, expected)
+                self.assertEqual(native, oracle)
+
+        # 3. FCMP ordered & unordered (NaN) parity across all 8 UCOMISD-defined condition codes
+        #    (CC_EQ, CC_NE, CC_UGT, CC_ULT, CC_UGE, CC_ULE, CC_P, CC_NP).
+        #    Args: (a_num, a_den, b_num, b_den) so (0, 0) produces NaN!
+        from ubeloer_primitives.self_compiler.mom.microop import CC_UGT, CC_UGE, CC_ULE
+        for cc_name, cc in (
+            ("eq", CC_EQ),
+            ("ne", CC_NE),
+            ("ugt", CC_UGT),
+            ("ult", CC_ULT),
+            ("uge", CC_UGE),
+            ("ule", CC_ULE),
+            ("p", CC_P),
+            ("np", CC_NP),
+        ):
+            fcmp_crate = _make_crate(f"fcmp_{cc_name}", [
+                Microop(MicroopKind.FCVT_I2F, [xmm0, rdi]),
+                Microop(MicroopKind.FCVT_I2F, [xmm1, rsi]),
+                Microop(MicroopKind.FDIV, [xmm0, xmm1]),    # a = a_num / a_den
+                Microop(MicroopKind.FCVT_I2F, [xmm8, rdx]),
+                Microop(MicroopKind.FCVT_I2F, [xmm15, rcx]),
+                Microop(MicroopKind.FDIV, [xmm8, xmm15]),   # b = b_num / b_den
+                Microop(MicroopKind.CMP_R, [rdi, Operand.imm(0), Operand.imm(64)]),  # stale flags killed by FCMP
+                Microop(MicroopKind.FCMP, [xmm0, xmm8]),
+                Microop(MicroopKind.BR_IF, [Operand.label(11), Operand.cond(cc)]),
+                Microop(MicroopKind.LOAD_IMM, [rax, Operand.imm(10)]),
+                Microop(MicroopKind.RET, []),
+                Microop(MicroopKind.LOAD_IMM, [rax, Operand.imm(20)]),
+                Microop(MicroopKind.RET, []),
+            ])
+            for args in (
+                [1, 1, 2, 1],     # 1.0 < 2.0
+                [2, 1, 2, 1],     # 2.0 == 2.0
+                [3, 1, 2, 1],     # 3.0 > 2.0
+                [0, -1, 0, 1],    # -0.0 == +0.0
+                [0, 0, 1, 1],     # NaN vs 1.0
+                [1, 1, 0, 0],     # 1.0 vs NaN
+                [0, 0, 0, 0],     # NaN vs NaN
+                [1, 0, -1, 0],    # +inf > -inf
+            ):
+                with self.subTest(cc=cc_name, args=args):
+                    oracle = run_dropin_crate(fcmp_crate, f"fcmp_{cc_name}", args)
+                    native = _run_materialized_native(fcmp_crate, f"fcmp_{cc_name}", args)
+                    self.assertEqual(native, oracle)
+
+        # 4. Live-flag preservation across all 7 flag-inert float ops (CMP_R -> float ops -> BR_IF)
+        #    and FCMP flags surviving an intervening flag-inert ADD_R + FMUL!
+        live_crate = _make_crate("f64_live_flags", [
+            Microop(MicroopKind.CMP_R, [rdi, Operand.imm(5), Operand.imm(64)]),
+            Microop(MicroopKind.FCVT_I2F, [xmm0, rdi]),
+            Microop(MicroopKind.FCVT_I2F, [xmm1, rsi]),
+            Microop(MicroopKind.FMOV, [xmm8, xmm0]),
+            Microop(MicroopKind.FADD, [xmm8, xmm1]),
+            Microop(MicroopKind.FSUB, [xmm8, xmm1]),
+            Microop(MicroopKind.FMUL, [xmm8, xmm1]),
+            Microop(MicroopKind.FDIV, [xmm8, xmm1]),
+            Microop(MicroopKind.FCVT_F2I, [r12, xmm8]),
+            Microop(MicroopKind.BR_IF, [Operand.label(12), Operand.cond(CC_EQ)]),
+            Microop(MicroopKind.LOAD_IMM, [rax, Operand.imm(11)]),
+            Microop(MicroopKind.RET, []),
+            Microop(MicroopKind.LOAD_IMM, [rax, Operand.imm(22)]),
+            Microop(MicroopKind.RET, []),
+        ])
+        for arg, expected in ((5, 22), (6, 11)):
+            with self.subTest(live_arg=arg):
+                oracle = run_dropin_crate(live_crate, "f64_live_flags", [arg, 2])
+                native = _run_materialized_native(live_crate, "f64_live_flags", [arg, 2])
+                self.assertEqual(oracle, expected)
+                self.assertEqual(native, oracle)
+
+        # 5. Fail-closed malformed operands for all 8 float ops
+        bad_float_cases = [
+            ("fadd_arity1", [Microop(MicroopKind.FADD, [xmm0]), Microop(MicroopKind.RET, [])], "expects 2 operands"),
+            ("fsub_arity3", [Microop(MicroopKind.FSUB, [xmm0, xmm1, xmm2]), Microop(MicroopKind.RET, [])], "expects 2 operands"),
+            ("fmul_gpr", [Microop(MicroopKind.FMUL, [rax, xmm1]), Microop(MicroopKind.RET, [])], "Expected XMM operand"),
+            ("fdiv_imm", [Microop(MicroopKind.FDIV, [xmm0, Operand.imm(1)]), Microop(MicroopKind.RET, [])], "Expected XMM operand"),
+            ("fmov_xmm16", [Microop(MicroopKind.FMOV, [xmm16, xmm0]), Microop(MicroopKind.RET, [])], "XMM index out of range"),
+            ("fcmp_gpr", [Microop(MicroopKind.FCMP, [xmm0, rax]), Microop(MicroopKind.RET, [])], "Expected XMM operand"),
+            ("i2f_arity1", [Microop(MicroopKind.FCVT_I2F, [xmm0]), Microop(MicroopKind.RET, [])], "expects 2 operands"),
+            ("i2f_bad_dst", [Microop(MicroopKind.FCVT_I2F, [rax, rdi]), Microop(MicroopKind.RET, [])], "Expected XMM operand"),
+            ("i2f_bad_src", [Microop(MicroopKind.FCVT_I2F, [xmm0, xmm1]), Microop(MicroopKind.RET, [])], "Expected GPR operand"),
+            ("f2i_arity3", [Microop(MicroopKind.FCVT_F2I, [rax, xmm0, xmm1]), Microop(MicroopKind.RET, [])], "expects 2 operands"),
+            ("f2i_bad_dst", [Microop(MicroopKind.FCVT_F2I, [xmm0, xmm1]), Microop(MicroopKind.RET, [])], "Expected GPR operand"),
+            ("f2i_bad_src", [Microop(MicroopKind.FCVT_F2I, [rax, rdi]), Microop(MicroopKind.RET, [])], "Expected XMM operand"),
+            ("f2i_xmm16", [Microop(MicroopKind.FCVT_F2I, [rax, xmm16]), Microop(MicroopKind.RET, [])], "XMM index out of range"),
+        ]
+        for bname, mops, regex in bad_float_cases:
+            with self.subTest(bad=bname):
+                crate = _make_crate(bname, mops)
+                with self.assertRaisesRegex(MaterializeError, regex):
+                    materialize_crate_to_elf64(crate, bname)
 
 
 if __name__ == "__main__":
