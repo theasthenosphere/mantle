@@ -359,8 +359,11 @@ def shell_liveness_challenge(client: QMP, serial: Path, timeout: float) -> Tuple
     while time.monotonic() < deadline:
         data = serial.read_bytes() if serial.exists() else b""
         text = data[before:]
-        flat = text.replace(b".", b"").replace(b"!", b"")
-        if nonce.encode() in flat and b"RDY>" in flat:
+        flat = text.replace(b".", b"").replace(b"!", b"").replace(b"\r", b"")
+        # Require the nonce on its own output line (not just typed input
+        # echo) and a fresh kernel prompt after the challenge.
+        nonce_output = b"\n" + nonce.encode() + b"\n"
+        if nonce_output in flat and b"RDY>" in flat:
             try:
                 state = client.info_registers()
             except Exception as exc:
