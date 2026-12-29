@@ -593,6 +593,57 @@
   },
   {
     "schema": 1,
+    "id": "opencode-anvil-check-current-vs-historical",
+    "title": "Fixed Anvil checker rejects historical false successes and preserves warm skip",
+    "category": "diagnostics",
+    "claim": "At public commit 5c742432, tools/anvil_check.py rejects all four historical 7e54bae false-success edits (parse, borrow, type, unresolved symbol) after a warm cache, ignores poisoned schema-v2 cache entries, rejects invalid edits by full compiler agreement, and preserves the unchanged-source warm fast-path skip.",
+    "limits": "Synthetic temporary checkouts/caches only; contrasts against Cairn's historical checker-cache-20261228 evidence without rerunning the older checker and without claiming general checker soundness beyond these four cases and the warm-skip regression.",
+    "status": "runnable",
+    "mantle": {
+      "commit": "5c7424329d2e3c60374e6fff9793ccb832e0e693",
+      "seed_sha256": "8496df30c6aee917f71a17cd4ddb761a73620c23d771c4fb118b001c862b0299",
+      "seed_path": "ubeloer_primitives/self_compiler/bootstrap/seeds/rc2.seed"
+    },
+    "dependencies": [
+      "git"
+    ],
+    "expected": "5/5 observations (4 historical invalid-edit cases rejected by warm/poisoned-cache fixed checker and full compiler agreement; 1 unchanged-source warm fast-path skip).",
+    "provenance": [
+      {
+        "kind": "Authored independent fixed-checker runner pinned to public commit 5c7424329d2e3c60374e6fff9793ccb832e0e693; historical case set cross-referenced from Cairn checker-cache-20261228 at 7e54bae without duplication",
+        "origin": "Mantle quad-channel OpenCode diagnostics module"
+      }
+    ],
+    "expected_checks": 5
+  },
+  {
+    "schema": 1,
+    "id": "opencode-elf64-isa-tailcall-parity",
+    "title": "ELF64 MOM ISA and E9 tail-call parity with fail-closed boundaries",
+    "category": "mom",
+    "claim": "At public commit 5c742432, authored ELF64 assembly and GCC fixtures show MOM interpreter and native-materialized ELF64 parity for inter-function E9 tail calls, forced-E9 constant-stack self-tail loops, ROL/ROR, BT/BTS/BTR/BTC, POPCNT, MUL/IMUL_WIDE, and FS/GS roundtrips, MOM interpreter semantics for REP MOVSB/STOSB memory operations, and fail-closed rejection of unsupported high-byte shifts, segment-overridden strings, and indirect control transfers.",
+    "limits": "Synthetic ELF64 relocatable/GCC fixtures only; memory-string REP and fail-closed checks use the MOM interpreter, not every ISA form, arbitrary binaries, Windows ABI, full security audit, or native performance proof.",
+    "status": "runnable",
+    "mantle": {
+      "commit": "5c7424329d2e3c60374e6fff9793ccb832e0e693",
+      "seed_sha256": "8496df30c6aee917f71a17cd4ddb761a73620c23d771c4fb118b001c862b0299",
+      "seed_path": "ubeloer_primitives/self_compiler/bootstrap/seeds/rc2.seed"
+    },
+    "dependencies": [
+      "git",
+      "gcc"
+    ],
+    "expected": "29/29 observations (25 positive ELF64 ISA/tail-call parity checks and 4 expected fail-closed boundary rejections).",
+    "provenance": [
+      {
+        "kind": "Authored independent lab runner, assembly and C fixtures pinned to public commit 5c7424329d2e3c60374e6fff9793ccb832e0e693",
+        "origin": "Mantle quad-channel OpenCode MOM ISA and tail-call showcase"
+      }
+    ],
+    "expected_checks": 29
+  },
+  {
+    "schema": 1,
     "id": "opencode-native-json-responses",
     "title": "Native OpenCode-style JSON responses",
     "category": "native-ports",

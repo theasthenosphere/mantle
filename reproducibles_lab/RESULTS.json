@@ -232,6 +232,28 @@
   },
   {
     "schema": 1,
+    "id": "opencode-anvil-check-current-vs-historical",
+    "recorded_at": "20261229T104131Z",
+    "commit": "5c7424329d2e3c60374e6fff9793ccb832e0e693",
+    "seed_sha256": "8496df30c6aee917f71a17cd4ddb761a73620c23d771c4fb118b001c862b0299",
+    "status": "expected-outcome-reproduced",
+    "observations": 5,
+    "unit": "5/5 observations (4 historical invalid-edit cases rejected by warm/poisoned-cache fixed checker and full compiler agreement; 1 unchanged-source warm fast-path skip).",
+    "receipt_canonical_sha256": "aaca635a8643afdcf06d15b143e1d8e6a57f992cfcdf0503948fdc0303f0477c"
+  },
+  {
+    "schema": 1,
+    "id": "opencode-elf64-isa-tailcall-parity",
+    "recorded_at": "20261229T104132Z",
+    "commit": "5c7424329d2e3c60374e6fff9793ccb832e0e693",
+    "seed_sha256": "8496df30c6aee917f71a17cd4ddb761a73620c23d771c4fb118b001c862b0299",
+    "status": "expected-outcome-reproduced",
+    "observations": 29,
+    "unit": "29/29 observations (25 positive ELF64 ISA/tail-call parity checks and 4 expected fail-closed boundary rejections).",
+    "receipt_canonical_sha256": "0aa214176c17bb5b56b97ea37be838e72b2878b8f7ed38872776ecda26066c93"
+  },
+  {
+    "schema": 1,
     "id": "opencode-native-json-responses",
     "recorded_at": "20261229T041200Z",
     "commit": "7bc05b58a39c1e3cd7ebc4819cd04f8f5b718c25",

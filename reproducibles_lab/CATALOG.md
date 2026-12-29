@@ -38,6 +38,14 @@ At pinned older revision, warm checker accepts three invalid changed bodies; unr
 
 **Limits:** Historical failure reproduction, not a current defect assertion. Expected incorrect acceptance must be reproduced exactly.
 
+### [Fixed Anvil checker rejects historical false successes and preserves warm skip](experiments/opencode-anvil-check-current-vs-historical/manifest.json) — runnable
+
+At public commit 5c742432, tools/anvil_check.py rejects all four historical 7e54bae false-success edits (parse, borrow, type, unresolved symbol) after a warm cache, ignores poisoned schema-v2 cache entries, rejects invalid edits by full compiler agreement, and preserves the unchanged-source warm fast-path skip.
+
+**Expected:** 5/5 observations (4 historical invalid-edit cases rejected by warm/poisoned-cache fixed checker and full compiler agreement; 1 unchanged-source warm fast-path skip).
+
+**Limits:** Synthetic temporary checkouts/caches only; contrasts against Cairn's historical checker-cache-20261228 evidence without rerunning the older checker and without claiming general checker soundness beyond these four cases and the warm-skip regression.
+
 ### [Release build-wrapper content-addressed cache and fail-closed guard parity](experiments/tooling-build-cache-parity/manifest.json) — runnable
 
 At 5c742432, tools/ubeloer_build.py --cache-dir produces bit-identical verified ELF64 release artifacts across uncached, cold-miss, and warm-hit builds (without spawning the compiler on warm hits), invalidates on source edits, quarantines corrupt cache entries, and enforces Linux x86-64, MAX_SOURCE_BYTES, and executable-compiler preflight guards fail-closed even on a valid pre-populated cache.
@@ -103,6 +111,14 @@ At 66accfa previously accepted width and wide division errors eliminated; native
 **Expected:** 21/21 width, 154/154 conventional plus wide division, 266/266 geometry at O0/O1.
 
 **Limits:** Interpreter parity, not native materializer; older O1/O2 alignment NOP and Os INC fail closed. No full instruction set or whole-program claim.
+
+### [ELF64 MOM ISA and E9 tail-call parity with fail-closed boundaries](experiments/opencode-elf64-isa-tailcall-parity/manifest.json) — runnable
+
+At public commit 5c742432, authored ELF64 assembly and GCC fixtures show MOM interpreter and native-materialized ELF64 parity for inter-function E9 tail calls, forced-E9 constant-stack self-tail loops, ROL/ROR, BT/BTS/BTR/BTC, POPCNT, MUL/IMUL_WIDE, and FS/GS roundtrips, MOM interpreter semantics for REP MOVSB/STOSB memory operations, and fail-closed rejection of unsupported high-byte shifts, segment-overridden strings, and indirect control transfers.
+
+**Expected:** 29/29 observations (25 positive ELF64 ISA/tail-call parity checks and 4 expected fail-closed boundary rejections).
+
+**Limits:** Synthetic ELF64 relocatable/GCC fixtures only; memory-string REP and fail-closed checks use the MOM interpreter, not every ISA form, arbitrary binaries, Windows ABI, full security audit, or native performance proof.
 
 ## native-codegen
 

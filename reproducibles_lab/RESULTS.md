@@ -1,6 +1,6 @@
-# Fresh independent replay — 2026-12-28 CT
+# Fresh independent replay — 2026-12-28/29 CT
 
-All 29 runnable modules reproduced their declared expected outcomes in this review build. This includes deliberately reproduced historical failure boundaries, not universal feature passes. Source pins and raw result checksums are in RESULTS.json.
+All 31 runnable modules reproduced their declared expected outcomes in this review build. This includes deliberately reproduced historical failure boundaries, not universal feature passes. Source pins and raw result checksums are in RESULTS.json.
 
 | Module | Observations (module-specific units) | Status |
 |---|---:|---|
@@ -24,6 +24,8 @@ All 29 runnable modules reproduced their declared expected outcomes in this revi
 | [native-integer-output-comparison](experiments/native-integer-output-comparison/manifest.json) | 16,640 | Expected outcome reproduced |
 | [native-module-capability-oracles](experiments/native-module-capability-oracles/manifest.json) | 135 | Expected outcome reproduced |
 | [native-pointer-memory-boundaries](experiments/native-pointer-memory-boundaries/manifest.json) | 25 | Expected outcome reproduced |
+| [opencode-anvil-check-current-vs-historical](experiments/opencode-anvil-check-current-vs-historical/manifest.json) | 5 | Expected outcome reproduced |
+| [opencode-elf64-isa-tailcall-parity](experiments/opencode-elf64-isa-tailcall-parity/manifest.json) | 29 (23 native parity, 2 interpreter-only REP, 4 expected rejects) | Expected outcome reproduced |
 | [opencode-native-json-responses](experiments/opencode-native-json-responses/manifest.json) | 270 | Expected outcome reproduced |
 | [opencode-recorded-native-fixtures](experiments/opencode-recorded-native-fixtures/manifest.json) | 3,632 | Expected outcome reproduced |
 | [os-crypto-primitive-oracles](experiments/os-crypto-primitive-oracles/manifest.json) | 12 | Expected outcome reproduced |
@@ -39,6 +41,7 @@ The initial conservative, distinct named workload inventory was 14,175 case/conf
 The three host-phase CUDA modules reproduce 3,529,896 output/write-count checks (not GPU execution). The UTF-8 read-only module reproduces 18,326 rows from 410 paired inputs, while 36/49 historical built-in Unicode cases remain mismatches at that pin. The OpenCode module reproduces 122 groups and 3,632 frozen-oracle synthetic fixture executions; separate actual JSON response module covers 135 response objects, each via two oracle paths.
 The separate verification appendix reproduces 1,627 compiler corpus examples, 182 enforced rejects and 950 MOM closed-loop cases. These counts are not capability proof. The 5 borrow-escape test methods are in the appendix too. The C memory boundary archive narrative said 24 total cases, but its actual CSV—and this fresh run—have 25: 24 successful compile/run cases, one expected unresolved bare memcpy.
 The added PE/drop-in module independently reproduced 17 interpreter/native parity observations and 9 expected fail-closed rejections. The cache module reproduced 5 positive parity/invalidation/recovery checks and 4 expected preflight rejections; its timings measure build-wrapper reuse only.
+The OpenCode ISA/tail-call module reproduced 23 native/interpreter parity observations, 2 interpreter-only REP memory observations, and 4 expected fail-closed rejections. The OpenCode checker module reproduced five cases, including four warm-cache invalid edits rejected by the full compiler.
 ## Examples of important positive and negative evidence
 - 576/576 exact native lifted prefix-scan cases against original C; 32/32 exact native ELF/PE scalar drop-ins; nine binary-shape samples reproduce behavior. Original C++ host scan: 135 guarded interpreter cases across O0/O1/O2 plus 36 CMP32 cases. No whole Windows or Linux app compatibility claim.
 - Function body bytes for matched integer test: Mantle 1251; GCC C/C++ O2 405; Rust O2 690; all 13 configurations match 128 × 10 oracle values; no new speed claim. Historical bench is optional.
