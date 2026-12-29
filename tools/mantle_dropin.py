@@ -30,12 +30,13 @@ import argparse
 import json
 import math
 import os
+import stat
 import struct
 import subprocess
 import sys
 import tempfile
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 TOOLS_DIR = Path(__file__).resolve().parent
@@ -82,13 +83,35 @@ def _parse_timeout(raw: str) -> float:
     return val
 
 
-def _read_binary(path_str: str) -> bytes:
+_MAX_BINARY_BYTES = 64 * 1024 * 1024
+_MAX_CASES_BYTES = 16 * 1024 * 1024
+_MAX_VERIFY_CASES = 4096
+_MAX_ENTRY_ARGS = 64
+
+
+def _read_regular_file(path_str: str, label: str, max_bytes: int) -> bytes:
+    if not isinstance(path_str, str) or not path_str or "\x00" in path_str:
+        raise ValueError(f"invalid {label} path")
     path = Path(path_str)
-    if not path.exists():
-        raise FileNotFoundError(f"input binary not found: {path}")
-    if path.is_dir():
-        raise IsADirectoryError(f"input path is a directory: {path}")
-    return path.read_bytes()
+    try:
+        st = os.stat(path)
+    except FileNotFoundError as exc:
+        raise FileNotFoundError(f"{label} not found: {path}") from exc
+    if stat.S_ISDIR(st.st_mode):
+        raise IsADirectoryError(f"{label} path is a directory: {path}")
+    if not stat.S_ISREG(st.st_mode):
+        raise ValueError(f"{label} must be a regular file: {path}")
+    if st.st_size > max_bytes:
+        raise ValueError(f"{label} exceeds maximum size of {max_bytes} bytes: {path}")
+    with path.open("rb") as fh:
+        data = fh.read(max_bytes + 1)
+    if len(data) > max_bytes:
+        raise ValueError(f"{label} exceeds maximum size of {max_bytes} bytes: {path}")
+    return data
+
+
+def _read_binary(path_str: str) -> bytes:
+    return _read_regular_file(path_str, "input binary", _MAX_BINARY_BYTES)
 
 
 def _emit(payload: Dict[str, Any], as_json: bool, text_lines: Sequence[str]) -> None:
@@ -169,10 +192,20 @@ def _cmd_materialize(args: argparse.Namespace) -> int:
         raise DropinError("Unsupported dropped-in binary format (expected ELF64 or PE32+)")
     fmt_name = _fmt_str(fmt)
 
+    if not isinstance(args.output, str) or not args.output or "\x00" in args.output:
+        raise ValueError("invalid output path")
     out_path = Path(args.output)
-    if out_path.exists():
-        if out_path.is_dir():
+    try:
+        lst = os.lstat(out_path)
+    except FileNotFoundError:
+        lst = None
+    if lst is not None:
+        if stat.S_ISLNK(lst.st_mode):
+            raise ValueError(f"output path must not be a symlink: {out_path}")
+        if stat.S_ISDIR(lst.st_mode):
             raise IsADirectoryError(f"output path is a directory: {out_path}")
+        if not stat.S_ISREG(lst.st_mode):
+            raise ValueError(f"output path must be a regular file: {out_path}")
         if not args.force:
             raise FileExistsError(
                 f"output path already exists (pass --force to overwrite): {out_path}"
@@ -349,18 +382,37 @@ def _validate_int64_value(val: Any, label: str) -> int:
     return val
 
 
+def _reject_duplicate_json_keys(pairs: List[Tuple[str, Any]]) -> Dict[str, Any]:
+    obj: Dict[str, Any] = {}
+    for key, val in pairs:
+        if key in obj:
+            raise ValueError(f"duplicate JSON key {key!r}")
+        obj[key] = val
+    return obj
+
+
+def _reject_json_constant(token: str) -> Any:
+    raise ValueError(f"non-standard JSON constant {token!r} is not allowed")
+
+
 def _load_verify_cases(cases_path_str: str, verify_mom: bool) -> List[Dict[str, Any]]:
-    path = Path(cases_path_str)
-    if not path.exists():
-        raise FileNotFoundError(f"cases file not found: {path}")
-    if path.is_dir():
-        raise IsADirectoryError(f"cases path is a directory: {path}")
+    raw_bytes = _read_regular_file(cases_path_str, "cases file", _MAX_CASES_BYTES)
     try:
-        raw = json.loads(path.read_text(encoding="utf-8"))
+        raw_text = raw_bytes.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise ValueError(f"cases file is not valid UTF-8: {exc}") from exc
+    try:
+        raw = json.loads(
+            raw_text,
+            object_pairs_hook=_reject_duplicate_json_keys,
+            parse_constant=_reject_json_constant,
+        )
     except json.JSONDecodeError as exc:
         raise ValueError(f"invalid cases JSON: {exc}") from exc
     if not isinstance(raw, list) or not raw:
         raise ValueError("cases JSON must be a non-empty list of case objects")
+    if len(raw) > _MAX_VERIFY_CASES:
+        raise ValueError(f"too many cases in manifest ({len(raw)} > {_MAX_VERIFY_CASES})")
     parsed: List[Dict[str, Any]] = []
     for idx, item in enumerate(raw):
         if not isinstance(item, dict):
@@ -369,11 +421,20 @@ def _load_verify_cases(cases_path_str: str, verify_mom: bool) -> List[Dict[str, 
         if unknown:
             raise ValueError(f"case[{idx}]: unknown keys {sorted(unknown)}")
         entry = item.get("entry")
-        if not isinstance(entry, str) or not entry.strip():
-            raise ValueError(f"case[{idx}]: 'entry' must be a non-empty string")
+        if (
+            not isinstance(entry, str)
+            or not entry
+            or entry != entry.strip()
+            or any(ord(ch) < 32 or ord(ch) == 127 for ch in entry)
+        ):
+            raise ValueError(
+                f"case[{idx}]: 'entry' must be a non-empty printable string without leading/trailing whitespace"
+            )
         raw_args = item.get("args", [])
         if not isinstance(raw_args, list):
             raise ValueError(f"case[{idx}]: 'args' must be a list of integers")
+        if len(raw_args) > _MAX_ENTRY_ARGS:
+            raise ValueError(f"case[{idx}]: too many arguments ({len(raw_args)} > {_MAX_ENTRY_ARGS})")
         int_args = [_validate_int64_value(v, f"case[{idx}].args[{j}]") for j, v in enumerate(raw_args)]
         has_expected = "expected" in item
         expected_val: Optional[int] = None
@@ -408,16 +469,29 @@ def _cmd_verify(args: argparse.Namespace) -> int:
             idx = case["case_index"]
             entry = case["entry"]
             int_args = case["args"]
-            elf_bytes = materialize_dropin_binary(
-                data,
-                entry=entry,
-                args=int_args,
-                module_name=mod_name,
-            )
-            bin_path = td_path / f"case_{idx}"
-            bin_path.write_bytes(elf_bytes)
-            os.chmod(bin_path, 0o755)
-            validate_linux_elf(bin_path)
+            try:
+                elf_bytes = materialize_dropin_binary(
+                    data,
+                    entry=entry,
+                    args=int_args,
+                    module_name=mod_name,
+                )
+                bin_path = td_path / f"case_{idx}"
+                bin_path.write_bytes(elf_bytes)
+                os.chmod(bin_path, 0o755)
+                validate_linux_elf(bin_path)
+            except (DropinError, MaterializeError, ValueError) as exc:
+                return _emit_error(
+                    args,
+                    EXIT_ERROR,
+                    f"case[{idx}] (entry={entry!r}): {exc}",
+                    type(exc).__name__,
+                    extra={
+                        "format": fmt_name,
+                        "case_index": idx,
+                        "entry": entry,
+                    },
+                )
             try:
                 proc = subprocess.run([str(bin_path)], capture_output=True, timeout=timeout)
             except subprocess.TimeoutExpired:

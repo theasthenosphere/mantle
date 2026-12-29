@@ -474,6 +474,141 @@ class MantleDropinCliTests(unittest.TestCase):
             self.assertEqual(d_to["case_index"], 0)
             self.assertEqual(d_to["timeout_seconds"], 0.2)
 
+    def test_verify_manifest_adversarial_types_paths_duplicates_and_midbatch_errors(self) -> None:
+        """Adversarial verify manifest audit: wrong JSON types, duplicate keys, NaN/Infinity,
+        entry hygiene, arg/case bounds, non-regular/FIFO/dangling/oversized/bad-UTF8 paths,
+        symlink output guard, and mid-batch case_index error reporting."""
+        import contextlib
+        import io
+        import os
+
+        with tempfile.TemporaryDirectory(prefix="test-mantle-dropin-adv-") as td:
+            td_path = Path(td)
+            ret_pe = td_path / "ret42.dll"
+            ret_pe.write_bytes(
+                build_minimal_pe32plus(bytes.fromhex("b8 2a 00 00 00 c3"), exports={"_entry": 0}, entry_offset=0)
+            )
+
+            # 1. Adversarial JSON payloads (all must fail closed with EXIT_ERROR + ValueError)
+            adv_json_cases = [
+                ("top_obj", "{}"),
+                ("top_int", "42"),
+                ("top_str", '"hello"'),
+                ("top_bool", "true"),
+                ("top_null", "null"),
+                ("item_int", "[123]"),
+                ("item_str", '["x"]'),
+                ("item_null", "[null]"),
+                ("item_list", "[[]]"),
+                ("item_bool", "[true]"),
+                ("dup_entry_key", '[{"entry": "_entry", "entry": "_entry", "expected": 42}]'),
+                ("dup_expected_key", '[{"entry": "_entry", "expected": 99, "expected": 42}]'),
+                ("nan_constant", '[{"entry": "_entry", "expected": NaN}]'),
+                ("inf_constant", '[{"entry": "_entry", "args": [Infinity], "expected": 42}]'),
+                ("missing_entry", json.dumps([{"expected": 42}])),
+                ("non_str_entry", json.dumps([{"entry": 123, "expected": 42}])),
+                ("empty_entry", json.dumps([{"entry": "", "expected": 42}])),
+                ("padded_entry", json.dumps([{"entry": " _entry ", "expected": 42}])),
+                ("ctrl_char_entry", json.dumps([{"entry": "_entry\n", "expected": 42}])),
+                ("args_null", json.dumps([{"entry": "_entry", "args": None, "expected": 42}])),
+                ("args_str", json.dumps([{"entry": "_entry", "args": "123", "expected": 42}])),
+                ("args_dict", json.dumps([{"entry": "_entry", "args": {}, "expected": 42}])),
+                ("args_float", json.dumps([{"entry": "_entry", "args": [1.5], "expected": 42}])),
+                ("args_elem_str", json.dumps([{"entry": "_entry", "args": ["1"], "expected": 42}])),
+                ("args_elem_null", json.dumps([{"entry": "_entry", "args": [None], "expected": 42}])),
+                ("args_too_many", json.dumps([{"entry": "_entry", "args": [0] * 65, "expected": 42}])),
+                ("expected_null", json.dumps([{"entry": "_entry", "expected": None}])),
+                ("expected_float", json.dumps([{"entry": "_entry", "expected": 42.0}])),
+                ("expected_str", json.dumps([{"entry": "_entry", "expected": "42"}])),
+                ("expected_list", json.dumps([{"entry": "_entry", "expected": [42]}])),
+            ]
+            for label, raw_text in adv_json_cases:
+                with self.subTest(adv_json=label):
+                    cp = td_path / f"{label}.json"
+                    cp.write_text(raw_text, encoding="utf-8")
+                    buf = io.StringIO()
+                    with contextlib.redirect_stdout(buf):
+                        rc = mantle_dropin.main(["verify", str(ret_pe), "--cases", str(cp), "--json"])
+                    self.assertEqual(rc, mantle_dropin.EXIT_ERROR)
+                    d = json.loads(buf.getvalue())
+                    self.assertEqual(d["status"], "error")
+                    self.assertEqual(d["error_type"], "ValueError")
+
+            # 2. Invalid UTF-8 bytes in --cases
+            bad_utf8 = td_path / "bad_utf8.json"
+            bad_utf8.write_bytes(b"\xff\xfe\x00\x01")
+            r_u8 = _run_cli("verify", str(ret_pe), "--cases", str(bad_utf8), "--json")
+            self.assertEqual(r_u8.returncode, mantle_dropin.EXIT_ERROR)
+            self.assertIn("UTF-8", json.loads(r_u8.stdout)["error"])
+
+            # 3. Excessive case count fails closed before running any case
+            many_p = td_path / "many.json"
+            many_p.write_text(json.dumps([{"entry": "_entry", "expected": 42}] * 5), encoding="utf-8")
+            buf = io.StringIO()
+            with mock.patch.object(mantle_dropin, "_MAX_VERIFY_CASES", 4):
+                with contextlib.redirect_stdout(buf):
+                    rc_many = mantle_dropin.main(["verify", str(ret_pe), "--cases", str(many_p), "--json"])
+            self.assertEqual(rc_many, mantle_dropin.EXIT_ERROR)
+            self.assertIn("too many cases", json.loads(buf.getvalue())["error"])
+
+            # 4. Oversized cases file fails closed
+            buf = io.StringIO()
+            with mock.patch.object(mantle_dropin, "_MAX_CASES_BYTES", 16):
+                with contextlib.redirect_stdout(buf):
+                    rc_big = mantle_dropin.main(["verify", str(ret_pe), "--cases", str(many_p), "--json"])
+            self.assertEqual(rc_big, mantle_dropin.EXIT_ERROR)
+            self.assertIn("exceeds maximum size", json.loads(buf.getvalue())["error"])
+
+            # 5. Unsafe paths: FIFO (must fail closed immediately without hanging), dangling symlink, directory
+            fifo_p = td_path / "pipe.fifo"
+            os.mkfifo(fifo_p)
+            r_fifo_cases = _run_cli("verify", str(ret_pe), "--cases", str(fifo_p), "--json")
+            self.assertEqual(r_fifo_cases.returncode, mantle_dropin.EXIT_ERROR)
+            self.assertIn("regular file", json.loads(r_fifo_cases.stdout)["error"])
+
+            valid_p = td_path / "valid.json"
+            valid_p.write_text(json.dumps([{"entry": "_entry", "expected": 42}]), encoding="utf-8")
+            r_fifo_bin = _run_cli("verify", str(fifo_p), "--cases", str(valid_p), "--json")
+            self.assertEqual(r_fifo_bin.returncode, mantle_dropin.EXIT_ERROR)
+            self.assertIn("regular file", json.loads(r_fifo_bin.stdout)["error"])
+
+            dangling = td_path / "dangling.json"
+            dangling.symlink_to(td_path / "does_not_exist.json")
+            r_dang = _run_cli("verify", str(ret_pe), "--cases", str(dangling), "--json")
+            self.assertEqual(r_dang.returncode, mantle_dropin.EXIT_ERROR)
+            self.assertEqual(json.loads(r_dang.stdout)["error_type"], "FileNotFoundError")
+
+            r_dir = _run_cli("verify", str(ret_pe), "--cases", str(td_path), "--json")
+            self.assertEqual(r_dir.returncode, mantle_dropin.EXIT_ERROR)
+            self.assertEqual(json.loads(r_dir.stdout)["error_type"], "IsADirectoryError")
+
+            # 6. Materialize refuses symlink destination even with --force and preserves target
+            target_file = td_path / "victim.bin"
+            target_file.write_bytes(b"original-bytes")
+            sym_out = td_path / "out_link"
+            sym_out.symlink_to(target_file)
+            r_sym = _run_cli("materialize", str(ret_pe), "--entry", "_entry", "-o", str(sym_out), "--force", "--json")
+            self.assertEqual(r_sym.returncode, mantle_dropin.EXIT_ERROR)
+            self.assertIn("symlink", json.loads(r_sym.stdout)["error"])
+            self.assertEqual(target_file.read_bytes(), b"original-bytes")
+
+            # 7. Mid-batch missing entry reports case_index == 1 and entry name in JSON
+            mid_p = td_path / "midbatch.json"
+            mid_p.write_text(
+                json.dumps([
+                    {"entry": "_entry", "expected": 42},
+                    {"entry": "nonexistent_fn", "expected": 0},
+                ]),
+                encoding="utf-8",
+            )
+            r_mid = _run_cli("verify", str(ret_pe), "--cases", str(mid_p), "--json")
+            self.assertEqual(r_mid.returncode, mantle_dropin.EXIT_ERROR)
+            self.assertEqual(r_mid.stderr, "")
+            d_mid = json.loads(r_mid.stdout)
+            self.assertEqual(d_mid["error_type"], "MaterializeError")
+            self.assertEqual(d_mid["case_index"], 1)
+            self.assertEqual(d_mid["entry"], "nonexistent_fn")
+
 
 if __name__ == "__main__":
     unittest.main()
