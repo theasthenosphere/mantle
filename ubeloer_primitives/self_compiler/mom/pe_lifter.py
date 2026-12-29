@@ -1086,7 +1086,7 @@ def lift_pe32plus_to_mom(
             raise PeLiftError(
                 f"Excessive PE32+ internal callee discovery scanned bytes budget "
                 f"({scanned_bytes} > {_MAX_DISCOVERY_SCANNED_BYTES}; "
-                f"overlapping scans counted; INT3 trim bytes counted)"
+                f"overlapping scans and INT3 trim inspections charged when applicable)"
             )
 
     def _trimmed_scan_end(lo: int, hi: int) -> int:

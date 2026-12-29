@@ -1548,7 +1548,7 @@ __attribute__((ms_abi)) uint64_t pop_weight(uint64_t x, uint64_t idx) {
         with mock.patch.object(pe_lifter, "_MAX_DISCOVERY_SCANNED_BYTES", 40):
             with self.assertRaisesRegex(
                 PeLiftError,
-                r"scanned bytes budget \(50 > 40; overlapping scans counted; INT3 trim bytes counted\)",
+                r"scanned bytes budget \(50 > 40; overlapping scans and INT3 trim inspections charged when applicable\)",
             ):
                 lift_pe32plus_to_mom(overlap_pe, module_name="pe_overlap_budget")
 
@@ -1564,7 +1564,7 @@ __attribute__((ms_abi)) uint64_t pop_weight(uint64_t x, uint64_t idx) {
         self.assertGreaterEqual(len(crate_chain.modules[0].functions), 2)
         with mock.patch.object(pe_lifter, "_MAX_DISCOVERY_SCANNED_BYTES", 8192):
             with self.assertRaisesRegex(
-                PeLiftError, r"scanned bytes budget.*INT3 trim bytes counted"
+                PeLiftError, r"scanned bytes budget.*INT3 trim inspections charged when applicable"
             ):
                 lift_pe32plus_to_mom(chain_pe, module_name="pe_int3_trim_budget")
 
