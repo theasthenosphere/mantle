@@ -94,7 +94,13 @@ def _read_regular_file(path_str: str, label: str, max_bytes: int) -> bytes:
     if not isinstance(path_str, str) or not path_str or "\x00" in path_str:
         raise ValueError(f"invalid {label} path")
     path = Path(path_str)
-    flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0)
+    o_nonblock = getattr(os, "O_NONBLOCK", None)
+    if o_nonblock is None:
+        raise OSError(
+            getattr(errno, "ENOTSUP", errno.ENOSYS),
+            "Platform lacks os.O_NONBLOCK required for non-blocking regular-file open",
+        )
+    flags = os.O_RDONLY | o_nonblock | getattr(os, "O_CLOEXEC", 0)
     try:
         fd = os.open(os.fspath(path), flags)
     except FileNotFoundError as exc:

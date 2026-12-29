@@ -666,6 +666,52 @@ class MantleDropinCliTests(unittest.TestCase):
             self.assertEqual(d_deep["error_type"], "ValueError")
             self.assertIn("invalid cases JSON", d_deep["error"])
 
+    def test_read_regular_file_fails_closed_when_o_nonblock_unavailable(self) -> None:
+        """Missing os.O_NONBLOCK fails closed before calling os.open (no silent blocking fallback)."""
+        import contextlib
+        import io
+        import os
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory(prefix="test-mantle-dropin-nonblock-") as td:
+            td_path = Path(td)
+            ret_pe = td_path / "ret42.dll"
+            ret_pe.write_bytes(
+                build_minimal_pe32plus(bytes.fromhex("b8 2a 00 00 00 c3"), exports={"_entry": 0}, entry_offset=0)
+            )
+            cases_p = td_path / "cases.json"
+            cases_p.write_text(json.dumps([{"entry": "_entry", "expected": 42}]), encoding="utf-8")
+
+            with mock.patch.object(mantle_dropin.os, "O_NONBLOCK", None), mock.patch.object(
+                mantle_dropin.os,
+                "open",
+                side_effect=AssertionError("os.open must not be called without O_NONBLOCK"),
+            ):
+                with self.assertRaisesRegex(OSError, "O_NONBLOCK"):
+                    mantle_dropin._read_regular_file(str(ret_pe), "binary", 1024)
+
+                buf = io.StringIO()
+                with contextlib.redirect_stdout(buf):
+                    rc = mantle_dropin.main(["verify", str(ret_pe), "--cases", str(cases_p), "--json"])
+                self.assertEqual(rc, mantle_dropin.EXIT_ERROR)
+                d = json.loads(buf.getvalue())
+                self.assertEqual(d["status"], "error")
+                self.assertEqual(d["error_type"], "OSError")
+                self.assertIn("O_NONBLOCK", d["error"])
+
+            class _OsWithoutNonblock:
+                fspath = staticmethod(os.fspath)
+                O_RDONLY = os.O_RDONLY
+                O_CLOEXEC = getattr(os, "O_CLOEXEC", 0)
+
+                @staticmethod
+                def open(*_a, **_kw):
+                    raise AssertionError("os.open must not be called without O_NONBLOCK")
+
+            with mock.patch.object(mantle_dropin, "os", _OsWithoutNonblock):
+                with self.assertRaisesRegex(OSError, "O_NONBLOCK"):
+                    mantle_dropin._read_regular_file(str(ret_pe), "binary", 1024)
+
 
 if __name__ == "__main__":
     unittest.main()

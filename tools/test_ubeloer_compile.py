@@ -705,6 +705,46 @@ class CompileTests(unittest.TestCase):
         self.assertEqual(hashlib.sha256(out_hit.read_bytes()).hexdigest(), baseline_sha)
         self.assertEqual(subprocess.run([str(out_hit)]).returncode, 42)
 
+    def test_open_regular_file_fails_closed_when_o_nonblock_unavailable(self):
+        import contextlib
+        import io
+        import os
+        from unittest.mock import patch
+
+        with patch.object(compiler.os, "O_NONBLOCK", None), patch.object(
+            compiler.os, "open", side_effect=AssertionError("os.open must not be called without O_NONBLOCK")
+        ):
+            with self.assertRaisesRegex(OSError, "O_NONBLOCK"):
+                compiler._read_regular_bytes(self.source)
+
+            buf = io.StringIO()
+            with patch.object(
+                sys,
+                "argv",
+                ["ubeloer_compile.py", str(self.source), "-o", str(self.root / "out_noblock"),
+                 "--diagnostics-format", "json"],
+            ), contextlib.redirect_stdout(buf):
+                rc = compiler.main()
+            self.assertEqual(rc, 1)
+            rep = json.loads(buf.getvalue())
+            self.assertEqual(rep["status"], "error")
+            self.assertEqual(rep["diagnostics"][0]["code"], "U1005")
+            self.assertIn("O_NONBLOCK", rep["diagnostics"][0]["message"])
+
+        # Also verify when attribute is absent on a minimal os facade
+        class _OsWithoutNonblock:
+            fspath = staticmethod(os.fspath)
+            O_RDONLY = os.O_RDONLY
+            O_CLOEXEC = getattr(os, "O_CLOEXEC", 0)
+
+            @staticmethod
+            def open(*_a, **_kw):
+                raise AssertionError("os.open must not be called without O_NONBLOCK")
+
+        with patch.object(compiler, "os", _OsWithoutNonblock):
+            with self.assertRaisesRegex(OSError, "O_NONBLOCK"):
+                compiler._read_regular_bytes(self.source)
+
 
 if __name__ == "__main__":
     unittest.main()
