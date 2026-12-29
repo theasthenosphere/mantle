@@ -55,6 +55,49 @@ def _run_cli(*cli_args: str) -> subprocess.CompletedProcess[str]:
 
 
 class MantleDropinCliTests(unittest.TestCase):
+    def test_materialize_no_force_preserves_concurrent_destination(self) -> None:
+        import contextlib
+        import io
+
+        with tempfile.TemporaryDirectory(prefix="dropin-publish-race-") as td:
+            root = Path(td)
+            binary = root / "ret42.dll"
+            binary.write_bytes(build_minimal_pe32plus(
+                bytes.fromhex("b8 2a 00 00 00 c3"),
+                exports={"_entry": 0}, entry_offset=0,
+            ))
+            real_materialize = mantle_dropin.materialize_dropin_binary
+            sentinel = b"concurrent destination must survive"
+            for profile in ("linux", "mantleos"):
+                for kind in ("file", "symlink"):
+                    with self.subTest(profile=profile, kind=kind):
+                        output = root / f"{profile}-{kind}.elf"
+                        target = root / f"{profile}-{kind}.sentinel"
+                        target.write_bytes(sentinel)
+
+                        def concurrent_create(*a, **kw):
+                            if kind == "symlink":
+                                output.symlink_to(target)
+                            else:
+                                output.write_bytes(sentinel)
+                            return real_materialize(*a, **kw)
+
+                        captured = io.StringIO()
+                        with mock.patch.object(
+                            mantle_dropin, "materialize_dropin_binary",
+                            side_effect=concurrent_create,
+                        ), contextlib.redirect_stdout(captured):
+                            rc = mantle_dropin.main([
+                                "materialize", str(binary), "--entry", "_entry",
+                                "-o", str(output), "--os-profile", profile, "--json",
+                            ])
+                        self.assertEqual(rc, mantle_dropin.EXIT_ERROR)
+                        self.assertEqual(json.loads(captured.getvalue())["error_type"], "FileExistsError")
+                        self.assertEqual(output.read_bytes(), sentinel)
+                        self.assertEqual(target.read_bytes(), sentinel)
+                        self.assertEqual(output.is_symlink(), kind == "symlink")
+                        self.assertEqual(list(root.glob(".mantle-dropin-*.tmp")), [])
+
     @unittest.skipUnless(shutil.which("gcc"), "gcc required for ELF64/PE32+ CLI tests")
     def test_elf64_and_pe32plus_inspect_materialize_and_run_verify_mom(self) -> None:
         """End-to-end CLI test on both Linux ELF64 and Windows PE32+ binaries."""

@@ -356,8 +356,13 @@ def _cmd_materialize(args: argparse.Namespace) -> int:
         validate_linux_elf(tmp_path)
         if os_profile == "mantleos":
             _validate_mantleos_elf(tmp_path)
-        os.replace(tmp_path, out_path)
-        tmp_path = None
+        if args.force:
+            os.replace(tmp_path, out_path)
+            tmp_path = None
+        else:
+            # Linking the complete staged file publishes atomically without
+            # replacing a destination created after the initial path check.
+            os.link(tmp_path, out_path)
     finally:
         if tmp_path is not None and tmp_path.exists():
             try:
