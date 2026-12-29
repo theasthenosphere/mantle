@@ -1,6 +1,6 @@
 # Mantle reproducibles lab
 
-**Review candidate, not published.** This lab makes demonstrated language maturity visible. It is an independent set of small experiments that readers can rerun, inspect, extend, or challenge. It is not the compiler's verification corpus; that existing corpus is isolated under the verification appendix category. No result here establishes universal correctness or production readiness.
+**Experimental reproducibility lab.** This lab makes demonstrated language maturity visible. It is an independent set of small experiments that readers can rerun, inspect, extend, or challenge. It is not the compiler's verification corpus; that existing corpus is isolated under the verification appendix category. No result here establishes universal correctness or production readiness.
 
 ## Start here
 
@@ -38,4 +38,4 @@ Available status: runnable (an executable module with exact pins); historical (p
 
 Compiler and upstream references are pinned, and test inputs are synthetic or published licensed material. The independent CPU CUDA phase models are not GPU kernels. The selected PE fixtures are synthetic GCC Microsoft-ABI binaries, not Windows applications or syscall translation. The integer benchmark reports named function symbol bytes, not a whole-language ranking, and timing must be measured on the same hardware. Cryptographic test vectors and branchless helpers are not security audits, and the inference smoke uses an untrained tiny model. No full OpenCode, fzf V2, ripgrep recursion, or STAM/TIDE service is claimed.
 
-Owner review is required before publication, including the lab's own license and third-party notices. See [LICENSE-REVIEW.md](LICENSE-REVIEW.md).
+New contributions and redistribution should preserve provenance and applicable licenses. See [LICENSE-REVIEW.md](LICENSE-REVIEW.md) for the licensing and review checklist.
