@@ -2076,17 +2076,21 @@ __declspec(dllexport) int64_t __cdecl os_dispatch(int64_t op, int64_t x) {
                     self.assertEqual(proc.returncode, 0, proc.stderr)
                     self.assertEqual(struct.unpack("<q", proc.stdout)[0], expected)
 
-        # 5. High-level lift_pe32plus_to_mom remains fail-closed on memory forms, 32-bit widths,
-        #    duplicate/conflicting prefixes, and unsupported single-precision forms
+        # 5. High-level lift_pe32plus_to_mom remains fail-closed on unsupported 32-bit widths,
+        #    duplicate/conflicting prefixes, unsupported single-precision/0x11-reg/MOVQ-mem/non-self-XOR forms
         high_level_bad = [
-            ("lift_movsd_mem_rip", "f2 0f 10 05 00 10 00 00 c3"),
-            ("lift_addsd_mem_rax", "f2 0f 58 00 c3"),
             ("lift_cvtsi2sd_32bit", "f2 0f 2a c0 c3"),
             ("lift_cvttsd2si_32bit", "f2 0f 2c c0 c3"),
             ("lift_dup_f2", "f2 f2 0f 58 c1 c3"),
             ("lift_dup_66", "66 66 0f 2e c1 c3"),
             ("lift_conflict_66_f2", "66 f2 0f 58 c1 c3"),
             ("lift_addss_f3", "f3 0f 58 c1 c3"),
+            ("lift_movsd_store_reg_0x11", "f2 0f 11 c1 c3"),
+            ("lift_movq_mem_6e", "66 48 0f 6e 00 c3"),
+            ("lift_movd_32bit_6e", "66 0f 6e c0 c3"),
+            ("lift_xorps_non_self", "0f 57 c1 c3"),
+            ("lift_xorps_rex_w", "48 0f 57 c0 c3"),
+            ("lift_xorpd_rex_x", "66 42 0f 57 c0 c3"),
         ]
         for label, hex_bytes in high_level_bad:
             with self.subTest(lift_bad=label):
@@ -2191,9 +2195,51 @@ __declspec(dllexport) int64_t __cdecl os_dispatch(int64_t op, int64_t x) {
                 evs = list(_walk_pe_x86_64(bytes.fromhex(hex_bytes)))
                 self.assertEqual(evs, [("decode_stop", 0)], f"{label} must stop fail-closed at 0")
 
-        # 4. Real clang + lld-link Win64 fp_dot_i64 DLL (.rdata double weights + xorps + mulsd/addsd [rip]):
-        #    walker decodes the entire function with zero decode_stop and synthesizes all .rdata relocs.
-        #    (High-level lift_pe32plus_to_mom parity for this DLL depends on downstream A3b-ELF.)
+        # 4. End-to-end synthetic PE32+ differential parity: self-zero XORPS/XORPD, MOVQ xmm<->r64,
+        #    RIP-relative .data load/store (MOVSD [rip] / MOVSD [rip], xmm / ADDSD [rip])
+        from ubeloer_primitives.self_compiler.mom.native_dropin import materialize_dropin_binary
+
+        text_rva = 0x1000
+        data_rva = 0x3000  # .text=0x1000, .edata=0x2000, .data=0x3000
+        a3b_synth_code = (
+            bytes.fromhex("0f 57 c0")                                               # 0x00: xorps xmm0, xmm0
+            + bytes.fromhex("66 48 0f 6e c9")                                       # 0x03: movq xmm1, rcx
+            + bytes.fromhex("f2 0f 58 05") + struct.pack("<i", data_rva - (text_rva + 0x10))        # 0x08: addsd xmm0, [rip+.data+0] (2.5)
+            + bytes.fromhex("f2 0f 59 c1")                                          # 0x10: mulsd xmm0, xmm1
+            + bytes.fromhex("f2 0f 11 05") + struct.pack("<i", (data_rva + 8) - (text_rva + 0x1C))  # 0x14: movsd [rip+.data+8], xmm0
+            + bytes.fromhex("66 0f 57 c0")                                          # 0x1c: xorpd xmm0, xmm0
+            + bytes.fromhex("f2 0f 10 05") + struct.pack("<i", (data_rva + 8) - (text_rva + 0x28))  # 0x20: movsd xmm0, [rip+.data+8]
+            + bytes.fromhex("f2 48 0f 2a ca")                                       # 0x28: cvtsi2sd xmm1, rdx
+            + bytes.fromhex("f2 0f 58 c1")                                          # 0x2d: addsd xmm0, xmm1
+            + bytes.fromhex("f2 0f 58 05") + struct.pack("<i", (data_rva + 16) - (text_rva + 0x39)) # 0x31: addsd xmm0, [rip+.data+16] (1.5)
+            + bytes.fromhex("66 48 0f 7e c0")                                       # 0x39: movq rax, xmm0
+            + bytes.fromhex("c3")                                                   # 0x3e: ret
+        )
+        pe_synth = build_minimal_pe32plus(
+            a3b_synth_code,
+            exports={"pe_a3b_mem": 0},
+            data_bytes=struct.pack("<ddd", 2.5, 0.0, 1.5),
+        )
+        crate_synth = lift_pe32plus_to_mom(pe_synth, module_name="pe_a3b_mem_synth")
+        with tempfile.TemporaryDirectory(prefix="pe-a3b-synth-") as td:
+            td_path = Path(td)
+            for idx, (a_val, b_int) in enumerate(((4.0, 30), (-2.0, 10), (0.0, -5))):
+                expected_bits = struct.unpack("<q", struct.pack("<d", 2.5 * a_val + float(b_int) + 1.5))[0]
+                a_bits = struct.unpack("<q", struct.pack("<d", a_val))[0]
+                with self.subTest(synth=(a_val, b_int)):
+                    self.assertEqual(run_lifted_pe_function(crate_synth, "pe_a3b_mem", [a_bits, b_int]), expected_bits)
+                    elf_lin = materialize_dropin_binary(
+                        pe_synth, entry="pe_a3b_mem", args=[a_bits, b_int], module_name=f"pe_a3b_s_{idx}"
+                    )
+                    exe_p = td_path / f"pe_a3b_s_{idx}"
+                    exe_p.write_bytes(elf_lin)
+                    exe_p.chmod(0o755)
+                    proc = subprocess.run([str(exe_p)], capture_output=True, timeout=10)
+                    self.assertEqual(proc.returncode, 0, proc.stderr)
+                    self.assertEqual(struct.unpack("<q", proc.stdout)[0], expected_bits)
+
+        # 5. Real clang + lld-link Win64 fp_dot_i64 DLL (.rdata double weights + xorps + mulsd/addsd [rip]):
+        #    walker + RIP-reloc synthesis + full lift_pe32plus_to_mom + interpreter + native Linux ELF + MantleOS ELF.
         if shutil.which("clang") and shutil.which("lld-link"):
             src = r"""
 #include <stdint.h>
@@ -2224,7 +2270,8 @@ __declspec(dllexport) int64_t __cdecl fp_dot_i64(int64_t a, int64_t b, int64_t c
                     capture_output=True, text=True, timeout=30,
                 )
                 self.assertEqual(r2.returncode, 0, r2.stderr)
-                img = parse_pe32plus(d_p.read_bytes())
+                dll_bytes = d_p.read_bytes()
+                img = parse_pe32plus(dll_bytes)
                 text_sec = next(s for s in img.sections if s.is_executable)
                 rdata_sec = next(s for s in img.sections if s.name == ".rdata")
                 exp = next(e for e in img.exports if e.name == "fp_dot_i64")
@@ -2253,6 +2300,32 @@ __declspec(dllexport) int64_t __cdecl fp_dot_i64(int64_t a, int64_t b, int64_t c
                     next_sym_id=1,
                 )
                 self.assertEqual(len(r_map), len(rips))
+
+                # End-to-end lift + interpreter + materialized native Linux ELF + MantleOS ELF
+                crate_dot = lift_pe32plus_to_mom(dll_bytes, module_name="win64_fp_dot")
+                dot_cases = [
+                    ((10, 2, 8, 4), 42),      # 15 - 4 + 26 + 3 + 2.5 = 42.5 -> 42
+                    ((0, 0, 0, 0), 2),        # 2.5 -> 2
+                    ((-4, -3, 2, 8), 15),     # -6 + 6 + 6.5 + 6 + 2.5 = 15.0 -> 15
+                    ((100, 50, -20, 12), -3), # 150 - 100 - 65 + 9 + 2.5 = -3.5 -> -3
+                ]
+                for idx, (args, expected) in enumerate(dot_cases):
+                    with self.subTest(fp_dot_i64=args):
+                        self.assertEqual(run_lifted_pe_function(crate_dot, "fp_dot_i64", list(args)), expected)
+                        elf_lin = materialize_dropin_binary(
+                            dll_bytes, entry="fp_dot_i64", args=list(args), module_name=f"fp_dot_{idx}"
+                        )
+                        exe_p = td_path / f"fp_dot_{idx}"
+                        exe_p.write_bytes(elf_lin)
+                        exe_p.chmod(0o755)
+                        proc = subprocess.run([str(exe_p)], capture_output=True, timeout=10)
+                        self.assertEqual(proc.returncode, 0, proc.stderr)
+                        self.assertEqual(struct.unpack("<q", proc.stdout)[0], expected)
+
+                elf_mos = materialize_dropin_binary(
+                    dll_bytes, entry="fp_dot_i64", args=[10, 2, 8, 4], module_name="mos_fp_dot", os_profile="mantleos"
+                )
+                self.assertTrue(elf_mos.startswith(b"\x7fELF"))
 
 
 if __name__ == "__main__":
