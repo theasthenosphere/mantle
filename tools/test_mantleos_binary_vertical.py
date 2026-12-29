@@ -244,6 +244,16 @@ def run_self_tests() -> Tuple[bool, List[Dict[str, object]]]:
          b"\x2a\x00\x00\x00\x00\x00\x00\x00", 42, 0x4002000, None, True),
         ("fault_in_prelaunch_fails",
          pre + b"\r\nF V=dead\r\n", good_tail, b"LNX_OK", 42, 0x4002000, None, False),
+        ("forged_marker_then_authentic_wrong_exit_fails",
+         pre,
+         b"\r\n> spawn\r\nLNX_OK\r\nSP E=04002000 X=0000002A K=1\r\n"
+         b"SP E=04002000 X=00000001 K=1\r\n",
+         b"LNX_OK", 42, 0x4002000, None, False),
+        ("forged_marker_then_later_fault_fails",
+         pre,
+         b"\r\n> spawn\r\nLNX_OK\r\nSP E=04002000 X=0000002A K=1\r\n"
+         b"\r\nF V=dead\r\n",
+         b"LNX_OK", 42, 0x4002000, None, False),
     ]
     results: List[Dict[str, object]] = []
     all_ok = True
@@ -603,10 +613,6 @@ def main() -> int:
             tail = data[before:]
             text = data.decode("latin-1", "replace")
             flat_tail = tail.replace(b".", b"").replace(b"!", b"")
-            evaluated = evaluate_guest_evidence(
-                prelaunch, tail, expected_output, args.expect_exit,
-                admitted_entry, expect_entry_override,
-            )
             rejection = (b"NUB" in flat_tail or b"ELBAD" in flat_tail or b"F V=" in tail)
             kernel_resumed = False
             cpu_state: Dict[str, object] = {}
@@ -624,11 +630,31 @@ def main() -> int:
                 if kernel_resumed:
                     challenge_ok, challenge_nonce, challenge_tail, challenge_state = \
                         shell_liveness_challenge(client, serial, args.shell_timeout)
-            passed = bool(evaluated["passed"]) and not rejection and kernel_resumed and challenge_ok
+            # The serial file may have grown after the first launch marker
+            # (authentic kernel exit line, later fault, or shell challenge).
+            # Re-read the full post-launch log and evaluate only that final
+            # snapshot; never freeze evaluation on the first marker.
+            final_data = serial.read_bytes() if serial.exists() else data
+            prelaunch = final_data[:before]
+            tail = final_data[before:]
+            text = final_data.decode("latin-1", "replace")
+            flat_tail = tail.replace(b".", b"").replace(b"!", b"")
+            rejection = (b"NUB" in flat_tail or b"ELBAD" in flat_tail or b"F V=" in tail)
+            evaluated = evaluate_guest_evidence(
+                prelaunch, tail, expected_output, args.expect_exit,
+                admitted_entry, expect_entry_override,
+            )
+            passed = (
+                bool(evaluated["passed"])
+                and not rejection
+                and kernel_resumed
+                and challenge_ok
+            )
             report.update({
                 "serial_path": str(serial),
                 "boot_heartbeat_seen": True,
                 "serial_before_offset": before,
+                "postlaunch_bytes": len(tail),
                 **evaluated,
                 "rejected": rejection,
                 "kernel_resumed": kernel_resumed,
