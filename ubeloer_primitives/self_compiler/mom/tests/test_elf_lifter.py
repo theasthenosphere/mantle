@@ -4626,18 +4626,13 @@ def test_scalar_f64_sse2_lift_matrix_and_parity() -> None:
         assert _operand_regs(mop) == want_ops, (name, _operand_regs(mop), want_ops)
         assert fn.microops[1].kind == MicroopKind.RET
 
-    # 2. Fail-closed reject matrix: memory operands, wrong prefix/width
-    #    variants, combined/segment prefixes, REX.W/REX.X unsupported forms.
+    # 2. Fail-closed reject matrix: wrong prefix/width variants,
+    #    combined/segment prefixes, REX.W/REX.X unsupported forms, and
+    #    unrelocated RIP-relative memory (memory forms themselves are covered
+    #    by test_scalar_f64_memory_movq_xor_parity).
     rejected = (
-        ("mem_addsd", "f2 0f 58 01 c3", "memory operand"),
-        ("mem_subsd", "f2 0f 5c 01 c3", "memory operand"),
-        ("mem_mulsd", "f2 0f 59 01 c3", "memory operand"),
-        ("mem_divsd", "f2 0f 5e 01 c3", "memory operand"),
-        ("mem_movsd", "f2 0f 10 01 c3", "memory operand"),
-        ("mem_ucomisd", "66 0f 2e 01 c3", "memory operand"),
-        ("mem_cvtsi2sd", "f2 48 0f 2a 01 c3", "memory operand"),
-        ("mem_cvttsd2si", "f2 48 0f 2c 01 c3", "memory operand"),
-        ("mem_riprel_addsd", "f2 0f 58 05 00 00 00 00 c3", "memory operand"),
+        ("mem_riprel_addsd_no_reloc", "f2 0f 58 05 00 00 00 00 c3",
+         "RIP-relative memory operand has no data relocation"),
         ("addss_f3", "f3 0f 58 c1 c3", "unsupported"),
         ("addpd_66", "66 0f 58 c1 c3", "unsupported"),
         ("addps_none", "0f 58 c1 c3", "unsupported"),
@@ -4841,6 +4836,481 @@ f64_div_gt_zero:
                 assert got == expected, f"{fname}{args}: materialized={got} expected={expected}"
 
     print("scalar_f64_sse2_lift_matrix_and_parity: PASS (8 ops x low/high regs + reject matrix + ET_REL/native/materialized parity)")
+
+
+def test_scalar_f64_memory_movq_xor_parity() -> None:
+    """A3b bounded ELF64 decoder: scalar f64 memory forms, register-direct
+    MOVQ raw-bit transfers, self-zeroing XORPS/XORPD, unused-temp-XMM selection,
+    fail-closed matrix, differential native .so and materialized native parity."""
+    import ctypes
+    import shutil
+    from ubeloer_primitives.self_compiler.mom.microop import MicroopKind, RegClass
+    from ubeloer_primitives.self_compiler.mom.native_materialize import (
+        materialize_crate_to_elf64,
+    )
+
+    def _norm(op):
+        if op.tag == "reg":
+            return ("reg", op.value.cls, op.value.idx)
+        if op.tag == "mem":
+            return ("mem", op.value[0].cls, op.value[0].idx, op.value[1])
+        return (op.tag, op.value)
+
+    def _shape(hex_code: str, name: str):
+        fn = lift_function_bytes(name, bytes.fromhex(hex_code), 0, {}, {}, {})
+        return [(m.kind, tuple(_norm(op) for op in m.operands)) for m in fn.microops]
+
+    # 1. Exact microop shapes for memory forms (explicit width=8 LOAD_R/STORE_R,
+    #    GPR scratch 16..19, unused-XMM temp selection) + MOVQ + self-zero XOR.
+    GPR = RegClass.GPR
+    XMM = RegClass.XMM
+    RET = (MicroopKind.RET, ())
+    mem_rdi8 = ("mem", GPR, 7, 8)
+    mem_rdi16 = ("mem", GPR, 7, 16)
+    ld8 = ("imm", 8)
+    cases = (
+        (
+            "movsd_load", "f2 0f 10 47 08 c3",
+            [
+                (MicroopKind.LOAD_R, (("reg", GPR, 18), mem_rdi8, ld8)),
+                (MicroopKind.MOVQ_TO_XMM, (("reg", XMM, 0), ("reg", GPR, 18))),
+                RET,
+            ],
+        ),
+        (
+            "movsd_store", "f2 0f 11 4f 08 c3",
+            [
+                (MicroopKind.MOVQ_FROM_XMM, (("reg", GPR, 18), ("reg", XMM, 1))),
+                (MicroopKind.STORE_R, (mem_rdi8, ("reg", GPR, 18), ld8)),
+                RET,
+            ],
+        ),
+        (
+            "addsd_mem", "f2 0f 58 47 10 c3",
+            [
+                (MicroopKind.LOAD_R, (("reg", GPR, 18), mem_rdi16, ld8)),
+                (MicroopKind.MOVQ_TO_XMM, (("reg", XMM, 1), ("reg", GPR, 18))),
+                (MicroopKind.FADD, (("reg", XMM, 0), ("reg", XMM, 1))),
+                RET,
+            ],
+        ),
+        (
+            "subsd_mem", "f2 0f 5c 47 10 c3",
+            [
+                (MicroopKind.LOAD_R, (("reg", GPR, 18), mem_rdi16, ld8)),
+                (MicroopKind.MOVQ_TO_XMM, (("reg", XMM, 1), ("reg", GPR, 18))),
+                (MicroopKind.FSUB, (("reg", XMM, 0), ("reg", XMM, 1))),
+                RET,
+            ],
+        ),
+        (
+            "mulsd_mem", "f2 0f 59 47 10 c3",
+            [
+                (MicroopKind.LOAD_R, (("reg", GPR, 18), mem_rdi16, ld8)),
+                (MicroopKind.MOVQ_TO_XMM, (("reg", XMM, 1), ("reg", GPR, 18))),
+                (MicroopKind.FMUL, (("reg", XMM, 0), ("reg", XMM, 1))),
+                RET,
+            ],
+        ),
+        (
+            "divsd_mem", "f2 0f 5e 47 10 c3",
+            [
+                (MicroopKind.LOAD_R, (("reg", GPR, 18), mem_rdi16, ld8)),
+                (MicroopKind.MOVQ_TO_XMM, (("reg", XMM, 1), ("reg", GPR, 18))),
+                (MicroopKind.FDIV, (("reg", XMM, 0), ("reg", XMM, 1))),
+                RET,
+            ],
+        ),
+        (
+            "ucomisd_mem", "66 0f 2e 4f 10 c3",
+            [
+                (MicroopKind.LOAD_R, (("reg", GPR, 18), mem_rdi16, ld8)),
+                (MicroopKind.MOVQ_TO_XMM, (("reg", XMM, 0), ("reg", GPR, 18))),
+                (MicroopKind.FCMP, (("reg", XMM, 1), ("reg", XMM, 0))),
+                RET,
+            ],
+        ),
+        (
+            "cvtsi2sd_mem", "f2 48 0f 2a 47 10 c3",
+            [
+                (MicroopKind.LOAD_R, (("reg", GPR, 18), mem_rdi16, ld8)),
+                (MicroopKind.FCVT_I2F, (("reg", XMM, 0), ("reg", GPR, 18))),
+                RET,
+            ],
+        ),
+        (
+            "cvttsd2si_mem", "f2 48 0f 2c 47 10 c3",
+            [
+                (MicroopKind.LOAD_R, (("reg", GPR, 18), mem_rdi16, ld8)),
+                (MicroopKind.MOVQ_TO_XMM, (("reg", XMM, 0), ("reg", GPR, 18))),
+                (MicroopKind.FCVT_F2I, (("reg", GPR, 0), ("reg", XMM, 0))),
+                RET,
+            ],
+        ),
+        (
+            "movq_to_xmm", "66 48 0f 6e c1 c3",
+            [
+                (MicroopKind.MOVQ_TO_XMM, (("reg", XMM, 0), ("reg", GPR, 1))),
+                RET,
+            ],
+        ),
+        (
+            "movq_from_xmm", "66 48 0f 7e c1 c3",
+            [
+                (MicroopKind.MOVQ_FROM_XMM, (("reg", GPR, 1), ("reg", XMM, 0))),
+                RET,
+            ],
+        ),
+        (
+            "movq_hi_to_xmm", "66 4d 0f 6e c1 c3",
+            [
+                (MicroopKind.MOVQ_TO_XMM, (("reg", XMM, 8), ("reg", GPR, 9))),
+                RET,
+            ],
+        ),
+        (
+            "movq_hi_from_xmm", "66 4d 0f 7e c1 c3",
+            [
+                (MicroopKind.MOVQ_FROM_XMM, (("reg", GPR, 9), ("reg", XMM, 8))),
+                RET,
+            ],
+        ),
+        (
+            "xorps_zero", "0f 57 c0 c3",
+            [
+                (MicroopKind.LOAD_IMM, (("reg", GPR, 18), ("imm", 0))),
+                (MicroopKind.MOVQ_TO_XMM, (("reg", XMM, 0), ("reg", GPR, 18))),
+                RET,
+            ],
+        ),
+        (
+            "xorpd_zero", "66 0f 57 c9 c3",
+            [
+                (MicroopKind.LOAD_IMM, (("reg", GPR, 18), ("imm", 0))),
+                (MicroopKind.MOVQ_TO_XMM, (("reg", XMM, 1), ("reg", GPR, 18))),
+                RET,
+            ],
+        ),
+        (
+            "xorps_zero_hi", "45 0f 57 c0 c3",
+            [
+                (MicroopKind.LOAD_IMM, (("reg", GPR, 18), ("imm", 0))),
+                (MicroopKind.MOVQ_TO_XMM, (("reg", XMM, 8), ("reg", GPR, 18))),
+                RET,
+            ],
+        ),
+        (
+            "xorpd_zero_hi", "66 45 0f 57 c0 c3",
+            [
+                (MicroopKind.LOAD_IMM, (("reg", GPR, 18), ("imm", 0))),
+                (MicroopKind.MOVQ_TO_XMM, (("reg", XMM, 8), ("reg", GPR, 18))),
+                RET,
+            ],
+        ),
+    )
+    for name, hex_code, expected in cases:
+        got = _shape(hex_code, name)
+        assert got == expected, (name, got, expected)
+
+    # 2. Unused-XMM temporary selection must scan the whole lifted function
+    #    and fail closed when all XMM0..XMM15 are referenced.
+    def _fmov_self(n: int) -> bytes:
+        modrm = 0xC0 | ((n & 7) << 3) | (n & 7)
+        if n >= 8:
+            return bytes((0xF2, 0x45, 0x0F, 0x10, modrm))
+        return bytes((0xF2, 0x0F, 0x10, modrm))
+
+    later_ref = bytes.fromhex("f2 0f 58 07 f2 0f 10 ca c3")
+    fn_later = lift_function_bytes("later_ref", later_ref, 0, {}, {}, {})
+    assert [m.kind for m in fn_later.microops] == [
+        MicroopKind.LOAD_R, MicroopKind.MOVQ_TO_XMM, MicroopKind.FADD,
+        MicroopKind.FMOV, MicroopKind.RET,
+    ]
+    assert fn_later.microops[1].operands[0].value.idx == 3  # xmm0,xmm1,xmm2 used
+
+    one_free_code = b"".join(_fmov_self(i) for i in range(15)) + bytes.fromhex("f2 0f 58 07 c3")
+    fn_one_free = lift_function_bytes("one_free", one_free_code, 0, {}, {}, {})
+    assert fn_one_free.microops[-2].operands[1].value.idx == 15
+
+    all_used_code = b"".join(_fmov_self(i) for i in range(16)) + bytes.fromhex("f2 0f 58 07 c3")
+    try:
+        lift_function_bytes("all_used", all_used_code, 0, {}, {}, {})
+    except ElfLiftError as exc:
+        assert "no unused XMM register" in str(exc), str(exc)
+    else:
+        raise AssertionError("all-16-XMM-referenced function must fail closed")
+
+    # 3. Fail-closed matrix for new A3b forms (prefix/width/duplicate/memory/
+    #    non-self/malformed/truncated).
+    rejected = (
+        ("movsd_load_rexw", "f2 48 0f 10 07 c3", "REX.W"),
+        ("movsd_store_rexw", "f2 48 0f 11 07 c3", "REX.W"),
+        ("movsd_load_dup_f2", "f2 f2 0f 10 07 c3", "duplicate mandatory F2"),
+        ("movsd_store_dup_f2", "f2 f2 0f 11 07 c3", "duplicate mandatory F2"),
+        ("movsd_store_reg_form", "f2 0f 11 c1 c3", "F2 0F 11"),
+        ("movsd_load_f3", "f3 0f 10 07 c3", "unsupported"),
+        ("movsd_load_66", "66 0f 10 07 c3", "unsupported"),
+        ("movsd_load_none", "0f 10 07 c3", "unsupported"),
+        ("movsd_store_f3", "f3 0f 11 07 c3", "unsupported"),
+        ("movsd_store_66", "66 0f 11 07 c3", "unsupported"),
+        ("movsd_mem_combined_f2_66", "f2 66 0f 10 07 c3", "unsupported"),
+        ("movsd_mem_combined_f2_f3", "f2 f3 0f 58 07 c3", "unsupported"),
+        ("addsd_mem_fs", "64 f2 0f 58 07 c3", "unsupported"),
+        ("ucomisd_mem_gs", "65 66 0f 2e 07 c3", "unsupported"),
+        ("addsd_mem_rexw", "f2 48 0f 58 07 c3", "REX.W"),
+        ("subsd_mem_rexw", "f2 48 0f 5c 07 c3", "REX.W"),
+        ("mulsd_mem_rexw", "f2 48 0f 59 07 c3", "REX.W"),
+        ("divsd_mem_rexw", "f2 48 0f 5e 07 c3", "REX.W"),
+        ("addss_mem_f3", "f3 0f 58 07 c3", "unsupported"),
+        ("addpd_mem_66", "66 0f 58 07 c3", "unsupported"),
+        ("addps_mem_none", "0f 58 07 c3", "unsupported"),
+        ("addsd_mem_dup_f2", "f2 f2 0f 58 07 c3", "duplicate mandatory F2"),
+        ("ucomisd_mem_rexw", "66 48 0f 2e 07 c3", "REX.W"),
+        ("ucomisd_mem_dup_66", "66 66 0f 2e 07 c3", "duplicate mandatory 66"),
+        ("ucomiss_mem_none", "0f 2e 07 c3", "unsupported"),
+        ("comisd_mem_66_2f", "66 0f 2f 07 c3", "unsupported"),
+        ("cvtsi2sd_mem_r32", "f2 0f 2a 07 c3", "REX.W"),
+        ("cvttsd2si_mem_r32", "f2 0f 2c 07 c3", "REX.W"),
+        ("cvtsi2sd_mem_dup_f2", "f2 f2 48 0f 2a 07 c3", "duplicate mandatory F2"),
+        ("cvttsd2si_mem_dup_f2", "f2 f2 48 0f 2c 07 c3", "duplicate mandatory F2"),
+        ("cvtsi2sd_mem_f3", "f3 0f 2a 07 c3", "unsupported"),
+        ("movq_to_movd_r32", "66 0f 6e c1 c3", "REX.W"),
+        ("movq_from_movd_r32", "66 0f 7e c1 c3", "REX.W"),
+        ("movq_to_mem", "66 48 0f 6e 07 c3", "memory operand"),
+        ("movq_from_mem", "66 48 0f 7e 07 c3", "memory operand"),
+        ("movq_to_dup_66", "66 66 48 0f 6e c1 c3", "duplicate mandatory 66"),
+        ("movq_to_triple_66", "66 66 66 48 0f 6e c1 c3", "duplicate mandatory 66"),
+        ("movq_to_f3", "f3 66 48 0f 6e c1 c3", "unsupported"),
+        ("movq_to_rexx", "66 4a 0f 6e c1 c3", "REX.X"),
+        ("movq_from_rexx", "66 4a 0f 7e c1 c3", "REX.X"),
+        ("xorps_nonself", "0f 57 c1 c3", "non-self XORPS"),
+        ("xorpd_nonself", "66 0f 57 c1 c3", "non-self XORPD"),
+        ("xorps_mem", "0f 57 07 c3", "memory operand"),
+        ("xorpd_mem", "66 0f 57 07 c3", "memory operand"),
+        ("xorps_f3", "f3 0f 57 c0 c3", "unsupported"),
+        ("xorpd_dup_66", "66 66 0f 57 c0 c3", "duplicate mandatory 66"),
+        ("xorpd_triple_66", "66 66 66 0f 57 c0 c3", "duplicate mandatory 66"),
+        ("xorps_rexw", "48 0f 57 c0 c3", "REX.W"),
+        ("xorpd_rexw", "66 48 0f 57 c0 c3", "REX.W"),
+        ("xorps_rexx", "42 0f 57 c0 c3", "REX.X"),
+        ("xorpd_rexx", "66 42 0f 57 c0 c3", "REX.X"),
+        ("xorps_high_mismatch", "45 0f 57 c1 c3", "non-self XORPS"),
+        ("movsd_trunc_modrm", "f2 0f 10", "truncated"),
+        ("ucomisd_trunc_modrm", "66 0f 2e", "truncated"),
+        ("xorps_trunc_modrm", "0f 57", "truncated"),
+        ("movq_trunc_modrm", "66 48 0f 6e", "truncated"),
+        ("addsd_trunc_sib", "f2 0f 58 04", "truncated SIB"),
+        ("movsd_trunc_riprel", "f2 0f 10 05 00", "truncated RIP-relative disp32"),
+    )
+    for name, hex_code, needle in rejected:
+        try:
+            lift_function_bytes(name, bytes.fromhex(hex_code), 0, {}, {}, {})
+        except ElfLiftError as exc:
+            msg = str(exc)
+            assert needle in msg, (name, msg)
+        else:
+            raise AssertionError(f"{name}: expected fail-closed ElfLiftError")
+
+    # 4. Differential assembly fixture: real ET_REL .o with .rodata/.data RIP
+    #    constants, base+disp/SIB (including REX.X high index), memory arithmetic,
+    #    MOVSD load/store, UCOMISD/CVT memory, MOVQ low/high regs, self-zero XOR.
+    if not shutil.which("gcc"):
+        raise unittest.SkipTest("gcc required for A3b scalar f64 ELF fixture")
+    src = r"""
+.intel_syntax noprefix
+.section .rodata
+.align 8
+d_const0: .double 8.0
+d_const1: .double 2.0
+d_const2: .double 4.0
+d_const3: .double 3.75
+d_int_neg: .quad -7
+d_arr: .double 1.0, 5.0, 9.0
+d_nan: .quad 0x7ff8000000000000
+.section .data
+.align 8
+d_out: .quad 0
+.text
+.globl f64_mem_arith
+.type f64_mem_arith,@function
+f64_mem_arith:
+  lea r8, [rip + d_arr]
+  movsd xmm0, QWORD PTR [rip + d_const0]
+  mulsd xmm0, QWORD PTR [rip + d_const1]
+  addsd xmm0, QWORD PTR [r8 + rdi*8]
+  subsd xmm0, QWORD PTR [r8 + 16]
+  divsd xmm0, QWORD PTR [rip + d_const2]
+  movsd QWORD PTR [rip + d_out], xmm0
+  cvttsd2si rax, QWORD PTR [rip + d_out]
+  ret
+.size f64_mem_arith,.-f64_mem_arith
+.globl f64_sib_rex_x
+.type f64_sib_rex_x,@function
+f64_sib_rex_x:
+  lea rdi, [rip + d_arr]
+  mov r8, 1
+  movsd xmm0, QWORD PTR [rip + d_const0]
+  addsd xmm0, QWORD PTR [rdi + r8*8]
+  cvttsd2si rax, xmm0
+  ret
+.size f64_sib_rex_x,.-f64_sib_rex_x
+.globl f64_cmp_mem
+.type f64_cmp_mem,@function
+f64_cmp_mem:
+  lea r8, [rip + d_arr]
+  movsd xmm0, QWORD PTR [r8 + rdi*8]
+  ucomisd xmm0, QWORD PTR [rip + d_const3]
+  seta al
+  movzx eax, al
+  ret
+.size f64_cmp_mem,.-f64_cmp_mem
+.globl f64_cmp_nan_mem
+.type f64_cmp_nan_mem,@function
+f64_cmp_nan_mem:
+  movsd xmm0, QWORD PTR [rip + d_nan]
+  ucomisd xmm0, QWORD PTR [rip + d_const3]
+  sete al
+  setb cl
+  movzx eax, al
+  movzx ecx, cl
+  shl ecx, 1
+  or eax, ecx
+  ret
+.size f64_cmp_nan_mem,.-f64_cmp_nan_mem
+.globl f64_cvt_i2f_mem
+.type f64_cvt_i2f_mem,@function
+f64_cvt_i2f_mem:
+  cvtsi2sd xmm0, QWORD PTR [rip + d_int_neg]
+  cvttsd2si rax, xmm0
+  ret
+.size f64_cvt_i2f_mem,.-f64_cvt_i2f_mem
+.globl f64_cvt_f2i_mem
+.type f64_cvt_f2i_mem,@function
+f64_cvt_f2i_mem:
+  cvttsd2si rax, QWORD PTR [rip + d_const3]
+  ret
+.size f64_cvt_f2i_mem,.-f64_cvt_f2i_mem
+.globl f64_cvt_f2i_nan_mem
+.type f64_cvt_f2i_nan_mem,@function
+f64_cvt_f2i_nan_mem:
+  cvttsd2si rax, QWORD PTR [rip + d_nan]
+  ret
+.size f64_cvt_f2i_nan_mem,.-f64_cvt_f2i_nan_mem
+.globl f64_movq_bits
+.type f64_movq_bits,@function
+f64_movq_bits:
+  mov r10, rdi
+  movq xmm15, r10
+  movq rax, xmm15
+  ret
+.size f64_movq_bits,.-f64_movq_bits
+.globl f64_mem_preserve_xmm
+.type f64_mem_preserve_xmm,@function
+f64_mem_preserve_xmm:
+  movq xmm1, rdi
+  movsd xmm0, QWORD PTR [rip + d_const0]
+  addsd xmm0, QWORD PTR [rip + d_const1]
+  movq rax, xmm1
+  ret
+.size f64_mem_preserve_xmm,.-f64_mem_preserve_xmm
+.globl f64_xorps_zero
+.type f64_xorps_zero,@function
+f64_xorps_zero:
+  movq xmm0, rdi
+  xorps xmm0, xmm0
+  movq rax, xmm0
+  ret
+.size f64_xorps_zero,.-f64_xorps_zero
+.globl f64_xorpd_zero
+.type f64_xorpd_zero,@function
+f64_xorpd_zero:
+  movq xmm8, rdi
+  xorpd xmm8, xmm8
+  movq rax, xmm8
+  ret
+.size f64_xorpd_zero,.-f64_xorpd_zero
+.section .note.GNU-stack,"",@progbits
+"""
+    indef = -(1 << 63)
+    nan_bits = 0xfff8000000000001
+    nan_signed = nan_bits - (1 << 64)
+    arg_cases = {
+        "f64_mem_arith": (([0], 2), ([1], 3), ([2], 4)),
+        "f64_sib_rex_x": (([], 13),),
+        "f64_cmp_mem": (([0], 0), ([1], 1), ([2], 1)),
+        "f64_cmp_nan_mem": (([], 3),),
+        "f64_cvt_i2f_mem": (([], -7),),
+        "f64_cvt_f2i_mem": (([], 3),),
+        "f64_cvt_f2i_nan_mem": (([], indef),),
+        "f64_movq_bits": (
+            ([0], 0), ([1], 1), ([-1], -1), ([indef], indef), ([nan_signed], nan_signed),
+        ),
+        "f64_mem_preserve_xmm": (([0], 0), ([1], 1), ([-1], -1), ([nan_signed], nan_signed)),
+        "f64_xorps_zero": tuple(([b], 0) for b in (0, 1, -1, indef, nan_signed)),
+        "f64_xorpd_zero": tuple(([b], 0) for b in (0, 1, -1, indef, nan_signed)),
+    }
+    with tempfile.TemporaryDirectory(prefix="mom_f64_mem_") as td:
+        root = pathlib.Path(td)
+        asm_s = root / "f64_mem.s"
+        asm_o = root / "f64_mem.o"
+        asm_so = root / "f64_mem.so"
+        asm_s.write_text(src)
+        subprocess.run(["gcc", "-c", str(asm_s), "-o", str(asm_o)], check=True, capture_output=True)
+        subprocess.run(["gcc", "-shared", str(asm_o), "-o", str(asm_so)], check=True, capture_output=True)
+        crate = lift_elf64_to_mom(asm_o.read_bytes(), module_name="f64_mem")
+        funcs = {fn.name: fn for fn in crate.modules[0].functions}
+        assert set(arg_cases).issubset(funcs), (set(arg_cases), set(funcs))
+        for fname in arg_cases:
+            fn = funcs[fname]
+            if fname in ("f64_sib_rex_x", "f64_cmp_nan_mem", "f64_cvt_i2f_mem", "f64_cvt_f2i_mem", "f64_cvt_f2i_nan_mem"):
+                assert any(
+                    m.kind is MicroopKind.LOAD_R and len(m.operands) == 3
+                    and m.operands[2].tag == "imm" and m.operands[2].value == 8
+                    for m in fn.microops
+                ), f"{fname} missing explicit width-8 LOAD_R"
+
+        lib = ctypes.CDLL(str(asm_so))
+        materialize_cases = {
+            "f64_mem_arith": (0, 2), "f64_sib_rex_x": (0,), "f64_cmp_mem": (0, 1),
+            "f64_cmp_nan_mem": (0,), "f64_cvt_i2f_mem": (0,), "f64_cvt_f2i_mem": (0,),
+            "f64_cvt_f2i_nan_mem": (0,), "f64_movq_bits": (0, 2, 4),
+            "f64_mem_preserve_xmm": (0, 2, 3),
+            "f64_xorps_zero": (0, 4), "f64_xorpd_zero": (0, 4),
+        }
+        for fname, cases in arg_cases.items():
+            native_fn = getattr(lib, fname)
+            arg_len = len(cases[0][0])
+            native_fn.argtypes = [ctypes.c_int64] * arg_len
+            native_fn.restype = ctypes.c_int64
+            for args, expected in cases:
+                want = int(native_fn(*args))
+                assert want == expected, f"{fname}{args}: native={want} expected={expected}"
+                got = MicroopInterpreter().run(crate, fname, args)
+                assert got == want, f"{fname}{args}: MOM={got} native={want}"
+            for idx in materialize_cases[fname]:
+                args, expected = cases[idx]
+                elf_bytes = materialize_crate_to_elf64(crate, fname, args)
+                exe = root / f"mat_{fname}_{idx}"
+                exe.write_bytes(elf_bytes)
+                exe.chmod(0o755)
+                proc = subprocess.run([str(exe)], capture_output=True, timeout=10)
+                assert proc.returncode == 0, (fname, args, proc.stderr)
+                assert len(proc.stdout) == 8, (fname, args, proc.stdout)
+                got = struct.unpack("<q", proc.stdout)[0]
+                assert got == expected, f"{fname}{args}: materialized={got} expected={expected}"
+        # Confirm the fixture actually exercised REX.X SIB addressing and all
+        # new MicroopKinds (memory load/store, MOVQ, self-zero XOR).
+        assert "f64_sib_rex_x" in funcs
+        kinds = {m.kind for fn in crate.modules[0].functions for m in fn.microops}
+        for kind in (
+            MicroopKind.LOAD_R, MicroopKind.STORE_R, MicroopKind.MOVQ_TO_XMM,
+            MicroopKind.MOVQ_FROM_XMM, MicroopKind.FADD, MicroopKind.FSUB,
+            MicroopKind.FMUL, MicroopKind.FDIV, MicroopKind.FCMP,
+            MicroopKind.FCVT_I2F, MicroopKind.FCVT_F2I, MicroopKind.LOAD_IMM,
+        ):
+            assert kind in kinds, f"fixture did not lift {kind.name}"
+
+    print("scalar_f64_memory_movq_xor_parity: PASS (memory/MOVQ/XOR + temp-XMM bounds + reject matrix + ET_REL/native/materialized parity)")
 
 
 def test_switch_jump_table_dispatch_parity() -> None:
@@ -5734,6 +6204,7 @@ if __name__ == "__main__":
     test_no_rex_high_byte_register_parity()
     test_shift_result_flags_and_count_zero_preservation()
     test_scalar_f64_sse2_lift_matrix_and_parity()
+    test_scalar_f64_memory_movq_xor_parity()
     test_relocatable_object_plt_overlap_local_call_parity()
     test_relocatable_object_switch_jump_table_parity()
     test_switch_expansion_and_span_tracking_bounds()
