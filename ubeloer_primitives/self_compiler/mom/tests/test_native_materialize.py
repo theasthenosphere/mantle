@@ -3395,18 +3395,15 @@ int64_t qdot_table(uint64_t x_pack, int64_t bias) {
                 )],
             )
 
-        # 1. Value + ZF/CF/LT parity across widths 1, 2, 4, 8 for imm & CL counts,
+        # 1. Value + ZF/CF/LT/PF parity across widths 1, 2, 4, 8 for imm & CL counts,
         #    including count==0 / count==32 / count==64 flag preservation.
-        #    Args: (rdi=val, rsi=cnt, rdx=prior_cmp_val) -> packs
-        #      bit0: ZF (CC_EQ), bit1: CF (CC_ULT), bit2: LT (CC_LT),
-        #      plus shifted value in upper bits (tested separately).
         for kind in (MicroopKind.SHL_R, MicroopKind.SHR_R, MicroopKind.SAR_R):
             for width in (1, 2, 4, 8):
-                # Test CL-variable shift with preceding CMP_R(rsi, 0) + flag-inert ADD_R
+                # Test CL-variable shift with preceding CMP_R(rdx, 0) + flag-inert ADD_R
                 # so prior flags must survive into the shift when (CL & mask) == 0.
                 # Args: rdi=val, rsi=cnt_in_cl, rdx=prior_a (compared against 0).
                 rdx = Operand.reg(PhysReg(RegClass.GPR, 2))
-                for cc_name, cc in (("eq", CC_EQ), ("ult", CC_ULT), ("lt", CC_LT)):
+                for cc_name, cc in (("eq", CC_EQ), ("ult", CC_ULT), ("lt", CC_LT), ("p", CC_P), ("np", CC_NP)):
                     mops = [
                         Microop(MicroopKind.MOV_R, [rax, rdi]),
                         Microop(MicroopKind.MOV_R, [rcx, rsi]),
@@ -3421,14 +3418,16 @@ int64_t qdot_table(uint64_t x_pack, int64_t bias) {
                     ]
                     crate = _make_crate(f"sh_{kind.name}_{width}_{cc_name}", mops)
                     # Test counts where flags are architecturally defined:
-                    # 0 (preserves prior CMP), 1 (defines ZF/SF/CF/OF),
-                    # 2 (defines ZF/SF/CF; skip CC_LT for cnt>1 since OF is x86-undefined),
+                    # 0 (preserves prior CMP), 1 (defines ZF/SF/CF/OF/PF),
+                    # 2 (defines ZF/SF/CF/PF; skip CC_LT for cnt>1 since OF is x86-undefined),
                     # 32 (eff 0 for width 1/2/4; eff 32 for width 8),
                     # 64 (eff 0 for all widths).
                     cnts = (0, 1, 32, 64) if cc == CC_LT else (0, 1, 2, 32, 64)
                     vals = (
                         0,
                         1,
+                        3,
+                        6,
                         0x80,
                         0xFF,
                         0x8000,
@@ -3445,6 +3444,9 @@ int64_t qdot_table(uint64_t x_pack, int64_t bias) {
                             # Skip CC_LT when eff_cnt > 1 (OF undefined on x86)
                             if cc == CC_LT and eff > 1:
                                 continue
+                            # Skip CC_P/CC_NP on count==0 after CMP_R since CMP_R does not model PF
+                            if cc in (CC_P, CC_NP) and eff == 0:
+                                continue
                             for prior in (0, 1):
                                 with self.subTest(
                                     kind=kind.name, width=width, cc=cc_name,
@@ -3453,6 +3455,60 @@ int64_t qdot_table(uint64_t x_pack, int64_t bias) {
                                     oracle = run_dropin_crate(crate, crate.name, [val, cnt, prior])
                                     native = _run_materialized_native(crate, crate.name, [val, cnt, prior])
                                     self.assertEqual(native, oracle)
+
+        # 1b. Immediate-count JP/JNP (CC_P/CC_NP) parity differentials across SHL/SHR/SAR,
+        #     widths 1/2/4/8, odd/even low-byte parity results, plus Codex's exact repro
+        #     (LOAD_IMM RAX=1; SHR_R [RAX, imm1, imm8]; BR_IF CC_P -> 20) and count==0
+        #     PF preservation (prior shift sets PF=1/0, followed by count==0 shift).
+        codex_repro = _make_crate("codex_shift_pf_repro", [
+            Microop(MicroopKind.LOAD_IMM, [rax, Operand.imm(1)]),
+            Microop(MicroopKind.SHR_R, [rax, Operand.imm(1), Operand.imm(8)]),
+            Microop(MicroopKind.BR_IF, [Operand.label(5), Operand.cond(CC_P)]),
+            Microop(MicroopKind.LOAD_IMM, [rax, Operand.imm(10)]),
+            Microop(MicroopKind.RET, []),
+            Microop(MicroopKind.LOAD_IMM, [rax, Operand.imm(20)]),
+            Microop(MicroopKind.RET, []),
+        ])
+        self.assertEqual(run_dropin_crate(codex_repro, "codex_shift_pf_repro", []), 20)
+        self.assertEqual(_run_materialized_native(codex_repro, "codex_shift_pf_repro", []), 20)
+
+        for kind in (MicroopKind.SHL_R, MicroopKind.SHR_R, MicroopKind.SAR_R):
+            for width in (1, 2, 4, 8):
+                for cc_name, cc in (("p", CC_P), ("np", CC_NP)):
+                    # Immediate non-zero count (imm=1) with odd & even low-byte parity results
+                    imm_crate = _make_crate(f"imm_pf_{kind.name}_{width}_{cc_name}", [
+                        Microop(MicroopKind.MOV_R, [rax, rdi]),
+                        Microop(kind, [rax, Operand.imm(1), Operand.imm(width)]),
+                        Microop(MicroopKind.BR_IF, [Operand.label(5), Operand.cond(cc)]),
+                        Microop(MicroopKind.LOAD_IMM, [rax, Operand.imm(10)]),
+                        Microop(MicroopKind.RET, []),
+                        Microop(MicroopKind.LOAD_IMM, [rax, Operand.imm(20)]),
+                        Microop(MicroopKind.RET, []),
+                    ])
+                    for val in (0, 1, 2, 3, 6, 7, 0x80, 0xFF, 0x101, 0x103):
+                        with self.subTest(imm_pf=kind.name, width=width, cc=cc_name, val=hex(val)):
+                            oracle = run_dropin_crate(imm_crate, imm_crate.name, [val])
+                            native = _run_materialized_native(imm_crate, imm_crate.name, [val])
+                            self.assertEqual(native, oracle)
+
+                    # Count==0 (imm=0 and masked imm=32/64) must preserve prior shift's PF
+                    zero_cnt = 64 if width == 8 else 32
+                    pres_crate = _make_crate(f"pres_pf_{kind.name}_{width}_{cc_name}", [
+                        Microop(MicroopKind.MOV_R, [rax, rdi]),
+                        Microop(MicroopKind.SHR_R, [rax, Operand.imm(1), Operand.imm(8)]),  # sets PF (0->even, 1->odd)
+                        Microop(kind, [rsi, Operand.imm(zero_cnt), Operand.imm(width)]),    # eff_cnt==0 -> preserve PF
+                        Microop(MicroopKind.BR_IF, [Operand.label(6), Operand.cond(cc)]),
+                        Microop(MicroopKind.LOAD_IMM, [rax, Operand.imm(10)]),
+                        Microop(MicroopKind.RET, []),
+                        Microop(MicroopKind.LOAD_IMM, [rax, Operand.imm(20)]),
+                        Microop(MicroopKind.RET, []),
+                    ])
+                    # rdi=2 -> 2>>1=1 (odd parity, PF=0); rdi=6 -> 6>>1=3 (even parity, PF=1)
+                    for seed in (2, 6):
+                        with self.subTest(pres_pf=kind.name, width=width, cc=cc_name, seed=seed):
+                            oracle = run_dropin_crate(pres_crate, pres_crate.name, [seed, 0xAA])
+                            native = _run_materialized_native(pres_crate, pres_crate.name, [seed, 0xAA])
+                            self.assertEqual(native, oracle)
 
         # 2. Value parity for width=1 on SIL/DIL (hd=6/7, requires REX to avoid DH/BH!),
         #    width=4 zero-extension at count==0 / CL==32, virtual GPR g16, and dst==RCX.

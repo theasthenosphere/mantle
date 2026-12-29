@@ -699,6 +699,7 @@ class MicroopInterpreter:
             self._flags_sign = sign
             self._flags_below = bool(carry)
             self._flags_less = sign != overflow
+            self._flags_unord = ((result & 0xFF).bit_count() & 1) == 0
             return None
 
         # What: Double-precision shifts (`shld`/`shrd`): shift dst while pulling
@@ -738,6 +739,7 @@ class MicroopInterpreter:
             self._flags_sign = sign
             self._flags_below = bool(carry)
             self._flags_less = sign != overflow
+            self._flags_unord = ((result & 0xFF).bit_count() & 1) == 0
             return None
 
         # What: Rotates (`rol`/`ror`): operands [dst, count (imm8/CL), width].
