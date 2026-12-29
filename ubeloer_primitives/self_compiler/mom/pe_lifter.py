@@ -673,8 +673,10 @@ def _walk_pe_x86_64(code: bytes):
         has_f0 = False
         has_f2 = False
         has_f3 = False
+        prefix_count = 0
         while pos < n and code[pos] in _LEGACY_PREFIXES:
             b = code[pos]
+            prefix_count += 1
             if b == 0x66:
                 has_66 = True
             elif b == 0xF0:
@@ -698,6 +700,7 @@ def _walk_pe_x86_64(code: bytes):
         op = code[pos]
         pos += 1
         has_modrm = False
+        require_reg_modrm = False
         imm_len = 0
         is_group3 = False
         insn_kind = "other"
@@ -715,6 +718,22 @@ def _walk_pe_x86_64(code: bytes):
             elif op2 == 0xB8 and has_f3 and not has_66 and not has_f2 and not has_f0:
                 # POPCNT r32/r64, r/m32/r/m64 (strictly F3-prefixed, no 66/F2/F0)
                 has_modrm = True
+            elif (
+                op2 in (0x10, 0x58, 0x59, 0x5C, 0x5E)
+                and prefix_count == 1
+                and has_f2
+            ):
+                # Scalar f64 reg-reg: MOVSD/ADDSD/MULSD/SUBSD/DIVSD xmm, xmm (strictly single F2, mod==3)
+                has_modrm = True
+                require_reg_modrm = True
+            elif op2 == 0x2E and prefix_count == 1 and has_66:
+                # Scalar f64 reg-reg: UCOMISD xmm, xmm (strictly single 66, mod==3)
+                has_modrm = True
+                require_reg_modrm = True
+            elif op2 in (0x2A, 0x2C) and prefix_count == 1 and has_f2 and rex_w:
+                # Scalar f64 reg-reg 64-bit conversions: CVTSI2SD xmm, r64 / CVTTSD2SI r64, xmm
+                has_modrm = True
+                require_reg_modrm = True
             elif op2 in _OP2_MODRM_IMM1:
                 has_modrm = True
                 imm_len = 1
@@ -835,6 +854,10 @@ def _walk_pe_x86_64(code: bytes):
         mod = (modrm >> 6) & 3
         reg = (modrm >> 3) & 7
         rm = modrm & 7
+
+        if require_reg_modrm and mod != 3:
+            yield ("decode_stop", start_pos)
+            break
 
         if is_group3:
             if reg in (0, 1):  # TEST r/m, imm

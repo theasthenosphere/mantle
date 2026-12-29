@@ -1887,6 +1887,221 @@ __declspec(dllexport) int64_t __cdecl os_dispatch(int64_t op, int64_t x) {
             )
             self.assertTrue(elf_mos.startswith(b"\x7fELF"))
 
+    def test_pe32plus_walker_scalar_f64_reg_direct_and_fail_closed_forms(self) -> None:
+        """PE32+ x86-64 walker decodes all 8 bounded register-direct scalar f64 opcodes
+        (preserving trailing CALL/RIP-reloc discovery) and stops fail-closed on memory forms,
+        32-bit conversions (missing REX.W), unsupported/extra prefixes, and truncation."""
+        from ubeloer_primitives.self_compiler.mom.pe_lifter import (
+            _synthesize_pe_rip_relocs,
+            _walk_pe_x86_64,
+        )
+
+        # 1. Positive: all 8 reg-direct scalar f64 opcodes (both low and REX-extended regs),
+        #    followed by a RIP-relative load and a direct rel32 CALL + RET.
+        #    F2 48 0F 2A C1       cvtsi2sd xmm0, rcx       (5B)
+        #    F2 4D 0F 2A C0       cvtsi2sd xmm8, r8        (5B)
+        #    F2 0F 10 C8          movsd    xmm1, xmm0      (4B)
+        #    F2 41 0F 58 C8       addsd    xmm1, xmm8      (5B)
+        #    F2 45 0F 5C F8       subsd    xmm15, xmm8     (5B)
+        #    F2 41 0F 59 CF       mulsd    xmm1, xmm15     (5B)
+        #    F2 0F 5E C8          divsd    xmm1, xmm0      (4B)
+        #    66 41 0F 2E C8       ucomisd  xmm1, xmm8      (5B)
+        #    F2 4C 0F 2C C1       cvttsd2si r8, xmm1       (5B)
+        #    48 8B 05 00 20 00 00 mov      rax, [rip+0x2000] (7B)
+        #    E8 10 00 00 00       call     +0x10           (5B)
+        #    C3                   ret                      (1B)
+        seq = bytes.fromhex(
+            "f2 48 0f 2a c1"
+            "f2 4d 0f 2a c0"
+            "f2 0f 10 c8"
+            "f2 41 0f 58 c8"
+            "f2 45 0f 5c f8"
+            "f2 41 0f 59 cf"
+            "f2 0f 5e c8"
+            "66 41 0f 2e c8"
+            "f2 4c 0f 2c c1"
+            "48 8b 05 00 20 00 00"
+            "e8 10 00 00 00"
+            "c3"
+        )
+        events = list(_walk_pe_x86_64(seq))
+        stops = [e for e in events if e[0] == "decode_stop"]
+        self.assertEqual(stops, [], f"unexpected decode_stop in valid scalar f64 sequence: {events}")
+        insns = [e for e in events if e[0] == "insn"]
+        self.assertEqual(len(insns), 12)
+        self.assertEqual(insns[-1], ("insn", len(seq) - 1, len(seq), "term", None))
+        rip_events = [e for e in events if e[0] == "rip_disp"]
+        self.assertEqual(len(rip_events), 1)
+        rel32_events = [e for e in events if e[0] == "rel32_branch"]
+        self.assertEqual(len(rel32_events), 1)
+        self.assertEqual(rel32_events[0][1], 0xE8)
+        self.assertEqual(rel32_events[0][4], 0x10)
+
+        # 2. RIP-relative relocation synthesis succeeds for trailing data load after scalar f64 ops
+        relocs: Dict[int, object] = {}
+        data_syms: Dict[int, int] = {}
+        next_id = _synthesize_pe_rip_relocs(
+            code=seq,
+            text_rva=0x1000,
+            fn_off=0,
+            map_rva_to_data_addr=lambda rva: 0x04100000 if rva == 0x3032 else None,
+            relocs_by_sec_off=relocs,
+            data_sym_addrs=data_syms,
+            next_sym_id=1,
+        )
+        self.assertEqual(next_id, 2)
+        self.assertEqual(len(relocs), 1)
+        self.assertEqual(data_syms, {1: 0x04100000})
+
+        # 3. Negative fail-closed cases: memory forms, 32-bit 2A/2C, extra/wrong prefixes, truncation
+        bad_insns = [
+            ("movsd_mem_rip", "f2 0f 10 05 00 10 00 00"),
+            ("addsd_mem_rax", "f2 0f 58 00"),
+            ("subsd_mem_disp8", "f2 0f 5c 40 08"),
+            ("mulsd_mem_sib", "f2 0f 59 04 24"),
+            ("divsd_mem_rip", "f2 0f 5e 05 00 10 00 00"),
+            ("ucomisd_mem_rax", "66 0f 2e 00"),
+            ("cvtsi2sd_mem_rax", "f2 48 0f 2a 00"),
+            ("cvttsd2si_mem_rax", "f2 48 0f 2c 00"),
+            ("cvtsi2sd_32bit_no_rexw", "f2 0f 2a c0"),
+            ("cvtsi2sd_32bit_rex_b", "f2 41 0f 2a c0"),
+            ("cvttsd2si_32bit_no_rexw", "f2 0f 2c c0"),
+            ("cvttsd2si_32bit_rex_r", "f2 44 0f 2c c0"),
+            ("addsd_extra_66_f2", "66 f2 0f 58 c1"),
+            ("addsd_extra_f2_66", "f2 66 0f 58 c1"),
+            ("addsd_dup_f2", "f2 f2 0f 58 c1"),
+            ("addsd_lock_f0", "f0 f2 0f 58 c1"),
+            ("addsd_addr_67", "67 f2 0f 58 c1"),
+            ("addsd_seg_fs", "64 f2 0f 58 c1"),
+            ("addss_f3_unsupported", "f3 0f 58 c1"),
+            ("addpd_66_unsupported", "66 0f 58 c1"),
+            ("ucomiss_no_prefix", "0f 2e c1"),
+            ("ucomisd_wrong_f2", "f2 0f 2e c1"),
+            ("ucomisd_dup_66", "66 66 0f 2e c1"),
+            ("ucomisd_extra_f3", "f3 66 0f 2e c1"),
+            ("movsd_store_0x11", "f2 0f 11 c1"),
+            ("trunc_addsd", "f2 0f 58"),
+            ("trunc_ucomisd", "66 0f 2e"),
+            ("trunc_cvtsi2sd", "f2 48 0f 2a"),
+        ]
+        for label, hex_bytes in bad_insns:
+            with self.subTest(bad=label):
+                evs = list(_walk_pe_x86_64(bytes.fromhex(hex_bytes)))
+                self.assertEqual(evs, [("decode_stop", 0)], f"{label} must stop fail-closed at 0")
+
+        # 4. Positive end-to-end PE32+ scalar f64 lifting + interpreter + native differential parity
+        #    (a) All 8 reg-direct scalar f64 opcodes including extended xmm8/r8 + UCOMISD branch + NaN/Inf
+        import struct
+        import subprocess
+        from ubeloer_primitives.self_compiler.mom.native_dropin import materialize_dropin_binary
+
+        f64_all8_code = bytes.fromhex(
+            "f2 48 0f 2a c1"  # cvtsi2sd xmm0, rcx
+            "f2 4d 0f 2a c0"  # cvtsi2sd xmm8, r8
+            "f2 48 0f 2a ca"  # cvtsi2sd xmm1, rdx
+            "f2 0f 10 d0"     # movsd    xmm2, xmm0
+            "f2 0f 58 d1"     # addsd    xmm2, xmm1
+            "f2 41 0f 5c d0"  # subsd    xmm2, xmm8
+            "f2 0f 59 d0"     # mulsd    xmm2, xmm0
+            "f2 0f 5e d1"     # divsd    xmm2, xmm1
+            "66 41 0f 2e d0"  # ucomisd  xmm2, xmm8
+            "77 06"           # ja       +6 (over cvttsd2si+ret)
+            "f2 48 0f 2c c2"  # cvttsd2si rax, xmm2
+            "c3"              # ret
+            "f2 41 0f 58 d0"  # addsd    xmm2, xmm8
+            "f2 48 0f 2c c2"  # cvttsd2si rax, xmm2
+            "c3"              # ret
+        )
+        pe_all8 = build_minimal_pe32plus(f64_all8_code, exports={"f64_all8": 0})
+        crate_all8 = lift_pe32plus_to_mom(pe_all8, module_name="pe_f64_all8")
+        int64_min = -(1 << 63)
+        all8_cases = [
+            ((10, 2, 3), 48),            # (10+2-3)*10/2 = 45.0 > 3 -> 48
+            ((-6, 3, 2), 12),            # (-6+3-2)*(-6)/3 = 10.0 > 2 -> 12
+            ((4, 8, 5), 3),              # (4+8-5)*4/8 = 3.5 <= 5 -> 3
+            ((3, 2, 10), -7),            # (3+2-10)*3/2 = -7.5 <= 10 -> -7
+            ((0, 0, 0), int64_min),      # 0/0 = NaN -> ja not taken -> indefinite
+            ((10, 0, 1), int64_min),     # +inf > 1 -> ja taken -> +inf -> indefinite
+        ]
+        with tempfile.TemporaryDirectory(prefix="pe-f64-all8-") as td:
+            td_path = Path(td)
+            for idx, (args, expected) in enumerate(all8_cases):
+                with self.subTest(f64_all8=args):
+                    interp_val = run_lifted_pe_function(crate_all8, "f64_all8", list(args))
+                    self.assertEqual(interp_val, expected)
+                    elf_lin = materialize_dropin_binary(
+                        pe_all8, entry="f64_all8", args=list(args), module_name=f"pe_f64_all8_{idx}"
+                    )
+                    exe_p = td_path / f"pe_f64_all8_{idx}"
+                    exe_p.write_bytes(elf_lin)
+                    exe_p.chmod(0o755)
+                    proc = subprocess.run([str(exe_p)], capture_output=True, timeout=10)
+                    self.assertEqual(proc.returncode, 0, proc.stderr)
+                    self.assertEqual(struct.unpack("<q", proc.stdout)[0], expected)
+
+            # MantleOS profile materialization succeeds cleanly for PE scalar f64
+            elf_mos = materialize_dropin_binary(
+                pe_all8, entry="f64_all8", args=[10, 2, 3], module_name="mos_pe_f64", os_profile="mantleos"
+            )
+            self.assertTrue(elf_mos.startswith(b"\x7fELF"))
+
+        #    (b) Scalar f64 ops followed by internal leaf CALL discovery + RIP-relative .data load
+        #        .text at RVA 0x1000, .edata at 0x2000, .data at 0x3000 -> disp32 at 0x1013..0x101a is 0x3000 - 0x101a = 0x1fe6
+        text_rva = 0x1000
+        data_rva = 0x3000
+        disp_data = data_rva - (text_rva + 0x1A)
+        f64_call_rip_code = (
+            bytes.fromhex("f2 48 0f 2a c1")                # 0x00: cvtsi2sd xmm0, rcx
+            + bytes.fromhex("f2 0f 58 c0")                 # 0x05: addsd xmm0, xmm0 (2*a)
+            + bytes.fromhex("f2 48 0f 2c c8")              # 0x09: cvttsd2si rcx, xmm0
+            + bytes.fromhex("e8 0c 00 00 00")              # 0x0e: call +0x0c -> 0x1f (unexported leaf)
+            + bytes.fromhex("48 03 05") + struct.pack("<i", disp_data)  # 0x13: add rax, [rip+disp32]
+            + bytes.fromhex("c3")                          # 0x1a: ret
+            + bytes.fromhex("90 90 90 90")                 # 0x1b..0x1e: pad
+            + bytes.fromhex("f2 48 0f 2a c1")              # 0x1f (leaf): cvtsi2sd xmm0, rcx
+            + bytes.fromhex("f2 0f 59 c0")                 # 0x24: mulsd xmm0, xmm0 ((2*a)^2)
+            + bytes.fromhex("f2 48 0f 2c c0")              # 0x28: cvttsd2si rax, xmm0
+            + bytes.fromhex("c3")                          # 0x2d: ret
+        )
+        pe_call_rip = build_minimal_pe32plus(
+            f64_call_rip_code,
+            exports={"f64_call_rip": 0},
+            data_bytes=struct.pack("<q", 6),
+        )
+        crate_call_rip = lift_pe32plus_to_mom(pe_call_rip, module_name="pe_f64_call_rip")
+        with tempfile.TemporaryDirectory(prefix="pe-f64-call-rip-") as td:
+            td_path = Path(td)
+            for a, expected in ((3, 42), (-4, 70), (0, 6)):  # (2*a)^2 + 6
+                with self.subTest(f64_call_rip=a):
+                    self.assertEqual(run_lifted_pe_function(crate_call_rip, "f64_call_rip", [a]), expected)
+                    elf_lin = materialize_dropin_binary(
+                        pe_call_rip, entry="f64_call_rip", args=[a], module_name=f"pe_f64_cr_{a}"
+                    )
+                    exe_p = td_path / f"pe_f64_cr_{a}"
+                    exe_p.write_bytes(elf_lin)
+                    exe_p.chmod(0o755)
+                    proc = subprocess.run([str(exe_p)], capture_output=True, timeout=10)
+                    self.assertEqual(proc.returncode, 0, proc.stderr)
+                    self.assertEqual(struct.unpack("<q", proc.stdout)[0], expected)
+
+        # 5. High-level lift_pe32plus_to_mom remains fail-closed on memory forms, 32-bit widths,
+        #    duplicate/conflicting prefixes, and unsupported single-precision forms
+        high_level_bad = [
+            ("lift_movsd_mem_rip", "f2 0f 10 05 00 10 00 00 c3"),
+            ("lift_addsd_mem_rax", "f2 0f 58 00 c3"),
+            ("lift_cvtsi2sd_32bit", "f2 0f 2a c0 c3"),
+            ("lift_cvttsd2si_32bit", "f2 0f 2c c0 c3"),
+            ("lift_dup_f2", "f2 f2 0f 58 c1 c3"),
+            ("lift_dup_66", "66 66 0f 2e c1 c3"),
+            ("lift_conflict_66_f2", "66 f2 0f 58 c1 c3"),
+            ("lift_addss_f3", "f3 0f 58 c1 c3"),
+        ]
+        for label, hex_bytes in high_level_bad:
+            with self.subTest(lift_bad=label):
+                pe_bad = build_minimal_pe32plus(bytes.fromhex(hex_bytes), exports={"bad_fn": 0})
+                with self.assertRaises(PeLiftError, msg=f"{label} must fail closed in lift_pe32plus_to_mom"):
+                    lift_pe32plus_to_mom(pe_bad, module_name=label)
+
 
 if __name__ == "__main__":
     unittest.main()
