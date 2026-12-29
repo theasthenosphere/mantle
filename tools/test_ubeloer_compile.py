@@ -525,6 +525,100 @@ class CompileTests(unittest.TestCase):
         self.assertNotIn(seed_path.resolve(), digested_paths)
         self.assertEqual(subprocess.run([str(out_warm)]).returncode, 42)
 
+    def test_descriptor_bound_reads_reject_fifo_swaps_and_close_fd_on_fdopen_error(self):
+        import argparse
+        import concurrent.futures
+        import os
+
+        def run_with_timeout(fn, timeout=5.0):
+            with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+                return pool.submit(fn).result(timeout=timeout)
+
+        # 1. Valid symlink to a regular source file works cleanly with --cache-dir
+        cache_dir = self.root / "sym_cache"
+        sym_src = self.root / "sym_input.ub"
+        sym_src.symlink_to(self.source)
+        out_sym = self.root / "prog_sym"
+        r_sym = subprocess.run(
+            [sys.executable, str(Path(compiler.__file__)), str(sym_src),
+             "-o", str(out_sym), "--cache-dir", str(cache_dir), "--diagnostics-format", "json"],
+            capture_output=True, text=True, timeout=10,
+        )
+        self.assertEqual(r_sym.returncode, 0, r_sym.stderr or r_sym.stdout)
+        self.assertEqual(subprocess.run([str(out_sym)]).returncode, 42)
+
+        # 2. Forced-swap to FIFO on os.open for source file in cached build() fails closed without hanging
+        real_open = os.open
+        swap_src = self.root / "swap_src.ub"
+        swap_src.write_text("fn main() -> i32 { 42 }\n")
+        swapped_src = False
+
+        def swap_src_on_open(p, flags, *a, **kw):
+            nonlocal swapped_src
+            if Path(p) == swap_src.resolve() and not swapped_src:
+                swapped_src = True
+                swap_src.unlink()
+                os.mkfifo(swap_src)
+            return real_open(p, flags, *a, **kw)
+
+        args_swap = argparse.Namespace(
+            source=swap_src, output=self.root / "out_swap", check=False, timings=False,
+            compiler=None, cache_dir=cache_dir, force=False, timeout=180,
+        )
+        with patch.object(compiler.os, "open", side_effect=swap_src_on_open):
+            with self.assertRaisesRegex(ValueError, "not a regular file"):
+                run_with_timeout(lambda: compiler.build(args_swap, {"stdout": "", "stderr": "", "exit_code": None}))
+        self.assertTrue(swapped_src)
+
+        # 3. Forced-swap to FIFO on os.open for default seed inside _default_compiler_with_digest()
+        fake_root = self.root / "fake_compiler_root"
+        (fake_root / "tools").mkdir(parents=True)
+        (fake_root / "seeds").mkdir()
+        (fake_root / "tools/CURRENT_SEED").write_text("seeds/fake.seed\n")
+        fake_seed = fake_root / "seeds/fake.seed"
+        fake_seed.write_bytes(b"seed-bytes")
+        (fake_root / "seeds/SHA256SUMS").write_text(
+            f"{compiler._digest_regular_file(fake_seed)}  fake.seed\n"
+        )
+        swapped_seed = False
+
+        def swap_seed_on_open(p, flags, *a, **kw):
+            nonlocal swapped_seed
+            if Path(p) == fake_seed.resolve() and not swapped_seed:
+                swapped_seed = True
+                fake_seed.unlink()
+                os.mkfifo(fake_seed)
+            return real_open(p, flags, *a, **kw)
+
+        with patch.object(compiler, "COMPILER_ROOT", fake_root), patch.object(
+            compiler.os, "open", side_effect=swap_seed_on_open
+        ):
+            with self.assertRaisesRegex(ValueError, "not a regular file"):
+                run_with_timeout(compiler._default_compiler_with_digest)
+        self.assertTrue(swapped_seed)
+
+        # 4. Ownership-transfer failure in os.fdopen closes the opened fd cleanly
+        opened_fds = []
+        closed_fds = []
+        real_close = os.close
+
+        def track_open(p, flags, *a, **kw):
+            fd = real_open(p, flags, *a, **kw)
+            opened_fds.append(fd)
+            return fd
+
+        def track_close(fd):
+            closed_fds.append(fd)
+            return real_close(fd)
+
+        with patch.object(compiler.os, "open", side_effect=track_open), patch.object(
+            compiler.os, "close", side_effect=track_close
+        ), patch.object(compiler.os, "fdopen", side_effect=OSError("simulated fdopen failure")):
+            with self.assertRaisesRegex(OSError, "simulated fdopen failure"):
+                compiler._read_regular_bytes(self.source)
+        self.assertEqual(len(opened_fds), 1)
+        self.assertEqual(closed_fds, opened_fds)
+
 
 if __name__ == "__main__":
     unittest.main()

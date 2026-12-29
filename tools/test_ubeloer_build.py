@@ -437,6 +437,75 @@ class BuildContracts(unittest.TestCase):
         self.assertEqual((warm_out / "program").read_bytes(), (seed_out / "program").read_bytes())
         self.assertEqual((warm_out / "build.json").read_bytes(), (seed_out / "build.json").read_bytes())
 
+    def test_descriptor_bound_reads_reject_fifo_swaps_for_manifest_input_and_build_json(self):
+        import concurrent.futures
+        import os
+
+        def run_with_timeout(fn, timeout=5.0):
+            with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+                return pool.submit(fn).result(timeout=timeout)
+
+        real_open = os.open
+
+        # 1. Forced-swap to FIFO on manifest read in build()
+        m_path = self.root / "swap_manifest.toml"
+        m_path.write_text(self.manifest.read_text())
+        swapped_m = False
+
+        def swap_manifest_on_open(p, flags, *a, **kw):
+            nonlocal swapped_m
+            if Path(p) == m_path.resolve() and not swapped_m:
+                swapped_m = True
+                m_path.unlink()
+                os.mkfifo(m_path)
+            return real_open(p, flags, *a, **kw)
+
+        with mock.patch.object(ubeloer_build.ubeloer_compile.os, "open", side_effect=swap_manifest_on_open):
+            with self.assertRaisesRegex(ValueError, "not a regular file"):
+                run_with_timeout(lambda: build(m_path, self.root / "out_m_fifo"))
+        self.assertTrue(swapped_m)
+
+        # 2. Forced-swap to FIFO on declared input digest() in build()
+        inp_path = self.root / "main.ub"
+        orig_inp = inp_path.read_bytes()
+        swapped_i = False
+
+        def swap_input_on_open(p, flags, *a, **kw):
+            nonlocal swapped_i
+            if Path(p) == inp_path.resolve() and not swapped_i:
+                swapped_i = True
+                inp_path.unlink()
+                os.mkfifo(inp_path)
+            return real_open(p, flags, *a, **kw)
+
+        try:
+            with mock.patch.object(ubeloer_build.ubeloer_compile.os, "open", side_effect=swap_input_on_open):
+                with self.assertRaisesRegex(ValueError, "not a regular file"):
+                    run_with_timeout(lambda: build(self.manifest, self.root / "out_i_fifo"))
+            self.assertTrue(swapped_i)
+        finally:
+            if inp_path.exists():
+                inp_path.unlink()
+            inp_path.write_bytes(orig_inp)
+
+        # 3. Forced-swap to FIFO on build.json read in verify()
+        rel_dir = build(self.manifest, self.root / "rel_for_fifo")
+        bj_path = (rel_dir / "build.json").resolve()
+        swapped_bj = False
+
+        def swap_bj_on_open(p, flags, *a, **kw):
+            nonlocal swapped_bj
+            if Path(p) == bj_path and not swapped_bj:
+                swapped_bj = True
+                bj_path.unlink()
+                os.mkfifo(bj_path)
+            return real_open(p, flags, *a, **kw)
+
+        with mock.patch.object(ubeloer_build.ubeloer_compile.os, "open", side_effect=swap_bj_on_open):
+            with self.assertRaisesRegex(ValueError, "not a regular file"):
+                run_with_timeout(lambda: verify(rel_dir))
+        self.assertTrue(swapped_bj)
+
 
 if __name__ == "__main__":
     unittest.main()

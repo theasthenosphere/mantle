@@ -30,7 +30,7 @@ _RECORD_KEYS = frozenset({
 
 
 def digest(path):
-    return hashlib.sha256(path.read_bytes()).hexdigest()
+    return ubeloer_compile._digest_regular_file(path)
 
 
 def input_file(root, name):
@@ -209,7 +209,7 @@ def _check_compile_guards(entry, compiler):
 def build(manifest, output, cache_dir=None):
     manifest = manifest.resolve()
     root = manifest.parent
-    config = tomllib.loads(manifest.read_text())
+    config = tomllib.loads(ubeloer_compile._read_regular_text(manifest))
     if set(config) != {"schema_version", "entry", "inputs"} or config["schema_version"] != 1:
         raise ValueError("Expected schema_version=1, entry and inputs")
     names = config["inputs"]
@@ -311,8 +311,8 @@ def verify(release_dir, project_root=None, check_compiler=False):
     if not artifact.is_relative_to(release_dir) or not artifact.is_file():
         raise ValueError("Missing or invalid program artifact in release directory")
     try:
-        record = json.loads(build_json.read_text())
-    except json.JSONDecodeError as e:
+        record = json.loads(ubeloer_compile._read_regular_text(build_json))
+    except (json.JSONDecodeError, UnicodeDecodeError) as e:
         raise ValueError(f"Invalid build.json: {e}") from e
     if not isinstance(record, dict) or set(record) != _RECORD_KEYS:
         raise ValueError("build.json must contain exact provenance schema keys")

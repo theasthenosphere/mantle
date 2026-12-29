@@ -2,6 +2,7 @@
 """Compile a trusted UBELoER source file with source-size and output guards."""
 import argparse
 from contextlib import contextmanager
+import errno
 import fcntl
 import hashlib
 import json
@@ -10,6 +11,7 @@ from pathlib import Path
 import platform
 import re
 import shutil
+import stat
 import struct
 import subprocess
 import sys
@@ -20,6 +22,8 @@ COMPILER_ROOT = ROOT / "ubeloer_primitives/self_compiler"
 MAX_SOURCE_BYTES = 16777212
 _CACHE_SCHEMA_VERSION = "ubeloer-compile-cache-v1"
 _SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
+_MAX_METADATA_BYTES = 1024 * 1024
+_HASH_CHUNK_BYTES = 65536
 _CACHE_META_KEYS = frozenset({
     "cache_schema_version",
     "wrapper_sha256",
@@ -31,15 +35,83 @@ _CACHE_META_KEYS = frozenset({
 })
 
 
+@contextmanager
+def _open_regular_file(path, max_bytes=None):
+    """Open path non-blockingly, verify regular-file fstat on the opened fd, and yield a binary file object."""
+    path_str = os.fspath(path)
+    if not isinstance(path_str, str) or not path_str or "\x00" in path_str:
+        raise ValueError("Invalid file path")
+    flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0)
+    try:
+        fd = os.open(path_str, flags)
+    except OSError as exc:
+        if exc.errno == errno.ENXIO:
+            raise ValueError(f"Path is not a regular file: {path}") from exc
+        raise
+    fh = None
+    try:
+        st = os.fstat(fd)
+        if stat.S_ISDIR(st.st_mode):
+            raise IsADirectoryError(f"Path is a directory: {path}")
+        if not stat.S_ISREG(st.st_mode):
+            raise ValueError(f"Path is not a regular file: {path}")
+        if max_bytes is not None and st.st_size > max_bytes:
+            raise ValueError(f"File exceeds maximum size of {max_bytes} bytes: {path}")
+        fh = os.fdopen(fd, "rb")
+        fd = -1
+    except BaseException:
+        if fd >= 0:
+            os.close(fd)
+        if fh is not None:
+            fh.close()
+        raise
+    with fh:
+        yield fh
+
+
+def _read_regular_bytes(path, max_bytes=None):
+    with _open_regular_file(path, max_bytes=max_bytes) as fh:
+        if max_bytes is None:
+            return fh.read()
+        data = fh.read(max_bytes + 1)
+        if len(data) > max_bytes:
+            raise ValueError(f"File exceeds maximum size of {max_bytes} bytes: {path}")
+        return data
+
+
+def _read_regular_text(path, max_bytes=_MAX_METADATA_BYTES):
+    return _read_regular_bytes(path, max_bytes=max_bytes).decode("utf-8")
+
+
+def _digest_regular_file(path, max_bytes=None):
+    """Stream-hash a validated regular-file descriptor without whole-file allocation."""
+    h = hashlib.sha256()
+    total = 0
+    with _open_regular_file(path, max_bytes=max_bytes) as fh:
+        while True:
+            chunk = fh.read(_HASH_CHUNK_BYTES)
+            if not chunk:
+                break
+            total += len(chunk)
+            if max_bytes is not None and total > max_bytes:
+                raise ValueError(f"File exceeds maximum size of {max_bytes} bytes: {path}")
+            h.update(chunk)
+    return h.hexdigest()
+
+
 def _default_compiler_with_digest():
-    relative = (COMPILER_ROOT / "tools/CURRENT_SEED").read_text().strip()
+    relative = _read_regular_text(COMPILER_ROOT / "tools/CURRENT_SEED").strip()
     path = (COMPILER_ROOT / relative).resolve()
     if not path.is_relative_to(COMPILER_ROOT.resolve()):
         raise ValueError("Invalid compiler path in CURRENT_SEED")
     sums = path.parent / "SHA256SUMS"
-    entries = dict(line.split(maxsplit=1)[::-1] for line in sums.read_text().splitlines() if line.strip())
+    entries = dict(
+        line.split(maxsplit=1)[::-1]
+        for line in _read_regular_text(sums).splitlines()
+        if line.strip()
+    )
     expected = entries.get(path.name)
-    actual = hashlib.sha256(path.read_bytes()).hexdigest() if expected else None
+    actual = _digest_regular_file(path) if expected else None
     if not expected or actual != expected:
         raise ValueError("Compiler checksum does not match SHA256SUMS")
     return path, actual
@@ -54,8 +126,8 @@ _DEFAULT_COMPILER_FN = default_compiler
 
 def validate_linux_elf(path):
     """Check the executable header and load segments before publishing output."""
-    size = path.stat().st_size
-    with path.open("rb") as f:
+    with _open_regular_file(path) as f:
+        size = os.fstat(f.fileno()).st_size
         header = f.read(64)
         if len(header) != 64 or header[:7] != b"\x7fELF\x02\x01\x01":
             raise ValueError("Compiler output is not a little-endian ELF64 executable")
@@ -127,7 +199,7 @@ class BuildError(Exception):
 
 
 def _digest(path):
-    return hashlib.sha256(path.read_bytes()).hexdigest()
+    return _digest_regular_file(path)
 
 
 def _wrapper_digest():
@@ -192,7 +264,7 @@ def _verify_cached_entry(cache_root, cache_entry, expected_identity):
     for p in (meta_path, prog_path):
         if p.is_symlink() or not p.is_file():
             raise ValueError(f"Cached file missing or invalid: {p.name}")
-    meta = json.loads(meta_path.read_text(encoding="utf-8"))
+    meta = json.loads(_read_regular_text(meta_path))
     if not isinstance(meta, dict) or set(meta.keys()) != _CACHE_META_KEYS:
         raise ValueError("Invalid cached metadata schema")
     for k, v in expected_identity.items():
