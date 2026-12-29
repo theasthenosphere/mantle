@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
 from pathlib import Path
@@ -249,6 +250,114 @@ class BuildContracts(unittest.TestCase):
         # Corrupt cache entry was evicted so subsequent build recovers cleanly.
         recovered = build(self.manifest, self.root / "recovered", cache_dir=cache_dir)
         verify(recovered, project_root=self.root, check_compiler=True)
+
+    def test_concurrent_cache_publication_preserves_valid_entry_and_readers(self):
+        cache_dir = self.root / "cache"
+        first = build(self.manifest, self.root / "first", cache_dir=cache_dir)
+        entries = [p for p in cache_dir.iterdir() if p.is_dir()]
+        self.assertEqual(len(entries), 1)
+        entry_dir = entries[0]
+        key = entry_dir.name
+        dir_ino_before = entry_dir.stat().st_ino
+        prog_ino_before = (entry_dir / "program").stat().st_ino
+        record = json.loads((first / "build.json").read_text())
+
+        # 1. Forced same-key writer collision must NOT delete or replace the valid entry.
+        ubeloer_build._store_cached_release(
+            cache_dir.resolve(),
+            key,
+            first / "program",
+            first / "build.json",
+            record["entry"],
+            record["inputs"],
+            record["compiler_sha256"],
+        )
+        self.assertEqual(entry_dir.stat().st_ino, dir_ino_before)
+        self.assertEqual((entry_dir / "program").stat().st_ino, prog_ino_before)
+        verify(entry_dir, project_root=self.root, check_compiler=True)
+
+        # 2. Concurrent multi-threaded builds on a fresh cache_dir must all publish
+        #    bit-exact verified releases without deleting a valid published entry.
+        race_cache = self.root / "race_cache"
+        with ThreadPoolExecutor(max_workers=6) as pool:
+            futs = [
+                pool.submit(build, self.manifest, self.root / f"conc_{i}", race_cache)
+                for i in range(6)
+            ]
+            outs = [f.result() for f in futs]
+        expected_prog = (first / "program").read_bytes()
+        expected_json = (first / "build.json").read_bytes()
+        for out in outs:
+            self.assertEqual((out / "program").read_bytes(), expected_prog)
+            self.assertEqual((out / "build.json").read_bytes(), expected_json)
+            verify(out, project_root=self.root, check_compiler=True)
+        race_entries = [p for p in race_cache.iterdir() if p.is_dir()]
+        self.assertEqual(len(race_entries), 1)
+        verify(race_entries[0], project_root=self.root, check_compiler=True)
+
+    def test_quarantine_preserves_valid_replacement_installed_after_corrupt_check(self):
+        # Build a golden valid release to use as the concurrent replacement payload.
+        golden = build(self.manifest, self.root / "golden")
+        cache_dir = self.root / "cache"
+        build(self.manifest, self.root / "seed", cache_dir=cache_dir)
+        entries = [p for p in cache_dir.iterdir() if p.is_dir()]
+        self.assertEqual(len(entries), 1)
+        entry_dir = entries[0]
+
+        def _install_fresh_valid_replacement():
+            fresh = self.root / f"fresh_{entry_dir.stat().st_ino if entry_dir.exists() else 0}"
+            fresh.mkdir(exist_ok=True)
+            (fresh / "program").write_bytes((golden / "program").read_bytes())
+            (fresh / "program").chmod(0o755)
+            (fresh / "build.json").write_bytes((golden / "build.json").read_bytes())
+            old_trash = self.root / f"old_{entry_dir.stat().st_ino if entry_dir.exists() else 0}"
+            if entry_dir.exists():
+                entry_dir.rename(old_trash)
+            fresh.rename(entry_dir)
+            return entry_dir.stat().st_ino, (entry_dir / "program").stat().st_ino
+
+        # 1. Corrupt entry -> _try_load_cached_release classifies corrupt -> swap valid replacement
+        #    RIGHT BEFORE _quarantine_corrupt_entry runs -> replacement inode must be preserved.
+        (entry_dir / "build.json").write_text("{corrupt")
+        real_quarantine = ubeloer_build._quarantine_corrupt_entry
+        swapped = {}
+
+        def _swap_before_quarantine(*args, **kwargs):
+            if not swapped:
+                swapped["dir_ino"], swapped["prog_ino"] = _install_fresh_valid_replacement()
+            return real_quarantine(*args, **kwargs)
+
+        with mock.patch.object(ubeloer_build, "_quarantine_corrupt_entry", side_effect=_swap_before_quarantine):
+            out = build(self.manifest, self.root / "after_swap", cache_dir=cache_dir)
+        self.assertTrue(swapped, "forced swap hook should have executed")
+        verify(out, project_root=self.root, check_compiler=True)
+        self.assertEqual(entry_dir.stat().st_ino, swapped["dir_ino"])
+        self.assertEqual((entry_dir / "program").stat().st_ino, swapped["prog_ino"])
+        verify(entry_dir, project_root=self.root, check_compiler=True)
+
+        # 2. Staged-copy failure -> valid replacement installed before cleanup -> no bad release
+        #    published AND replacement inode/contents remain intact.
+        real_copy2 = ubeloer_build.shutil.copy2
+        staged_swapped = {}
+
+        def _corrupt_copy_and_swap(src, dst, *args, **kwargs):
+            res = real_copy2(src, dst, *args, **kwargs)
+            if Path(dst).name == "program":
+                buf = bytearray(Path(dst).read_bytes())
+                buf[-1] ^= 0xFF
+                Path(dst).write_bytes(bytes(buf))
+                staged_swapped["dir_ino"], staged_swapped["prog_ino"] = _install_fresh_valid_replacement()
+            return res
+
+        bad_out = self.root / "bad_out"
+        with mock.patch.object(ubeloer_build.shutil, "copy2", side_effect=_corrupt_copy_and_swap):
+            with self.assertRaisesRegex(ValueError, "post-copy verification"):
+                build(self.manifest, bad_out, cache_dir=cache_dir)
+        self.assertFalse(bad_out.exists())
+        self.assertTrue(staged_swapped)
+        self.assertEqual(entry_dir.stat().st_ino, staged_swapped["dir_ino"])
+        self.assertEqual((entry_dir / "program").stat().st_ino, staged_swapped["prog_ino"])
+        verify(entry_dir, project_root=self.root, check_compiler=True)
 
 
 if __name__ == "__main__":

@@ -1,8 +1,11 @@
 #!/usr/bin/env python3
 """Build a trusted source with a declared input inventory and provenance."""
 import argparse
+from contextlib import contextmanager
+import fcntl
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import shutil
@@ -78,50 +81,115 @@ def _prepare_cache_root(cache_dir):
     return cache_path.resolve()
 
 
-def _remove_path(path):
-    if path.is_symlink() or path.is_file():
-        path.unlink(missing_ok=True)
-    elif path.is_dir():
-        shutil.rmtree(path, ignore_errors=True)
+@contextmanager
+def _cache_key_lock(cache_root, key):
+    lock_path = cache_root / f".{key}.lock"
+    with lock_path.open("a+b") as lock_file:
+        fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
+
+
+def _lstat_ino(path):
+    try:
+        return os.lstat(path).st_ino
+    except OSError:
+        return None
+
+
+def _is_valid_cached_release(cache_root, cache_entry, entry_name, hashes, compiler_sha256):
+    try:
+        resolved = cache_entry.resolve()
+        if cache_entry.is_symlink() or not resolved.is_relative_to(cache_root) or not resolved.is_dir():
+            return False
+        record = verify(resolved)
+        return (
+            record["entry"] == entry_name
+            and record["inputs"] == hashes
+            and record["compiler_sha256"] == compiler_sha256
+        )
+    except (OSError, ValueError, TypeError):
+        return False
+
+
+def _quarantine_corrupt_entry(
+    cache_root, key, expected_bad_ino, entry_name, hashes, compiler_sha256, _locked=False
+):
+    """Atomically quarantine ONLY the exact inode verified corrupt; never delete a valid replacement."""
+    cache_entry = cache_root / key
+
+    def _do_quarantine():
+        cur_ino = _lstat_ino(cache_entry)
+        if cur_ino is None:
+            return
+        if expected_bad_ino is not None and cur_ino != expected_bad_ino:
+            # Entry was already replaced by another writer; preserve it.
+            return
+        if _is_valid_cached_release(cache_root, cache_entry, entry_name, hashes, compiler_sha256):
+            return
+        with tempfile.TemporaryDirectory(prefix=".ubeloer-corrupt-", dir=cache_root) as qtmp:
+            quarantine = Path(qtmp) / "entry"
+            try:
+                cache_entry.rename(quarantine)
+            except OSError:
+                return
+            # Defense in depth against non-locking external swap: never delete a valid entry.
+            if _is_valid_cached_release(cache_root, quarantine, entry_name, hashes, compiler_sha256):
+                try:
+                    quarantine.rename(cache_entry)
+                except OSError:
+                    pass
+
+    if _locked:
+        _do_quarantine()
+    else:
+        with _cache_key_lock(cache_root, key):
+            _do_quarantine()
 
 
 def _try_load_cached_release(cache_root, key, entry_name, hashes, compiler_sha256):
     cache_entry = cache_root / key
-    if not cache_entry.exists() and not cache_entry.is_symlink():
+    ino = _lstat_ino(cache_entry)
+    if ino is None:
         return None
-    try:
+    if _is_valid_cached_release(cache_root, cache_entry, entry_name, hashes, compiler_sha256):
         resolved = cache_entry.resolve()
-        if cache_entry.is_symlink() or not resolved.is_relative_to(cache_root) or not resolved.is_dir():
-            raise ValueError("Invalid cache entry path")
-        record = verify(resolved)
-        if (
-            record["entry"] != entry_name
-            or record["inputs"] != hashes
-            or record["compiler_sha256"] != compiler_sha256
-        ):
-            raise ValueError("Cached provenance does not match requested build")
-        return resolved / "program", resolved / "build.json"
-    except (OSError, ValueError, TypeError):
-        _remove_path(cache_entry)
-        return None
+        return resolved / "program", resolved / "build.json", ino
+    _quarantine_corrupt_entry(cache_root, key, ino, entry_name, hashes, compiler_sha256)
+    return None
 
 
-def _store_cached_release(cache_root, key, artifact, build_json):
+def _store_cached_release(cache_root, key, artifact, build_json, entry_name, hashes, compiler_sha256):
+    """Atomically publish a cache entry without pre-deleting valid existing entries."""
     cache_entry = cache_root / key
-    with tempfile.TemporaryDirectory(prefix=".ubeloer-cache-", dir=cache_root) as ctmp:
-        stage = Path(ctmp) / "entry"
-        stage.mkdir()
-        cached_prog = stage / "program"
-        shutil.copy2(artifact, cached_prog)
-        cached_prog.chmod(0o755)
-        shutil.copy2(build_json, stage / "build.json")
-        if cache_entry.exists() or cache_entry.is_symlink():
-            _remove_path(cache_entry)
-        try:
-            stage.rename(cache_entry)
-        except OSError:
-            # Another concurrent writer may have already published the same key.
-            pass
+    with _cache_key_lock(cache_root, key):
+        with tempfile.TemporaryDirectory(prefix=".ubeloer-cache-", dir=cache_root) as ctmp:
+            stage = Path(ctmp) / "entry"
+            stage.mkdir()
+            cached_prog = stage / "program"
+            shutil.copy2(artifact, cached_prog)
+            cached_prog.chmod(0o755)
+            shutil.copy2(build_json, stage / "build.json")
+            try:
+                stage.rename(cache_entry)
+                return
+            except OSError:
+                pass
+            # Collision: preserve existing entry if it is already valid.
+            cur_ino = _lstat_ino(cache_entry)
+            if _is_valid_cached_release(cache_root, cache_entry, entry_name, hashes, compiler_sha256):
+                return
+            # Existing entry is known-corrupt: quarantine exact inode and retry once.
+            _quarantine_corrupt_entry(
+                cache_root, key, cur_ino, entry_name, hashes, compiler_sha256, _locked=True
+            )
+            try:
+                stage.rename(cache_entry)
+            except OSError:
+                # Another concurrent writer published first; keep theirs.
+                pass
 
 
 def build(manifest, output, cache_dir=None):
@@ -162,11 +230,11 @@ def build(manifest, output, cache_dir=None):
             else None
         )
         if cached is not None:
-            cached_prog, cached_json = cached
-            shutil.copy2(cached_prog, artifact)
-            artifact.chmod(0o755)
-            shutil.copy2(cached_json, build_json)
+            cached_prog, cached_json, cached_ino = cached
             try:
+                shutil.copy2(cached_prog, artifact)
+                artifact.chmod(0o755)
+                shutil.copy2(cached_json, build_json)
                 staged_record = verify(stage)
                 if (
                     staged_record["entry"] != config["entry"]
@@ -175,7 +243,9 @@ def build(manifest, output, cache_dir=None):
                 ):
                     raise ValueError("Staged cached provenance mismatch")
             except (OSError, ValueError, TypeError) as exc:
-                _remove_path(cache_root / key)
+                _quarantine_corrupt_entry(
+                    cache_root, key, cached_ino, config["entry"], hashes, compiler_hash
+                )
                 raise ValueError(f"Cached release failed post-copy verification: {exc}") from exc
             if hashes != {name: digest(path) for name, path in sorted(zip(names, paths))}:
                 raise ValueError("Inputs changed during compilation")
@@ -194,7 +264,9 @@ def build(manifest, output, cache_dir=None):
                   "compiler_sha256": compiler_hash, "artifact_sha256": digest(artifact)}
         build_json.write_text(json.dumps(record, indent=2, sort_keys=True) + "\n")
         if cache_root is not None:
-            _store_cached_release(cache_root, key, artifact, build_json)
+            _store_cached_release(
+                cache_root, key, artifact, build_json, config["entry"], hashes, compiler_hash
+            )
         stage.rename(output)
     return output
 
