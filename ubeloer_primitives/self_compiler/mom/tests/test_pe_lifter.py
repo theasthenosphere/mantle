@@ -1359,6 +1359,154 @@ __attribute__((ms_abi)) uint64_t pop_weight(uint64_t x, uint64_t idx) {
         ):
             lift_pe32plus_to_mom(bytes(buf), module_name="sec_exec_pdata")
 
+    def test_pe32plus_internal_leaf_callee_chain_and_pdata_tail_call_parity(self) -> None:
+        """Unexported Win64 leaf helpers (no .pdata) reached via direct E8 CALL chains
+        and cross-function .pdata E9 tail calls are discovered and match MOM + native parity."""
+        import struct
+        import subprocess
+        from ubeloer_primitives.self_compiler.mom.native_dropin import materialize_dropin_binary
+
+        # Layout in .text (RVA 0x1000):
+        # 0x00..0x0E (_entry, .pdata): push rdx; call +0x0A (0x10); pop rdx; add rax, rdx; ret
+        #   bytes: 52 (0) | e8 0a 00 00 00 (1..5, next=6, target=0x10) | 5a (6) | 48 01 d0 (7..9) | c3 (10)
+        entry_fn = bytes.fromhex("52 e8 0a 00 00 00 5a 48 01 d0 c3").ljust(16, b"\x90")
+        # 0x10..0x1F (leaf sub_1010, NO .pdata): call +0x0B (0x20); add rax, 1; ret
+        #   bytes: e8 0b 00 00 00 (0..4, next=5, target=0x20) | 48 83 c0 01 (5..8) | c3 (9)
+        leaf_mid = bytes.fromhex("e8 0b 00 00 00 48 83 c0 01 c3").ljust(16, b"\x90")
+        # 0x20..0x2F (leaf sub_1020, NO .pdata): lea rax, [rcx + rcx*2]; ret
+        #   bytes: 48 8d 04 49 c3
+        leaf_end = bytes.fromhex("48 8d 04 49 c3").ljust(16, b"\x90")
+        # 0x30..0x35 (exported tail_caller, .pdata [0x30, 0x35)): jmp rel32 to 0x20 (-0x15 = -21)
+        #   bytes: e9 eb ff ff ff (next=0x35, target=0x20)
+        tail_caller = bytes.fromhex("e9 eb ff ff ff")
+        text_bytes = entry_fn + leaf_mid + leaf_end + tail_caller
+
+        pe_bytes = build_minimal_pe32plus(
+            text_bytes,
+            exports={"tail_caller": 0x30},
+            entry_offset=0x00,
+            pdata_entries=[(0x00, 0x0B), (0x30, 0x35)],
+        )
+
+        crate = lift_pe32plus_to_mom(pe_bytes, module_name="pe_leaf_chain")
+        fn_names = sorted(fn.name for fn in crate.modules[0].functions)
+        self.assertEqual(fn_names, ["_entry", "sub_1010", "sub_1020", "tail_caller"])
+
+        with tempfile.TemporaryDirectory(prefix="pe-leaf-chain-") as td:
+            td_path = Path(td)
+            # _entry(11, 8) = (11 * 3 + 1) + 8 = 42
+            self.assertEqual(run_lifted_pe_function(crate, "_entry", [11, 8]), 42)
+            # tail_caller(14) = 14 * 3 = 42
+            self.assertEqual(run_lifted_pe_function(crate, "tail_caller", [14]), 42)
+
+            for label, entry, args, expected in (
+                ("entry", "_entry", [11, 8], 42),
+                ("tail", "tail_caller", [14], 42),
+            ):
+                with self.subTest(case=label):
+                    elf_lin = materialize_dropin_binary(pe_bytes, entry=entry, args=args, module_name=f"nat_{label}")
+                    exe_p = td_path / f"run_{label}"
+                    exe_p.write_bytes(elf_lin)
+                    exe_p.chmod(0o755)
+                    proc = subprocess.run([str(exe_p)], capture_output=True, timeout=10)
+                    self.assertEqual(proc.returncode, 0, proc.stderr)
+                    self.assertEqual(struct.unpack("<q", proc.stdout)[0], expected)
+
+                    elf_mos = materialize_dropin_binary(
+                        pe_bytes, entry=entry, args=args, module_name=f"mos_{label}", os_profile="mantleos"
+                    )
+                    self.assertTrue(elf_mos.startswith(b"\x7fELF"))
+
+    def test_pe32plus_leaf_callee_discovery_fail_closed_boundaries(self) -> None:
+        """Out-of-text E8 and mid-.pdata-body E8 fail closed; non-.pdata intra-function E9 does not split."""
+        # 1. Out-of-text E8 target (rel32 = +0x1000 past .text) fails closed
+        pe_oob = build_minimal_pe32plus(
+            bytes.fromhex("e8 00 10 00 00 c3"),
+            exports={"bad_oob": 0},
+        )
+        with self.assertRaisesRegex(PeLiftError, "unresolved direct CALL target"):
+            lift_pe32plus_to_mom(pe_oob, module_name="pe_leaf_oob")
+
+        # 2. E8 targeting mid-body of an existing .pdata RUNTIME_FUNCTION [0x10, 0x1A) must NOT split it
+        # 0x00: call +0x0C (target = 0x11, inside .pdata [0x10, 0x1A)); ret
+        caller = bytes.fromhex("e8 0c 00 00 00 c3").ljust(16, b"\x90")
+        # 0x10: nop; mov eax, 42; ret  (len = 7 -> [0x10, 0x17))
+        callee = bytes.fromhex("90 b8 2a 00 00 00 c3")
+        pe_mid = build_minimal_pe32plus(
+            caller + callee,
+            exports={"caller": 0},
+            pdata_entries=[(0x10, 0x17)],
+        )
+        with self.assertRaisesRegex(PeLiftError, "unresolved direct CALL target"):
+            lift_pe32plus_to_mom(pe_mid, module_name="pe_leaf_mid_pdata")
+
+        # 3. Non-.pdata function with intra-function E9 forward jump does NOT falsely split
+        # 0x00: mov eax, 42 (5B) | jmp +5 (e9 05 00 00 00, next=10, target=15) | mov eax, 99 (5B, dead) | ret (15)
+        intra_e9 = bytes.fromhex("b8 2a 00 00 00 e9 05 00 00 00 b8 63 00 00 00 c3")
+        pe_intra = build_minimal_pe32plus(intra_e9, exports={"intra": 0})
+        crate = lift_pe32plus_to_mom(pe_intra, module_name="pe_intra_e9")
+        self.assertEqual([fn.name for fn in crate.modules[0].functions], ["intra"])
+        self.assertEqual(run_lifted_pe_function(crate, "intra", []), 42)
+
+    @unittest.skipUnless(
+        shutil.which("clang") and shutil.which("lld-link"),
+        "clang and lld-link required for real stripped PE32+ EXE test",
+    )
+    def test_pe32plus_real_clang_lld_stripped_exe_leaf_helper_parity(self) -> None:
+        """Real clang + lld-link stripped Win64 PE32+ .exe calling an unexported static leaf helper."""
+        import struct
+        import subprocess
+        from ubeloer_primitives.self_compiler.mom.native_dropin import materialize_dropin_binary
+
+        src = r"""
+#include <stdint.h>
+__attribute__((noinline))
+static int64_t helper(int64_t x) {
+    return x * 3 + 1;
+}
+static const int64_t seeds[4] = {2, 5, 11, 13};
+int64_t app_entry(int64_t a, int64_t b) {
+    return helper(seeds[a & 3]) + b;
+}
+"""
+        with tempfile.TemporaryDirectory(prefix="pe-clang-exe-") as td:
+            td_path = Path(td)
+            c_path = td_path / "win_app.c"
+            obj_path = td_path / "win_app.obj"
+            exe_path = td_path / "win_app.exe"
+            c_path.write_text(src, encoding="utf-8")
+            r1 = subprocess.run(
+                [
+                    "clang", "--target=x86_64-pc-windows-msvc", "-O2",
+                    "-fno-stack-protector", "-mno-stack-arg-probe",
+                    "-c", str(c_path), "-o", str(obj_path),
+                ],
+                capture_output=True, text=True, timeout=30,
+            )
+            self.assertEqual(r1.returncode, 0, r1.stderr)
+            r2 = subprocess.run(
+                ["lld-link", "/SUBSYSTEM:CONSOLE", "/ENTRY:app_entry", "/OPT:REF", f"/OUT:{exe_path}", str(obj_path)],
+                capture_output=True, text=True, timeout=30,
+            )
+            self.assertEqual(r2.returncode, 0, r2.stderr)
+
+            pe_bytes = exe_path.read_bytes()
+            crate = lift_pe32plus_to_mom(pe_bytes, module_name="win_app_exe")
+            self.assertEqual(run_lifted_pe_function(crate, "_entry", [2, 8]), 42)
+
+            elf_lin = materialize_dropin_binary(pe_bytes, entry="_entry", args=[2, 8], module_name="win_app_nat")
+            out_lin = td_path / "win_app_nat"
+            out_lin.write_bytes(elf_lin)
+            out_lin.chmod(0o755)
+            proc = subprocess.run([str(out_lin)], capture_output=True, timeout=10)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertEqual(struct.unpack("<q", proc.stdout)[0], 42)
+
+            elf_mos = materialize_dropin_binary(
+                pe_bytes, entry="_entry", args=[2, 8], module_name="win_app_mos", os_profile="mantleos"
+            )
+            self.assertTrue(elf_mos.startswith(b"\x7fELF"))
+
 
 if __name__ == "__main__":
     unittest.main()

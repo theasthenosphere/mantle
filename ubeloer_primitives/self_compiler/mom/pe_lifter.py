@@ -644,20 +644,17 @@ _OP2_MODRM_IMM0 = frozenset({
 _OP2_MODRM_IMM1 = frozenset({0xA4, 0xAC, 0xBA})
 
 
-def _synthesize_pe_rip_relocs(
-    code: bytes,
-    text_rva: int,
-    fn_off: int,
-    map_rva_to_data_addr,
-    relocs_by_sec_off: Dict[int, ElfReloc],
-    data_sym_addrs: Dict[int, int],
-    next_sym_id: int,
-) -> int:
-    """Walk x86-64 instructions in `code` and synthesize PC32 relocs for RIP-relative
-    memory operands targeting mapped PE data sections (.rdata/.data/.bss).
+_MAX_DISCOVERED_CALLEES = 1024
 
-    Fail-closed: unmapped RVAs (e.g. IAT slots) and unrecognized opcodes produce no
-    synthetic relocation, so `elf_lifter.lift_function_bytes` rejects them.
+
+def _walk_pe_x86_64(code: bytes):
+    """Fail-closed x86-64 instruction walker shared by PE RIP-reloc synthesis and
+    internal direct-callee discovery.
+
+    Yields:
+      - ("rip_disp", disp_pos, disp32, imm_len) for RIP-relative ModRM (mod=0, rm=5)
+      - ("rel32_branch", op, has_legacy_prefix, next_pos, rel32) for 0xE8 / 0xE9
+    Stops immediately on truncated or unrecognized opcodes.
     """
     pos = 0
     n = len(code)
@@ -706,6 +703,8 @@ def _synthesize_pe_rip_relocs(
                 has_modrm = True
                 imm_len = 1
             elif 0x80 <= op2 <= 0x8F:  # jcc rel32
+                if pos + 4 > n:
+                    break
                 pos += 4
                 continue
             elif 0xC8 <= op2 <= 0xCF:  # bswap r32/r64
@@ -729,28 +728,49 @@ def _synthesize_pe_rip_relocs(
         ):
             continue
         elif (0x70 <= op <= 0x7F) or op == 0xEB:  # jcc/jmp rel8
+            if pos + 1 > n:
+                break
             pos += 1
             continue
         elif op in (0xE8, 0xE9):  # call/jmp rel32
+            if pos + 4 > n:
+                break
+            (rel32,) = struct.unpack_from("<i", code, pos)
             pos += 4
+            yield ("rel32_branch", op, has_66 or has_f0 or has_f2 or has_f3, pos, rel32)
             continue
         elif 0xB0 <= op <= 0xB7:  # mov r8, imm8
+            if pos + 1 > n:
+                break
             pos += 1
             continue
         elif 0xB8 <= op <= 0xBF:  # mov r16/32/64, imm
-            pos += 8 if rex_w else (2 if has_66 else 4)
+            step = 8 if rex_w else (2 if has_66 else 4)
+            if pos + step > n:
+                break
+            pos += step
             continue
         elif op in (0x04, 0x0C, 0x14, 0x1C, 0x24, 0x2C, 0x34, 0x3C, 0xA8):  # alu al, imm8
+            if pos + 1 > n:
+                break
             pos += 1
             continue
         elif op in (0x05, 0x0D, 0x15, 0x1D, 0x25, 0x2D, 0x35, 0x3D, 0xA9):  # alu eax, imm16/32
-            pos += 2 if (has_66 and not rex_w) else 4
+            step = 2 if (has_66 and not rex_w) else 4
+            if pos + step > n:
+                break
+            pos += step
             continue
         elif op == 0x6A:  # push imm8
+            if pos + 1 > n:
+                break
             pos += 1
             continue
         elif op == 0x68:  # push imm32
-            pos += 2 if (has_66 and not rex_w) else 4
+            step = 2 if (has_66 and not rex_w) else 4
+            if pos + step > n:
+                break
+            pos += step
             continue
         else:
             break
@@ -777,6 +797,8 @@ def _synthesize_pe_rip_relocs(
             sib = code[pos]
             pos += 1
             if mod == 0 and (sib & 7) == 5:
+                if pos + 4 > n:
+                    break
                 pos += 4
         elif mod == 0 and rm == 5:  # RIP-relative disp32!
             if pos + 4 > n:
@@ -784,28 +806,58 @@ def _synthesize_pe_rip_relocs(
             disp_pos = pos
             (disp32,) = struct.unpack_from("<i", code, disp_pos)
             pos += 4
-            next_ip_off = fn_off + disp_pos + 4 + imm_len
-            target_rva = text_rva + next_ip_off + disp32
-            sym_addr = map_rva_to_data_addr(target_rva)
-            if sym_addr is not None:
-                sym_id = next_sym_id
-                next_sym_id += 1
-                data_sym_addrs[sym_id] = sym_addr
-                relocs_by_sec_off[fn_off + disp_pos] = ElfReloc(
-                    r_offset=fn_off + disp_pos,
-                    r_type=R_X86_64_PC32,
-                    r_sym=sym_id,
-                    r_addend=-(4 + imm_len),
-                    sym_name=f"pe_data_{target_rva:x}",
-                )
+            yield ("rip_disp", disp_pos, disp32, imm_len)
+            if pos + imm_len > n:
+                break
             pos += imm_len
             continue
 
         if mod == 1:
+            if pos + 1 > n:
+                break
             pos += 1
         elif mod == 2:
+            if pos + 4 > n:
+                break
             pos += 4
+        if pos + imm_len > n:
+            break
         pos += imm_len
+
+
+def _synthesize_pe_rip_relocs(
+    code: bytes,
+    text_rva: int,
+    fn_off: int,
+    map_rva_to_data_addr,
+    relocs_by_sec_off: Dict[int, ElfReloc],
+    data_sym_addrs: Dict[int, int],
+    next_sym_id: int,
+) -> int:
+    """Walk x86-64 instructions in `code` and synthesize PC32 relocs for RIP-relative
+    memory operands targeting mapped PE data sections (.rdata/.data/.bss).
+
+    Fail-closed: unmapped RVAs (e.g. IAT slots) and unrecognized opcodes produce no
+    synthetic relocation, so `elf_lifter.lift_function_bytes` rejects them.
+    """
+    for event in _walk_pe_x86_64(code):
+        if event[0] != "rip_disp":
+            continue
+        _, disp_pos, disp32, imm_len = event
+        next_ip_off = fn_off + disp_pos + 4 + imm_len
+        target_rva = text_rva + next_ip_off + disp32
+        sym_addr = map_rva_to_data_addr(target_rva)
+        if sym_addr is not None:
+            sym_id = next_sym_id
+            next_sym_id += 1
+            data_sym_addrs[sym_id] = sym_addr
+            relocs_by_sec_off[fn_off + disp_pos] = ElfReloc(
+                r_offset=fn_off + disp_pos,
+                r_type=R_X86_64_PC32,
+                r_sym=sym_id,
+                r_addend=-(4 + imm_len),
+                sym_name=f"pe_data_{target_rva:x}",
+            )
     return next_sym_id
 
 
@@ -904,6 +956,80 @@ def lift_pe32plus_to_mom(
 
     if not candidates:
         raise PeLiftError("No liftable exported functions or entrypoint found in PE32+ code section")
+
+    # Discover unexported internal Win64 leaf functions (which have no .pdata
+    # RUNTIME_FUNCTION entry per the Microsoft x64 unwind spec) targeted by direct
+    # E8 CALL instructions, plus cross-function E9 tail calls strictly outside a
+    # caller's known .pdata [begin, end) bounds. Never split an existing .pdata
+    # function mid-body; out-of-text targets remain fail-closed in elf_lifter.
+    pdata_off_ranges: List[Tuple[int, int]] = []
+    pdata_end_by_off: Dict[int, int] = {}
+    for begin_rva, end_rva in sorted((image.pdata_bounds or {}).items()):
+        b_off = begin_rva - text_start
+        e_off = end_rva - text_start
+        pdata_off_ranges.append((b_off, e_off))
+        pdata_end_by_off[b_off] = e_off
+
+    def _inside_pdata_body(off: int) -> bool:
+        for b_off, e_off in pdata_off_ranges:
+            if b_off < off < e_off:
+                return True
+        return False
+
+    known_starts = sorted({off for off, _ in candidates})
+    worklist = list(known_starts)
+    scanned_starts = set()
+    discovered_callees = 0
+
+    while worklist:
+        fn_off = worklist.pop(0)
+        if fn_off in scanned_starts:
+            continue
+        scanned_starts.add(fn_off)
+        if fn_off in pdata_end_by_off:
+            scan_end = pdata_end_by_off[fn_off]
+            is_pdata_bounded = True
+        else:
+            raw_end = text_limit
+            for s in known_starts:
+                if s > fn_off:
+                    raw_end = s
+                    break
+            scan_end = fn_off + len(_trim_pe_padding(text_bytes[fn_off:raw_end]))
+            is_pdata_bounded = False
+        if scan_end <= fn_off:
+            continue
+
+        for event in _walk_pe_x86_64(text_bytes[fn_off:scan_end]):
+            if event[0] != "rel32_branch":
+                continue
+            _, op, has_pref, next_pos, rel32 = event
+            if has_pref:
+                continue
+            target_off = fn_off + next_pos + rel32
+            if not (0 <= target_off < text_limit):
+                continue
+            if op == 0xE9:
+                if not is_pdata_bounded or (fn_off <= target_off < scan_end):
+                    continue
+            target_rva = text_start + target_off
+            if target_rva in seen_rvas:
+                continue
+            if _inside_pdata_body(target_off):
+                continue
+            if discovered_callees >= _MAX_DISCOVERED_CALLEES:
+                raise PeLiftError(
+                    f"Excessive discovered PE32+ internal callees (>{_MAX_DISCOVERED_CALLEES})"
+                )
+            synth_name = f"sub_{target_rva:x}"
+            candidates.append((target_off, synth_name))
+            seen_rvas[target_rva] = synth_name
+            discovered_callees += 1
+            if target_off not in known_starts:
+                known_starts.append(target_off)
+                known_starts.sort()
+            worklist.append(target_off)
+            worklist.sort()
 
     candidates.sort(key=lambda item: (item[0], item[1]))
 
