@@ -691,11 +691,13 @@ def _walk_pe_x86_64(code: bytes):
             break
         rex_w = False
         rex_r = 0
+        rex_x = 0
         rex_b = 0
         if 0x40 <= code[pos] <= 0x4F:
             rex_byte = code[pos]
             rex_w = bool(rex_byte & 0x08)
             rex_r = (rex_byte >> 2) & 1
+            rex_x = (rex_byte >> 1) & 1
             rex_b = rex_byte & 1
             pos += 1
         if pos >= n:
@@ -746,8 +748,13 @@ def _walk_pe_x86_64(code: bytes):
                 # Register-direct 64-bit MOVQ xmm, r64 (0x6E) / MOVQ r64, xmm (0x7E)
                 has_modrm = True
                 require_reg_modrm = True
-            elif op2 == 0x57 and (prefix_count == 0 or (prefix_count == 1 and has_66)):
-                # Self-zeroing XORPS xmm, xmm (0F 57) / XORPD xmm, xmm (66 0F 57) only
+            elif (
+                op2 == 0x57
+                and (prefix_count == 0 or (prefix_count == 1 and has_66))
+                and not rex_w
+                and not rex_x
+            ):
+                # Self-zeroing XORPS xmm, xmm (0F 57) / XORPD xmm, xmm (66 0F 57) only; reject REX.W/REX.X
                 has_modrm = True
                 require_reg_modrm = True
                 require_self_reg_modrm = True
