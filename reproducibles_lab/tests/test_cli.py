@@ -36,6 +36,16 @@ class LabTests(unittest.TestCase):
             (module/'run.py').write_text("import argparse,json,pathlib\np=argparse.ArgumentParser();p.add_argument('--mantle');p.add_argument('--work');p.add_argument('--receipt');a=p.parse_args();pathlib.Path(a.receipt).write_text(json.dumps({'status':'pass','checks':"+str(n)+"}))")
         make_runner(1)
         self.assertEqual(self.call('run','fake','--mantle',str(repo)).returncode,5)
+        for invalid in (None, [], 2, 'pass', True):
+            with self.subTest(receipt=invalid):
+                (module/'run.py').write_text("import argparse,json,pathlib\np=argparse.ArgumentParser();p.add_argument('--mantle');p.add_argument('--work');p.add_argument('--receipt');a=p.parse_args();pathlib.Path(a.receipt).write_text("+repr(json.dumps(invalid))+")")
+                output=self.p/'invalid-receipt.json'
+                result=self.call('run','fake','--mantle',str(repo),'--record','--receipt',str(output))
+                self.assertEqual(result.returncode,5)
+                self.assertIn('Receipt does not establish success',result.stderr)
+                self.assertNotIn('Traceback',result.stderr)
+                self.assertFalse(output.exists())
+                self.assertEqual(json.loads(self.call('results').stdout),[])
         make_runner(2)
         self.assertEqual(self.call('run','fake','--mantle',str(repo),'--record').returncode,0)
         records=json.loads(self.call('results').stdout);self.assertEqual(len(records),1);self.assertEqual(records[0]['observations'],2)

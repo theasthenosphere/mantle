@@ -65,7 +65,7 @@ def run(d,p,args):
         if r.returncode: return r.returncode
         if not receipt.is_file():print('No receipt',file=sys.stderr);return 5
         data=json.loads(receipt.read_text())
-        if data.get('status')!='pass' or type(data.get('checks')) is not int or data['checks']!=d['expected_checks']: print('Receipt does not establish success',file=sys.stderr);return 5
+        if not isinstance(data,dict) or data.get('status')!='pass' or type(data.get('checks')) is not int or data['checks']!=d['expected_checks']: print('Receipt does not establish success',file=sys.stderr);return 5
         print(json.dumps(data,indent=2))
         if args.receipt: pathlib.Path(args.receipt).write_text(json.dumps(data,indent=2)+'\n')
         if args.record:
