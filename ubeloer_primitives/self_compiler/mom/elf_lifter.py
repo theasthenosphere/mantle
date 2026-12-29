@@ -2116,7 +2116,7 @@ def lift_function_bytes(
                 eff_base, eff_disp = _emit_mem_addr_begin(mops, base, index, scale, disp)
                 tmp = _SCRATCH_TMP1
                 mops.append(Microop(MicroopKind.LOAD_BYTE_R, [Operand.reg(tmp), Operand.mem(eff_base, eff_disp)]))
-                src_val = tmp
+                src_val = src
                 if src_high:
                     src_val = _SCRATCH_TMP2
                     _emit_read_byte_reg(mops, src_val, src, True)

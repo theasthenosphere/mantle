@@ -4196,6 +4196,7 @@ def test_no_rex_high_byte_register_parity() -> None:
 .globl mov_ah_to_mem, mov_mem_to_ah, add_high_to_mem, add_mem_to_ah
 .globl add_ah_ch, sub_ah_ch, and_ah_ch, or_ah_ch, xor_ah_ch, xor_ah_self
 .globl cmp_ah_ch_setz, test_ah_setz, neg_ah_setz, setcc_ah
+.globl test_mem_al_setz, test_mem_ah_setz
 
 zx_ah:
     movl %edi,%eax
@@ -4382,6 +4383,26 @@ setcc_ah:
     testl %edi,%edi
     setz %ah
     ret
+test_mem_al_setz:
+    subq $16,%rsp
+    movl %edi,%ecx
+    movb %cl,(%rsp)
+    movl %esi,%eax
+    testb %al,(%rsp)
+    setz %dl
+    movzbl %dl,%eax
+    addq $16,%rsp
+    ret
+test_mem_ah_setz:
+    subq $16,%rsp
+    movl %edi,%ecx
+    movb %cl,(%rsp)
+    movl %esi,%eax
+    testb %ah,(%rsp)
+    setz %dl
+    movzbl %dl,%eax
+    addq $16,%rsp
+    ret
 .section .note.GNU-stack,"",@progbits
 """
     funcs = [
@@ -4394,8 +4415,9 @@ setcc_ah:
         "mov_ah_to_mem", "mov_mem_to_ah", "add_high_to_mem", "add_mem_to_ah",
         "add_ah_ch", "sub_ah_ch", "and_ah_ch", "or_ah_ch", "xor_ah_ch", "xor_ah_self",
         "cmp_ah_ch_setz", "test_ah_setz", "neg_ah_setz", "setcc_ah",
+        "test_mem_al_setz", "test_mem_ah_setz",
     ]
-    vals = (0, 0x00000100, 0x00007f00, 0x00008000, 0x0000ff00,
+    vals = (0, 1, 0x00000100, 0x00007f00, 0x00008000, 0x0000ff00,
             0x12345678, 0xffffffff, 0x80000000)
     with tempfile.TemporaryDirectory(prefix="mom_highbyte_") as td:
         root = pathlib.Path(td)
@@ -4425,7 +4447,7 @@ setcc_ah:
             nf.argtypes = [ctypes.c_uint32, ctypes.c_uint32]
             nf.restype = ctypes.c_uint32
             for x in vals:
-                for y in (0x00000000, 0x00000100, 0x00007f00, 0x12345678, 0xffffffff):
+                for y in (0x00000000, 0x00000001, 0x00000100, 0x00007f00, 0x12345678, 0xffffffff):
                     args = [x, y]
                     want = nf(x, y) & 0xffffffff
                     got = MicroopInterpreter().run(crate, fname, args) & 0xffffffff
