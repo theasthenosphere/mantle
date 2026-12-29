@@ -8,13 +8,16 @@ Windows PE32+ binaries through the Mantle MOM lifter and native materializer.
 Subcommands:
   inspect     Lift a binary without executing it and report format, target ABI,
               lifted functions, and data-segment metadata.
-  materialize Lift and materialize a standalone Linux x86-64 ELF64 binary via
-              `native_dropin.materialize_dropin_binary`, validate it with
-              `ubeloer_compile.validate_linux_elf`, and atomically write it to
-              `--output` (refusing to overwrite existing files unless `--force`).
-  run         Materialize into a temporary directory, validate, execute ONLY
-              the materialized ELF64 with a timeout, and optionally cross-check
-              64-bit RAX parity against `MicroopInterpreter` (`--verify-mom`).
+  materialize Lift and materialize a standalone x86-64 ELF64 binary via
+              `native_dropin.materialize_dropin_binary` for `--os-profile linux`
+              (default, host Linux) or `--os-profile mantleos` (MantleOS guest
+              ABI v1 image, not host-runnable), validate the staged file before
+              atomic publish, and write it to `--output` (refusing to overwrite
+              existing files unless `--force`).
+  run         Materialize for host Linux (`os_profile="linux"`), validate,
+              execute ONLY the materialized Linux ELF64 with a timeout, and
+              optionally cross-check 64-bit RAX parity against
+              `MicroopInterpreter` (`--verify-mom`).
 
 Exit codes:
   0   Success
@@ -53,7 +56,12 @@ from ubeloer_primitives.self_compiler.mom.dropin_runner import (
     run_dropin_binary,
 )
 from ubeloer_primitives.self_compiler.mom.native_dropin import materialize_dropin_binary
-from ubeloer_primitives.self_compiler.mom.native_materialize import MaterializeError
+from ubeloer_primitives.self_compiler.mom.native_materialize import (
+    MANTLEOS_CODE_VADDR,
+    MANTLEOS_LOAD_LIMIT,
+    MANTLEOS_UBMETA_NOTE,
+    MaterializeError,
+)
 
 _MASK64 = 0xFFFFFFFFFFFFFFFF
 EXIT_ERROR = 1
@@ -203,7 +211,100 @@ def _cmd_inspect(args: argparse.Namespace) -> int:
     return 0
 
 
+_VALID_OS_PROFILES = ("linux", "mantleos")
+
+
+def _validate_mantleos_elf(path: Path) -> None:
+    """Verify MantleOS guest admission invariants and complete ABI v1 .note.ubmeta on a staged ELF64."""
+    blob = _read_regular_file(str(path), "materialized output", _MAX_BINARY_BYTES)
+    if len(blob) < 64 or blob[:7] != b"\x7fELF\x02\x01\x01":
+        raise MaterializeError("MantleOS output is not a valid little-endian ELF64 image")
+    _, e_type, e_machine, e_version, e_entry, e_phoff, _, _, e_ehsize, e_phentsize, e_phnum, _, _, _ = (
+        struct.unpack("<16sHHIQQQIHHHHHH", blob[:64])
+    )
+    if (e_type, e_machine, e_version) != (2, 62, 1):
+        raise MaterializeError("MantleOS output must be an x86-64 ET_EXEC ELF64 image")
+    if (
+        e_ehsize != 64
+        or e_phentsize != 56
+        or not (0 < e_phnum <= 64)
+        or e_phoff < 64
+        or e_phoff > len(blob)
+        or e_phnum * 56 > len(blob) - e_phoff
+    ):
+        raise MaterializeError("MantleOS output has invalid ELF program header table bounds")
+    if not (MANTLEOS_CODE_VADDR <= e_entry < MANTLEOS_LOAD_LIMIT):
+        raise MaterializeError(
+            f"MantleOS entry 0x{e_entry:x} outside guest window "
+            f"[0x{MANTLEOS_CODE_VADDR:x}, 0x{MANTLEOS_LOAD_LIMIT:x})"
+        )
+    loads: List[Tuple[int, int]] = []
+    entry_ok = False
+    note_ok = False
+    for idx in range(e_phnum):
+        off = e_phoff + idx * e_phentsize
+        p_type, p_flags, p_offset, p_vaddr, _p_paddr, p_filesz, p_memsz, _p_align = (
+            struct.unpack("<IIQQQQQQ", blob[off : off + 56])
+        )
+        if p_type in (2, 3):  # PT_DYNAMIC, PT_INTERP
+            raise MaterializeError("MantleOS output must not contain PT_DYNAMIC or PT_INTERP segments")
+        if p_type in (1, 4):  # PT_LOAD, PT_NOTE
+            if p_offset > len(blob) or p_filesz > len(blob) - p_offset:
+                raise MaterializeError("MantleOS output has a truncated segment exceeding file size")
+        if p_type == 1:  # PT_LOAD
+            if p_memsz == 0 or p_filesz > p_memsz:
+                raise MaterializeError("MantleOS output has an invalid PT_LOAD segment size")
+            if p_vaddr < MANTLEOS_CODE_VADDR or p_vaddr > MANTLEOS_LOAD_LIMIT or p_memsz > MANTLEOS_LOAD_LIMIT - p_vaddr:
+                raise MaterializeError(
+                    f"MantleOS PT_LOAD [0x{p_vaddr:x}, 0x{p_vaddr + p_memsz:x}) outside "
+                    f"guest window [0x{MANTLEOS_CODE_VADDR:x}, 0x{MANTLEOS_LOAD_LIMIT:x})"
+                )
+            if (p_flags & 3) == 3:  # PF_W | PF_X
+                raise MaterializeError("MantleOS output must not contain writable executable (RWX) segments")
+            for prev_va, prev_memsz in loads:
+                if p_vaddr < prev_va + prev_memsz and prev_va < p_vaddr + p_memsz:
+                    raise MaterializeError("MantleOS output contains overlapping PT_LOAD segments")
+            if (p_flags & 1) and p_vaddr <= e_entry < p_vaddr + p_filesz:
+                entry_ok = True
+            loads.append((p_vaddr, p_memsz))
+        elif p_type == 4:  # PT_NOTE
+            if p_filesz < 12:
+                raise MaterializeError("MantleOS output has a truncated PT_NOTE segment")
+            cursor = p_offset
+            note_end = p_offset + p_filesz
+            while cursor < note_end:
+                if note_end - cursor < 12:
+                    raise MaterializeError("MantleOS output has a truncated PT_NOTE entry header")
+                namesz, descsz, n_type = struct.unpack_from("<III", blob, cursor)
+                name_aligned = (namesz + 3) & ~3
+                desc_aligned = (descsz + 3) & ~3
+                entry_size = 12 + name_aligned + desc_aligned
+                if entry_size > note_end - cursor:
+                    raise MaterializeError("MantleOS output has a truncated PT_NOTE entry payload")
+                if (
+                    namesz == 8
+                    and descsz == 16
+                    and n_type == 1
+                    and blob[cursor : cursor + 36] == MANTLEOS_UBMETA_NOTE
+                ):
+                    note_ok = True
+                cursor += entry_size
+    if not loads:
+        raise MaterializeError("MantleOS output contains no PT_LOAD segments")
+    if not entry_ok:
+        raise MaterializeError("MantleOS output has no file-backed executable entry point in guest window")
+    if not note_ok:
+        raise MaterializeError("MantleOS output is missing a complete PT_NOTE .note.ubmeta ABI v1 descriptor")
+
+
 def _cmd_materialize(args: argparse.Namespace) -> int:
+    os_profile = getattr(args, "os_profile", "linux")
+    if os_profile not in _VALID_OS_PROFILES:
+        raise ValueError(
+            f"unsupported --os-profile {os_profile!r} (expected one of {', '.join(_VALID_OS_PROFILES)})"
+        )
+    raw_data_base = getattr(args, "data_base", None)
+    data_base = _parse_int_arg(raw_data_base) if raw_data_base is not None else None
     int_args = [_parse_int_arg(a) for a in (args.arg or [])]
     data = _read_binary(args.binary)
     fmt = detect_binary_format(data)
@@ -240,6 +341,8 @@ def _cmd_materialize(args: argparse.Namespace) -> int:
         entry=args.entry,
         args=int_args,
         module_name=Path(args.binary).stem or "dropin",
+        os_profile=os_profile,
+        data_base=data_base,
     )
 
     tmp_path: Optional[Path] = None
@@ -250,6 +353,8 @@ def _cmd_materialize(args: argparse.Namespace) -> int:
             fh.write(elf_bytes)
         os.chmod(tmp_path, 0o755)
         validate_linux_elf(tmp_path)
+        if os_profile == "mantleos":
+            _validate_mantleos_elf(tmp_path)
         os.replace(tmp_path, out_path)
         tmp_path = None
     finally:
@@ -259,20 +364,27 @@ def _cmd_materialize(args: argparse.Namespace) -> int:
             except OSError:
                 pass
 
-    payload = {
+    payload: Dict[str, Any] = {
         "status": "ok",
         "command": "materialize",
         "binary": str(args.binary),
         "format": fmt_name,
+        "os_profile": os_profile,
         "entry": args.entry,
         "args": int_args,
         "output": str(out_path),
         "bytes": len(elf_bytes),
     }
+    if data_base is not None:
+        payload["data_base"] = data_base
+    validation_note = (
+        "ELF64 + MantleOS ABI v1 validated" if os_profile == "mantleos" else "ELF64 validated"
+    )
     lines = [
         f"format: {fmt_name}",
+        f"os_profile: {os_profile}",
         f"entry: {args.entry}",
-        f"output: {out_path} ({len(elf_bytes)} bytes, ELF64 validated)",
+        f"output: {out_path} ({len(elf_bytes)} bytes, {validation_note})",
     ]
     _emit(payload, args.json, lines)
     return 0
@@ -642,10 +754,21 @@ def _build_parser() -> argparse.ArgumentParser:
     p_ins.add_argument("--json", action="store_true", help="Emit JSON output.")
     p_ins.set_defaults(func=_cmd_inspect)
 
-    p_mat = sub.add_parser("materialize", help="Materialize a standalone native Linux ELF64 executable.")
+    p_mat = sub.add_parser("materialize", help="Materialize a standalone native Linux or MantleOS ELF64 executable.")
     p_mat.add_argument("binary", help="Path to dropped-in ELF64 or PE32+ binary.")
     p_mat.add_argument("--entry", required=True, help="Exported/lifted entry function name.")
     p_mat.add_argument("--output", "-o", required=True, help="Destination path for materialized ELF64.")
+    p_mat.add_argument(
+        "--os-profile",
+        choices=_VALID_OS_PROFILES,
+        default="linux",
+        help="Target OS materialization profile: 'linux' (default, host Linux) or 'mantleos' (MantleOS guest ABI v1, not host-runnable).",
+    )
+    p_mat.add_argument(
+        "--data-base",
+        default=None,
+        help="Optional explicit page-aligned data segment base address (dec or 0x hex).",
+    )
     p_mat.add_argument("--arg", action="append", default=[], help="Entry integer argument (repeatable; dec or 0x hex).")
     p_mat.add_argument("--force", action="store_true", help="Overwrite existing destination file.")
     p_mat.add_argument("--json", action="store_true", help="Emit JSON output.")

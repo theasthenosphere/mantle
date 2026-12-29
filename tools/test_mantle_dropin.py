@@ -712,6 +712,272 @@ class MantleDropinCliTests(unittest.TestCase):
                 with self.assertRaisesRegex(OSError, "O_NONBLOCK"):
                     mantle_dropin._read_regular_file(str(ret_pe), "binary", 1024)
 
+    @unittest.skipUnless(shutil.which("gcc"), "gcc required for MantleOS CLI materialization tests")
+    def test_materialize_mantleos_profile_elf64_and_pe32plus_globals_and_validator_parity(self) -> None:
+        """materialize --os-profile mantleos emits exact API bytes and passes guest admission validator."""
+        import test_mantleos_binary_vertical as guest_validator
+        from ubeloer_primitives.self_compiler.mom.native_dropin import materialize_dropin_binary
+
+        globals_src = r"""
+#include <stdint.h>
+static const int64_t lut[4] = {5, 11, 17, 23};
+static int64_t bias = 25;
+int64_t global_lookup(int64_t idx, int64_t extra) {
+    return lut[idx & 3] + bias + extra;
+}
+"""
+        elf_obj = _compile_linux_elf_obj(globals_src, "O2")
+        pe_dll = _compile_win64_c_to_pe(globals_src, "O2", pic=True)
+
+        with tempfile.TemporaryDirectory(prefix="test-mantle-dropin-mantleos-") as td:
+            td_path = Path(td)
+            fixtures = [
+                ("elf64-linux", td_path / "globals.o", elf_obj),
+                ("pe32plus-windows", td_path / "globals.dll", pe_dll),
+            ]
+            for expected_fmt, bin_path, raw in fixtures:
+                bin_path.write_bytes(raw)
+                with self.subTest(fmt=expected_fmt):
+                    # 1. Default (--os-profile linux) stays byte-identical to API default
+                    out_linux = td_path / f"linux_{expected_fmt}.elf"
+                    r_lin = _run_cli(
+                        "materialize", str(bin_path), "--entry", "global_lookup",
+                        "-o", str(out_linux), "--arg", "2", "--arg", "0", "--json",
+                    )
+                    self.assertEqual(r_lin.returncode, 0, r_lin.stderr)
+                    d_lin = json.loads(r_lin.stdout)
+                    self.assertEqual(d_lin["os_profile"], "linux")
+                    self.assertNotIn("data_base", d_lin)
+                    api_lin = materialize_dropin_binary(
+                        raw, entry="global_lookup", args=[2, 0], module_name=bin_path.stem
+                    )
+                    self.assertEqual(out_linux.read_bytes(), api_lin)
+
+                    # 2. --os-profile mantleos (default in-window data_base)
+                    out_mos = td_path / f"mos_{expected_fmt}.elf"
+                    r_mos = _run_cli(
+                        "materialize", str(bin_path), "--entry", "global_lookup",
+                        "-o", str(out_mos), "--os-profile", "mantleos",
+                        "--arg", "2", "--arg", "0", "--json",
+                    )
+                    self.assertEqual(r_mos.returncode, 0, r_mos.stderr)
+                    self.assertEqual(r_mos.stderr, "")
+                    d_mos = json.loads(r_mos.stdout)
+                    self.assertEqual(d_mos["status"], "ok")
+                    self.assertEqual(d_mos["format"], expected_fmt)
+                    self.assertEqual(d_mos["os_profile"], "mantleos")
+                    self.assertNotIn("data_base", d_mos)
+                    api_mos = materialize_dropin_binary(
+                        raw, entry="global_lookup", args=[2, 0],
+                        module_name=bin_path.stem, os_profile="mantleos",
+                    )
+                    mos_bytes = out_mos.read_bytes()
+                    self.assertEqual(mos_bytes, api_mos)
+                    self.assertEqual(d_mos["bytes"], len(mos_bytes))
+                    # Cross-check against reviewed guest admission validator
+                    adm = guest_validator.validate_elf_admission(mos_bytes)
+                    self.assertTrue(adm["note_ok"])
+
+                    # 3. --os-profile mantleos with explicit --data-base 0x04120000 (human output)
+                    out_mos_db = td_path / f"mos_db_{expected_fmt}.elf"
+                    r_db = _run_cli(
+                        "materialize", str(bin_path), "--entry", "global_lookup",
+                        "-o", str(out_mos_db), "--os-profile", "mantleos",
+                        "--data-base", "0x04120000", "--arg", "2", "--arg", "0",
+                    )
+                    self.assertEqual(r_db.returncode, 0, r_db.stderr)
+                    self.assertIn("os_profile: mantleos", r_db.stdout)
+                    self.assertIn("MantleOS ABI v1 validated", r_db.stdout)
+                    api_mos_db = materialize_dropin_binary(
+                        raw, entry="global_lookup", args=[2, 0],
+                        module_name=bin_path.stem, os_profile="mantleos", data_base=0x04120000,
+                    )
+                    db_bytes = out_mos_db.read_bytes()
+                    self.assertEqual(db_bytes, api_mos_db)
+                    adm_db = guest_validator.validate_elf_admission(db_bytes)
+                    self.assertTrue(adm_db["note_ok"])
+                    self.assertTrue(any(va == 0x04120000 for va, _ in adm_db["loads"]))
+
+    def test_materialize_mantleos_fail_closed_inputs_and_argparse_usage(self) -> None:
+        """Invalid --os-profile uses argparse exit 2; bad --data-base and TLS fail closed cleanly."""
+        with tempfile.TemporaryDirectory(prefix="test-mantle-dropin-mos-neg-") as td:
+            td_path = Path(td)
+            ret_pe = td_path / "ret42.dll"
+            ret_pe.write_bytes(
+                build_minimal_pe32plus(bytes.fromhex("b8 2a 00 00 00 c3"), exports={"_entry": 0}, entry_offset=0)
+            )
+            out_path = td_path / "should_not_exist.elf"
+
+            # 1. Invalid --os-profile preserves argparse usage error (exit 2)
+            r_bad_prof = _run_cli(
+                "materialize", str(ret_pe), "--entry", "_entry",
+                "-o", str(out_path), "--os-profile", "bogus",
+            )
+            self.assertEqual(r_bad_prof.returncode, 2)
+            self.assertFalse(out_path.exists())
+
+            # 2. run and verify remain Linux-only (reject --os-profile via argparse exit 2)
+            r_run_prof = _run_cli("run", str(ret_pe), "--entry", "_entry", "--os-profile", "mantleos")
+            self.assertEqual(r_run_prof.returncode, 2)
+
+            # 3. Non-integer --data-base emits structured JSON ValueError
+            r_bad_db = _run_cli(
+                "materialize", str(ret_pe), "--entry", "_entry",
+                "-o", str(out_path), "--os-profile", "mantleos",
+                "--data-base", "not_a_hex", "--json",
+            )
+            self.assertEqual(r_bad_db.returncode, mantle_dropin.EXIT_ERROR)
+            self.assertEqual(r_bad_db.stderr, "")
+            d_bad_db = json.loads(r_bad_db.stdout)
+            self.assertEqual(d_bad_db["error_type"], "ValueError")
+            self.assertFalse(out_path.exists())
+
+            # 4. Out-of-window / unaligned / code-overlapping --data-base fails closed
+            pe_with_data = td_path / "with_data.dll"
+            # mov eax, [rip + 0x1000 - 6]; ret  -> simplest is build_minimal_pe32plus with rdata
+            pe_with_data.write_bytes(
+                build_minimal_pe32plus(
+                    bytes.fromhex("b8 2a 00 00 00 c3"),
+                    exports={"_entry": 0},
+                    entry_offset=0,
+                    rdata_bytes=b"\x2a\x00\x00\x00\x00\x00\x00\x00",
+                )
+            )
+            for bad_base in ("0x04100001", "0x04000000", "0x041D0000", "0x20000000"):
+                with self.subTest(bad_base=bad_base):
+                    r_oob = _run_cli(
+                        "materialize", str(pe_with_data), "--entry", "_entry",
+                        "-o", str(out_path), "--os-profile", "mantleos",
+                        "--data-base", bad_base, "--json",
+                    )
+                    self.assertEqual(r_oob.returncode, mantle_dropin.EXIT_ERROR)
+                    self.assertEqual(r_oob.stderr, "")
+                    d_oob = json.loads(r_oob.stdout)
+                    self.assertEqual(d_oob["status"], "error")
+                    self.assertFalse(out_path.exists())
+
+            # 5. FS/GS TLS segment override rejected under --os-profile mantleos
+            tls_pe = td_path / "tls.dll"
+            # mov rax, fs:[0x28]; ret
+            tls_pe.write_bytes(
+                build_minimal_pe32plus(
+                    bytes.fromhex("64 48 8b 04 25 28 00 00 00 c3"),
+                    exports={"_entry": 0},
+                    entry_offset=0,
+                )
+            )
+            r_tls = _run_cli(
+                "materialize", str(tls_pe), "--entry", "_entry",
+                "-o", str(out_path), "--os-profile", "mantleos", "--json",
+            )
+            self.assertEqual(r_tls.returncode, mantle_dropin.EXIT_ERROR)
+            self.assertEqual(r_tls.stderr, "")
+            d_tls = json.loads(r_tls.stdout)
+            self.assertEqual(d_tls["error_type"], "MaterializeError")
+            self.assertFalse(out_path.exists())
+
+    def test_materialize_mantleos_validator_rejects_malformed_and_preserves_existing_dest(self) -> None:
+        """Staged MantleOS validation rejects malformed ELFs, cleans temp, and preserves --force destination."""
+        import contextlib
+        import io
+        import test_mantleos_binary_vertical as guest_validator
+        from ubeloer_primitives.self_compiler.mom.native_dropin import materialize_dropin_binary
+
+        ret_pe_bytes = build_minimal_pe32plus(
+            bytes.fromhex("b8 2a 00 00 00 c3"), exports={"_entry": 0}, entry_offset=0
+        )
+        valid_mos = bytearray(
+            materialize_dropin_binary(ret_pe_bytes, entry="_entry", args=[], os_profile="mantleos")
+        )
+        valid_lin = materialize_dropin_binary(ret_pe_bytes, entry="_entry", args=[], os_profile="linux")
+
+        e_phoff = struct.unpack_from("<Q", valid_mos, 32)[0]
+        e_phnum = struct.unpack_from("<H", valid_mos, 56)[0]
+        load_idxs = []
+        note_idx = None
+        for i in range(e_phnum):
+            ptype = struct.unpack_from("<I", valid_mos, e_phoff + i * 56)[0]
+            if ptype == 1:
+                load_idxs.append(i)
+            elif ptype == 4:
+                note_idx = i
+        self.assertGreaterEqual(len(load_idxs), 2)
+        self.assertIsNotNone(note_idx)
+
+        def _mut(fn):
+            b = bytearray(valid_mos)
+            fn(b)
+            return bytes(b)
+
+        # Build malformed variants
+        # 1. Linux ELF (out-of-window + no note)
+        mut_linux = valid_lin
+        # 2. RWX PT_LOAD (PF_R|PF_W|PF_X = 7)
+        mut_rwx = _mut(lambda b: struct.pack_into("<I", b, e_phoff + load_idxs[0] * 56 + 4, 7))
+        # 3. PT_DYNAMIC injected on note slot
+        mut_dyn = _mut(lambda b: struct.pack_into("<I", b, e_phoff + note_idx * 56, 2))
+        # 4. PT_INTERP injected on note slot
+        mut_interp = _mut(lambda b: struct.pack_into("<I", b, e_phoff + note_idx * 56, 3))
+        # 5. Truncated PT_NOTE (p_filesz = 20)
+        mut_trunc_note = _mut(lambda b: struct.pack_into("<Q", b, e_phoff + note_idx * 56 + 32, 20))
+        # 6. Out-of-window PT_LOAD (vaddr = 0x041E0000)
+        mut_oob_load = _mut(lambda b: struct.pack_into("<Q", b, e_phoff + load_idxs[1] * 56 + 16, 0x041E0000))
+        # 7. Overlapping PT_LOAD (second load overlaps first load vaddr)
+        first_va = struct.unpack_from("<Q", valid_mos, e_phoff + load_idxs[0] * 56 + 16)[0]
+        mut_overlap = _mut(lambda b: struct.pack_into("<Q", b, e_phoff + load_idxs[1] * 56 + 16, first_va))
+        # 8. Non-executable entry (clear PF_X on first load)
+        mut_noexec = _mut(lambda b: struct.pack_into("<I", b, e_phoff + load_idxs[0] * 56 + 4, 4))
+        # 9. Corrupted ABI descriptor (keep UBELoER\0 and major=1, corrupt features word)
+        note_off = struct.unpack_from("<Q", valid_mos, e_phoff + note_idx * 56 + 8)[0]
+        mut_bad_desc = _mut(lambda b: struct.pack_into("<I", b, note_off + 28, 0xDEADBEEF))
+
+        with tempfile.TemporaryDirectory(prefix="test-mantle-dropin-mos-val-") as td:
+            td_path = Path(td)
+            # Cross-check mutations 1..8 against BOTH _validate_mantleos_elf and guest_validator
+            for label, bad_bytes, check_guest in (
+                ("linux_elf", mut_linux, True),
+                ("rwx_load", mut_rwx, True),
+                ("pt_dynamic", mut_dyn, True),
+                ("pt_interp", mut_interp, True),
+                ("trunc_note", mut_trunc_note, True),
+                ("oob_load", mut_oob_load, True),
+                ("overlap_load", mut_overlap, True),
+                ("non_exec_entry", mut_noexec, True),
+                ("bad_abi_desc", mut_bad_desc, False),
+            ):
+                with self.subTest(case=label):
+                    p = td_path / f"bad_{label}.elf"
+                    p.write_bytes(bad_bytes)
+                    with self.assertRaises(mantle_dropin.MaterializeError):
+                        mantle_dropin._validate_mantleos_elf(p)
+                    if check_guest:
+                        with self.assertRaises(ValueError):
+                            guest_validator.validate_elf_admission(bad_bytes)
+
+            # Verify --force preserves existing destination byte-for-byte and cleans temp on failure
+            in_pe = td_path / "ret42.dll"
+            in_pe.write_bytes(ret_pe_bytes)
+            out_dir = td_path / "publish_dir"
+            out_dir.mkdir()
+            existing = out_dir / "existing.elf"
+            sentinel = b"SENTINEL-EXISTING-ELF-BYTES-0123456789"
+            existing.write_bytes(sentinel)
+
+            with mock.patch.object(mantle_dropin, "materialize_dropin_binary", return_value=mut_bad_desc):
+                buf = io.StringIO()
+                with contextlib.redirect_stdout(buf):
+                    rc = mantle_dropin.main([
+                        "materialize", str(in_pe), "--entry", "_entry",
+                        "-o", str(existing), "--os-profile", "mantleos", "--force", "--json",
+                    ])
+            self.assertEqual(rc, mantle_dropin.EXIT_ERROR)
+            d = json.loads(buf.getvalue())
+            self.assertEqual(d["status"], "error")
+            self.assertEqual(d["error_type"], "MaterializeError")
+            self.assertEqual(existing.read_bytes(), sentinel)
+            leftover_tmps = [p.name for p in out_dir.iterdir() if p.name.startswith(".mantle-dropin-")]
+            self.assertEqual(leftover_tmps, [])
+
 
 if __name__ == "__main__":
     unittest.main()
