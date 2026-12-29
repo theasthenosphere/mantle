@@ -4503,9 +4503,9 @@ test_mem_ah_setz:
     code += bytes.fromhex("48 01 ca")              # add rdx, rcx
     code += bytes.fromhex("ff e2")                 # jmp rdx
     case0_off = len(code)
-    code += bytes.fromhex("48 8d 04 16 c3")        # lea rax, [rsi+rdx]; ret
+    code += bytes.fromhex("48 8d 04 06 c3")        # lea rax, [rsi+rax]; ret (rax=b preserved)
     case1_off = len(code)
-    code += bytes.fromhex("48 8d 04 72 c3")        # lea rax, [rdx+rsi*2]; ret
+    code += bytes.fromhex("48 8d 04 70 c3")        # lea rax, [rax+rsi*2]; ret
     default_off = len(code)
     code += bytes.fromhex("48 c7 c0 ff ff ff ff c3")  # mov rax, -1; ret
     code[5] = default_off - 6
@@ -4750,6 +4750,124 @@ data_table:
     print("switch_jump_table_dispatch_parity: PASS (synthetic + clang PIE + native/MantleOS materialization + fail-closed)")
 
 
+def test_switch_live_register_and_flag_effects() -> None:
+    """Lowered switch suffix must preserve LEA base, MOVSXD/ADD dst, index-alias, and ADD flags."""
+    from ubeloer_primitives.self_compiler.mom.microop import MicroopCrate, MicroopModule
+    from ubeloer_primitives.self_compiler.mom.native_materialize import (
+        materialize_crate_to_elf64,
+    )
+
+    def _build_and_lift(name: str, case0: bytes, case1: bytes, alias_index: bool = False):
+        code = bytearray()
+        code += bytes.fromhex("48 83 ff 01")           # cmp rdi, 1
+        code += bytes.fromhex("77 00")                 # ja default (patched)
+        code += bytes.fromhex("48 89 d0")              # mov rax, rdx (safe intervening move)
+        lea_off = len(code)
+        code += bytes.fromhex("48 8d 0d 00 00 00 00")  # lea rcx, [rip+disp32]
+        if alias_index:
+            code += bytes.fromhex("48 63 3c b9")       # movsxd rdi, dword [rcx+rdi*4]
+            code += bytes.fromhex("48 01 cf")          # add rdi, rcx
+            code += bytes.fromhex("ff e7")             # jmp rdi
+        else:
+            code += bytes.fromhex("48 63 14 b9")       # movsxd rdx, dword [rcx+rdi*4]
+            code += bytes.fromhex("48 01 ca")          # add rdx, rcx
+            code += bytes.fromhex("ff e2")             # jmp rdx
+        case0_off = len(code)
+        code += case0
+        case1_off = len(code)
+        code += case1
+        default_off = len(code)
+        code += bytes.fromhex("48 c7 c0 ff ff ff ff c3")  # mov rax, -1; ret
+        code[5] = default_off - 6
+        code_vaddr = 0x401000
+        table_va = 0x402000
+        struct.pack_into("<i", code, lea_off + 3, table_va - (code_vaddr + lea_off + 7))
+        table = struct.pack(
+            "<ii",
+            code_vaddr + case0_off - table_va,
+            code_vaddr + case1_off - table_va,
+        )
+        fn = lift_function_bytes(
+            name, bytes(code), 0, {}, {}, {},
+            code_vaddr_base=code_vaddr,
+            readonly_data_ranges=[(table_va, table_va + len(table), table)],
+        )
+        return MicroopCrate(
+            name=name, modules=[MicroopModule(name=name, functions=[fn])],
+        )
+
+    def _check(crate, name: str, expected_by_op: dict[int, int], tmp_root: pathlib.Path) -> None:
+        for op, exp in expected_by_op.items():
+            got = MicroopInterpreter().run(crate, name, [op, 12, 5])
+            assert got == exp, f"{name} op={op}: MOM={got} expected={exp}"
+            if op in (0, 1):
+                exe = tmp_root / f"{name}_{op}"
+                exe.write_bytes(materialize_crate_to_elf64(crate, name, [op, 12, 5]))
+                exe.chmod(0o755)
+                proc = subprocess.run([str(exe)], capture_output=True, timeout=10)
+                assert proc.returncode == 0, (name, proc.stderr)
+                nat = struct.unpack("<q", proc.stdout)[0]
+                assert nat == exp, f"{name} op={op}: native={nat} expected={exp}"
+
+    # 1. Live LEA base register (rcx) must be the relocated table address (nonzero).
+    test_base = bytes.fromhex("48 85 c9 0f 94 c0 0f b6 c0 c3")  # test rcx,rcx; sete al; movzx eax,al; ret
+    crate_base = _build_and_lift("live_base", test_base, test_base)
+    # 2. Live destination register (rdx) must be the ADD result (nonzero).
+    test_dst = bytes.fromhex("48 85 d2 0f 94 c0 0f b6 c0 c3")   # test rdx,rdx; sete al; movzx eax,al; ret
+    crate_dst = _build_and_lift("live_dst", test_dst, test_dst)
+    # 3. MOVSXD destination aliasing index (rdi) must overwrite index with ADD result.
+    test_idx = bytes.fromhex("48 85 ff 0f 94 c0 0f b6 c0 c3")   # test rdi,rdi; sete al; movzx eax,al; ret
+    crate_idx = _build_and_lift("live_idx_alias", test_idx, test_idx, alias_index=True)
+    # 4. Target-entry flags from ADD dst,base: ZF=CF=SF=LT=0 for positive nonzero address.
+    #    sete al; setb cl; sets dl; setl bl; combine bits into eax: 0 expected.
+    flag_case = bytes.fromhex(
+        "0f 94 c0"        # sete al
+        "0f 92 c1"        # setb cl
+        "0f 98 c2"        # sets dl
+        "0f 9c c3"        # setl bl
+        "0f b6 c0"        # movzx eax, al
+        "0f b6 c9"        # movzx ecx, cl
+        "d1 e1"           # shl ecx, 1
+        "09 c8"           # or eax, ecx
+        "0f b6 d2"        # movzx edx, dl
+        "c1 e2 02"        # shl edx, 2
+        "09 d0"           # or eax, edx
+        "0f b6 db"        # movzx ebx, bl
+        "c1 e3 03"        # shl ebx, 3
+        "09 d8"           # or eax, ebx
+        "c3"              # ret
+    )
+    crate_flags = _build_and_lift("live_flags", flag_case, flag_case)
+
+    with tempfile.TemporaryDirectory(prefix="mom_switch_live_") as td:
+        root = pathlib.Path(td)
+        _check(crate_base, "live_base", {0: 0, 1: 0, 2: -1}, root)
+        _check(crate_dst, "live_dst", {0: 0, 1: 0, 2: -1}, root)
+        _check(crate_idx, "live_idx_alias", {0: 0, 1: 0, 2: -1}, root)
+        _check(crate_flags, "live_flags", {0: 0, 1: 0, 2: -1}, root)
+
+    # 5. Negative: base==index canonical suffix shape is not recognized/lowered (fail closed).
+    bad_code = bytearray()
+    bad_code += bytes.fromhex("48 83 ff 01")
+    bad_code += bytes.fromhex("77 08")
+    bad_code += bytes.fromhex("48 8d 3d 00 00 00 00")  # lea rdi,[rip+disp]
+    bad_code += bytes.fromhex("48 63 14 bf")           # movsxd rdx,[rdi+rdi*4]
+    bad_code += bytes.fromhex("48 01 fa")              # add rdx,rdi
+    bad_code += bytes.fromhex("ff e2")                 # jmp rdx
+    try:
+        lift_function_bytes(
+            "bad_base_index", bytes(bad_code), 0, {}, {}, {},
+            code_vaddr_base=0x401000,
+            readonly_data_ranges=[(0x402000, 0x402008, b"\x00" * 8)],
+        )
+    except ElfLiftError:
+        pass
+    else:
+        raise AssertionError("base==index switch shape must fail closed")
+
+    print("switch_live_register_and_flag_effects: PASS (base/dst/index-alias/flags + native materialization + negative)")
+
+
 def test_dead_flag_pruning_shared_tail_is_linear() -> None:
     from ubeloer_primitives.self_compiler.mom.elf_lifter import (
         _SYNTH_FLAGS_COMMENT, _prune_dead_alu_flag_cmps,
@@ -4859,4 +4977,5 @@ if __name__ == "__main__":
 
 
     test_switch_jump_table_dispatch_parity()
+    test_switch_live_register_and_flag_effects()
     print("ALL MOM ELF LIFTER TESTS PASSED!")

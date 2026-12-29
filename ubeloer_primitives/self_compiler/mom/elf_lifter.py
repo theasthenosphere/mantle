@@ -370,7 +370,7 @@ def _parse_switch_lea_suffix(code: bytes, lea_off: int) -> Optional[_SwitchSuffi
     if (base_low | ((rex2 & 1) << 3)) != base_idx:
         return None
     dst_idx = reg2 | (((rex2 >> 2) & 1) << 3)
-    if dst_idx == base_idx:
+    if dst_idx == base_idx or base_idx == index_idx:
         return None
 
     # ADD dst, base (either 0x01 MR or 0x03 RM encoding, REX.W)
@@ -2543,6 +2543,25 @@ def lift_function_bytes(
                                 f"(limit {_MAX_SWITCH_TABLE_ENTRIES})"
                             )
                         table_va = (code_vaddr_base + _sw.lea_end + _sw.disp32) & 0xFFFFFFFFFFFFFFFF
+                        # Preserve the architectural LEA base value in the lift's
+                        # relocated data-address space (same value normal LEA decoding
+                        # would compute) and the MOVSXD/ADD destination value per case.
+                        disp_field_off = _sw.lea_end - 4
+                        rel = reloc_targets.get(disp_field_off)
+                        if rel is not None and rel[0] in (R_X86_64_PC32, R_X86_64_PLT32):
+                            lea_value = (rel[1] + rel[2] + 4) & 0xFFFFFFFFFFFFFFFF
+                        elif vaddr_resolver is not None:
+                            resolved_table = vaddr_resolver(table_va)
+                            if resolved_table is None:
+                                raise ElfLiftError(
+                                    f"{fn_name}+0x{insn_off:x}: switch jump table LEA target "
+                                    f"0x{table_va:x} not mapped for register effects"
+                                )
+                            lea_value = resolved_table & 0xFFFFFFFFFFFFFFFF
+                        else:
+                            # Direct synthetic lift_function_bytes use without a data
+                            # relocation/resolver: keep the link-time table address.
+                            lea_value = table_va
                         table_bytes = _lookup_readonly_range(
                             readonly_data_ranges, table_va, entries * 4
                         )
@@ -2551,18 +2570,27 @@ def lift_function_bytes(
                                 f"{fn_name}+0x{insn_off:x}: switch jump table at 0x{table_va:x} "
                                 f"({entries * 4} bytes) is outside supplied read-only data ranges"
                             )
-                        targets: List[int] = []
+                        targets: List[Tuple[int, int]] = []
                         for i in range(entries):
                             (raw_rel,) = struct.unpack_from("<i", table_bytes, i * 4)
-                            target_va = (table_va + _s32(raw_rel)) & 0xFFFFFFFFFFFFFFFF
+                            rel_s = _s32(raw_rel)
+                            target_va = (table_va + rel_s) & 0xFFFFFFFFFFFFFFFF
                             target_off = target_va - code_vaddr_base
                             if target_off < 0 or target_off >= n:
                                 raise ElfLiftError(
                                     f"{fn_name}+0x{insn_off:x}: switch jump table entry {i} "
                                     f"target 0x{target_va:x} is outside the function"
                                 )
-                            targets.append(target_off)
-                        for i, target_off in enumerate(targets):
+                            dst_value = (lea_value + rel_s) & 0xFFFFFFFFFFFFFFFF
+                            targets.append((target_off, dst_value))
+                        base_reg = _GPRS[_sw.base_reg_idx]
+                        dst_reg = _GPRS[_sw.dst_reg_idx]
+                        mops.append(Microop(
+                            MicroopKind.LOAD_IMM,
+                            [Operand.reg(base_reg), Operand.imm(lea_value)],
+                        ))
+                        dispatch_br_indices: List[int] = []
+                        for i, _target in enumerate(targets):
                             mops.append(Microop(
                                 MicroopKind.CMP_R,
                                 [
@@ -2576,10 +2604,26 @@ def lift_function_bytes(
                                 MicroopKind.BR_IF,
                                 [Operand.label(0), Operand.cond(CC_EQ)],
                             ))
-                            branch_fixups.append((mop_idx, 0, target_off, insn_off))
+                            dispatch_br_indices.append(mop_idx)
+                        # Fallback for totality; values 0..N are covered by the ladder.
                         mop_idx = len(mops)
                         mops.append(Microop(MicroopKind.BR, [Operand.label(0)]))
                         branch_fixups.append((mop_idx, 0, ja_target, insn_off))
+                        for (target_off, dst_value), br_idx in zip(
+                            targets, dispatch_br_indices
+                        ):
+                            stub_idx = len(mops)
+                            mops[br_idx].operands[0] = Operand.label(stub_idx)
+                            mops.append(Microop(
+                                MicroopKind.LOAD_IMM,
+                                [Operand.reg(dst_reg), Operand.imm(dst_value)],
+                            ))
+                            # Original ADD dst,base sets result flags before JMP; expose
+                            # the same modeled result flags on target entry.
+                            _emit_alu_flags_cmp(mops, dst_reg, 64)
+                            mop_idx = len(mops)
+                            mops.append(Microop(MicroopKind.BR, [Operand.label(0)]))
+                            branch_fixups.append((mop_idx, 0, target_off, insn_off))
                         pos = _sw.end_pos
                         continue
             if pos >= n:
