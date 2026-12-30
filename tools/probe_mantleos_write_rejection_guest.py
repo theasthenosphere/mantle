@@ -115,18 +115,23 @@ def adapter_traps(path: Path) -> list[tuple[int, int]]:
             if (code[start + 20:start + 22] != b"\x0f\x0b"
                     or code[exit_target:exit_target + 4] != bytes.fromhex("31 c0 cd 80")):
                 raise ValueError("unexpected syscall dispatch trap or exit")
-            # Decode the descriptor, length, lower and upper bound branches.
+            # Decode descriptor and length guards, then the optional zero-write
+            # shortcut and the nonempty buffer range guards.
             if (code[write:write + 4] != bytes.fromhex("48 83 ff 01")
                     or code[write + 4:write + 6] != b"\x0f\x85"
                     or code[write + 10:write + 17] != bytes.fromhex("48 81 fa 00 02 00 00")
-                    or code[write + 17:write + 19] != b"\x0f\x87"
-                    or code[write + 23:write + 30] != bytes.fromhex("48 81 fe 00 00 00 04")
-                    or code[write + 30:write + 32] != b"\x0f\x82"
-                    or code[write + 36:write + 52] != bytes.fromhex(
-                        "49 bb 00 00 1f 04 00 00 00 00 49 29 d3 4c 39 de")
-                    or code[write + 52:write + 54] != b"\x0f\x87"):
+                    or code[write + 17:write + 19] != b"\x0f\x87"):
                 raise ValueError("unexpected write guards")
-            branch_ends = (write + 10, write + 23, write + 36, write + 58)
+            cursor = write + 23
+            if code[cursor:cursor + 8] == bytes.fromhex("48 85 d2 75 07 31 c0 e9"):
+                cursor += 12
+            if (code[cursor:cursor + 7] != bytes.fromhex("48 81 fe 00 00 00 04")
+                    or code[cursor + 7:cursor + 9] != b"\x0f\x82"
+                    or code[cursor + 13:cursor + 29] != bytes.fromhex(
+                        "49 bb 00 00 1f 04 00 00 00 00 49 29 d3 4c 39 de")
+                    or code[cursor + 29:cursor + 31] != b"\x0f\x87"):
+                raise ValueError("unexpected write buffer guards")
+            branch_ends = (write + 10, write + 23, cursor + 13, cursor + 35)
             targets = [end + struct.unpack_from("<i", code, end - 4)[0] for end in branch_ends]
             if len(set(targets)) != 1 or code[targets[0]:targets[0] + 2] != b"\x0f\x0b":
                 raise ValueError("write guards do not target the same trap")
