@@ -91,10 +91,36 @@ pub fn infer_rmsnorm(x: &Vec<f64>, weight: &Vec<f64>, w_off: usize, eps: f64) ->
     let eps_scaled: f64 = root_eps / scale;
     ss = ss / (n as f64) + eps_scaled * eps_scaled;
     let denom: f64 = ss.sqrt();
+    // Construct the smallest normal without a tiny decimal literal, whose
+    // parsing can depend on the bootstrap compiler.
+    let p2: f64 = (1.0 / 4294967296.0) * (1.0 / 4294967296.0);
+    let p4: f64 = p2 * p2;
+    let p8: f64 = p4 * p4;
+    let p16: f64 = p8 * p8;
+    let half_normal: f64 = p16 * 2.0;
+    let min_normal: f64 = half_normal * half_normal;
     let mut out: Vec<f64> = Vec::new();
     let mut j: usize = 0;
     while j < n {
-        let value: f64 = weight[w_off + j] * ((x[j] / scale) / denom);
+        let v: f64 = x[j];
+        let w: f64 = weight[w_off + j];
+        let scaled: f64 = v / scale;
+        let magnitude: f64 = if scaled < 0.0 { -scaled } else { scaled };
+        let mut value: f64 = w * (scaled / denom);
+        // A subnormal scaled input can lose significant bits, or become zero,
+        // before a large weight restores it to the normal range.
+        if v != 0.0 && magnitude < min_normal * 2.0 {
+            let weight_scale: f64 = w / scale;
+            let ws_abs: f64 = if weight_scale < 0.0 { -weight_scale } else { weight_scale };
+            if weight_scale - weight_scale == 0.0 && ws_abs >= min_normal {
+                if denom < 1.0 { value = (v / denom) * weight_scale; }
+                else { value = (v * weight_scale) / denom; }
+            } else if weight_scale - weight_scale != 0.0 {
+                // Here scale is small enough for w/scale to overflow. The
+                // input is correspondingly tiny, so multiply it by w first.
+                value = ((v * w) / scale) / denom;
+            }
+        }
         if value - value != 0.0 { return None; }
         out.push(value);
         j = j + 1;
