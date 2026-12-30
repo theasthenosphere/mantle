@@ -6911,8 +6911,9 @@ def test_scalar_f64_bitwise_vector_lift_matrix_and_parity() -> None:
     aligned as required by hardware (alignment-fault delivery is outside this
     closed scalar harness). Any full-vector/external ABI boundary requires
     full-width XMM state. GPR18/19 are the only scratch temporaries; GPR20
-    stays reserved for the A6b Win64 XMM spill contract. New A7 forms are
-    SysV/ELF-target only; Win64 PE stays fail-closed until A7-PE parity.
+    stays reserved for the A6b Win64 XMM spill contract. Both x86-64 targets
+    (SysV/ELF and Win64) accept the A7 forms with identical microop shapes;
+    non-x86-64 targets remain fail-closed for new forms.
     """
     import ctypes
     import shutil
@@ -6933,16 +6934,24 @@ def test_scalar_f64_bitwise_vector_lift_matrix_and_parity() -> None:
     RET = (MicroopKind.RET, ())
 
     def _shape(hex_code: str, name: str):
-        fn = lift_function_bytes(
-            name, bytes.fromhex(hex_code), 0, {}, {}, {}, target=Target.X86_64Linux,
+        shapes = {}
+        for target in (Target.X86_64Linux, Target.X86_64Windows):
+            fn = lift_function_bytes(
+                name, bytes.fromhex(hex_code), 0, {}, {}, {}, target=target,
+            )
+            for mop in fn.microops:
+                for op in mop.operands:
+                    if op.tag == "reg" and op.value.cls is XMM:
+                        assert op.value.idx != 16, (target.name, name, mop)
+                    if op.tag == "reg" and op.value.cls is GPR:
+                        assert op.value.idx != 20, (target.name, name, mop)
+            shapes[target] = [
+                (m.kind, tuple(_norm(op) for op in m.operands)) for m in fn.microops
+            ]
+        assert shapes[Target.X86_64Linux] == shapes[Target.X86_64Windows], (
+            name, shapes,
         )
-        for mop in fn.microops:
-            for op in mop.operands:
-                if op.tag == "reg" and op.value.cls is XMM:
-                    assert op.value.idx != 16, (name, mop)
-                if op.tag == "reg" and op.value.cls is GPR:
-                    assert op.value.idx != 20, (name, mop)
-        return [(m.kind, tuple(_norm(op) for op in m.operands)) for m in fn.microops]
+        return shapes[Target.X86_64Linux]
 
     def _exp_reg(kind, dst, src):
         return [
@@ -7088,45 +7097,44 @@ def test_scalar_f64_bitwise_vector_lift_matrix_and_parity() -> None:
         ("andps_vex", "c5 f8 54 c1 c3", "unsupported"),
         ("andps_evex", "62 f1 7c 48 54 c1 c3", "unsupported"),
     )
-    for name, hex_code, needle in rejected:
-        try:
-            lift_function_bytes(
-                name, bytes.fromhex(hex_code), 0, {}, {}, {},
-                target=Target.X86_64Linux,
-            )
-        except ElfLiftError as exc:
-            msg = str(exc)
-            assert needle in msg, (name, msg)
-        else:
-            raise AssertionError(f"{name}: expected fail-closed ElfLiftError")
+    for target in (Target.X86_64Linux, Target.X86_64Windows):
+        for name, hex_code, needle in rejected:
+            try:
+                lift_function_bytes(
+                    name, bytes.fromhex(hex_code), 0, {}, {}, {},
+                    target=target,
+                )
+            except ElfLiftError as exc:
+                msg = str(exc)
+                assert needle in msg, (target.name, name, msg)
+            else:
+                raise AssertionError(
+                    f"{target.name} {name}: expected fail-closed ElfLiftError"
+                )
 
-    # Win64 PE target remains fail-closed for new A7 non-self/memory bitwise
-    # forms until the separately owned A7-PE parity slice. Self-zero XORPS/XORPD
-    # remains accepted for Win64 (existing A3b PE/ELF behavior).
-    for name, hex_code in (
-        ("win_andps_reg", "0f 54 c1 c3"),
-        ("win_andpd_mem", "66 0f 54 07 c3"),
-        ("win_orps_reg", "0f 56 c1 c3"),
-        ("win_orpd_mem", "66 0f 56 07 c3"),
-        ("win_xorps_nonself", "0f 57 c1 c3"),
-        ("win_xorpd_mem", "66 0f 57 07 c3"),
-    ):
-        try:
-            lift_function_bytes(
-                name, bytes.fromhex(hex_code), 0, {}, {}, {},
-                target=Target.X86_64Windows,
-            )
-        except ElfLiftError as exc:
-            assert "non-SysV target fail-closed" in str(exc), (name, str(exc))
-        else:
-            raise AssertionError(f"{name}: Win64 A7 form must remain fail-closed")
-    win_self = lift_function_bytes(
-        "win_xorps_self", bytes.fromhex("0f 57 c0 c3"), 0, {}, {}, {},
-        target=Target.X86_64Windows,
-    )
-    assert [m.kind for m in win_self.microops] == [
-        MicroopKind.LOAD_IMM, MicroopKind.MOVQ_TO_XMM, MicroopKind.RET,
-    ]
+    # Unsupported non-x86-64 targets remain fail-closed for new A7
+    # non-self/memory forms; existing self-zero XORPS/XORPD behavior stays
+    # unchanged for all targets (already covered by A3b Win64/ELF shapes).
+    for target in (Target.ARM64Linux, Target.RiscV64Linux):
+        for name, hex_code in (
+            ("andps_reg", "0f 54 c1 c3"),
+            ("andpd_mem", "66 0f 54 07 c3"),
+            ("orps_reg", "0f 56 c1 c3"),
+            ("orpd_mem", "66 0f 56 07 c3"),
+            ("xorps_nonself", "0f 57 c1 c3"),
+            ("xorpd_mem", "66 0f 57 07 c3"),
+        ):
+            try:
+                lift_function_bytes(
+                    name, bytes.fromhex(hex_code), 0, {}, {}, {},
+                    target=target,
+                )
+            except ElfLiftError as exc:
+                assert "unsupported target" in str(exc), (target.name, name, str(exc))
+            else:
+                raise AssertionError(
+                    f"{target.name} {name}: expected unsupported-target fail-closed"
+                )
 
     # 3. Assembly differential fixture: exact 64-bit patterns (+0/-0/subnormal/
     #    infinity/NaN payload/sign), REX.R/B high XMM, RIP reloc, base+disp,

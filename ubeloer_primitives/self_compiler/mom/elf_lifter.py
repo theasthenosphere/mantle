@@ -1908,14 +1908,14 @@ def lift_function_bytes(
                             Operand.reg(_XMMS[xmm_reg]), Operand.reg(_SCRATCH_TMP1),
                         ]))
                         continue
-                    # A7 is an ELF64/SysV-target slice; keep Win64 PE fail-closed
-                    # until the separately owned A7-PE walker/parity slice updates
-                    # pe_lifter.py + test_pe_lifter.py. Existing Win64 self-zero
+                    # A7 bitwise forms are accepted for both x86-64 targets
+                    # (SysV/ELF and Win64 PE) with the same low-64 lowering;
+                    # non-x86-64 targets remain fail-closed. Existing self-zero
                     # XORPS/XORPD lowering above stays byte-for-byte unchanged.
-                    if target is not Target.X86_64Linux:
+                    if target not in (Target.X86_64Linux, Target.X86_64Windows):
                         raise ElfLiftError(
-                            f"{fn_name}+0x{insn_off:x}: {mnem} 0F {_f64_op2:02x} non-self/memory "
-                            f"scalar f64 bitwise form unsupported for non-SysV target fail-closed"
+                            f"{fn_name}+0x{insn_off:x}: {mnem} 0F {_f64_op2:02x} scalar f64 "
+                            f"bitwise form unsupported target {target!r} fail-closed"
                         )
                     if rex_w:
                         raise ElfLiftError(
