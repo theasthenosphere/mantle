@@ -212,3 +212,18 @@ pub fn chain_apply_block_ed25519(balances: &mut Vec<u64>, nonces: &mut Vec<u64>,
     }
     Some(native_blocks::block_header_hash(chain_id, height, previous_hash, root, timestamp, nonce))
 }
+
+// Apply an externally supplied HMAC block only when its declared parent is
+// the caller's trusted head. The caller supplies the trusted height, timestamp,
+// chain ID, target and sender key as in chain_apply_block. The declared parent
+// comes from the candidate header. Rejection leaves balances and nonces intact.
+pub fn chain_apply_block_linked(balances: &mut Vec<u64>, nonces: &mut Vec<u64>,
+    chain_id: u64, previous_height: u64, previous_timestamp: u64, trusted_head: &[u32; 8],
+    height: u64, timestamp: u64, candidate_parent: &[u32; 8], root: &[u32; 8],
+    nonce: u64, target: &[u32; 8], sender: usize, recipient: usize,
+    transfer_nonce: u64, amount: u64, sender_key: &Vec<u8>, tag: &[u32; 8]) -> Option<[u32; 8]> {
+    if !native_ledger::ledger_equal(trusted_head, candidate_parent) { return None; }
+    chain_apply_block(balances, nonces, chain_id, previous_height, previous_timestamp,
+        trusted_head, height, timestamp, root, nonce, target, sender, recipient,
+        transfer_nonce, amount, sender_key, tag)
+}
