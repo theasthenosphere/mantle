@@ -22,6 +22,7 @@ def main():
         ROOT/"tools/test_chain_snapshot_replay.py", ROOT/"tools/test_llama2_continuation.py",
         ROOT/"tools/test_chain_snapshot_fork.py", ROOT/"tools/test_q8_scoring.py",
         ROOT/"tools/test_chain_header_work.py", ROOT/"tools/test_q8_slice_bounds.py",
+        ROOT/"tools/test_chain_proposal.py", ROOT/"tools/test_rmsnorm_stability.py",
     ))
     errors = []
     for name, files in modules.items():
