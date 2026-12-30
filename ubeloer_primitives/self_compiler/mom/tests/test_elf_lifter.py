@@ -11278,6 +11278,901 @@ call_ext:
     print("relocatable_object_plt_overlap_local_call_parity: PASS (local CALL/JMP + imported fail-closed)")
 
 
+def test_memory_shift_rotate_lift_matrix_and_fail_closed() -> None:
+    """A14-ELF memory-destination shifts/rotates + SHLD/SHRD exact lowering,
+    target/indexed-SIB fail-closed matrix, aliasing and flag-inert addressing."""
+    from ubeloer_primitives.self_compiler.mom.elf_lifter import lift_function_bytes
+    from ubeloer_primitives.self_compiler.mom.microop import (
+        MicroopCrate, MicroopKind, MicroopModule, RegClass, Target,
+    )
+
+    def _lift(name: str, raw_hex: str, target: Target = Target.X86_64Linux):
+        return lift_function_bytes(
+            name, bytes.fromhex(raw_hex), 0, {}, {}, {}, target=target,
+        )
+
+    def _assert_no_gpr20(fn) -> None:
+        for mop in fn.microops:
+            for op in mop.operands:
+                if op.tag == "reg":
+                    assert op.value.idx != 20, (fn.name, mop, "clobbered GPR20")
+
+    # 1. Exact accepted shapes on Linux: byte/word/dword/qword memory
+    #    shift/rotate (imm/1/CL) and 32/64-bit memory SHLD/SHRD (imm/CL).
+    accepted = (
+        ("byte_shl_imm", "c0 27 03 c3", MicroopKind.SHL_R, 1, 3, False),
+        ("byte_shr_cl", "d2 2f c3", MicroopKind.SHR_R, 1, None, False),
+        ("byte_sar_1", "d0 3f c3", MicroopKind.SAR_R, 1, 1, False),
+        ("byte_rol_imm", "c0 07 03 c3", MicroopKind.ROL_R, 1, 3, False),
+        ("byte_ror_1", "d0 0f c3", MicroopKind.ROR_R, 1, 1, False),
+        ("word_shl_imm", "66 c1 27 03 c3", MicroopKind.SHL_R, 2, 3, False),
+        ("word_shr_cl", "66 d3 2f c3", MicroopKind.SHR_R, 2, None, False),
+        ("word_sar_1", "66 d1 3f c3", MicroopKind.SAR_R, 2, 1, False),
+        ("word_rol_cl", "66 d3 07 c3", MicroopKind.ROL_R, 2, None, False),
+        ("word_ror_imm", "66 c1 0f 05 c3", MicroopKind.ROR_R, 2, 5, False),
+        ("dword_shl_cl", "d3 27 c3", MicroopKind.SHL_R, 4, None, False),
+        ("dword_shr_imm", "c1 2f 03 c3", MicroopKind.SHR_R, 4, 3, False),
+        ("dword_sar_1", "d1 3f c3", MicroopKind.SAR_R, 4, 1, False),
+        ("dword_rol_1", "d1 07 c3", MicroopKind.ROL_R, 4, 1, False),
+        ("dword_ror_cl", "d3 0f c3", MicroopKind.ROR_R, 4, None, False),
+        ("qword_shl_cl", "48 d3 27 c3", MicroopKind.SHL_R, 8, None, False),
+        ("qword_shr_imm", "48 c1 2f 03 c3", MicroopKind.SHR_R, 8, 3, False),
+        ("qword_sar_cl", "48 d3 3f c3", MicroopKind.SAR_R, 8, None, False),
+        ("qword_rol_imm", "48 c1 07 03 c3", MicroopKind.ROL_R, 8, 3, False),
+        ("qword_ror_1", "48 d1 0f c3", MicroopKind.ROR_R, 8, 1, False),
+        ("shld32_imm_mem", "0f a4 07 03 c3", MicroopKind.SHLD_R, 4, 3, True),
+        ("shld64_cl_mem", "48 0f a5 37 c3", MicroopKind.SHLD_R, 8, None, True),
+        ("shrd32_cl_mem", "0f ad 37 c3", MicroopKind.SHRD_R, 4, None, True),
+        ("shrd64_imm_mem", "48 0f ac 07 05 c3", MicroopKind.SHRD_R, 8, 5, True),
+    )
+    for name, raw, kind, width, count_imm, is_double in accepted:
+        fn = _lift(name, raw)
+        _assert_no_gpr20(fn)
+        kinds = [m.kind for m in fn.microops]
+        load_kind = MicroopKind.LOAD_BYTE_R if width == 1 else MicroopKind.LOAD_R
+        store_kind = MicroopKind.STORE_BYTE_R if width == 1 else MicroopKind.STORE_R
+        assert kinds == [load_kind, kind, store_kind, MicroopKind.RET], (name, kinds)
+        load, op, store, _ = fn.microops
+        assert load.operands[0].tag == "reg"
+        assert load.operands[0].value.cls is RegClass.GPR
+        assert load.operands[0].value.idx == 18
+        assert load.operands[1].tag == "mem"
+        assert load.operands[1].value[0].idx == 7  # RDI base, no prep
+        assert load.operands[1].value[1] == 0
+        if width != 1:
+            assert load.operands[2].tag == "imm" and load.operands[2].value == width
+        assert op.kind is kind
+        assert op.operands[0].tag == "reg" and op.operands[0].value.idx == 18
+        width_op = op.operands[3] if is_double else op.operands[2]
+        assert width_op.tag == "imm" and width_op.value == width, (name, op)
+        count_op = op.operands[2] if is_double else op.operands[1]
+        if count_imm is None:
+            assert count_op.tag == "reg" and count_op.value.idx == 1, (name, count_op)
+        else:
+            assert count_op.tag == "imm" and count_op.value == count_imm, (name, count_op)
+        assert store.operands[0].tag == "mem"
+        assert store.operands[0].value[0].idx == 7
+        assert store.operands[1].tag == "reg" and store.operands[1].value.idx == 18
+        if width != 1:
+            assert store.operands[2].tag == "imm" and store.operands[2].value == width
+
+    # Accepted base+disp8/disp32, SIB-no-index, and absolute disp32 addressing.
+    for name, raw, expected_base, expected_disp, has_prep in (
+        ("disp8", "c1 67 04 03 c3", 7, 4, False),
+        ("disp32", "c1 a7 78 56 34 12 03 c3", 7, 0x12345678, False),
+        ("sib_base_rsp", "c1 64 24 08 03 c3", 4, 8, False),
+        ("abs_disp32", "c1 24 25 00 10 00 00 03 c3", 16, 0, True),
+    ):
+        fn = _lift(f"addr_{name}", raw)
+        _assert_no_gpr20(fn)
+        ops = fn.microops
+        assert [m.kind for m in ops] == [
+            *( [MicroopKind.LOAD_IMM] if has_prep else [] ),
+            MicroopKind.LOAD_R,
+            MicroopKind.SHL_R,
+            MicroopKind.STORE_R,
+            MicroopKind.RET,
+        ], (name, [m.kind for m in ops])
+        if has_prep:
+            imm = ops[0]
+            assert imm.operands[0].tag == "reg" and imm.operands[0].value.idx == 16
+            assert imm.operands[1].tag == "imm" and imm.operands[1].value == 0x1000
+            ops = ops[1:]
+        load, op, store, _ = ops
+        for mop, mem_pos in ((load, 1), (store, 0)):
+            mem = mop.operands[mem_pos]
+            assert mem.tag == "mem"
+            assert mem.value[0].idx == expected_base
+            assert mem.value[1] == expected_disp
+
+    # 2. New memory forms stay fail-closed on every non-Linux target.
+    memory_forms = (
+        ("byte", "c0 27 03 c3"),
+        ("word", "66 c1 27 03 c3"),
+        ("dword", "c1 27 03 c3"),
+        ("qword", "48 c1 27 03 c3"),
+        ("shld_mem", "48 0f a5 37 c3"),
+        ("shrd_mem", "48 0f ad 37 c3"),
+        ("shld_imm_mem", "48 0f a4 07 03 c3"),
+        ("shrd_imm_mem", "48 0f ac 07 03 c3"),
+    )
+    for target in (
+        Target.X86_64Windows, Target.ARM64Linux, Target.RiscV64Linux,
+    ):
+        for label, raw in memory_forms:
+            try:
+                _lift(f"target_{label}", raw, target=target)
+            except ElfLiftError as exc:
+                msg = str(exc)
+                assert "unsupported target" in msg, (target, label, msg)
+                assert target.value in msg, (target, label, msg)
+            else:
+                raise AssertionError(f"expected target fail-closed for {target} {label}")
+
+    # 3. Indexed SIB memory addressing is rejected fail-closed (flag-inert
+    #    address preparation intentionally only accepts base+disp/RIP/absolute).
+    for label, raw in (
+        ("byte", "c0 24 b7 03 c3"),
+        ("word", "66 c1 24 b7 03 c3"),
+        ("dword", "c1 24 b7 03 c3"),
+        ("qword", "48 c1 24 b7 03 c3"),
+        ("shld", "48 0f a5 34 b7 c3"),
+        ("shld_imm", "48 0f a4 34 b7 03 c3"),
+        ("shrd", "48 0f ad 34 b7 c3"),
+        ("shrd_imm", "48 0f ac 34 b7 03 c3"),
+    ):
+        try:
+            _lift(f"indexed_{label}", raw)
+        except ElfLiftError as exc:
+            assert "indexed SIB" in str(exc), (label, str(exc))
+        else:
+            raise AssertionError(f"expected indexed SIB rejection for {label}")
+
+    # 4. Invalid subops, unsupported prefixes, double-shift word memory and
+    #    truncated ModRM/disp/SIB/imm encodings stay fail-closed.
+    for label, raw in (
+        ("byte_rcl_mem", "c0 17 03 c3"),
+        ("byte_rcr_mem", "c0 1f 03 c3"),
+        ("byte_undef6_mem", "c0 37 03 c3"),
+        ("word_rcl_mem", "66 c1 17 03 c3"),
+        ("word_rcr_mem", "66 c1 1f 03 c3"),
+        ("word_undef6_mem", "66 c1 37 03 c3"),
+        ("dword_rcl_mem", "c1 17 03 c3"),
+        ("dword_rcr_mem", "c1 1f 03 c3"),
+        ("dword_undef6_mem", "c1 37 03 c3"),
+        ("lock_dword", "f0 c1 27 03 c3"),
+        ("f2_dword", "f2 c1 27 03 c3"),
+        ("f3_dword", "f3 c1 27 03 c3"),
+        ("combined_fs_gs_dword", "64 65 c1 27 03 c3"),
+        ("66_shld_mem", "66 0f a5 37 c3"),
+        ("66_shrd_mem", "66 0f ad 37 c3"),
+        ("trunc_modrm_byte", "c0"),
+        ("trunc_modrm_word", "66 c1"),
+        ("trunc_modrm_dword", "d3"),
+        ("trunc_modrm_shld", "0f a5"),
+        ("trunc_disp_dword", "c1 67"),
+        ("trunc_sib_dword", "c1 24"),
+        ("trunc_imm_dword", "c1 27"),
+        ("trunc_imm_byte", "d0"),
+        ("trunc_imm_shld", "48 0f a4 07"),
+        ("trunc_disp_shld", "48 0f a4 47 01"),
+        ("rip_no_reloc", "48 c1 25 00 00 00 00 03 c3"),
+    ):
+        try:
+            _lift(f"reject_{label}", raw)
+        except ElfLiftError:
+            continue
+        raise AssertionError(f"expected fail-closed ElfLiftError for {label}")
+
+    # 5. Source/base/count aliasing for memory double shifts: interpreter
+    #    computes address first, loads into GPR18, and reads the source and
+    #    CL at the microop without clobbering them.
+    class _AliasInterp(MicroopInterpreter):
+        def __init__(self, initial: bytes) -> None:
+            super().__init__()
+            self._initial = initial
+
+        def _reset(self) -> None:
+            super()._reset()
+            self._stack[4096:4096 + len(self._initial)] = self._initial
+
+    pattern = bytes((0x40 + i * 7) & 0xFF for i in range(32))
+
+    def _alias_expected(kind: str, width: int, d: int, src: int, count: int) -> int:
+        bits = width * 8
+        mask = (1 << bits) - 1
+        c = count & (0x3F if bits == 64 else 0x1F)
+        d &= mask
+        src &= mask
+        if c == 0:
+            return d
+        if kind == "shld":
+            return ((d << c) | (src >> (bits - c))) & mask
+        return ((d >> c) | (src << (bits - c))) & mask
+
+    for bits, width, sfx in ((32, 4, ""), (64, 8, "48 ")):
+        for kind, op2 in (("shld", "a5"), ("shrd", "ad")):
+            # source == base (RDI)
+            raw_src_base = bytes.fromhex(f"{sfx}0f {op2} 3f c3")
+            fn = lift_function_bytes(
+                f"{kind}{bits}_src_rdi", raw_src_base, 0, {}, {}, {},
+                target=Target.X86_64Linux,
+            )
+            crate = MicroopCrate(
+                name=fn.name,
+                modules=[MicroopModule(name=fn.name, functions=[fn])],
+            )
+            for count in (0, 1, 3, 31, 32, 63, 64):
+                it = _AliasInterp(pattern)
+                it.run(crate, fn.name, [4096 + 4, 0, 0, count])
+                d = int.from_bytes(pattern[4:4 + width], "little")
+                exp = _alias_expected(kind, width, d, 4096 + 4, count)
+                got = int.from_bytes(it._stack[4100:4100 + width], "little")
+                assert got == exp, (fn.name, count, hex(got), hex(exp))
+                assert bytes(it._stack[4096:4100]) == pattern[:4]
+                assert bytes(it._stack[4100 + width:4128]) == pattern[4 + width:]
+
+            # source == RCX == CL count
+            raw_src_rcx = bytes.fromhex(f"{sfx}0f {op2} 0f c3")
+            fn = lift_function_bytes(
+                f"{kind}{bits}_src_rcx", raw_src_rcx, 0, {}, {}, {},
+                target=Target.X86_64Linux,
+            )
+            crate = MicroopCrate(
+                name=fn.name,
+                modules=[MicroopModule(name=fn.name, functions=[fn])],
+            )
+            for count in (0, 1, 3, 31, 32, 63, 64):
+                it = _AliasInterp(pattern)
+                it.run(crate, fn.name, [4096 + 4, 0, 0, count])
+                d = int.from_bytes(pattern[4:4 + width], "little")
+                exp = _alias_expected(kind, width, d, count, count)
+                got = int.from_bytes(it._stack[4100:4100 + width], "little")
+                assert got == exp, (fn.name, count, hex(got), hex(exp))
+
+            # base == RCX (and therefore CL count comes from the address low byte)
+            raw_base_rcx = bytes.fromhex(f"{sfx}0f {op2} 31 c3")
+            fn = lift_function_bytes(
+                f"{kind}{bits}_base_rcx", raw_base_rcx, 0, {}, {}, {},
+                target=Target.X86_64Linux,
+            )
+            crate = MicroopCrate(
+                name=fn.name,
+                modules=[MicroopModule(name=fn.name, functions=[fn])],
+            )
+            ptr = 4096 + 5  # low byte 5 => count 5; data at pattern[5:]
+            src = 0x0123456789ABCDEF
+            it = _AliasInterp(pattern)
+            it.run(crate, fn.name, [0, src, 0, ptr])
+            d = int.from_bytes(pattern[5:5 + width], "little")
+            exp = _alias_expected(kind, width, d, src, ptr & 0xFF)
+            got = int.from_bytes(it._stack[ptr:ptr + width], "little")
+            assert got == exp, (fn.name, hex(got), hex(exp))
+            assert bytes(it._stack[4096:4096 + 5]) == pattern[:5]
+            assert bytes(it._stack[ptr + width:4128]) == pattern[5 + width:]
+
+    # 6. Count-zero flags survive flag-inert absolute-disp32 address prep for
+    #    every width, and memory is unchanged across the RMW.
+    class _AbsInterp(MicroopInterpreter):
+        def __init__(self, initial: bytes) -> None:
+            super().__init__()
+            self._initial = initial
+
+        def _reset(self) -> None:
+            super()._reset()
+            self._stack[0x2000:0x2000 + len(self._initial)] = self._initial
+
+    abs_initial = bytes((0x90 + i * 3) & 0xFF for i in range(16))
+    for width in (1, 2, 4, 8):
+        prefix = {1: b"", 2: b"\x66", 4: b"", 8: b"\x48"}[width]
+        opcode = 0xC0 if width == 1 else 0xC1
+        zero_count = 32 if width < 8 else 64
+        for imm in (0, zero_count):
+            for setcc, expected_by_args in (("0f 94 c0", (1, 0)), ("0f 92 c0", (0, 1))):
+                raw = (
+                    bytes.fromhex("39 f7")
+                    + prefix
+                    + bytes([opcode, 0x24, 0x25])
+                    + struct.pack("<I", 0x2000)
+                    + bytes([imm])
+                    + bytes.fromhex(setcc + " 0f b6 c0 c3")
+                )
+                fn = lift_function_bytes(
+                    f"abs_{width}_{imm}_{'z' if setcc == '0f 94 c0' else 'c'}",
+                    raw, 0, {}, {}, {}, target=Target.X86_64Linux,
+                )
+                crate = MicroopCrate(
+                    name=fn.name,
+                    modules=[MicroopModule(name=fn.name, functions=[fn])],
+                )
+                for args, exp in zip(((0, 0), (1, 2)), expected_by_args):
+                    it = _AbsInterp(abs_initial)
+                    got = it.run(crate, fn.name, list(args))
+                    assert got == exp, (fn.name, imm, args, got, exp)
+                    assert bytes(it._stack[0x2000:0x2010]) == abs_initial, (
+                        fn.name, imm, "count-zero RMW changed memory",
+                    )
+
+    print(
+        "memory_shift_rotate_lift_matrix_and_fail_closed: PASS "
+        "(exact byte/word/dword/qword + SHLD/SHRD lowering, target/indexed-SIB/"
+        "prefix/truncation fail-closed, source/base/RCX aliasing, abs-disp "
+        "count-zero flags)"
+    )
+
+
+def test_memory_shift_rotate_and_double_shift_parity() -> None:
+    """A14-ELF differential parity: memory-destination shifts/rotates and
+    SHLD/SHRD across widths/counts/flags via native .so, MOM interpreter,
+    materialized ELF64, and real Clang -O1/-O2 outputs (pointer + RIP-rel)."""
+    import ctypes
+    import shutil
+    from ubeloer_primitives.self_compiler.mom.microop import MicroopKind, Target
+    from ubeloer_primitives.self_compiler.mom.native_materialize import (
+        materialize_crate_to_elf64,
+    )
+
+    if not shutil.which("gcc") or not shutil.which("clang"):
+        raise unittest.SkipTest("gcc and clang required for A14 tests")
+
+    width_info = ((8, 1, "b"), (16, 2, "w"), (32, 4, "l"), (64, 8, "q"))
+    shift_ops = ("shl", "shr", "sar")
+    rotate_ops = ("rol", "ror")
+    load_res = {
+        1: "movzbl (%rdi), %eax",
+        2: "movzwl (%rdi), %eax",
+        4: "movl (%rdi), %eax",
+        8: "movq (%rdi), %rax",
+    }
+
+    lines = [".text"]
+
+    def emit(name: str, body: list[str]) -> None:
+        lines.extend([
+            f".globl {name}",
+            f".type {name}, @function",
+            f"{name}:",
+        ])
+        lines.extend(f"  {insn}" for insn in body)
+        lines.extend(["  ret", f".size {name}, .-{name}"])
+
+    result_meta = {}
+    flags_meta = {}
+
+    def flags_tail(out_reg: str) -> list[str]:
+        tail = [f"mov %rax, ({out_reg})"]
+        for cc, off in (("c", 8), ("z", 16), ("s", 24), ("l", 32)):
+            tail.extend([
+                f"set{cc} %al",
+                "movzbl %al, %eax",
+                f"mov %rax, {off}({out_reg})",
+            ])
+        return tail
+
+    for bits, width, sfx in width_info:
+        for op in shift_ops + rotate_ops:
+            name = f"mem_{op}{bits}_cl"
+            emit(name, ["mov %rsi, %rcx", f"{op}{sfx} %cl, (%rdi)"])
+            result_meta[name] = (width, "cl")
+            for cnt in (0, 1, 3):
+                name = f"mem_{op}{bits}_imm{cnt}"
+                emit(name, [f"{op}{sfx} ${cnt}, (%rdi)"])
+                result_meta[name] = (width, "imm")
+        for op in shift_ops:
+            name = f"flags_{op}{bits}_cl"
+            emit(name, [
+                "mov %rsi, %rcx",
+                "cmp $2, %rcx",
+                f"{op}{sfx} %cl, (%rdi)",
+                load_res[width],
+                *flags_tail("%rdx"),
+            ])
+            flags_meta[name] = (width, "reg_cl")
+            for cnt in (0, 1, 3):
+                name = f"flags_{op}{bits}_imm{cnt}"
+                emit(name, [
+                    "mov %rsi, %rcx",
+                    "cmp $2, %rcx",
+                    f"{op}{sfx} ${cnt}, (%rdi)",
+                    load_res[width],
+                    *flags_tail("%rdx"),
+                ])
+                flags_meta[name] = (width, "reg_imm")
+
+    for bits, width, sfx in ((32, 4, "l"), (64, 8, "q")):
+        src_reg = "%esi" if width == 4 else "%rsi"
+        for op in ("shld", "shrd"):
+            name = f"mem_{op}{bits}_cl"
+            emit(name, ["mov %rdx, %rcx", f"{op}{sfx} %cl, {src_reg}, (%rdi)"])
+            result_meta[name] = (width, "ds_cl")
+            for cnt in (0, 1, 3):
+                name = f"mem_{op}{bits}_imm{cnt}"
+                emit(name, [f"{op}{sfx} ${cnt}, {src_reg}, (%rdi)"])
+                result_meta[name] = (width, "ds_imm")
+            name = f"flags_{op}{bits}_cl"
+            emit(name, [
+                "mov %rcx, %r8",
+                "mov %rdx, %rcx",
+                "cmp $2, %rcx",
+                f"{op}{sfx} %cl, {src_reg}, (%rdi)",
+                load_res[width],
+                *flags_tail("%r8"),
+            ])
+            flags_meta[name] = (width, "ds_cl")
+            for cnt in (0, 1, 3):
+                name = f"flags_{op}{bits}_imm{cnt}"
+                emit(name, [
+                    "mov %rcx, %r8",
+                    "mov %rdx, %rcx",
+                    "cmp $2, %rcx",
+                    f"{op}{sfx} ${cnt}, {src_reg}, (%rdi)",
+                    load_res[width],
+                    *flags_tail("%r8"),
+                ])
+                flags_meta[name] = (width, "ds_imm")
+
+    # Materializable scalar wrappers (value/count args -> result or CF/ZF mask)
+    # using stack red-zone memory operands so materialized ELF64 executes the
+    # same memory-destination lowering with no pointer setup.
+    mat_result_funcs = []
+    mat_flags_funcs = []
+    for bits, width, sfx in width_info:
+        store_val = {
+            1: "movb %dil, -8(%rsp)",
+            2: "movw %di, -8(%rsp)",
+            4: "movl %edi, -8(%rsp)",
+            8: "movq %rdi, -8(%rsp)",
+        }[width]
+        load_mat = {
+            1: "movzbl -8(%rsp), %eax",
+            2: "movzwl -8(%rsp), %eax",
+            4: "movl -8(%rsp), %eax",
+            8: "movq -8(%rsp), %rax",
+        }[width]
+        name = f"mat_shl{bits}_cl"
+        emit(name, [store_val, "mov %esi, %ecx",
+                    f"shl{sfx} %cl, -8(%rsp)", load_mat])
+        mat_result_funcs.append((name, width))
+        name = f"mat_rol{bits}_cl"
+        emit(name, [store_val, "mov %esi, %ecx",
+                    f"rol{sfx} %cl, -8(%rsp)", load_mat])
+        mat_result_funcs.append((name, width))
+        for op in shift_ops:
+            name = f"mat_{op}{bits}_cz"
+            emit(name, [
+                store_val,
+                "mov %esi, %ecx",
+                "cmp $2, %rcx",
+                f"{op}{sfx} %cl, -8(%rsp)",
+                "setc %al",
+                "movzbl %al, %eax",
+                "setz %dl",
+                "movzbl %dl, %edx",
+                "add %eax, %eax",
+                "add %edx, %eax",
+            ])
+            mat_flags_funcs.append((name, width))
+
+    for bits, width, sfx in ((32, 4, "l"), (64, 8, "q")):
+        for op in ("shld", "shrd"):
+            name = f"mat_{op}{bits}_cz"
+            store_val = "movl %edi, -8(%rsp)" if width == 4 else "movq %rdi, -8(%rsp)"
+            src_reg = "%esi" if width == 4 else "%rsi"
+            emit(name, [
+                store_val,
+                "mov %edx, %ecx",
+                "cmp $2, %rcx",
+                f"{op}{sfx} %cl, {src_reg}, -8(%rsp)",
+                "setc %al",
+                "movzbl %al, %eax",
+                "setz %dl",
+                "movzbl %dl, %edx",
+                "add %eax, %eax",
+                "add %edx, %eax",
+            ])
+            mat_flags_funcs.append((name, width))
+
+    lines.extend([".section .note.GNU-stack,\"\",@progbits", ""])
+
+    class _BufInterp(MicroopInterpreter):
+        def __init__(self, initial: bytes) -> None:
+            super().__init__()
+            self._initial = initial
+
+        def _reset(self) -> None:
+            super()._reset()
+            self._stack[4096:4096 + len(self._initial)] = self._initial
+
+    def _buf_mask(width: int) -> int:
+        return (1 << (width * 8)) - 1
+
+    def _buf(value: int, width: int) -> bytes:
+        b = bytearray((0x20 + i) & 0xFF for i in range(32))
+        b[4:4 + width] = (value & _buf_mask(width)).to_bytes(width, "little")
+        return bytes(b)
+
+    def _cmp_mem(name: str, libfn, crate, initial: bytes, tail: list[int],
+                 width: int, tail_types: list, check_full: bool = True) -> None:
+        libfn.argtypes = [ctypes.c_void_p, *tail_types]
+        libfn.restype = None
+        arr = (ctypes.c_uint8 * len(initial))(*initial)
+        libfn(ctypes.addressof(arr) + 4, *tail)
+        nat_mem = bytes(arr)
+        it = _BufInterp(initial)
+        it.run(crate, name, [4096 + 4, *tail])
+        mom_mem = bytes(it._stack[4096:4096 + len(initial)])
+        if check_full:
+            assert nat_mem == mom_mem, (name, tail, nat_mem.hex(), mom_mem.hex())
+        else:
+            assert nat_mem[4:4 + width] == mom_mem[4:4 + width], (
+                name, tail, nat_mem.hex(), mom_mem.hex(),
+            )
+        # Neighbor bytes around the destination must remain untouched.
+        assert nat_mem[:4] == bytes(initial[:4]) == mom_mem[:4], (name, tail)
+        assert nat_mem[4 + width:] == bytes(initial[4 + width:]) == mom_mem[4 + width:], (
+            name, tail, width,
+        )
+
+    with tempfile.TemporaryDirectory(prefix="mom_a14_") as td:
+        root = pathlib.Path(td)
+        asm_path = root / "memops.s"
+        asm_o = root / "memops.o"
+        asm_so = root / "memops.so"
+        asm_path.write_text("\n".join(lines))
+        subprocess.run(["gcc", "-c", str(asm_path), "-o", str(asm_o)], check=True)
+        subprocess.run(["gcc", "-shared", str(asm_o), "-o", str(asm_so)], check=True)
+        crate = lift_elf64_to_mom(asm_o.read_bytes(), module_name="a14_asm")
+        lib = ctypes.CDLL(str(asm_so))
+        cfuncs = {f.name: f for f in crate.modules[0].functions}
+
+        # 1. Result parity for all widths/ops, imm/1/CL memory forms.
+        result_vals = {
+            1: (0x81, 0x7E),
+            2: (0x8001, 0x1234),
+            4: (0x80000001, 0x12345678),
+            8: (0x8000000000000001, 0x0123456789ABCDEF),
+        }
+        cl_counts = {
+            1: (0, 1, 3, 7, 32),
+            2: (0, 1, 3, 7, 15, 32),
+            4: (0, 1, 3, 7, 16, 31, 32, 33),
+            8: (0, 1, 3, 7, 31, 32, 63, 64, 65),
+        }
+        for name, (width, mode) in result_meta.items():
+            if name.startswith("mem_shld") or name.startswith("mem_shrd"):
+                continue
+            libfn = getattr(lib, name)
+            if mode == "cl":
+                for val in result_vals[width]:
+                    initial = _buf(val, width)
+                    for count in cl_counts[width]:
+                        _cmp_mem(name, libfn, crate, initial, [count], width,
+                                 [ctypes.c_uint64])
+            else:
+                for val in result_vals[width]:
+                    _cmp_mem(name, libfn, crate, _buf(val, width), [], width, [])
+        for name, (width, mode) in result_meta.items():
+            if not (name.startswith("mem_shld") or name.startswith("mem_shrd")):
+                continue
+            libfn = getattr(lib, name)
+            srcs = {
+                4: (0x9ABCDEF0, 0x00000000),
+                8: (0xFEDCBA9876543210, 0x0000000000000000),
+            }[width]
+            if mode == "ds_cl":
+                for val in result_vals[width]:
+                    for src in srcs:
+                        initial = _buf(val, width)
+                        for count in cl_counts[width]:
+                            _cmp_mem(name, libfn, crate, initial, [src, count],
+                                     width, [ctypes.c_uint64, ctypes.c_uint64])
+            else:
+                for val in result_vals[width]:
+                    for src in srcs:
+                        _cmp_mem(
+                            name, libfn, crate, _buf(val, width), [src], width,
+                            [ctypes.c_uint64],
+                        )
+
+        # 2. Flags parity for memory shifts and double shifts, including
+        #    count-zero/effective-zero preservation of prior CMP flags.
+        flag_vals = {
+            1: (0x81, 0x7E),
+            2: (0x8001, 0x1234),
+            4: (0x80000001, 0x12345678),
+            8: (0x8000000000000001, 0x0123456789ABCDEF),
+        }
+        flag_imm_counts = {1: (0, 1), 2: (0, 1, 3), 4: (0, 1, 3), 8: (0, 1, 3)}
+
+        def _check_flags(name, libfn, width, mode, initial, tail):
+            full_tail = list(tail)
+            arg_types = [ctypes.c_uint64] * len(full_tail)
+            libfn.argtypes = [ctypes.c_void_p, *arg_types, ctypes.c_void_p]
+            libfn.restype = None
+            arr = (ctypes.c_uint8 * len(initial))(*initial)
+            out = (ctypes.c_uint64 * 5)()
+            libfn(ctypes.addressof(arr) + 4, *full_tail, ctypes.addressof(out))
+            nat_mem = bytes(arr)
+            nat_flags = tuple(out)
+            it = _BufInterp(initial)
+            it.run(crate, name, [4096 + 4, *full_tail, 8192])
+            mom_mem = bytes(it._stack[4096:4096 + len(initial)])
+            mom_flags = struct.unpack("<5Q", bytes(it._stack[8192:8192 + 40]))
+            assert nat_mem == mom_mem, (name, full_tail, nat_mem.hex(), mom_mem.hex())
+            if mode.endswith("_imm"):
+                count = int(name.rsplit("imm", 1)[1])
+            elif mode.startswith("ds_"):
+                count = absolute_count
+            else:
+                count = absolute_count
+            eff = count & (0x3F if width == 8 else 0x1F)
+            if eff == 0:
+                assert mom_mem == initial, (name, "count-zero memory changed")
+                assert nat_flags == mom_flags, (name, full_tail, nat_flags, mom_flags)
+            elif eff <= 1:
+                assert nat_flags == mom_flags, (name, full_tail, nat_flags, mom_flags)
+            else:
+                # OF (and therefore SLT=SF^OF) is architecturally undefined
+                # for count > 1; compare result/CF/ZF/SF only.
+                assert nat_flags[:4] == mom_flags[:4], (
+                    name, full_tail, nat_flags, mom_flags,
+                )
+
+        for name, (width, mode) in flags_meta.items():
+            libfn = getattr(lib, name)
+            for val in flag_vals[width]:
+                initial = _buf(val, width)
+                if mode in ("reg_cl",):
+                    for count in cl_counts[width]:
+                        absolute_count = count
+                        _check_flags(name, libfn, width, mode, initial, [count])
+                elif mode == "reg_imm":
+                    for cnt in flag_imm_counts[width]:
+                        absolute_count = cnt
+                        _check_flags(name, libfn, width, mode, initial, [2])
+                elif mode in ("ds_cl",):
+                    for src in (0x9ABCDEF0 if width == 4 else 0xFEDCBA9876543210, 0):
+                        for count in cl_counts[width]:
+                            absolute_count = count
+                            _check_flags(name, libfn, width, mode, initial, [src, count])
+                else:  # ds_imm
+                    for src in (0x9ABCDEF0 if width == 4 else 0xFEDCBA9876543210, 0):
+                        for cnt in flag_imm_counts[width]:
+                            absolute_count = cnt
+                            _check_flags(name, libfn, width, mode, initial, [src, 2])
+
+        # 3. Materialized ELF64 execution parity on stack-memory scalar wrappers.
+        mat_counter = [0]
+
+        def _mat(name: str, args: list[int]) -> int:
+            mat_counter[0] += 1
+            elf = materialize_crate_to_elf64(crate, name, args)
+            exe = root / f"mat_{mat_counter[0]}"
+            exe.write_bytes(elf)
+            exe.chmod(0o755)
+            proc = subprocess.run([str(exe)], capture_output=True, timeout=10)
+            assert proc.returncode == 0, (name, args, proc.stderr)
+            assert len(proc.stdout) == 8, (name, args, proc.stdout)
+            return struct.unpack("<Q", proc.stdout)[0]
+
+        for name, width in mat_result_funcs:
+            libfn = getattr(lib, name)
+            libfn.argtypes = [ctypes.c_uint64, ctypes.c_uint64]
+            libfn.restype = ctypes.c_uint64
+            for val in result_vals[width]:
+                for count in cl_counts[width]:
+                    nat = int(libfn(val, count)) & _buf_mask(width)
+                    mom = MicroopInterpreter().run(crate, name, [val, count]) & _buf_mask(width)
+                    assert nat == mom, (name, val, count, nat, mom)
+                    if count in (0, 1, cl_counts[width][-1]):
+                        assert _mat(name, [val, count]) & _buf_mask(width) == nat, (
+                            name, val, count, "materialized mismatch",
+                        )
+        for name, width in mat_flags_funcs:
+            libfn = getattr(lib, name)
+            nargs = 3 if name.startswith(("mat_shld", "mat_shrd")) else 2
+            libfn.argtypes = [ctypes.c_uint64] * nargs
+            libfn.restype = ctypes.c_uint64
+            cases = []
+            for count in (0, 1, 3):
+                if name.startswith(("mat_shld", "mat_shrd")):
+                    cases.append((0x80000001 if width == 4 else 0x8000000000000001,
+                                  0x12345678 if width == 4 else 0x0123456789ABCDEF,
+                                  count))
+                else:
+                    cases.append((0x81 if width == 1 else
+                                  (0x8001 if width == 2 else
+                                   (0x80000001 if width == 4 else 0x8000000000000001)),
+                                  count))
+            for case in cases:
+                nat = int(libfn(*case)) & 0xFFFF
+                mom = MicroopInterpreter().run(crate, name, list(case)) & 0xFFFF
+                assert nat == mom, (name, case, nat, mom)
+                assert _mat(name, list(case)) & 0xFFFF == nat, (
+                    name, case, "materialized flags mismatch",
+                )
+
+        # 4. Real Clang -O1/-O2 -fPIC pointer fixture matches memory RMW forms.
+        clang_c = root / "a14_clang_ptr.c"
+        clang_src = r"""
+#include <stdint.h>
+void shl8(uint8_t *p, int n){ *p <<= n; }
+void shl16(uint16_t *p, int n){ *p <<= n; }
+void shl32(uint32_t *p, int n){ *p <<= n; }
+void shl64(uint64_t *p, int n){ *p <<= n; }
+void sar64(uint64_t *p, int n){ (*(int64_t*)p) >>= n; }
+void ror32(uint32_t *p, int n){ *p = (*p >> n) | (*p << (32 - n)); }
+void rol32(uint32_t *p, int n){ *p = (*p << n) | (*p >> (32 - n)); }
+void rol32_1(uint32_t *p){ *p = (*p << 1) | (*p >> 31); }
+void shld_mem(uint64_t *p, uint64_t b, int n){
+    uint64_t a = *p; *p = (a << n) | (b >> (64 - n));
+}
+"""
+        clang_c.write_text(clang_src)
+        expected_ops = {
+            "shl32": (MicroopKind.SHL_R, 4),
+            "shl64": (MicroopKind.SHL_R, 8),
+            "sar64": (MicroopKind.SAR_R, 8),
+            "ror32": (MicroopKind.ROR_R, 4),
+            "rol32": (MicroopKind.ROL_R, 4),
+            "rol32_1": (MicroopKind.ROL_R, 4),
+            "shld_mem": (MicroopKind.SHLD_R, 8),
+        }
+        for opt in ("-O1", "-O2"):
+            co = root / f"clang_ptr_{opt[1:]}.o"
+            cso = root / f"clang_ptr_{opt[1:]}.so"
+            subprocess.run([
+                "clang", opt, "-fPIC", "-fno-asynchronous-unwind-tables",
+                "-c", str(clang_c), "-o", str(co),
+            ], check=True, capture_output=True)
+            subprocess.run([
+                "clang", opt, "-shared", "-fPIC", str(clang_c), "-o", str(cso),
+            ], check=True, capture_output=True)
+            ccrate = lift_elf64_to_mom(co.read_bytes(), module_name=f"a14_clang_{opt[1:]}")
+            cfuncs2 = {f.name: f for f in ccrate.modules[0].functions}
+            clib = ctypes.CDLL(str(cso))
+            for fname, (kind, width) in expected_ops.items():
+                assert fname in cfuncs2, (opt, fname)
+                mops = cfuncs2[fname].microops
+                assert any(
+                    m.kind is kind
+                    and len(m.operands) >= 3
+                    and m.operands[-1].tag == "imm"
+                    and m.operands[-1].value == width
+                    for m in mops
+                ), (opt, fname, mops)
+                assert any(m.kind in (MicroopKind.LOAD_R, MicroopKind.LOAD_BYTE_R) for m in mops)
+                assert any(m.kind in (MicroopKind.STORE_R, MicroopKind.STORE_BYTE_R) for m in mops)
+                assert not any(
+                    op.tag == "reg" and op.value.idx == 20
+                    for m in mops for op in m.operands
+                ), (opt, fname, "GPR20 clobber")
+
+            def _clang_args(fname, count, src):
+                if fname == "rol32_1":
+                    return []
+                if fname == "shld_mem":
+                    return [src, count]
+                return [count]
+
+            clang_cases = {
+                "shl8": (1, (0, 1, 3, 7, 32)),
+                "shl16": (2, (0, 1, 3, 7, 16, 32)),
+                "shl32": (4, (0, 1, 3, 7, 16, 31, 32, 33)),
+                "shl64": (8, (0, 1, 3, 31, 32, 63, 64, 65)),
+                "sar64": (8, (0, 1, 3, 31, 32, 63, 64)),
+                "ror32": (4, (1, 3, 7, 16, 31)),
+                "rol32": (4, (1, 3, 7, 16, 31)),
+                "rol32_1": (4, (0,)),
+                "shld_mem": (8, (0, 1, 3, 7, 31, 32, 63, 64)),
+            }
+            for fname, (width, counts) in clang_cases.items():
+                fn = getattr(clib, fname)
+                if fname == "rol32_1":
+                    fn.argtypes = [ctypes.c_void_p]
+                elif fname == "shld_mem":
+                    fn.argtypes = [ctypes.c_void_p, ctypes.c_uint64, ctypes.c_int]
+                else:
+                    fn.argtypes = [ctypes.c_void_p, ctypes.c_int]
+                fn.restype = None
+                vals = result_vals[width]
+                for val in vals:
+                    if fname in ("ror32", "rol32"):
+                        initial = _buf(val, width)
+                    else:
+                        initial = _buf(val, width)
+                    for count in counts:
+                        tail = _clang_args(fname, count, 0xFEDCBA9876543210)
+                        if not tail:
+                            tail_types = []
+                        elif fname == "shld_mem":
+                            tail_types = [ctypes.c_uint64, ctypes.c_int]
+                        else:
+                            tail_types = [ctypes.c_int]
+                        _cmp_mem(
+                            fname, fn, ccrate, initial, tail, width, tail_types,
+                        )
+
+        # 5. Real Clang -O1/-O2 -fno-pic RIP-relative global memory RMW.
+        rip_c = root / "a14_clang_rip.c"
+        rip_c.write_text(r"""
+#include <stdint.h>
+uint32_t g32; uint64_t g64;
+__attribute__((noinline, visibility("default"))) void shl_g32(int n){ g32 <<= n; }
+__attribute__((noinline, visibility("default"))) void shl_g64(int n){ g64 <<= n; }
+__attribute__((noinline, visibility("default"))) void sar_g64(int n){ (*(int64_t*)&g64) >>= n; }
+__attribute__((noinline, visibility("default"))) void ror_g32(int n){ g32 = (g32 >> n) | (g32 << (32-n)); }
+__attribute__((noinline, visibility("default"))) void rol_g32(int n){ g32 = (g32 << n) | (g32 >> (32-n)); }
+__attribute__((noinline, visibility("default"))) void rol_g32_1(void){ g32 = (g32 << 1) | (g32 >> 31); }
+__attribute__((noinline, visibility("default"))) void shld_g64(uint64_t b, int n){ uint64_t a=g64; g64 = (a << n) | (b >> (64-n)); }
+__attribute__((noinline, visibility("default"))) uint32_t run_shl_g32(uint32_t v, int n){ g32=v; shl_g32(n); return g32; }
+__attribute__((noinline, visibility("default"))) uint64_t run_shl_g64(uint64_t v, int n){ g64=v; shl_g64(n); return g64; }
+__attribute__((noinline, visibility("default"))) uint64_t run_sar_g64(uint64_t v, int n){ g64=v; sar_g64(n); return g64; }
+__attribute__((noinline, visibility("default"))) uint32_t run_ror_g32(uint32_t v, int n){ g32=v; ror_g32(n); return g32; }
+__attribute__((noinline, visibility("default"))) uint32_t run_rol_g32(uint32_t v, int n){ g32=v; rol_g32(n); return g32; }
+__attribute__((noinline, visibility("default"))) uint32_t run_rol_g32_1(uint32_t v){ g32=v; rol_g32_1(); return g32; }
+__attribute__((noinline, visibility("default"))) uint64_t run_shld_g64(uint64_t v, uint64_t b, int n){ g64=v; shld_g64(b,n); return g64; }
+""")
+        for opt in ("-O1", "-O2"):
+            ro = root / f"clang_rip_{opt[1:]}.o"
+            rso = root / f"clang_rip_{opt[1:]}.so"
+            subprocess.run([
+                "clang", opt, "-fno-pic", "-fno-asynchronous-unwind-tables",
+                "-c", str(rip_c), "-o", str(ro),
+            ], check=True, capture_output=True)
+            subprocess.run([
+                "clang", opt, "-shared", "-fPIC", str(rip_c), "-o", str(rso),
+            ], check=True, capture_output=True)
+            rcrate = lift_elf64_to_mom(ro.read_bytes(), module_name=f"a14_rip_{opt[1:]}")
+            rfuncs = {f.name: f for f in rcrate.modules[0].functions}
+            rlib = ctypes.CDLL(str(rso))
+            for fname in (
+                "shl_g32", "shl_g64", "sar_g64", "ror_g32", "rol_g32",
+                "rol_g32_1", "shld_g64",
+            ):
+                rops = rfuncs[fname].microops
+                assert any(m.kind in (MicroopKind.LOAD_R, MicroopKind.LOAD_BYTE_R) for m in rops)
+                assert any(m.kind in (MicroopKind.STORE_R, MicroopKind.STORE_BYTE_R) for m in rops)
+            rip_cases = (
+                ("run_shl_g32", 4, [0x80000001], [0, 1, 3, 7, 16, 31, 32, 33]),
+                ("run_shl_g64", 8, [0x8000000000000001], [0, 1, 3, 31, 32, 63, 64]),
+                ("run_sar_g64", 8, [0x8000000000000001], [0, 1, 3, 31, 32, 63, 64]),
+                ("run_ror_g32", 4, [0x80000001], [1, 3, 7, 16, 31]),
+                ("run_rol_g32", 4, [0x80000001], [1, 3, 7, 16, 31]),
+                ("run_rol_g32_1", 4, [0x80000001], [0]),
+                ("run_shld_g64", 8, [0x8000000000000001], [0, 1, 3, 7, 31, 32, 63, 64]),
+            )
+            for fname, width, vals, counts in rip_cases:
+                fn = getattr(rlib, fname)
+                if fname.startswith("run_shld"):
+                    fn.argtypes = [ctypes.c_uint64, ctypes.c_uint64, ctypes.c_int]
+                    fn.restype = ctypes.c_uint64
+                else:
+                    nargs = 1 if fname == "run_rol_g32_1" else 2
+                    fn.argtypes = [ctypes.c_uint64] * nargs
+                    fn.restype = ctypes.c_uint64
+                for val in vals:
+                    for count in counts:
+                        if fname.startswith("run_shld"):
+                            args = [val, 0x0123456789ABCDEF, count]
+                            nat_args = [val, 0x0123456789ABCDEF, count]
+                        elif fname == "run_rol_g32_1":
+                            args = [val]
+                            nat_args = [val]
+                        else:
+                            args = [val, count]
+                            nat_args = [val, count]
+                        nat = int(fn(*nat_args)) & _buf_mask(width)
+                        mom = MicroopInterpreter().run(rcrate, fname, args) & _buf_mask(width)
+                        assert nat == mom, (opt, fname, args, nat, mom)
+
+    print(
+        "memory_shift_rotate_and_double_shift_parity: PASS "
+        "(GCC asm native/interpreter/materialized + flags count-zero + "
+        "Clang -O1/-O2 pointer and RIP-relative memory RMW)"
+    )
+
+
 if __name__ == "__main__":
     test_differential_native_vs_mom()
     test_adversarial_fail_closed()
@@ -11313,4 +12208,6 @@ if __name__ == "__main__":
     test_switch_jump_table_dispatch_parity()
     test_switch_live_register_and_flag_effects()
     test_test_accumulator_imm_and_byte_alu_al_imm8_parity()
+    test_memory_shift_rotate_lift_matrix_and_fail_closed()
+    test_memory_shift_rotate_and_double_shift_parity()
     print("ALL MOM ELF LIFTER TESTS PASSED!")

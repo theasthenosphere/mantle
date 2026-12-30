@@ -1347,6 +1347,92 @@ def _load_mem_ops(dst: PhysReg, base: PhysReg, disp: int, width_bytes: int) -> L
     return ops
 
 
+def _checked_mem_rmw_addr(
+    mops: List[Microop],
+    base: Optional[PhysReg],
+    index: Optional[PhysReg],
+    scale: int,
+    disp: int,
+    fn_name: str,
+    insn_off: int,
+    mnem: str,
+) -> Tuple[PhysReg, int]:
+    """Prepare a flag-inert (base, disp) for memory-destination shift RMW.
+
+    Indexed SIB lowering uses flag-clobbering SHL/ADD in `_emit_addr_calc`,
+    which would corrupt the count==0 flag preservation required by shifts and
+    the flag-inert rotate boundary. Keep indexed SIB fail-closed; base+disp,
+    RIP/absolute (LOAD_IMM/LEA only) remain flag-inert.
+    """
+    if index is not None:
+        raise ElfLiftError(
+            f"{fn_name}+0x{insn_off:x}: indexed SIB memory operand in {mnem} "
+            f"unsupported fail-closed"
+        )
+    return _emit_mem_addr_begin(mops, base, index, scale, disp)
+
+
+def _emit_mem_shift_rotate(
+    mops: List[Microop],
+    kind: MicroopKind,
+    eff_base: PhysReg,
+    eff_disp: int,
+    count_op: Operand,
+    width_bytes: int,
+) -> None:
+    """Lower memory-destination rotate/shift via LOAD -> op -> STORE (GPR18)."""
+    tmp = _SCRATCH_TMP1
+    if width_bytes == 1:
+        mops.append(Microop(
+            MicroopKind.LOAD_BYTE_R,
+            [Operand.reg(tmp), Operand.mem(eff_base, eff_disp)],
+        ))
+        mops.append(Microop(kind, [
+            Operand.reg(tmp), count_op, Operand.imm(1),
+        ]))
+        mops.append(Microop(
+            MicroopKind.STORE_BYTE_R,
+            [Operand.mem(eff_base, eff_disp), Operand.reg(tmp)],
+        ))
+        return
+    mops.append(Microop(MicroopKind.LOAD_R, [
+        Operand.reg(tmp), Operand.mem(eff_base, eff_disp),
+        Operand.imm(width_bytes),
+    ]))
+    mops.append(Microop(kind, [
+        Operand.reg(tmp), count_op, Operand.imm(width_bytes),
+    ]))
+    mops.append(Microop(MicroopKind.STORE_R, [
+        Operand.mem(eff_base, eff_disp), Operand.reg(tmp),
+        Operand.imm(width_bytes),
+    ]))
+
+
+def _emit_mem_double_shift(
+    mops: List[Microop],
+    kind: MicroopKind,
+    eff_base: PhysReg,
+    eff_disp: int,
+    src: PhysReg,
+    count_op: Operand,
+    width_bytes: int,
+) -> None:
+    """Lower memory-destination SHLD/SHRD via LOAD -> SHLD/SHRD -> STORE."""
+    tmp = _SCRATCH_TMP1
+    mops.append(Microop(MicroopKind.LOAD_R, [
+        Operand.reg(tmp), Operand.mem(eff_base, eff_disp),
+        Operand.imm(width_bytes),
+    ]))
+    mops.append(Microop(kind, [
+        Operand.reg(tmp), Operand.reg(src), count_op,
+        Operand.imm(width_bytes),
+    ]))
+    mops.append(Microop(MicroopKind.STORE_R, [
+        Operand.mem(eff_base, eff_disp), Operand.reg(tmp),
+        Operand.imm(width_bytes),
+    ]))
+
+
 # Placeholder XMM index for scalar f64 memory temporaries. Selected after the
 # full function decode to an architectural XMM0..15 not referenced by any
 # instruction in the lifted function (fail-closed if all 16 are referenced).
@@ -2418,9 +2504,13 @@ def lift_function_bytes(
             pos += 1
             mod, reg_f, rm = (modrm >> 6) & 3, (modrm >> 3) & 7, modrm & 7
             if op in (0xC1, 0xD1, 0xD3):
+                base = index = None
+                scale = 1
+                disp = 0
                 if mod != 3:
-                    raise ElfLiftError(
-                        f"{fn_name}+0x{insn_off:x}: memory operand in 0x66 shift 0x{op:02x} unsupported"
+                    base, index, scale, disp, pos = _decode_mem(
+                        pos, mod, rm, rex_b, rex_x, insn_off,
+                        1 if op == 0xC1 else 0,
                     )
                 count_reg = RCX if op == 0xD3 else None
                 count_imm = 1 if op == 0xD1 else None
@@ -2429,16 +2519,35 @@ def lift_function_bytes(
                         raise ElfLiftError(f"{fn_name}+0x{insn_off:x}: truncated 0x66 shift imm8")
                     count_imm = code[pos]
                     pos += 1
-                dst = _GPRS[rm | (rex_b << 3)]
                 count_op = Operand.reg(count_reg) if count_reg is not None else Operand.imm(count_imm or 0)
-                if reg_f in (0, 1):
-                    rot_kind = MicroopKind.ROL_R if reg_f == 0 else MicroopKind.ROR_R
-                    mops.append(Microop(rot_kind, [Operand.reg(dst), count_op, Operand.imm(2)]))
+                if mod == 3:
+                    dst = _GPRS[rm | (rex_b << 3)]
+                    if reg_f in (0, 1):
+                        rot_kind = MicroopKind.ROL_R if reg_f == 0 else MicroopKind.ROR_R
+                        mops.append(Microop(rot_kind, [Operand.reg(dst), count_op, Operand.imm(2)]))
+                        continue
+                    shift_map = {4: MicroopKind.SHL_R, 5: MicroopKind.SHR_R, 7: MicroopKind.SAR_R}
+                    if reg_f not in shift_map:
+                        raise ElfLiftError(f"{fn_name}+0x{insn_off:x}: unsupported 0x66 shift 0x{op:02x} /{reg_f}")
+                    mops.append(Microop(shift_map[reg_f], [Operand.reg(dst), count_op, Operand.imm(2)]))
                     continue
-                shift_map = {4: MicroopKind.SHL_R, 5: MicroopKind.SHR_R, 7: MicroopKind.SAR_R}
-                if reg_f not in shift_map:
-                    raise ElfLiftError(f"{fn_name}+0x{insn_off:x}: unsupported 0x66 shift 0x{op:02x} /{reg_f}")
-                mops.append(Microop(shift_map[reg_f], [Operand.reg(dst), count_op, Operand.imm(2)]))
+                if target is not Target.X86_64Linux:
+                    raise ElfLiftError(
+                        f"{fn_name}+0x{insn_off:x}: 0x66 memory-destination shift/rotate "
+                        f"0x{op:02x} unsupported target {target!r} fail-closed"
+                    )
+                if reg_f in (0, 1):
+                    kind = MicroopKind.ROL_R if reg_f == 0 else MicroopKind.ROR_R
+                else:
+                    shift_map = {4: MicroopKind.SHL_R, 5: MicroopKind.SHR_R, 7: MicroopKind.SAR_R}
+                    if reg_f not in shift_map:
+                        raise ElfLiftError(f"{fn_name}+0x{insn_off:x}: unsupported 0x66 shift 0x{op:02x} /{reg_f}")
+                    kind = shift_map[reg_f]
+                eff_base, eff_disp = _checked_mem_rmw_addr(
+                    mops, base, index, scale, disp, fn_name, insn_off,
+                    f"0x66 shift/rotate 0x{op:02x}",
+                )
+                _emit_mem_shift_rotate(mops, kind, eff_base, eff_disp, count_op, 2)
                 continue
             if op == 0x89:
                 src = _GPRS[reg_f | (rex_r << 3)]
@@ -3096,12 +3205,15 @@ def lift_function_bytes(
                 modrm = code[pos]
                 pos += 1
                 mod, reg_f, rm = (modrm >> 6) & 3, (modrm >> 3) & 7, modrm & 7
+                base = index = None
+                scale = 1
+                disp = 0
                 if mod != 3:
-                    raise ElfLiftError(
-                        f"{fn_name}+0x{insn_off:x}: memory operand in double-precision shift 0F {op2:02x} unsupported"
+                    base, index, scale, disp, pos = _decode_mem(
+                        pos, mod, rm, rex_b, rex_x, insn_off,
+                        1 if op2 in (0xA4, 0xAC) else 0,
                     )
                 src = _GPRS[reg_f | (rex_r << 3)]
-                dst = _GPRS[rm | (rex_b << 3)]
                 kind = MicroopKind.SHLD_R if op2 in (0xA4, 0xA5) else MicroopKind.SHRD_R
                 width = 8 if rex_w else 4
                 if op2 in (0xA4, 0xAC):
@@ -3111,9 +3223,24 @@ def lift_function_bytes(
                     pos += 1
                 else:
                     count_op = Operand.reg(RCX)
-                mops.append(Microop(kind, [
-                    Operand.reg(dst), Operand.reg(src), count_op, Operand.imm(width),
-                ]))
+                if mod == 3:
+                    dst = _GPRS[rm | (rex_b << 3)]
+                    mops.append(Microop(kind, [
+                        Operand.reg(dst), Operand.reg(src), count_op, Operand.imm(width),
+                    ]))
+                    continue
+                if target is not Target.X86_64Linux:
+                    raise ElfLiftError(
+                        f"{fn_name}+0x{insn_off:x}: memory-destination double shift "
+                        f"0F {op2:02x} unsupported target {target!r} fail-closed"
+                    )
+                eff_base, eff_disp = _checked_mem_rmw_addr(
+                    mops, base, index, scale, disp, fn_name, insn_off,
+                    f"double shift 0F {op2:02x}",
+                )
+                _emit_mem_double_shift(
+                    mops, kind, eff_base, eff_disp, src, count_op, width,
+                )
                 continue
             # XADD r/m, r (0F C1): memory += reg, reg = old memory.
             if op2 == 0xC1:
@@ -3854,11 +3981,14 @@ def lift_function_bytes(
             modrm = code[pos]
             pos += 1
             mod, subop, rm = (modrm >> 6) & 3, (modrm >> 3) & 7, modrm & 7
+            base = index = None
+            scale = 1
+            disp = 0
             if mod != 3:
-                raise ElfLiftError(
-                    f"{fn_name}+0x{insn_off:x}: memory operand in byte shift 0x{op:02x} unsupported"
+                base, index, scale, disp, pos = _decode_mem(
+                    pos, mod, rm, rex_b, rex_x, insn_off, 1 if op == 0xC0 else 0,
                 )
-            if not has_rex and rm >= 4:
+            if mod == 3 and not has_rex and rm >= 4:
                 raise ElfLiftError(
                     f"{fn_name}+0x{insn_off:x}: no-REX high-byte shift rm={rm} (AH/CH/DH/BH) unsupported"
                 )
@@ -3869,16 +3999,35 @@ def lift_function_bytes(
                     raise ElfLiftError(f"{fn_name}+0x{insn_off:x}: truncated byte shift imm8")
                 count_imm = code[pos]
                 pos += 1
-            dst = _GPRS[rm | (rex_b << 3)]
             count_op = Operand.reg(count_reg) if count_reg is not None else Operand.imm(count_imm or 0)
-            if subop in (0, 1):
-                rot_kind = MicroopKind.ROL_R if subop == 0 else MicroopKind.ROR_R
-                mops.append(Microop(rot_kind, [Operand.reg(dst), count_op, Operand.imm(1)]))
+            if mod == 3:
+                dst = _GPRS[rm | (rex_b << 3)]
+                if subop in (0, 1):
+                    rot_kind = MicroopKind.ROL_R if subop == 0 else MicroopKind.ROR_R
+                    mops.append(Microop(rot_kind, [Operand.reg(dst), count_op, Operand.imm(1)]))
+                    continue
+                shift_map = {4: MicroopKind.SHL_R, 5: MicroopKind.SHR_R, 7: MicroopKind.SAR_R}
+                if subop not in shift_map:
+                    raise ElfLiftError(f"{fn_name}+0x{insn_off:x}: unsupported byte shift 0x{op:02x} /{subop}")
+                mops.append(Microop(shift_map[subop], [Operand.reg(dst), count_op, Operand.imm(1)]))
                 continue
-            shift_map = {4: MicroopKind.SHL_R, 5: MicroopKind.SHR_R, 7: MicroopKind.SAR_R}
-            if subop not in shift_map:
-                raise ElfLiftError(f"{fn_name}+0x{insn_off:x}: unsupported byte shift 0x{op:02x} /{subop}")
-            mops.append(Microop(shift_map[subop], [Operand.reg(dst), count_op, Operand.imm(1)]))
+            if target is not Target.X86_64Linux:
+                raise ElfLiftError(
+                    f"{fn_name}+0x{insn_off:x}: byte memory-destination shift/rotate "
+                    f"0x{op:02x} unsupported target {target!r} fail-closed"
+                )
+            if subop in (0, 1):
+                kind = MicroopKind.ROL_R if subop == 0 else MicroopKind.ROR_R
+            else:
+                shift_map = {4: MicroopKind.SHL_R, 5: MicroopKind.SHR_R, 7: MicroopKind.SAR_R}
+                if subop not in shift_map:
+                    raise ElfLiftError(f"{fn_name}+0x{insn_off:x}: unsupported byte shift 0x{op:02x} /{subop}")
+                kind = shift_map[subop]
+            eff_base, eff_disp = _checked_mem_rmw_addr(
+                mops, base, index, scale, disp, fn_name, insn_off,
+                f"byte shift/rotate 0x{op:02x}",
+            )
+            _emit_mem_shift_rotate(mops, kind, eff_base, eff_disp, count_op, 1)
             continue
 
         # Shifts: 0xC1 (imm8), 0xD1 (by 1), 0xD3 (by CL)
@@ -3888,9 +4037,13 @@ def lift_function_bytes(
             modrm = code[pos]
             pos += 1
             mod, subop, rm = (modrm >> 6) & 3, (modrm >> 3) & 7, modrm & 7
+            base = index = None
+            scale = 1
+            disp = 0
             if mod != 3:
-                raise ElfLiftError(f"{fn_name}+0x{insn_off:x}: memory operand in shift 0x{op:02x} unsupported")
-            dst = _GPRS[rm | (rex_b << 3)]
+                base, index, scale, disp, pos = _decode_mem(
+                    pos, mod, rm, rex_b, rex_x, insn_off, 1 if op == 0xC1 else 0,
+                )
             if op == 0xC1:
                 if pos >= n:
                     raise ElfLiftError(f"{fn_name}+0x{insn_off:x}: truncated shift imm8")
@@ -3901,19 +4054,40 @@ def lift_function_bytes(
                 count_op = Operand.imm(1)
             else:
                 count_op = Operand.reg(RCX)
-            if subop in (0, 1):
-                rot_kind = MicroopKind.ROL_R if subop == 0 else MicroopKind.ROR_R
+            width = 8 if rex_w else 4
+            if mod == 3:
+                dst = _GPRS[rm | (rex_b << 3)]
+                if subop in (0, 1):
+                    rot_kind = MicroopKind.ROL_R if subop == 0 else MicroopKind.ROR_R
+                    mops.append(Microop(
+                        rot_kind, [Operand.reg(dst), count_op, Operand.imm(width)],
+                    ))
+                    continue
+                _SHIFT_MAP = {4: MicroopKind.SHL_R, 5: MicroopKind.SHR_R, 7: MicroopKind.SAR_R}
+                if subop not in _SHIFT_MAP:
+                    raise ElfLiftError(f"{fn_name}+0x{insn_off:x}: unsupported shift 0x{op:02x} /{subop}")
+                kind = _SHIFT_MAP[subop]
                 mops.append(Microop(
-                    rot_kind, [Operand.reg(dst), count_op, Operand.imm(8 if rex_w else 4)],
+                    kind, [Operand.reg(dst), count_op, Operand.imm(width)],
                 ))
                 continue
-            _SHIFT_MAP = {4: MicroopKind.SHL_R, 5: MicroopKind.SHR_R, 7: MicroopKind.SAR_R}
-            if subop not in _SHIFT_MAP:
-                raise ElfLiftError(f"{fn_name}+0x{insn_off:x}: unsupported shift 0x{op:02x} /{subop}")
-            kind = _SHIFT_MAP[subop]
-            mops.append(Microop(
-                kind, [Operand.reg(dst), count_op, Operand.imm(8 if rex_w else 4)],
-            ))
+            if target is not Target.X86_64Linux:
+                raise ElfLiftError(
+                    f"{fn_name}+0x{insn_off:x}: memory-destination shift/rotate "
+                    f"0x{op:02x} unsupported target {target!r} fail-closed"
+                )
+            if subop in (0, 1):
+                kind = MicroopKind.ROL_R if subop == 0 else MicroopKind.ROR_R
+            else:
+                _SHIFT_MAP = {4: MicroopKind.SHL_R, 5: MicroopKind.SHR_R, 7: MicroopKind.SAR_R}
+                if subop not in _SHIFT_MAP:
+                    raise ElfLiftError(f"{fn_name}+0x{insn_off:x}: unsupported shift 0x{op:02x} /{subop}")
+                kind = _SHIFT_MAP[subop]
+            eff_base, eff_disp = _checked_mem_rmw_addr(
+                mops, base, index, scale, disp, fn_name, insn_off,
+                f"shift/rotate 0x{op:02x}",
+            )
+            _emit_mem_shift_rotate(mops, kind, eff_base, eff_disp, count_op, width)
             continue
 
         # Group 3 byte (0xF6): /0,/1 TEST imm8, /2 NOT, /3 NEG (reg or mem)
