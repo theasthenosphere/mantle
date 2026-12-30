@@ -1480,3 +1480,13 @@ Run `tools/probe_mantleos_process_execfn_guest.py --os-root <os> --kernel
 <kernel.elf> --out <new-dir>` for the static ELF drop-in QEMU probe. It checks
 both the supplied name and the missing entry path, including stdout, exit,
 kernel resumption and fault checks.
+
+### Compiled PE32+ ordinal exports
+
+Run `tools/probe_mantleos_pe_ordinals_guest.py --os-root <os> --kernel
+<kernel.elf> --out <new-dir>` with clang and lld-link available. The probe
+compiles a Windows x86-64 DLL with a named export and an ordinal only export.
+It selects each entry through the drop-in gate and checks the full eight output
+bytes, guest exit status, kernel resumption, fault count and artifact hashes.
+The missing ordinal must fail materialization before the guest launches. The
+fixture has no imports and does not exercise Windows runtime services.
