@@ -1198,7 +1198,7 @@ class NativeMaterializeTests(unittest.TestCase):
         fn = MicroopFn(name="bad", microops=[Microop(kind=MicroopKind.FLOAD, operands=[])])
         mod = MicroopModule(name="m", functions=[fn], data_segment=DataSegment(data=b""))
         crate = MicroopCrate(name="c", target=Target.X86_64Linux, modules=[mod])
-        with self.assertRaisesRegex(MaterializeError, "unsupported MicroopKind FLOAD"):
+        with self.assertRaisesRegex(MaterializeError, "FLOAD expects GPR and data reference"):
             materialize_crate_to_elf64(crate, "bad")
         with self.assertRaisesRegex(MaterializeError, "Entry function 'missing' not found"):
             materialize_crate_to_elf64(crate, "missing")
@@ -1457,7 +1457,7 @@ uint64_t rotate_mix(uint64_t x, uint64_t k) {
                 with self.assertRaisesRegex(MaterializeError, regex):
                     materialize_crate_to_elf64(crate, name)
 
-        # Other unsupported MOM ops must remain explicitly fail-closed
+        # Malformed FLOAD operands must remain explicitly fail-closed.
         for unsupported_kind in (
             MicroopKind.FLOAD,
         ):
@@ -1473,7 +1473,7 @@ uint64_t rotate_mix(uint64_t x, uint64_t k) {
                     name="c", target=Target.X86_64Linux,
                     modules=[MicroopModule(name="m", functions=[fn], data_segment=DataSegment(data=b""))],
                 )
-                with self.assertRaisesRegex(MaterializeError, f"unsupported MicroopKind {unsupported_kind.name}"):
+                with self.assertRaisesRegex(MaterializeError, "FLOAD expects GPR and data reference"):
                     materialize_crate_to_elf64(crate, "u")
 
     def test_popcnt_32_and_64_bit_reg_and_vreg_parity(self) -> None:

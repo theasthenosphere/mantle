@@ -818,6 +818,8 @@ def _encode_function(
     fn: MicroopFn,
     fn_ids_to_name: Dict[int, str],
     layout: _MaterializeLayout = _LINUX_LAYOUT,
+    data_base: Optional[int] = None,
+    data_size: int = 0,
 ) -> Tuple[bytes, List[Tuple[int, str]]]:
     """Encode one MOM MicroopFn to native x86-64 bytes.
 
@@ -1742,6 +1744,24 @@ def _encode_function(
                 raise MaterializeError(f"{fn.name}@{mop_idx}: unsupported CMP_R rhs {ops[1]!r}")
             continue
 
+        if k is MicroopKind.FLOAD:
+            if len(ops) != 2 or ops[1].tag != "data":
+                raise MaterializeError(f"{fn.name}@{mop_idx}: FLOAD expects GPR and data reference")
+            dst = _check_gpr(ops[0])
+            offset = ops[1].value
+            if (data_base is None or type(offset) is not int or offset < 0 or
+                    offset > data_size - 8):
+                raise MaterializeError(f"{fn.name}@{mop_idx}: FLOAD outside data segment")
+            vmap, rplan = _resolve_regs(buf, [], [dst])
+            hd = vmap.get(dst, dst)
+            # Load the current data segment bits, preserving NaN payloads and flags.
+            _emit_mov_r64_imm64(buf, hd, data_base + offset)
+            buf.append(_rex(w=1, r=(hd >> 3), b=(hd >> 3)))
+            buf.append(0x8B)
+            _emit_mem_modrm(buf, hd, hd, 0)
+            _finish_regs(buf, rplan)
+            continue
+
         if k is MicroopKind.FSTORE:
             if len(ops) != 2 or ops[0].tag != "mem":
                 raise MaterializeError(f"{fn.name}@{mop_idx}: FSTORE expects memory and XMM operands")
@@ -2389,6 +2409,10 @@ def materialize_crate_to_elf64(
     else:
         start_stub, start_call_pos = _emit_start_harness(crate.target, call_args, layout=layout)
 
+    data_bytes = mod.data_segment.data if mod.data_segment else b""
+    explicit_base = getattr(mod.data_segment, "data_base", None) if mod.data_segment else None
+    data_base = (int(explicit_base) if explicit_base is not None else
+                 (GLOBAL_DATA_BASE if layout.os_profile == "linux" else None))
     code_blob = bytearray(start_stub)
     fn_offsets: Dict[str, int] = {}
     all_call_fixups: List[Tuple[int, str]] = [(start_call_pos, entry)]
@@ -2399,7 +2423,8 @@ def materialize_crate_to_elf64(
         code_blob.extend(b"\x90" * pad)
         fn_off = len(code_blob)
         fn_offsets[fn.name] = fn_off
-        fn_bytes, fn_calls = _encode_function(fn, fn_ids_to_name, layout=layout)
+        fn_bytes, fn_calls = _encode_function(fn, fn_ids_to_name, layout=layout,
+                                              data_base=data_base, data_size=len(data_bytes))
         for rel_off, callee in fn_calls:
             all_call_fixups.append((fn_off + rel_off, callee))
         code_blob.extend(fn_bytes)
@@ -2414,9 +2439,7 @@ def materialize_crate_to_elf64(
             raise MaterializeError(f"CALL_DIRECT displacement {rel} out of 32-bit range")
         struct.pack_into("<i", code_blob, rel_pos, rel)
 
-    data_bytes = mod.data_segment.data if mod.data_segment else b""
     has_data = len(data_bytes) > 0
-    explicit_base = getattr(mod.data_segment, "data_base", None) if mod.data_segment else None
     is_mantleos = layout.os_profile == "mantleos"
 
     if is_mantleos:

@@ -531,6 +531,8 @@ def _map_fneg(instr: Instruction, ctx: OpcodeMapContext) -> List[Microop]:
 def _map_fload(instr: Instruction, ctx: OpcodeMapContext) -> List[Microop]:
     """What: FLOAD (load float const) -> LOAD_CONST_REF into XMM register."""
     reg, const_id = instr.operands[0], instr.operands[1]
+    if const_id not in ctx.const_offsets:
+        raise ValueError(f"FLOAD: unknown constant {const_id}")
     dst = ctx.phys(reg)
     offset = ctx.const_offset(const_id)
     return [Microop(

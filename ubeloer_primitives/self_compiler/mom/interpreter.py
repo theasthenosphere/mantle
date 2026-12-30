@@ -781,13 +781,18 @@ class MicroopInterpreter:
                 self._write_gpr(dst, self._read_gpr(src))
             return None
         if k == MicroopKind.FLOAD:
+            if (len(ops) != 2 or ops[0].tag != "reg" or ops[1].tag != "data" or
+                    type(ops[1].value) is not int or not 0 <= ops[1].value <= len(data) - 8):
+                raise MicroopRuntimeError("FLOAD requires a register and an in-bounds data reference")
             dst = self._resolve_reg(ops[0])
-            offset = ops[1].value if len(ops) > 1 else 0
+            offset = ops[1].value
             val = self._read_data_float(data, offset)
-            if dst.cls == RegClass.XMM:
+            if dst.cls == RegClass.XMM and 0 <= dst.idx < len(self._xmms):
                 self._xmms[dst.idx] = val
+            elif dst.cls == RegClass.GPR and 0 <= dst.idx < len(self._gprs):
+                self._write_gpr(dst, struct.unpack("<q", data[offset:offset + 8])[0])
             else:
-                self._write_gpr(dst, int(val))
+                raise MicroopRuntimeError("FLOAD requires a valid GPR or XMM destination")
             return None
         if k == MicroopKind.FSTORE:
             if (len(ops) != 2 or ops[0].tag != "mem" or ops[1].tag != "reg" or
