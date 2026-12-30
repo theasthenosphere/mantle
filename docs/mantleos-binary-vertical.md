@@ -300,6 +300,35 @@ Reports, input snapshots, guest ELFs and serial logs are in
 This covers the selected function and fresh-boot cases. It does not establish
 persistent process state across separate guest launches or general PE loading.
 
+### 2.1f Guest execution with eight integer arguments
+
+The opt-in probe compiles a function that weights all eight arguments by their
+positions. It checks the compiler output for the two System V stack argument
+loads and the four Win64 stack argument loads. It also requires the Win64
+function to store its first four register arguments in the caller's shadow
+space. The disassemblies are retained with the guest reports. The probe
+requires GCC and GNU `objdump` and fails if their output uses a different
+instruction pattern.
+
+```bash
+python3 tools/probe_mantleos_stack_args_guest.py \
+  --os-root /path/to/os --kernel /path/to/kernel.elf --out /path/to/new-run
+```
+
+On 2026-12-30, both ELF64 and PE32+ passed two QEMU/KVM guest boots with zero
+faults and successful shell challenges. Arguments `(1, 2, 3, 4, 5, 6, 7, 8)`
+returned 204. Arguments `(-3, 5, -7, 11, -13, 17, 19, 23)` returned 384.
+The kernel SHA-256 was
+`d27d205f964f9c8c66f5802186c04ecf9cb6110baeddf3fb06d9b86c467ab80b`.
+The ELF input SHA-256 was
+`a02fde06b4a29f19d32be9306b2eae7d4a2fd7d86a7dac15fab9edcdc55c2719`.
+The PE input SHA-256 was
+`c3b8afd6c4a3b5cf2e1c13f375a87280872982c373d0d34140a2a010f30390f7`.
+Reports and disassemblies are in
+`~/Workspace/scratch/2026-12-30_codex_os-stack-args-guest/`.
+This covers integer arguments to one lifted function per boot. It does not
+establish floating point argument or variadic calling convention support.
+
 ### 2.2 Recorded Linux-compat admission experiment (local untracked, 2026-12-18)
 
 The local Mantle checkout also contains an untracked
