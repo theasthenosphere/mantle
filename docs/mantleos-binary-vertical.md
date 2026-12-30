@@ -329,6 +329,32 @@ Reports and disassemblies are in
 This covers integer arguments to one lifted function per boot. It does not
 establish floating point argument or variadic calling convention support.
 
+### 2.1g Guest execution with direct calls
+
+The opt-in probe compiles an entry function that calls the same non-inlined
+helper twice and combines both results with other live values. It requires
+two direct calls to the same target in the disassembly and checks the Win64
+caller frame. The disassemblies are retained with the reports. GCC and GNU
+`objdump` are required.
+
+```bash
+python3 tools/probe_mantleos_calls_guest.py \
+  --os-root /path/to/os --kernel /path/to/kernel.elf --out /path/to/new-run
+```
+
+On 2026-12-30, ELF64 and PE32+ each passed two QEMU/KVM boots with zero
+faults and successful shell challenges. The independent oracle returned 103
+for `(3, 7, 11, 13)` and 33 for `(19, -4, 6, 9)`. The kernel SHA-256 was
+`d27d205f964f9c8c66f5802186c04ecf9cb6110baeddf3fb06d9b86c467ab80b`.
+The ELF input SHA-256 was
+`b0c750b23256c5ea37004700189bc705897f1a54ab30dad804bda5640d38908b` and the
+PE input SHA-256 was
+`8f3f46b49a70779cce080aa1d8958cdfe270800321135bb4f368e930d8cd93cb`.
+Reports and disassemblies are in
+`~/Workspace/scratch/2026-12-30_codex_os-calls-guest/`.
+This covers direct calls in the selected integer functions. Indirect calls,
+recursion and exception unwinding remain outside this probe.
+
 ### 2.2 Recorded Linux-compat admission experiment (local untracked, 2026-12-18)
 
 The local Mantle checkout also contains an untracked
