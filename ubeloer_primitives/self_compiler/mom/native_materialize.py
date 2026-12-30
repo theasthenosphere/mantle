@@ -2416,12 +2416,14 @@ def _emit_linux_process_syscall(buf: bytearray, layout: _MaterializeLayout) -> N
     buf.extend(b"\x00" * 4)
     buf.extend((0x0F, 0x0B))  # ud2
     write_at = len(buf)
-    # Only stdout, at most 512 bytes, wholly inside the mapped user window.
+    # Only stdout, wholly inside the mapped user window.
     buf.extend((0x48, 0x83, 0xFF, 0x01))  # cmp rdi,1
     reject_if(0x85)  # jne
     buf.extend((0x48, 0x81, 0xFA))
     buf.extend(struct.pack("<I", 512))  # cmp rdx,512
-    reject_if(0x87)  # ja
+    buf.extend((0x0F, 0x87))  # ja chunked_write
+    chunk_fix = len(buf)
+    buf.extend(b"\x00" * 4)
     # A zero-byte write succeeds without touching the supplied buffer.
     buf.extend((0x48, 0x85, 0xD2, 0x75, 0x07))  # test rdx,rdx; jnz nonempty
     buf.extend((0x31, 0xC0, 0xE9))  # xor eax,eax; jmp write resume
@@ -2469,8 +2471,43 @@ def _emit_linux_process_syscall(buf: bytearray, layout: _MaterializeLayout) -> N
     buf.extend((0x31, 0xC0, 0xE9))  # xor eax,eax; jmp shared resume
     read_resume_fix = len(buf)
     buf.extend(b"\x00" * 4)
+    chunk_at = len(buf)
+    # Validate the entire range before emitting any 512-byte ABI writes.
+    buf.extend((0x48, 0x81, 0xFA))  # cmp rdx,4096
+    buf.extend(struct.pack("<I", 4096))
+    reject_if(0x87)
+    buf.extend((0x48, 0x81, 0xFE))  # cmp rsi,lower
+    buf.extend(struct.pack("<I", MANTLEOS_CODE_VADDR))
+    reject_if(0x82)
+    buf.extend((0x49, 0xBB))
+    buf.extend(struct.pack("<Q", MANTLEOS_STACK_TOP))
+    buf.extend((0x49, 0x29, 0xD3, 0x4C, 0x39, 0xDE))
+    reject_if(0x87)
+    for i, reg in enumerate(saved):
+        _emit_mov_abs32_store(buf, layout.scratch_base + 192 + 8 * i, reg)
+    buf.extend((0x49, 0x89, 0xF0, 0x49, 0x89, 0xD1, 0x49, 0x89, 0xD2))
+    # r8 = cursor, r9 = remaining, r10 = total
+    chunk_loop = len(buf)
+    buf.extend((0x4C, 0x89, 0xCA, 0x48, 0x81, 0xFA))  # mov rdx,r9; cmp rdx,512
+    buf.extend(struct.pack("<I", 512))
+    buf.extend((0x76, 0x05, 0xBA, 0x00, 0x02, 0x00, 0x00))  # jbe size_ready; mov edx,512
+    buf.extend((0x4C, 0x89, 0xC6, 0xB8, 0x01, 0x00, 0x00, 0x00, 0xCD, 0x80))
+    buf.extend((0x48, 0x39, 0xD0))  # cmp rax,rdx
+    reject_if(0x85)
+    buf.extend((0x49, 0x01, 0xD0, 0x49, 0x29, 0xD1))  # cursor += size; remaining -= size
+    buf.extend((0x0F, 0x85))
+    loop_fix = len(buf)
+    buf.extend(b"\x00" * 4)
+    struct.pack_into("<i", buf, loop_fix, chunk_loop - (loop_fix + 4))
+    buf.extend((0x4C, 0x89, 0xD0))  # mov rax,r10
+    for i, reg in enumerate(saved):
+        _emit_mov_abs32_load(buf, reg, layout.scratch_base + 192 + 8 * i)
+    buf.append(0xE9)
+    chunk_resume_fix = len(buf)
+    buf.extend(b"\x00" * 4)
     done_at = len(buf)
-    for pos, target in [(read_fix, read_empty_at), (read_resume_fix, write_resume_at),
+    for pos, target in [(chunk_fix, chunk_at), (chunk_resume_fix, write_resume_at),
+                        (read_fix, read_empty_at), (read_resume_fix, write_resume_at),
                         (group_exit_fix, exit_at), (writev_fix, writev_at),
                         (writev_resume_fix, write_resume_at), (empty_write_fix, write_resume_at),
                         (write_fix, write_at), (exit_fix, exit_at),

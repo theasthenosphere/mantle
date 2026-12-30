@@ -33,7 +33,7 @@ _start:
     je upper
     jmp fail
 length:
-    mov $513,%edx
+    mov $4097,%edx
     mov $1,%edi
     mov $1,%eax
     syscall
@@ -136,11 +136,24 @@ def adapter_traps(path: Path) -> list[tuple[int, int]]:
             if (code[cursor + 35:cursor + 42] != bytes.fromhex("b8 01 00 00 00 cd 80")
                     or (empty_resume is not None and empty_resume != cursor + 42)):
                 raise ValueError("unexpected write resume target")
-            branch_ends = (write + 10, write + 23, cursor + 13, cursor + 35)
+            branch_ends = (write + 10, cursor + 13, cursor + 35)
             targets = [end + struct.unpack_from("<i", code, end - 4)[0] for end in branch_ends]
-            if len(set(targets)) != 1 or code[targets[0]:targets[0] + 2] != b"\x0f\x0b":
+            trap = targets[0]
+            if len(set(targets)) != 1 or code[trap:trap + 2] != b"\x0f\x0b":
                 raise ValueError("write guards do not target the same trap")
-            traps.append((va + start + 20, va + targets[0]))
+            chunk = write + 23 + struct.unpack_from("<i", code, write + 19)[0]
+            if (code[chunk:chunk + 7] != bytes.fromhex("48 81 fa 00 10 00 00")
+                    or code[chunk + 7:chunk + 9] != b"\x0f\x87"
+                    or code[chunk + 13:chunk + 20] != bytes.fromhex("48 81 fe 00 00 00 04")
+                    or code[chunk + 20:chunk + 22] != b"\x0f\x82"
+                    or code[chunk + 26:chunk + 42] != bytes.fromhex(
+                        "49 bb 00 00 1f 04 00 00 00 00 49 29 d3 4c 39 de")
+                    or code[chunk + 42:chunk + 44] != b"\x0f\x87"):
+                raise ValueError("unexpected chunked write guards")
+            for end in (chunk + 13, chunk + 26, chunk + 48):
+                if end + struct.unpack_from("<i", code, end - 4)[0] != trap:
+                    raise ValueError("chunked write guards do not target write trap")
+            traps.append((va + start + 20, va + trap))
     return traps
 
 

@@ -1910,3 +1910,22 @@ and an invalid descriptor at the decoded adapter trap. The 2026-12-30
 QEMU/KVM replay on the same scratch-corrected kernel passed three positive
 boots and two expected fault boots. The probe exited 0. Logs are in
 `~/Workspace/scratch/2026-12-30_codex_os_r22/read/`.
+
+### Chunked stdout writes
+
+The Linux stdout adapter accepts up to 4096 bytes per write. Requests above
+512 bytes validate the entire user-window range before issuing consecutive
+ABI-v1 writes of at most 512 bytes. The adapter preserves the incoming
+argument registers and flags and returns the total on success. Requests
+above 4096 or outside the user window trap before output. An unexpected
+short kernel write traps and may follow earlier output.
+
+Run `tools/probe_mantleos_write_chunk_guest.py --os-root <os> --kernel
+<kernel.elf> --out <new-dir>` with clang. The 2026-12-30 QEMU/KVM replay on
+scratch-corrected public-seed kernel
+`c52fbda1bab8003bcf389c41bc85ca051fff732f8a205a4beef6fa51959ab713`
+passed 512-, 513-, 1024-, and 4096-byte writes and expected trap cases for
+4097 bytes and a range crossing the user-window limit. The probe checked
+exact serial chunks and no payload on either rejection. The existing
+write rejection probe also passed. Logs and reports are in
+`~/Workspace/scratch/2026-12-30_codex_os_r23/`.
