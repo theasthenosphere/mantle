@@ -495,6 +495,11 @@ def _make_binary_float_mapper(
         dst = ctx.phys(dest)
         l = ctx.phys(lhs)
         r = ctx.phys(rhs)
+        # The two-operand form first copies lhs to dst. If dst aliases rhs,
+        # that copy would destroy the original right operand. Fail closed
+        # until lowering has a register allocated temporary for this case.
+        if dst == r and dst != l:
+            raise ValueError(f"{mkind.name}: destination aliases right operand")
         result: List[Microop] = []
         if dst != l:
             result.append(Microop(

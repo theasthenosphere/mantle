@@ -74,6 +74,7 @@ CODE_VADDR = 0x10000000
 #   [120..127] _FLAGS_SLOT_ADDR (dedicated 8-byte flag save slot; _FLAGS_STACK_TOP = +128)
 #   [128..135] _FLAGS_CF_SLOT_ADDR (post-op RFLAGS slot for CF-only merge; _FLAGS_CF_STACK_TOP = +136)
 #   [144..151] FNEG temporary RAX save (disjoint from virtual GPRs and flags)
+#   [160..175], [176..191] full XMM0/XMM1 saves for GPR float arithmetic
 SCRATCH_BASE = 0x21000000
 _SAVE_VREG0_ADDR = SCRATCH_BASE + 32
 _SAVE_VREG1_ADDR = SCRATCH_BASE + 40
@@ -1813,6 +1814,28 @@ def _encode_function(
                 raise MaterializeError(
                     f"{fn.name}@{mop_idx}: {k.name} expects 2 operands, got {len(ops)}"
                 )
+            if (k in (MicroopKind.FADD, MicroopKind.FSUB, MicroopKind.FMUL, MicroopKind.FDIV)
+                    and ops[0].tag == "reg" and isinstance(ops[0].value, PhysReg)
+                    and ops[0].value.cls is RegClass.GPR):
+                dst_g = _check_gpr(ops[0])
+                src_g = _check_gpr(ops[1])
+                vmap, rplan = _resolve_regs(buf, [dst_g, src_g], [dst_g])
+                hd, hs = vmap.get(dst_g, dst_g), vmap.get(src_g, src_g)
+                # Preserve all 128 bits of both temporary XMM registers.
+                for xmm in (0, 1):
+                    buf.extend((0xF3, 0x0F, 0x7F, _modrm(0, xmm, 4), 0x25))
+                    buf.extend(struct.pack("<I", layout.scratch_base + 160 + 16 * xmm))
+                _emit_sse2_rr(buf, 0x66, 0x6E, 0, hd, w=1)  # MOVQ xmm0, dst
+                _emit_sse2_rr(buf, 0x66, 0x6E, 1, hs, w=1)  # MOVQ xmm1, src
+                op2 = {MicroopKind.FADD: 0x58, MicroopKind.FSUB: 0x5C,
+                       MicroopKind.FMUL: 0x59, MicroopKind.FDIV: 0x5E}[k]
+                _emit_sse2_rr(buf, 0xF2, op2, 0, 1)
+                _emit_sse2_rr(buf, 0x66, 0x7E, 0, hd, w=1)  # MOVQ dst, xmm0
+                for xmm in (0, 1):
+                    buf.extend((0xF3, 0x0F, 0x6F, _modrm(0, xmm, 4), 0x25))
+                    buf.extend(struct.pack("<I", layout.scratch_base + 160 + 16 * xmm))
+                _finish_regs(buf, rplan)
+                continue
             dst_x = _check_xmm(ops[0])
             src_x = _check_xmm(ops[1])
             if k is MicroopKind.FCMP:
