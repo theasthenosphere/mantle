@@ -50,6 +50,7 @@ def materialize_dropin_binary(
     process_auxv: bool = False,
     process_random: Optional[bytes] = None,
     process_image_auxv: bool = False,
+    process_execfn: Optional[str] = None,
 ) -> bytes:
     """Auto-detect and lift an ELF64/PE32+ binary, then return native ELF64 bytes.
 
@@ -80,4 +81,5 @@ def materialize_dropin_binary(
         crate, entry, args, os_profile=os_profile, process_argv=process_argv,
         process_env=process_env, process_auxv=process_auxv,
         process_random=process_random, process_image_auxv=process_image_auxv,
+        process_execfn=process_execfn,
     )

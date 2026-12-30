@@ -1446,3 +1446,22 @@ Run `tools/probe_mantleos_process_image_auxv_guest.py --os-root <os>
 header, entry and auxiliary entries in QEMU. The second boot checks the
 disabled option. This supplies generated-image metadata only and does not
 implement a dynamic linker or a general Linux process ABI.
+
+### Bounded static process AT_EXECFN
+
+With `process_argv` and `process_auxv=True`, pass `process_execfn` to
+add AT_EXECFN (31), pointing to a NUL terminated string in the startup
+stack page. The value must be a nonempty ASCII string of at most 64 bytes
+without embedded NUL. The same option is available through
+`native_dropin.materialize_dropin_binary` and can coexist with image
+metadata and caller supplied random bytes. Omitting it preserves the
+existing startup frame.
+
+The caller supplies the name; the materializer does not resolve a filesystem
+path or verify that it names the generated image. This does not implement
+kernel execve, a dynamic linker, or general Linux process startup.
+
+Run `tools/probe_mantleos_process_execfn_guest.py --os-root <os> --kernel
+<kernel.elf> --out <new-dir>` for the static ELF drop-in QEMU probe. It checks
+both the supplied name and the missing entry path, including stdout, exit,
+kernel resumption and fault checks.

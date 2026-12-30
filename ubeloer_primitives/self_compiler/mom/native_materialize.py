@@ -2042,7 +2042,8 @@ def _emit_linux_process_syscall(buf: bytearray, layout: _MaterializeLayout) -> N
 
 def _emit_linux_process_start(argv: List[str], env: Optional[List[str]] = None,
                               auxv: bool = False, random_bytes: Optional[bytes] = None,
-                              image_auxv: Optional[Tuple[int, int, int, int]] = None) -> Tuple[bytes, int]:
+                              image_auxv: Optional[Tuple[int, int, int, int]] = None,
+                              execfn: Optional[str] = None) -> Tuple[bytes, int]:
     """Construct a bounded deterministic Linux-style initial stack, then jump."""
     if not isinstance(argv, (list, tuple)) or not 1 <= len(argv) <= 8:
         raise MaterializeError("process_argv must contain 1..8 strings")
@@ -2083,10 +2084,20 @@ def _emit_linux_process_start(argv: List[str], env: Optional[List[str]] = None,
         raise MaterializeError("process_random requires process_auxv and exactly 16 bytes")
     if image_auxv is not None and not auxv:
         raise MaterializeError("image auxiliary entries require process_auxv")
+    encoded_execfn = None
+    if execfn is not None:
+        if not auxv or type(execfn) is not str or not execfn or "\0" in execfn:
+            raise MaterializeError("process_execfn requires process_auxv and a nonempty NUL-free ASCII string")
+        try:
+            encoded_execfn = execfn.encode("ascii") + b"\0"
+        except UnicodeEncodeError as exc:
+            raise MaterializeError("process_execfn requires ASCII") from exc
+        if len(encoded_execfn) > 65:
+            raise MaterializeError("process_execfn must be at most 64 bytes")
     # One page: argc, argv pointers, NULL, envp pointers, NULL, auxv, AT_NULL/0.
     base = MANTLEOS_STACK_TOP - 4096
     data = bytearray(4096)
-    cursor = 8 * (len(encoded) + len(encoded_env) + 5 + (2 if auxv else 0) + (2 if random_bytes is not None else 0) + (8 if image_auxv is not None else 0))
+    cursor = 8 * (len(encoded) + len(encoded_env) + 5 + (2 if auxv else 0) + (2 if random_bytes is not None else 0) + (8 if image_auxv is not None else 0) + (2 if encoded_execfn is not None else 0))
     struct.pack_into("<Q", data, 0, len(encoded))
     for i, raw in enumerate(encoded):
         struct.pack_into("<Q", data, 8 + i * 8, base + cursor)
@@ -2110,6 +2121,11 @@ def _emit_linux_process_start(argv: List[str], env: Optional[List[str]] = None,
             struct.pack_into("<QQ", data, next_aux, 25, base + cursor)  # AT_RANDOM
             data[cursor:cursor + 16] = random_bytes
             cursor += 16
+            next_aux += 16
+        if encoded_execfn is not None:
+            struct.pack_into("<QQ", data, next_aux, 31, base + cursor)  # AT_EXECFN
+            data[cursor:cursor + len(encoded_execfn)] = encoded_execfn
+            cursor += len(encoded_execfn)
     buf = bytearray()
     for offset in range(0, cursor, 8):
         value = int.from_bytes(data[offset:offset + 8], "little")
@@ -2245,6 +2261,7 @@ def materialize_crate_to_elf64(
     process_auxv: bool = False,
     process_random: Optional[bytes] = None,
     process_image_auxv: bool = False,
+    process_execfn: Optional[str] = None,
 ) -> bytes:
     """Materialize a supported MOM MicroopCrate into a standalone x86-64 ELF64 binary.
 
@@ -2279,6 +2296,8 @@ def materialize_crate_to_elf64(
         raise MaterializeError("process_auxv must be boolean and requires process_argv when enabled")
     if type(process_image_auxv) is not bool or (process_image_auxv and not process_auxv):
         raise MaterializeError("process_image_auxv must be boolean and requires process_auxv")
+    if process_execfn is not None and (not process_auxv or process_argv is None):
+        raise MaterializeError("process_execfn requires process_argv and process_auxv")
     if process_random is not None and (not process_auxv or process_argv is None):
         raise MaterializeError("process_random requires process_argv and process_auxv")
     if process_env is not None and process_argv is None:
@@ -2295,7 +2314,7 @@ def materialize_crate_to_elf64(
             code_off = (64 + 56 * phnum + len(MANTLEOS_UBMETA_NOTE) + 15) & ~15
             image_auxv = (layout.code_vaddr + 64, 56, phnum, layout.code_vaddr + code_off)
         start_stub, start_call_pos = _emit_linux_process_start(
-            process_argv, process_env, process_auxv, process_random, image_auxv)
+            process_argv, process_env, process_auxv, process_random, image_auxv, process_execfn)
     else:
         start_stub, start_call_pos = _emit_start_harness(crate.target, call_args, layout=layout)
 
