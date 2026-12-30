@@ -1,5 +1,6 @@
 """Tests for the guest gate's drop-in input path. No QEMU is required."""
 import hashlib
+import os
 import subprocess
 import sys
 import tempfile
@@ -11,6 +12,40 @@ from ubeloer_primitives.self_compiler.mom.pe_lifter import build_minimal_pe32plu
 
 
 class DropinGuestTests(unittest.TestCase):
+    def test_oversized_input_rejected_before_snapshot(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            source = root / "large.bin"
+            with source.open("wb") as f:
+                f.truncate(64 * 1024 * 1024 + 1)
+            out = root / "out"
+            out.mkdir()
+            with self.assertRaisesRegex(ValueError, "exceeds maximum size"):
+                gate.materialize_guest_input(source, "main", [], None, out)
+            self.assertEqual(list(out.iterdir()), [])
+
+    def test_fifo_rejected_without_waiting_for_writer(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            os.mkfifo(root / "input")
+            (root / "out").mkdir()
+            # Run in a child so a regression cannot hang the test runner.
+            code = """
+from pathlib import Path
+import sys
+from tools.test_mantleos_binary_vertical import materialize_guest_input
+root = Path(sys.argv[1])
+try:
+    materialize_guest_input(root / 'input', 'main', [], None, root / 'out')
+except ValueError as exc:
+    if 'regular file' not in str(exc):
+        raise
+else:
+    raise SystemExit('FIFO accepted')
+"""
+            subprocess.run([sys.executable, "-c", code, td], cwd=gate.ROOT, check=True, timeout=5)
+            self.assertEqual(list((root / "out").iterdir()), [])
+
     def test_pe_snapshot_and_artifact_provenance(self):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)

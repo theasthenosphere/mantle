@@ -29,6 +29,11 @@ import time
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
+if __package__:
+    from .mantle_dropin import _read_binary
+else:
+    from mantle_dropin import _read_binary
+
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_COMPILER = ROOT / "ubeloer_primitives/self_compiler/bootstrap/seeds/rc2.seed"
 CONTROL_SOURCE = """{fn: main}
@@ -170,7 +175,7 @@ def materialize_guest_input(binary: Path, entry: str, entry_args: List[str],
     """Snapshot the input and materialize that snapshot into a new guest ELF."""
     source = binary.resolve(strict=True)
     snapshot = out / "dropped-in.bin"
-    data = source.read_bytes()
+    data = _read_binary(str(source))
     with snapshot.open("xb") as f:
         f.write(data)
     artifact = out / "dropped-in.elf"
@@ -560,7 +565,7 @@ def main() -> int:
                 args.input_binary, args.input_entry, args.input_arg, args.input_data_base, out,
                 args.input_process_arg, args.input_process_env
             )
-        except OSError as exc:
+        except (OSError, ValueError) as exc:
             return report_failure(out, f"cannot materialize drop-in: {exc}",
                                   {"input_path": str(args.input_binary)})
         if artifact is None:

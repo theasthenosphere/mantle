@@ -13,7 +13,7 @@ from test_native_modules import vec
 
 def close_vector(values, tolerance=1e-8):
     return "\n".join(
-        f"if out[{i}] < {v-tolerance:.12f} || out[{i}] > {v+tolerance:.12f} {{ return false; }}"
+        f"if out[{i}] - out[{i}] != 0.0 || out[{i}] < {v-tolerance:.12f} || out[{i}] > {v+tolerance:.12f} {{ return false; }}"
         for i, v in enumerate(values))
 
 
@@ -22,6 +22,15 @@ def generate():
     def add(name, body):
         cases.append((name, f"fn {name}() -> bool {{\n{body}\n}}"))
 
+    add("comparison_rejects_nan", """
+let mut out: Vec<f64> = Vec::new(); out.push(0.0);
+if !close_probe(&out) { return false; }
+let zero: f64 = 0.0;
+out[0] = zero / zero;
+if close_probe(&out) { return false; }
+out[0] = 1.0 / zero;
+!close_probe(&out)
+""")
     add("exp_bounds", """
 if native_inference::infer_exp_negative(-81.0) != 0.0 { return false; }
 if native_inference::infer_exp_negative(0.0) != 1.0 { return false; }
@@ -142,7 +151,8 @@ native_inference::infer_multihead_block(&x, &empty, 2, 0, 2, 0.00001).is_none()
     names = [name for name, _ in cases]
     main = "fn main() -> i32 {\n" + "\n".join(
         f"if !{name}() {{ return {i+1}; }}" for i, name in enumerate(names)) + "\n0\n}"
-    return "\n".join(source for _, source in cases) + "\n" + main, names
+    probe = f"fn close_probe(out: &Vec<f64>) -> bool {{\n{close_vector([0.0])}\ntrue\n}}"
+    return probe + "\n" + "\n".join(source for _, source in cases) + "\n" + main, names
 
 
 def main():
