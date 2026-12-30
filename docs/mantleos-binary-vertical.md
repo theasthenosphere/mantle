@@ -1878,3 +1878,20 @@ trap before output. The probe exited 0. Reports and serial logs are in
 This is a bounded stdout adapter. Separate writes do not establish Linux
 writev atomicity or partial-write/error semantics. Range checks cover the
 configured user window; they do not independently validate page mappings.
+
+### Empty stdout writes
+
+The MantleOS process adapter returns zero for Linux write(1, buffer, 0)
+without accessing the buffer or invoking the kernel write ABI. Descriptor and
+length checks still precede this path. Nonempty writes retain their existing
+range checks and 512-byte limit. The shared write resume path restores flags
+and the Linux syscall return register conventions.
+
+Run `tools/probe_mantleos_write_empty_guest.py --os-root <os> --kernel
+<kernel.elf> --out <new-dir>` with clang. The probe checks null and
+out-of-window pointers at length zero and a four-byte nonempty control.
+On 2026-12-30 the scratch-corrected public-seed kernel
+`c52fbda1bab8003bcf389c41bc85ca051fff732f8a205a4beef6fa51959ab713`
+passed all three QEMU/KVM boots with exit 42 and zero faults. The probe
+exited 0. Logs are in
+`~/Workspace/scratch/2026-12-30_codex_os_r22/probe/`.

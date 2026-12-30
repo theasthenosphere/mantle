@@ -2356,6 +2356,11 @@ def _emit_linux_process_syscall(buf: bytearray, layout: _MaterializeLayout) -> N
     buf.extend((0x48, 0x81, 0xFA))
     buf.extend(struct.pack("<I", 512))  # cmp rdx,512
     reject_if(0x87)  # ja
+    # A zero-byte write succeeds without touching the supplied buffer.
+    buf.extend((0x48, 0x85, 0xD2, 0x75, 0x07))  # test rdx,rdx; jnz nonempty
+    buf.extend((0x31, 0xC0, 0xE9))  # xor eax,eax; jmp write resume
+    empty_write_fix = len(buf)
+    buf.extend(b"\x00" * 4)
     buf.extend((0x48, 0x81, 0xFE))
     buf.extend(struct.pack("<I", MANTLEOS_CODE_VADDR))  # cmp rsi,lower
     reject_if(0x82)  # jb
@@ -2392,7 +2397,8 @@ def _emit_linux_process_syscall(buf: bytearray, layout: _MaterializeLayout) -> N
     buf.extend(b"\x00" * 4)
     done_at = len(buf)
     for pos, target in [(group_exit_fix, exit_at), (writev_fix, writev_at),
-                        (writev_resume_fix, write_resume_at), (write_fix, write_at), (exit_fix, exit_at),
+                        (writev_resume_fix, write_resume_at), (empty_write_fix, write_resume_at),
+                        (write_fix, write_at), (exit_fix, exit_at),
                         (resume_fix, done_at), (done_fix, done_at)] + [
         (pos, trap_at) for pos in failures
     ]:
