@@ -1753,3 +1753,29 @@ Logs and guest reports are under
 `repro-two-fixes.log` and `public-seed-guest/`.
 This establishes a scratch build and the bounded guest probe only. It does
 not update the kernel generator or its pinned input manifest.
+
+### Fail-closed syscall rejection in the guest
+
+Run `tools/probe_mantleos_write_rejection_guest.py --os-root <os> --kernel
+<kernel.elf> --out <new-dir>` to check the bounded adapter's rejection
+paths. The compiled static ELF requests a 513-byte write, descriptor 2,
+an unsupported syscall number, a null buffer, and a buffer crossing the
+user-window upper bound. Each case must produce a failing guest gate with
+one invalid-opcode fault and no exit marker. The probe maps the reported
+fault RIP back into the generated executable load and verifies the UD2
+instruction bytes. It also checks the input, artifact, sidecar and kernel
+hashes. These expected gate failures make the probe succeed only when the
+specified rejection evidence is present.
+
+On 2026-12-30 all five QEMU/KVM cases produced the expected fault and gate
+exit 1. The probe exited 0. The kernel was the scratch-corrected public-seed
+build described above, SHA-256
+`c52fbda1bab8003bcf389c41bc85ca051fff732f8a205a4beef6fa51959ab713`.
+Input SHA-256 was
+`449d4aabf4b51917e0585da0ef856c66746b9ccdb639d4bf950bdf991ac64e8f`.
+Reports and serial logs are in
+`~/Workspace/scratch/2026-12-30_codex_os_r16/rejections/`.
+
+This verifies the adapter's trap behavior for these inputs. The normal
+gate stops at a rejection and does not establish kernel or shell recovery
+after a fault. These requests do not return Linux errno values.
