@@ -984,12 +984,22 @@ pub fn chain_snapshot_adopt_fork_supply_policy_ed25519(snapshot: &Vec<u8>,
         &mut staged_b, &mut staged_n, &mut staged_registry) {
         Some(m) => m, None => { return None; },
     };
+    chain_adopt_loaded_fork_supply_policy_ed25519(base, current_height, chain_id, target,
+        registry, records, expected_supply, max_timestamp, max_step, head, balances, nonces,
+        &mut staged_head, &mut staged_b, &mut staged_n, &staged_registry)
+}
+
+fn chain_adopt_loaded_fork_supply_policy_ed25519(base: [u64; 2], current_height: u64,
+    chain_id: u64, target: &[u32; 8], registry: &Vec<u8>, records: &Vec<u8>,
+    expected_supply: u64, max_timestamp: u64, max_step: u64, head: &mut [u32; 8],
+    balances: &mut Vec<u64>, nonces: &mut Vec<u64>, staged_head: &mut [u32; 8],
+    staged_b: &mut Vec<u64>, staged_n: &mut Vec<u64>, staged_registry: &Vec<u8>) -> Option<[u64; 2]> {
     if base[0] > current_height || staged_b.len() != balances.len() ||
-       staged_registry.len() != registry.len() || !chain_supply_matches(&staged_b, expected_supply) {
+       staged_registry.len() != registry.len() || !chain_supply_matches(staged_b, expected_supply) {
         return None;
     }
     if base[0] == current_height {
-        if !native_ledger::ledger_equal(&staged_head, head) { return None; }
+        if !native_ledger::ledger_equal(staged_head, head) { return None; }
         let mut account: usize = 0;
         while account < balances.len() {
             if staged_b[account] != balances[account] || staged_n[account] != nonces[account] {
@@ -1003,13 +1013,13 @@ pub fn chain_snapshot_adopt_fork_supply_policy_ed25519(snapshot: &Vec<u8>,
         if staged_registry[i] != registry[i] { return None; }
         i = i + 1;
     }
-    let candidate = match chain_replay_ed25519_time_policy(&mut staged_b, &mut staged_n,
-        &mut staged_head, chain_id, base[0], base[1], target, &staged_registry, records,
+    let candidate = match chain_replay_ed25519_time_policy(staged_b, staged_n,
+        staged_head, chain_id, base[0], base[1], target, staged_registry, records,
         max_timestamp, max_step) {
         Some(m) => m, None => { return None; },
     };
-    if !chain_supply_matches(&staged_b, expected_supply) ||
-       !chain_prefer_tip(candidate[0], &staged_head, current_height, head) { return None; }
+    if !chain_supply_matches(staged_b, expected_supply) ||
+       !chain_prefer_tip(candidate[0], staged_head, current_height, head) { return None; }
     i = 0;
     while i < balances.len() { balances[i] = staged_b[i]; nonces[i] = staged_n[i]; i = i + 1; }
     i = 0;
@@ -1047,9 +1057,14 @@ pub fn chain_snapshot_adopt_fork_anchored_supply_policy_ed25519(
         Some(m) => m, None => { return None; },
     };
     if base[0] == tip[0] && base[1] != tip[1] { return None; }
-    let candidate = match chain_snapshot_adopt_fork_supply_policy_ed25519(ancestor,
-        ancestor_digest, chain_id, tip[0], target, &registry, records, expected_supply,
-        max_timestamp, max_step, &mut head, &mut balances, &mut nonces) {
+    if balances.len() != nonces.len() || balances.len() > 65536 ||
+       registry.len() != balances.len() * 32 || !chain_supply_matches(&balances, expected_supply) {
+        return None;
+    }
+    let candidate = match chain_adopt_loaded_fork_supply_policy_ed25519(base, tip[0],
+        chain_id, target, &registry, records, expected_supply, max_timestamp, max_step,
+        &mut head, &mut balances, &mut nonces, &mut ancestor_head, &mut ancestor_b,
+        &mut ancestor_n, &ancestor_r) {
         Some(m) => m, None => { return None; },
     };
     chain_snapshot_encode(chain_id, candidate[0], candidate[1], &head, &balances, &nonces, &registry)
