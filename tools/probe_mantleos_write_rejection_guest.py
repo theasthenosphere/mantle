@@ -123,7 +123,9 @@ def adapter_traps(path: Path) -> list[tuple[int, int]]:
                     or code[write + 17:write + 19] != b"\x0f\x87"):
                 raise ValueError("unexpected write guards")
             cursor = write + 23
+            empty_resume = None
             if code[cursor:cursor + 8] == bytes.fromhex("48 85 d2 75 07 31 c0 e9"):
+                empty_resume = cursor + 12 + struct.unpack_from("<i", code, cursor + 8)[0]
                 cursor += 12
             if (code[cursor:cursor + 7] != bytes.fromhex("48 81 fe 00 00 00 04")
                     or code[cursor + 7:cursor + 9] != b"\x0f\x82"
@@ -131,6 +133,9 @@ def adapter_traps(path: Path) -> list[tuple[int, int]]:
                         "49 bb 00 00 1f 04 00 00 00 00 49 29 d3 4c 39 de")
                     or code[cursor + 29:cursor + 31] != b"\x0f\x87"):
                 raise ValueError("unexpected write buffer guards")
+            if (code[cursor + 35:cursor + 42] != bytes.fromhex("b8 01 00 00 00 cd 80")
+                    or (empty_resume is not None and empty_resume != cursor + 42)):
+                raise ValueError("unexpected write resume target")
             branch_ends = (write + 10, write + 23, cursor + 13, cursor + 35)
             targets = [end + struct.unpack_from("<i", code, end - 4)[0] for end in branch_ends]
             if len(set(targets)) != 1 or code[targets[0]:targets[0] + 2] != b"\x0f\x0b":
