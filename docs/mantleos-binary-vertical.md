@@ -1415,3 +1415,18 @@ The opt-in guest probe is
 `tools/probe_mantleos_process_auxv_guest.py --os-root <os> --kernel <kernel> --out <new-dir>`.
 It checks the vector in a lifted static ELF and exercises missing environment
 and disabled-vector rejection paths through the QEMU guest gate.
+
+### Bounded static process AT_RANDOM
+
+With `process_argv` and `process_auxv=True`, the optional
+`process_random` argument accepts exactly 16 immutable bytes. The startup
+frame includes an AT_RANDOM (25) entry pointing to an aligned copy of those
+bytes in the reserved stack page, followed by AT_NULL. Omitting the argument
+preserves the existing frame. Invalid values and use outside the explicit
+process/auxv mode fail materialization.
+
+The caller supplies the bytes. This interface provides no entropy source,
+kernel randomness service, or security guarantee. The bytes are embedded in
+the executable and should be treated as public. The opt-in guest probe
+`tools/probe_mantleos_process_random_guest.py` checks both the supplied
+bytes and the missing-entry path through the QEMU binary vertical gate.

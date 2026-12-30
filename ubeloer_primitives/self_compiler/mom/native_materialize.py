@@ -2001,7 +2001,7 @@ def _emit_linux_process_syscall(buf: bytearray, layout: _MaterializeLayout) -> N
 
 
 def _emit_linux_process_start(argv: List[str], env: Optional[List[str]] = None,
-                              auxv: bool = False) -> Tuple[bytes, int]:
+                              auxv: bool = False, random_bytes: Optional[bytes] = None) -> Tuple[bytes, int]:
     """Construct a bounded deterministic Linux-style initial stack, then jump."""
     if not isinstance(argv, (list, tuple)) or not 1 <= len(argv) <= 8:
         raise MaterializeError("process_argv must contain 1..8 strings")
@@ -2038,10 +2038,12 @@ def _emit_linux_process_start(argv: List[str], env: Optional[List[str]] = None,
         encoded_env.append(raw + b"\0")
     if type(auxv) is not bool:
         raise MaterializeError("process_auxv must be a boolean")
+    if random_bytes is not None and (not auxv or type(random_bytes) is not bytes or len(random_bytes) != 16):
+        raise MaterializeError("process_random requires process_auxv and exactly 16 bytes")
     # One page: argc, argv pointers, NULL, envp pointers, NULL, auxv, AT_NULL/0.
     base = MANTLEOS_STACK_TOP - 4096
     data = bytearray(4096)
-    cursor = 8 * (len(encoded) + len(encoded_env) + 5 + (2 if auxv else 0))
+    cursor = 8 * (len(encoded) + len(encoded_env) + 5 + (2 if auxv else 0) + (2 if random_bytes is not None else 0))
     struct.pack_into("<Q", data, 0, len(encoded))
     for i, raw in enumerate(encoded):
         struct.pack_into("<Q", data, 8 + i * 8, base + cursor)
@@ -2052,8 +2054,13 @@ def _emit_linux_process_start(argv: List[str], env: Optional[List[str]] = None,
         data[cursor:cursor + len(raw)] = raw
         cursor += len(raw)
     if auxv:
-        # AT_PAGESZ is the only supported non-terminating auxiliary entry.
-        struct.pack_into("<QQ", data, 8 * (len(encoded) + len(encoded_env) + 3), 6, 4096)
+        aux_offset = 8 * (len(encoded) + len(encoded_env) + 3)
+        struct.pack_into("<QQ", data, aux_offset, 6, 4096)  # AT_PAGESZ
+        if random_bytes is not None:
+            cursor = (cursor + 7) & ~7
+            struct.pack_into("<QQ", data, aux_offset + 16, 25, base + cursor)  # AT_RANDOM
+            data[cursor:cursor + 16] = random_bytes
+            cursor += 16
     buf = bytearray()
     for offset in range(0, cursor, 8):
         value = int.from_bytes(data[offset:offset + 8], "little")
@@ -2187,6 +2194,7 @@ def materialize_crate_to_elf64(
     process_argv: Optional[List[str]] = None,
     process_env: Optional[List[str]] = None,
     process_auxv: bool = False,
+    process_random: Optional[bytes] = None,
 ) -> bytes:
     """Materialize a supported MOM MicroopCrate into a standalone x86-64 ELF64 binary.
 
@@ -2219,13 +2227,15 @@ def materialize_crate_to_elf64(
     call_args = _validate_entry_args(args)
     if type(process_auxv) is not bool or (process_auxv and process_argv is None):
         raise MaterializeError("process_auxv must be boolean and requires process_argv when enabled")
+    if process_random is not None and (not process_auxv or process_argv is None):
+        raise MaterializeError("process_random requires process_argv and process_auxv")
     if process_env is not None and process_argv is None:
         raise MaterializeError("process_env requires process_argv")
     if process_argv is not None:
         if os_profile != "mantleos" or crate.target is not Target.X86_64Linux or call_args:
             raise MaterializeError("process_argv requires MantleOS Linux x86-64 target and no function args")
         layout = replace(layout, process_start=True)
-        start_stub, start_call_pos = _emit_linux_process_start(process_argv, process_env, process_auxv)
+        start_stub, start_call_pos = _emit_linux_process_start(process_argv, process_env, process_auxv, process_random)
     else:
         start_stub, start_call_pos = _emit_start_harness(crate.target, call_args, layout=layout)
 
