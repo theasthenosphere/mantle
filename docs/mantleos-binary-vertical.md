@@ -902,6 +902,32 @@ Reports, both images, source, disassembly and serial logs are in
 The fixture has one relative data relocation and uses the materializer's
 function harness. Dynamic imports and process startup remain outside this probe.
 
+### Guest execution with a stripped switch table
+
+The opt-in probe strips a static PIE containing an eight case integer switch.
+It checks that the entry, code and read-only table survive stripping, then
+runs each case and the default through the discovered `_start` function.
+The table targets are checked against the executable text range.
+
+```bash
+python3 tools/probe_mantleos_stripped_switch_guest.py \
+  --os-root /path/to/os --kernel /path/to/kernel.elf --out /path/to/new-run
+```
+
+On 2026-12-30 ten QEMU/KVM boots passed with zero faults and successful
+shell challenges. With operands 12 and 5, cases 0 through 7 returned
+17, 7, 60, 9, 13, 29, 1 and 24. Inputs -1 and 8 returned -1.
+The kernel SHA-256 was
+`d27d205f964f9c8c66f5802186c04ecf9cb6110baeddf3fb06d9b86c467ab80b`.
+The stripped ELF SHA-256 was
+`5a7c427df977685da003aa8feecf20f2be35b4b016db917a743369915e6094af`.
+The original ELF SHA-256 was
+`e606f4a09e7d87221981f42c3ceb8ad56d6c2109d94b0760bf0a611237b92f7a`.
+Reports, images, source, disassembly and serial logs are in
+`~/Workspace/scratch/2026-12-30_codex_os-stripped-switch-guest/`.
+This covers the selected read-only table and function harness. General indirect
+jumps and process startup remain outside the probe.
+
 ### 2.2 Recorded Linux-compat admission experiment (local untracked, 2026-12-18)
 
 The local Mantle checkout also contains an untracked
