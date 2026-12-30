@@ -1,59 +1,106 @@
 """Position-independent x86-64 body for the bounded MantleOS writev adapter.
 
-The body validates all vectors before issuing ABI-v1 stdout writes. It uses
-RAX/RDI/RSI/RDX/R8/R9/R10/R11. The caller saves and restores the argument and
-temporary registers. Addresses describe the MantleOS user window.
+Validate all vectors before issuing ABI-v1 stdout writes. The caller saves
+argument and temporary registers. Addresses describe the MantleOS user window.
 """
-# Instructions assembled from the Intel-syntax operations shown alongside each
-# byte sequence. Relative branches remain internal to this body.
-WRITEV_BODY = b"".join((
-    bytes.fromhex("4883ff01"),  # cmp    rdi,0x1
-    bytes.fromhex("0f85a9000000"),  # jne    b3 <bad>
-    bytes.fromhex("4883fa01"),  # cmp    rdx,0x1
-    bytes.fromhex("0f829f000000"),  # jb     b3 <bad>
-    bytes.fromhex("4883fa04"),  # cmp    rdx,0x4
-    bytes.fromhex("0f8795000000"),  # ja     b3 <bad>
-    bytes.fromhex("4881fe00000004"),  # cmp    rsi,0x4000000
-    bytes.fromhex("0f8288000000"),  # jb     b3 <bad>
-    bytes.fromhex("49c7c300001f04"),  # mov    r11,0x41f0000
-    bytes.fromhex("4889d0"),  # mov    rax,rdx
-    bytes.fromhex("48c1e004"),  # shl    rax,0x4
-    bytes.fromhex("4929c3"),  # sub    r11,rax
-    bytes.fromhex("4c39de"),  # cmp    rsi,r11
-    bytes.fromhex("7772"),  # ja     b3 <bad>
-    bytes.fromhex("4989f0"),  # mov    r8,rsi
-    bytes.fromhex("4989d1"),  # mov    r9,rdx
-    bytes.fromhex("4889f7"),  # mov    rdi,rsi
-    bytes.fromhex("4889d0"),  # mov    rax,rdx
-    bytes.fromhex("4531d2"),  # xor    r10d,r10d
-    bytes.fromhex("488b37"),  # mov    rsi,QWORD PTR [rdi]
-    bytes.fromhex("488b5708"),  # mov    rdx,QWORD PTR [rdi+0x8]
-    bytes.fromhex("4881fa00020000"),  # cmp    rdx,0x200
-    bytes.fromhex("7753"),  # ja     b3 <bad>
-    bytes.fromhex("4901d2"),  # add    r10,rdx
-    bytes.fromhex("4981fa00020000"),  # cmp    r10,0x200
-    bytes.fromhex("7747"),  # ja     b3 <bad>
-    bytes.fromhex("4881fe00000004"),  # cmp    rsi,0x4000000
-    bytes.fromhex("723e"),  # jb     b3 <bad>
-    bytes.fromhex("49c7c300001f04"),  # mov    r11,0x41f0000
-    bytes.fromhex("4929d3"),  # sub    r11,rdx
-    bytes.fromhex("4c39de"),  # cmp    rsi,r11
-    bytes.fromhex("772f"),  # ja     b3 <bad>
-    bytes.fromhex("4883c710"),  # add    rdi,0x10
-    bytes.fromhex("48ffc8"),  # dec    rax
-    bytes.fromhex("75c3"),  # jne    50 <validate>
-    bytes.fromhex("498b30"),  # mov    rsi,QWORD PTR [r8]
-    bytes.fromhex("498b5008"),  # mov    rdx,QWORD PTR [r8+0x8]
-    bytes.fromhex("bf01000000"),  # mov    edi,0x1
-    bytes.fromhex("b801000000"),  # mov    eax,0x1
-    bytes.fromhex("cd80"),  # int    0x80
-    bytes.fromhex("4839d0"),  # cmp    rax,rdx
-    bytes.fromhex("750e"),  # jne    b3 <bad>
-    bytes.fromhex("4983c010"),  # add    r8,0x10
-    bytes.fromhex("49ffc9"),  # dec    r9
-    bytes.fromhex("75df"),  # jne    8d <write_loop>
-    bytes.fromhex("4c89d0"),  # mov    rax,r10
-    bytes.fromhex("eb02"),  # jmp    b5 <success>
-    bytes.fromhex("0f0b"),  # ud2
-    bytes.fromhex("90"),  # nop
-))
+from __future__ import annotations
+
+import struct
+
+
+class _Code:
+    """Emit fixed instructions and resolve internal x86 relative branches."""
+
+    _CONDITIONS = {"b": 2, "ne": 5, "a": 7}
+
+    def __init__(self):
+        self.code = bytearray()
+        self.labels: dict[str, int] = {}
+        self.fixups: list[tuple[int, int, str]] = []
+
+    def emit(self, hex_bytes: str) -> None:
+        self.code.extend(bytes.fromhex(hex_bytes))
+
+    def label(self, name: str) -> None:
+        if name in self.labels:
+            raise ValueError(f"duplicate label {name}")
+        self.labels[name] = len(self.code)
+
+    def branch(self, condition: str, target: str, *, short: bool = False) -> None:
+        if condition == "always":
+            self.code.append(0xEB if short else 0xE9)
+        elif short:
+            self.code.append(0x70 + self._CONDITIONS[condition])
+        else:
+            self.code.extend((0x0F, 0x80 + self._CONDITIONS[condition]))
+        width = 1 if short else 4
+        self.fixups.append((len(self.code), width, target))
+        self.code.extend(bytes(width))
+
+    def finish(self) -> bytes:
+        for offset, width, target in self.fixups:
+            displacement = self.labels[target] - (offset + width)
+            struct.pack_into("<b" if width == 1 else "<i", self.code, offset, displacement)
+        return bytes(self.code)
+
+
+def emit_writev_body() -> bytes:
+    c = _Code()
+    # stdout, 1..4 vectors, and the entire vector table in the user window.
+    c.emit("48 83 ff 01")                 # cmp rdi,1
+    c.branch("ne", "bad")
+    c.emit("48 83 fa 01")                 # cmp rdx,1
+    c.branch("b", "bad")
+    c.emit("48 83 fa 04")                 # cmp rdx,4
+    c.branch("a", "bad")
+    c.emit("48 81 fe 00 00 00 04")        # cmp rsi,0x4000000
+    c.branch("b", "bad")
+    c.emit("49 c7 c3 00 00 1f 04")        # mov r11,0x41f0000
+    c.emit("48 89 d0")                    # mov rax,rdx
+    c.emit("48 c1 e0 04")                 # shl rax,4
+    c.emit("49 29 c3")                    # sub r11,rax
+    c.emit("4c 39 de")                    # cmp rsi,r11
+    c.branch("a", "bad", short=True)
+    c.emit("49 89 f0")                    # mov r8,rsi: original table
+    c.emit("49 89 d1")                    # mov r9,rdx: vector count
+    c.emit("48 89 f7")                    # mov rdi,rsi: validation cursor
+    c.emit("48 89 d0")                    # mov rax,rdx: validation count
+    c.emit("45 31 d2")                    # xor r10d,r10d: byte total
+    c.label("validate")
+    c.emit("48 8b 37")                    # mov rsi,[rdi]
+    c.emit("48 8b 57 08")                 # mov rdx,[rdi+8]
+    c.emit("48 81 fa 00 02 00 00")        # cmp rdx,512
+    c.branch("a", "bad", short=True)
+    c.emit("49 01 d2")                    # add r10,rdx
+    c.emit("49 81 fa 00 02 00 00")        # cmp r10,512
+    c.branch("a", "bad", short=True)
+    c.emit("48 81 fe 00 00 00 04")        # cmp rsi,0x4000000
+    c.branch("b", "bad", short=True)
+    c.emit("49 c7 c3 00 00 1f 04")        # mov r11,0x41f0000
+    c.emit("49 29 d3")                    # sub r11,rdx
+    c.emit("4c 39 de")                    # cmp rsi,r11
+    c.branch("a", "bad", short=True)
+    c.emit("48 83 c7 10")                 # add rdi,16
+    c.emit("48 ff c8")                    # dec rax
+    c.branch("ne", "validate", short=True)
+    c.label("write_loop")
+    c.emit("49 8b 30")                    # mov rsi,[r8]
+    c.emit("49 8b 50 08")                 # mov rdx,[r8+8]
+    c.emit("bf 01 00 00 00")              # mov edi,1
+    c.emit("b8 01 00 00 00")              # mov eax,1
+    c.emit("cd 80")                       # int 0x80
+    c.emit("48 39 d0")                    # cmp rax,rdx
+    c.branch("ne", "bad", short=True)
+    c.emit("49 83 c0 10")                 # add r8,16
+    c.emit("49 ff c9")                    # dec r9
+    c.branch("ne", "write_loop", short=True)
+    c.emit("4c 89 d0")                    # mov rax,r10
+    c.branch("always", "success", short=True)
+    c.label("bad")
+    c.emit("0f 0b")                       # ud2
+    c.label("success")
+    c.emit("90")                          # nop
+    return c.finish()
+
+
+WRITEV_BODY = emit_writev_body()
