@@ -54,6 +54,47 @@ def _to_i64(value: int) -> int:
     return value - (1 << 64) if value >= (1 << 63) else value
 
 
+def _gpr_float_result(kind: MicroopKind, lhs: int, rhs: int) -> int:
+    """Compute scalar SSE2 binary64 results from GPR bit patterns.
+
+    Select and quiet NaNs explicitly because Python arithmetic can choose a
+    different operand's payload, especially for commutative operations.
+    """
+    lhs &= _MASK64
+    rhs &= _MASK64
+    magnitude = (1 << 63) - 1
+    infinity = 0x7FF0000000000000
+    quiet = 0x0008000000000000
+    for bits in (lhs, rhs):
+        if (bits & magnitude) > infinity:
+            return bits | quiet
+    a_mag, b_mag = lhs & magnitude, rhs & magnitude
+    different_signs = bool((lhs ^ rhs) >> 63)
+    invalid = (
+        (kind is MicroopKind.FADD and a_mag == b_mag == infinity and different_signs)
+        or (kind is MicroopKind.FSUB and a_mag == b_mag == infinity and not different_signs)
+        or (kind is MicroopKind.FMUL and
+            ((a_mag == infinity and b_mag == 0) or (b_mag == infinity and a_mag == 0)))
+        or (kind is MicroopKind.FDIV and
+            ((a_mag == b_mag == 0) or (a_mag == b_mag == infinity)))
+    )
+    if invalid:
+        return 0xFFF8000000000000  # SSE2 indefinite quiet NaN
+    if kind is MicroopKind.FDIV and b_mag == 0:
+        return ((lhs ^ rhs) & (1 << 63)) | infinity
+    a = struct.unpack("<d", struct.pack("<Q", lhs))[0]
+    b = struct.unpack("<d", struct.pack("<Q", rhs))[0]
+    if kind is MicroopKind.FADD:
+        result = a + b
+    elif kind is MicroopKind.FSUB:
+        result = a - b
+    elif kind is MicroopKind.FMUL:
+        result = a * b
+    else:
+        result = a / b
+    return struct.unpack("<Q", struct.pack("<d", result))[0]
+
+
 # =============================================================================
 # SECTION 1 -- Interpreter State
 # =============================================================================
@@ -572,11 +613,11 @@ class MicroopInterpreter:
 
         # What: Float arithmetic.
         if k == MicroopKind.FADD:
-            return self._binary_xmm(ops, lambda a, b: a + b)
+            return self._binary_float(ops, k, lambda a, b: a + b)
         if k == MicroopKind.FSUB:
-            return self._binary_xmm(ops, lambda a, b: a - b)
+            return self._binary_float(ops, k, lambda a, b: a - b)
         if k == MicroopKind.FMUL:
-            return self._binary_xmm(ops, lambda a, b: a * b)
+            return self._binary_float(ops, k, lambda a, b: a * b)
         if k == MicroopKind.FDIV:
             def _ieee_fdiv(a: float, b: float) -> float:
                 if b == 0.0:
@@ -585,7 +626,7 @@ class MicroopInterpreter:
                     sign = math.copysign(1.0, a) * math.copysign(1.0, b)
                     return math.copysign(math.inf, sign)
                 return a / b
-            return self._binary_xmm(ops, _ieee_fdiv)
+            return self._binary_float(ops, k, _ieee_fdiv)
         if k == MicroopKind.FCVT_I2F:
             if len(ops) != 2:
                 raise MicroopRuntimeError(f"FCVT_I2F expects 2 operands, got {len(ops)}")
@@ -730,6 +771,9 @@ class MicroopInterpreter:
             src = self._resolve_reg(ops[1])
             if dst.cls == RegClass.XMM and src.cls == RegClass.XMM:
                 self._xmms[dst.idx] = self._xmms[src.idx]
+            elif dst.cls == RegClass.GPR or src.cls == RegClass.GPR:
+                self._check_float_gprs(ops, dst, src)
+                self._write_gpr(dst, self._read_gpr(src))
             return None
         if k == MicroopKind.FLOAD:
             dst = self._resolve_reg(ops[0])
@@ -1448,6 +1492,22 @@ class MicroopInterpreter:
             b = self._read_gpr(src)
         self._write_gpr(dst, func(a, b))
         return None
+
+    def _check_float_gprs(self, ops, dst: PhysReg, src: PhysReg) -> None:
+        if (len(ops) != 2 or any(op.tag != "reg" for op in ops) or
+                dst.cls != RegClass.GPR or src.cls != RegClass.GPR or
+                not 0 <= dst.idx < len(self._gprs) or not 0 <= src.idx < len(self._gprs)):
+            raise MicroopRuntimeError("GPR float operation requires two valid GPR operands")
+
+    def _binary_float(self, ops, kind: MicroopKind, func) -> None:
+        dst = self._resolve_reg(ops[0])
+        src = self._resolve_reg(ops[1])
+        if dst.cls == RegClass.GPR or src.cls == RegClass.GPR:
+            self._check_float_gprs(ops, dst, src)
+            result = _gpr_float_result(kind, self._read_gpr(dst), self._read_gpr(src))
+            self._write_gpr(dst, result)
+            return None
+        return self._binary_xmm(ops, func)
 
     def _binary_xmm(self, ops, func) -> None:
         """What: Execute a binary XMM operation."""
