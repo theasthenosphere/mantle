@@ -1781,3 +1781,29 @@ Reports and serial logs are in
 This verifies the adapter's trap behavior for these inputs. The normal
 gate stops at a rejection and does not establish kernel or shell recovery
 after a fault. These requests do not return Linux errno values.
+
+### Initialized data and BSS in one dropped-in process
+
+Run `tools/probe_mantleos_data_bss_start_guest.py --os-root <os> --kernel
+<kernel.elf> --out <new-dir>` with clang and ld installed. The linked static
+ELF loads and updates an initialized writable cell, reads it back, verifies
+that an adjacent BSS cell starts at zero, writes the updated value to BSS,
+and writes that cell to stdout. The probe checks the input sections, the
+generated writable load's initial bytes, guest output, and artifact hashes.
+Two builds exercise positive and negative values.
+
+On 2026-12-30 both QEMU/KVM boots exited 42 with zero faults and successful
+shell challenges and kernel resumption. The outputs were the little-endian
+64-bit values 42 and -10. The scratch-corrected public-seed kernel SHA-256
+was `c52fbda1bab8003bcf389c41bc85ca051fff732f8a205a4beef6fa51959ab713`.
+Input hashes were
+`991618926092621fbf605684df0d2b2730fa5c726301f5055bbadafcef25dcf6`
+and `2bb0ad7e444c40dcd465f0e13bcce97393054a12c795bf6dd151ffe38ec09aba`.
+Generated ELF hashes were
+`f9cdd47718a4ecd719c213e2400cc3efdd484f1de70a3943d54ca1693e7ac7fc`
+and `1c7ee810339fa2d42d8c5ab3695b5fe10a420c30c5aef0c51307f1a4129940ab`.
+Reports and serial logs are in
+`~/Workspace/scratch/2026-12-30_codex_os_r17/probe/`.
+
+The fixture uses fixed linked addresses and one writable data segment.
+This probe does not establish arbitrary ELF relocation or dynamic loading.
