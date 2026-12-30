@@ -4710,7 +4710,7 @@ int64_t qdot_table(uint64_t x_pack, int64_t bias) {
             ("fsqrt_arity0", [Microop(MicroopKind.FSQRT, []), Microop(MicroopKind.RET, [])], "expects 2 operands"),
             ("fsqrt_arity1", [Microop(MicroopKind.FSQRT, [xmm0]), Microop(MicroopKind.RET, [])], "expects 2 operands"),
             ("fsqrt_arity3", [Microop(MicroopKind.FSQRT, [xmm0, xmm8, xmm15]), Microop(MicroopKind.RET, [])], "expects 2 operands"),
-            ("fsqrt_dst_gpr", [Microop(MicroopKind.FSQRT, [rax, xmm0]), Microop(MicroopKind.RET, [])], "Expected XMM operand"),
+            ("fsqrt_dst_gpr", [Microop(MicroopKind.FSQRT, [rax, xmm0]), Microop(MicroopKind.RET, [])], "Expected GPR operand"),
             ("fsqrt_src_gpr", [Microop(MicroopKind.FSQRT, [xmm0, rax]), Microop(MicroopKind.RET, [])], "Expected XMM operand"),
             ("fsqrt_dst_stk", [Microop(MicroopKind.FSQRT, [stk0, xmm0]), Microop(MicroopKind.RET, [])], "Expected XMM operand"),
             ("fsqrt_src_imm", [Microop(MicroopKind.FSQRT, [xmm0, Operand.imm(4)]), Microop(MicroopKind.RET, [])], "Expected XMM operand"),

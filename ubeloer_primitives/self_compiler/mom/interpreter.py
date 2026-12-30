@@ -722,6 +722,20 @@ class MicroopInterpreter:
                 raise MicroopRuntimeError(f"FSQRT requires register operands, got {ops!r}")
             dst = self._resolve_reg(ops[0])
             src = self._resolve_reg(ops[1])
+            if dst.cls == RegClass.GPR or src.cls == RegClass.GPR:
+                self._check_float_gprs(ops, dst, src)
+                bits = self._read_gpr(src) & _MASK64
+                magnitude = bits & ((1 << 63) - 1)
+                infinity = 0x7FF0000000000000
+                if magnitude > infinity:
+                    result = bits | 0x0008000000000000
+                elif bits >> 63 and magnitude != 0:
+                    result = 0xFFF8000000000000
+                else:
+                    val = struct.unpack("<d", struct.pack("<Q", bits))[0]
+                    result = struct.unpack("<Q", struct.pack("<d", math.sqrt(val)))[0]
+                self._write_gpr(dst, result)
+                return None
             if dst.cls != RegClass.XMM or not (0 <= dst.idx < len(self._xmms)):
                 raise MicroopRuntimeError(f"FSQRT destination must be XMM0..XMM15, got {dst!r}")
             if src.cls != RegClass.XMM or not (0 <= src.idx < len(self._xmms)):

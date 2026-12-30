@@ -1872,6 +1872,19 @@ def _encode_function(
                 _emit_float_temp_xmms(buf, layout, restore=True)
                 _finish_regs(buf, rplan)
                 continue
+            if (k is MicroopKind.FSQRT and ops[0].tag == "reg" and isinstance(ops[0].value, PhysReg)
+                    and ops[0].value.cls is RegClass.GPR):
+                dst = _check_gpr(ops[0])
+                src = _check_gpr(ops[1])
+                vmap, rplan = _resolve_regs(buf, [src], [dst])
+                hd, hs = vmap.get(dst, dst), vmap.get(src, src)
+                _emit_float_temp_xmms(buf, layout, restore=False)
+                _emit_sse2_rr(buf, 0x66, 0x6E, 0, hs, w=1)
+                _emit_sse2_rr(buf, 0xF2, 0x51, 0, 0)  # SQRTSD xmm0, xmm0
+                _emit_sse2_rr(buf, 0x66, 0x7E, 0, hd, w=1)
+                _emit_float_temp_xmms(buf, layout, restore=True)
+                _finish_regs(buf, rplan)
+                continue
             dst_x = _check_xmm(ops[0])
             src_x = _check_xmm(ops[1])
             if k is MicroopKind.FCMP:
