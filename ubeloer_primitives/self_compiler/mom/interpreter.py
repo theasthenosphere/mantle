@@ -765,6 +765,11 @@ class MicroopInterpreter:
             dst = self._resolve_reg(ops[0])
             if dst.cls == RegClass.XMM:
                 self._xmms[dst.idx] = -self._xmms[dst.idx]
+            elif dst.cls == RegClass.GPR:
+                if len(ops) != 1 or ops[0].tag != "reg" or not 0 <= dst.idx < len(self._gprs):
+                    raise MicroopRuntimeError("FNEG requires one valid GPR operand")
+                # Flip only the sign bit, including for signaling NaNs and zero.
+                self._write_gpr(dst, self._read_gpr(dst) ^ (1 << 63))
             return None
         if k == MicroopKind.FMOV:
             dst = self._resolve_reg(ops[0])
@@ -785,10 +790,30 @@ class MicroopInterpreter:
                 self._write_gpr(dst, int(val))
             return None
         if k == MicroopKind.FSTORE:
-            if len(ops) >= 2 and ops[0].tag == "mem":
-                base_reg, offset = ops[0].value
-                src = self._resolve_reg(ops[1])
-                # What: Float store simplified (not writing to real memory in oracle).
+            if (len(ops) != 2 or ops[0].tag != "mem" or ops[1].tag != "reg" or
+                    not isinstance(ops[1].value, PhysReg)):
+                raise MicroopRuntimeError("FSTORE requires memory and register operands")
+            base, offset = ops[0].value
+            src = ops[1].value
+            if (not isinstance(base, PhysReg) or base.cls != RegClass.GPR or
+                    not 0 <= base.idx <= 19 or not isinstance(offset, int) or
+                    not -(1 << 31) <= offset < (1 << 31)):
+                raise MicroopRuntimeError("FSTORE requires a valid GPR base and signed 32-bit displacement")
+            if src.cls == RegClass.GPR and 0 <= src.idx < len(self._gprs):
+                bits = self._read_gpr(src)
+            elif src.cls == RegClass.XMM and 0 <= src.idx < len(self._xmms):
+                bits = struct.unpack("<Q", struct.pack("<d", self._xmms[src.idx]))[0]
+            else:
+                raise MicroopRuntimeError("FSTORE source must be a valid GPR or XMM register")
+            addr = (self._read_gpr(base) + offset) & _MASK64
+            # The general memory helper ignores unmapped and partial writes.
+            # FSTORE must write all eight bytes or fail without changing memory.
+            mapped = (addr + 8 <= len(self._stack) or
+                      any(start <= addr and addr + 8 <= start + len(buf)
+                          for start, buf in self._heap.items()))
+            if not mapped:
+                raise MicroopRuntimeError("FSTORE address is outside mapped memory")
+            self._write_mem(addr, bits)
             return None
         if k == MicroopKind.FCMP:
             l = self._resolve_reg(ops[0])

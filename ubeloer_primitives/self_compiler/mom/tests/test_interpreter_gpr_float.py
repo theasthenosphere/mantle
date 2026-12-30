@@ -28,6 +28,45 @@ def crate(ops):
 
 
 class GprFloatInterpreterTests(unittest.TestCase):
+    @unittest.skipUnless(platform.machine() == "x86_64", "requires x86-64")
+    def test_negate_and_store_preserve_bits(self):
+        patterns = [0, 0x8000000000000000, 1, 0x7FF0000000000000,
+                    0x7FF0000000000011, 0xFFF8000000000022, 0x401A000000000000]
+        mask = (1 << 64) - 1
+        for use_xmm in (False, True):
+            prefix = [Microop(K.MOVQ_TO_XMM, [x(0), g(7)])] if use_xmm else []
+            src = x(0) if use_xmm else g(7)
+            neg = crate(prefix + [Microop(K.FNEG, [src]),
+                                   *([Microop(K.MOVQ_FROM_XMM, [g(0), src])] if use_xmm else
+                                     [Microop(K.MOV_R, [g(0), src])]), Microop(K.RET, [])])
+            store = crate(prefix + [Microop(K.FSTORE, [O.mem(g(4).value, -32), src]),
+                                     Microop(K.LOAD_R, [g(0), O.mem(g(4).value, -32)]),
+                                     Microop(K.RET, [])])
+            for pattern in patterns:
+                args = [pattern - (1 << 64) if pattern >> 63 else pattern]
+                for program, expected in ((neg, pattern ^ (1 << 63)), (store, pattern)):
+                    with self.subTest(xmm=use_xmm, pattern=hex(pattern), expected=hex(expected)):
+                        self.assertEqual(MicroopInterpreter().run(program, "f", args) & mask, expected)
+                        self.assertEqual(_run_materialized_native(program, "f", args) & mask, expected)
+
+    def test_store_requires_full_mapped_range(self):
+        interp = MicroopInterpreter()
+        interp._gprs[7] = 0x1234
+        interp._gprs[6] = interp.STACK_SIZE - 4
+        fn = MicroopFn(name="f", microops=[])
+        store = Microop(K.FSTORE, [O.mem(g(6).value, 0), g(7)])
+        with self.assertRaisesRegex(MicroopRuntimeError, "outside mapped memory"):
+            interp._dispatch(store, 0, fn, "m", b"")
+        interp._heap[0x100000] = bytearray(16)
+        interp._gprs[6] = 0x100004
+        interp._dispatch(store, 0, fn, "m", b"")
+        self.assertEqual(interp._heap[0x100000][4:12], (0x1234).to_bytes(8, "little"))
+        interp._gprs[6] = 0x10000C
+        before = bytes(interp._heap[0x100000])
+        with self.assertRaisesRegex(MicroopRuntimeError, "outside mapped memory"):
+            interp._dispatch(store, 0, fn, "m", b"")
+        self.assertEqual(bytes(interp._heap[0x100000]), before)
+
     def test_bytecode_lowered_gpr_arithmetic(self):
         bits = lambda f: struct.unpack("<q", struct.pack("<d", f))[0]
         ctx = OpcodeMapContext(vreg_map={1: PhysReg(RegClass.GPR, 16),
