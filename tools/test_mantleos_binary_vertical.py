@@ -173,7 +173,8 @@ def materialize_guest_input(binary: Path, entry: str, entry_args: List[str],
                             process_argv: Optional[List[str]] = None,
                             process_env: Optional[List[str]] = None,
                             process_auxv: bool = False,
-                            process_image_auxv: bool = False) -> Tuple[Optional[Path], Dict[str, object]]:
+                            process_image_auxv: bool = False,
+                            process_execfn: Optional[str] = None) -> Tuple[Optional[Path], Dict[str, object]]:
     """Snapshot the input and materialize that snapshot into a new guest ELF."""
     source = binary.resolve(strict=True)
     snapshot = out / "dropped-in.bin"
@@ -191,6 +192,8 @@ def materialize_guest_input(binary: Path, entry: str, entry_args: List[str],
         command.append("--process-auxv")
     if process_image_auxv:
         command.append("--process-image-auxv")
+    if process_execfn is not None:
+        command.append(f"--process-execfn={process_execfn}")
     if data_base is not None:
         command.append(f"--data-base={data_base}")
     log = out / "dropin-materialize.log"
@@ -202,6 +205,7 @@ def materialize_guest_input(binary: Path, entry: str, entry_args: List[str],
     if process_argv is not None:
         provenance.update({"process_argv": process_argv, "process_env": process_env or []})
         provenance.update({"process_auxv": process_auxv, "process_image_auxv": process_image_auxv})
+        provenance["process_execfn"] = process_execfn
     with log.open("xb") as f:
         try:
             proc = subprocess.run(command, stdout=f, stderr=subprocess.STDOUT, timeout=120)
@@ -472,6 +476,8 @@ def main() -> int:
                         help="include the bounded process auxiliary vector")
     parser.add_argument("--input-process-image-auxv", action="store_true",
                         help="include generated ELF image auxiliary entries")
+    parser.add_argument("--input-process-execfn", default=None,
+                        help="set bounded ASCII AT_EXECFN for the dropped-in process")
     parser.add_argument("--input-data-base", default=None,
                         help="explicit data segment base for --input-binary")
     parser.add_argument("--out", type=Path, default=None,
@@ -494,7 +500,7 @@ def main() -> int:
     if args.input_binary is None and (args.input_entry is not None or args.input_arg or
                                       args.input_data_base is not None or args.input_process_arg is not None or
                                       args.input_process_env is not None or args.input_process_auxv or
-                                      args.input_process_image_auxv):
+                                      args.input_process_image_auxv or args.input_process_execfn is not None):
         parser.error("input options require --input-binary")
     if args.input_process_env is not None and args.input_process_arg is None:
         parser.error("--input-process-env requires --input-process-arg")
@@ -502,6 +508,8 @@ def main() -> int:
         parser.error("--input-process-auxv requires --input-process-arg")
     if args.input_process_image_auxv and not args.input_process_auxv:
         parser.error("--input-process-image-auxv requires --input-process-auxv")
+    if args.input_process_execfn is not None and not args.input_process_auxv:
+        parser.error("--input-process-execfn requires --input-process-auxv")
     if args.input_process_arg is not None and args.input_arg:
         parser.error("--input-process-arg cannot be combined with --input-arg")
     if args.self_test and (args.artifact is not None or args.input_binary is not None):
@@ -580,7 +588,7 @@ def main() -> int:
             artifact, input_provenance = materialize_guest_input(
                 args.input_binary, args.input_entry, args.input_arg, args.input_data_base, out,
                 args.input_process_arg, args.input_process_env, args.input_process_auxv,
-                args.input_process_image_auxv
+                args.input_process_image_auxv, args.input_process_execfn
             )
         except (OSError, ValueError) as exc:
             return report_failure(out, f"cannot materialize drop-in: {exc}",

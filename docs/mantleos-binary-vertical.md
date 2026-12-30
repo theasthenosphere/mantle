@@ -1481,6 +1481,27 @@ Run `tools/probe_mantleos_process_execfn_guest.py --os-root <os> --kernel
 both the supplied name and the missing entry path, including stdout, exit,
 kernel resumption and fault checks.
 
+The standalone materializer accepts `--process-execfn=/bin/example`
+alongside `--process-arg=fixture --process-auxv --os-profile=mantleos`.
+The guest gate accepts `--input-process-execfn=/bin/example` with
+`--input-binary`, `--input-entry=_start`, `--input-process-arg=fixture`
+and `--input-process-auxv`. The guest report records the supplied name.
+The probe exercises this direct drop-in path for both cases.
+
+On 2026-12-30, the two QEMU/KVM boots passed with zero faults and successful
+shell challenges. The supplied name produced `/bin` and exit 42; omitting it
+produced exit 9. The input SHA-256 was
+`69b7aa4d955946072692b14709cf1c2a20613b65e2bb97706ae1dfc0cbcb0cb1`.
+The generated guest hashes were `563696cca8129ee9fdd3d8dedd498d3cca995e56877a4155ccfd0913f7bc8ba3`
+and `dab69c4ea9ad705f030c24b6a1cd53b457cb1143cabeee9f2e22f38cf56fc4ac`.
+The kernel hash was `d27d205f964f9c8c66f5802186c04ecf9cb6110baeddf3fb06d9b86c467ab80b`,
+built from the pinned local inputs with compiler
+`0dfb371b64ad1d0cf1fc03c94fb417f0f821db15951b869c9a65d1bee4e16a92`.
+The public seed `8496df30c6aee917f71a17cd4ddb761a73620c23d771c4fb118b001c862b0299`
+still failed this kernel build with E0308 (integer condition, exit 67).
+Reports and serial logs are in
+`~/Workspace/scratch/2026-12-30_codex_os_r9/guest/`.
+
 ### Compiled PE32+ ordinal exports
 
 Run `tools/probe_mantleos_pe_ordinals_guest.py --os-root <os> --kernel

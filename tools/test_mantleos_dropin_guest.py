@@ -1,6 +1,8 @@
 """Tests for the guest gate's drop-in input path. No QEMU is required."""
 import hashlib
+import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -12,6 +14,15 @@ from ubeloer_primitives.self_compiler.mom.pe_lifter import build_minimal_pe32plu
 
 
 class DropinGuestTests(unittest.TestCase):
+    def process_fixture(self, root):
+        assembly = root / "start.S"
+        binary = root / "input.elf"
+        assembly.write_text(".global _start\n.type _start,@function\n_start:\n"
+                            "mov $60,%eax\nxor %edi,%edi\nsyscall\n")
+        subprocess.run(["clang", "-nostdlib", "-static", "-Wl,-e,_start",
+                        str(assembly), "-o", str(binary)], check=True, timeout=30)
+        return binary
+
     def test_oversized_input_rejected_before_snapshot(self):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
@@ -88,6 +99,33 @@ else:
                 gate.materialize_guest_input(source, "main", [], None, out)
             self.assertEqual(snapshot.read_bytes(), b"sentinel")
 
+    @unittest.skipUnless(shutil.which("clang"), "clang required for static ELF fixture")
+    def test_execfn_forwarded_and_recorded(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            source = self.process_fixture(root)
+            out = root / "out"
+            out.mkdir()
+            artifact, provenance = gate.materialize_guest_input(
+                source, "_start", [], None, out, ["fixture"], None, True, False, "/bin/example")
+            self.assertIsNotNone(artifact, provenance)
+            self.assertEqual(provenance["process_execfn"], "/bin/example")
+            materialized = json.loads((out / "dropin-materialize.log").read_text())
+            self.assertEqual(materialized["process_execfn"], "/bin/example")
+
+    @unittest.skipUnless(shutil.which("clang"), "clang required for static ELF fixture")
+    def test_invalid_execfn_does_not_publish(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            source = self.process_fixture(root)
+            out = root / "out"
+            out.mkdir()
+            artifact, result = gate.materialize_guest_input(
+                source, "_start", [], None, out, ["fixture"], None, True, False, "x" * 65)
+            self.assertIsNone(artifact)
+            self.assertNotEqual(result["materialize_exit"], 0)
+            self.assertFalse((out / "dropped-in.elf").exists())
+
     def test_cli_rejects_conflicting_inputs(self):
         proc = subprocess.run([sys.executable, str(gate.ROOT / "tools/test_mantleos_binary_vertical.py"),
                                "--artifact", "a", "--input-binary", "b", "--input-entry", "main"],
@@ -104,6 +142,9 @@ else:
             (["--input-binary", "a", "--input-entry", "_start", "--input-process-arg=app", "--input-arg=1"],
              "cannot be combined"),
             (["--artifact", "a", "--input-process-auxv"], "require --input-binary"),
+            (["--artifact", "a", "--input-process-execfn=/bin/app"], "require --input-binary"),
+            (["--input-binary", "a", "--input-entry", "_start", "--input-process-arg=app",
+              "--input-process-execfn=/bin/app"], "requires --input-process-auxv"),
             (["--input-binary", "a", "--input-entry", "_start", "--input-process-auxv"],
              "requires --input-process-arg"),
             (["--input-binary", "a", "--input-entry", "_start", "--input-process-arg=app",
