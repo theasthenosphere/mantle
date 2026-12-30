@@ -542,3 +542,26 @@ pub fn chain_snapshot_adopt_fork_ed25519(snapshot: &Vec<u8>, trusted_digest: &[u
     while i < 8 { head[i] = staged_head[i]; i = i + 1; }
     Some(candidate)
 }
+
+// Search a fixed candidate header for the first nonce meeting the target.
+// At most 4096 attempts are permitted. The nonce range never wraps, and
+// hash_out is unchanged if the search fails. This only constructs header
+// work; callers must still validate the parent, state transition and target.
+pub fn chain_find_header_work(chain_id: u64, height: u64, parent: &[u32; 8],
+    root: &[u32; 8], timestamp: u64, target: &[u32; 8], start_nonce: u64,
+    attempts: usize, hash_out: &mut [u32; 8]) -> Option<u64> {
+    if attempts == 0 || attempts > 4096 { return None; }
+    let mut nonce = start_nonce;
+    let mut i: usize = 0;
+    while i < attempts {
+        let hash = native_blocks::block_header_hash(chain_id, height, parent, root, timestamp, nonce);
+        if native_blocks::block_meets_target(&hash, target) {
+            let mut j: usize = 0;
+            while j < 8 { hash_out[j] = hash[j]; j = j + 1; }
+            return Some(nonce);
+        }
+        if nonce == 18446744073709551615u64 { return None; }
+        nonce = nonce + 1; i = i + 1;
+    }
+    None
+}
