@@ -10,6 +10,7 @@ import sys
 import tempfile
 from pathlib import Path
 import unittest
+from unittest.mock import patch
 
 TOOLS_DIR = Path(__file__).resolve().parents[4] / "tools"
 if str(TOOLS_DIR) not in sys.path:
@@ -84,6 +85,63 @@ def _run_materialized_native(crate: MicroopCrate, entry: str, args: list[int]) -
 
 
 class NativeMaterializeTests(unittest.TestCase):
+    def test_grouped_alu_flag_guards(self) -> None:
+        from ubeloer_primitives.self_compiler.mom import native_materialize as native
+
+        reg = lambda i: Operand.reg(PhysReg(RegClass.GPR, i))
+        # A branch can enter the second ALU directly. The following contiguous
+        # ALUs may share a guard, including an operation on a virtual GPR.
+        ops = [
+            Microop(MicroopKind.CMP_R, [reg(7), Operand.imm(0), Operand.imm(64)]),
+            Microop(MicroopKind.BR_IF, [Operand.label(3), Operand.cond(CC_EQ)]),
+            Microop(MicroopKind.ADD_R, [reg(7), Operand.imm(3)]),
+            Microop(MicroopKind.XOR_R, [reg(16), Operand.imm(11)]),
+            Microop(MicroopKind.SUB_R, [reg(7), Operand.imm(2)]),
+            Microop(MicroopKind.OR_R, [reg(7), Operand.imm(1)]),
+            Microop(MicroopKind.BR_IF, [Operand.label(8), Operand.cond(CC_EQ)]),
+            Microop(MicroopKind.LOAD_IMM, [reg(0), Operand.imm(99)]),
+            Microop(MicroopKind.RET, []),
+        ]
+        fn = MicroopFn(name="guard_group", microops=ops)
+        crate = MicroopCrate(name="c", target=Target.X86_64Linux, modules=[
+            MicroopModule(name="m", functions=[fn], data_segment=DataSegment(data=b""))
+        ])
+        with patch.object(native, "_emit_save_flags_with_layout", wraps=native._emit_save_flags_with_layout) as saves:
+            grouped, _ = native._encode_function(fn, {0: fn.name})
+            self.assertEqual(saves.call_count, 2)
+        with patch.object(native, "_grouped_flag_edges", return_value=set()):
+            with patch.object(native, "_emit_save_flags_with_layout", wraps=native._emit_save_flags_with_layout) as saves:
+                baseline, _ = native._encode_function(fn, {0: fn.name})
+                self.assertEqual(saves.call_count, 4)
+        self.assertLess(len(grouped), len(baseline))
+        for arg in (0, 1, -1, 7):
+            with self.subTest(arg=arg):
+                self.assertEqual(_run_materialized_native(crate, fn.name, [arg]),
+                                 run_dropin_crate(crate, fn.name, [arg]))
+
+    def test_grouped_alu_guard_preserves_red_zone(self) -> None:
+        reg = lambda i: Operand.reg(PhysReg(RegClass.GPR, i))
+        rsp = PhysReg(RegClass.GPR, 4)
+        ops = [
+            Microop(MicroopKind.LOAD_IMM, [reg(8), Operand.imm(12345)]),
+            Microop(MicroopKind.STORE_R, [Operand.mem(rsp, -8), reg(8), Operand.imm(8)]),
+            Microop(MicroopKind.CMP_R, [reg(7), Operand.imm(5), Operand.imm(64)]),
+            Microop(MicroopKind.ADD_R, [reg(7), Operand.imm(3)]),
+            Microop(MicroopKind.XOR_R, [reg(7), Operand.imm(7)]),
+            Microop(MicroopKind.BR_IF, [Operand.label(8), Operand.cond(CC_EQ)]),
+            Microop(MicroopKind.LOAD_IMM, [reg(0), Operand.imm(0)]),
+            Microop(MicroopKind.RET, []),
+            Microop(MicroopKind.LOAD_R, [reg(0), Operand.mem(rsp, -8), Operand.imm(8)]),
+            Microop(MicroopKind.RET, []),
+        ]
+        fn = MicroopFn(name="group_red_zone", microops=ops)
+        crate = MicroopCrate(name="c", target=Target.X86_64Linux, modules=[
+            MicroopModule(name="m", functions=[fn], data_segment=DataSegment(data=b""))
+        ])
+        for arg, expected in ((5, 12345), (6, 0)):
+            self.assertEqual(_run_materialized_native(crate, fn.name, [arg]), expected)
+            self.assertEqual(run_dropin_crate(crate, fn.name, [arg]), expected)
+
     @unittest.skipUnless(shutil.which("gcc"), "gcc required for native vs MOM parity tests")
     def test_lifted_windows_pe32plus_executes_natively_on_linux_host(self) -> None:
         """Lift a real Windows PE32+ x64 binary (Win64 ABI + 6 args + shadow space +

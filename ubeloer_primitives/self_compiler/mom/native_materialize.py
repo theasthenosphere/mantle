@@ -214,6 +214,11 @@ _FLAG_CLOBBERING_KINDS = frozenset({
     MicroopKind.DEC_R,
 })
 
+_GROUPABLE_ALU_KINDS = frozenset({
+    MicroopKind.ADD_R, MicroopKind.SUB_R, MicroopKind.AND_R,
+    MicroopKind.OR_R, MicroopKind.XOR_R,
+})
+
 _JCC_OP2: Dict[int, int] = {
     CC_EQ: 0x84,   # JE
     CC_Z: 0x84,    # JZ
@@ -512,6 +517,35 @@ def _compute_flags_live_after(mops: List[Microop]) -> List[bool]:
     return live_out
 
 
+def _grouped_flag_edges(mops: List[Microop], live_after: List[bool]) -> set[int]:
+    """Return indices whose flag guard can extend to the next instruction.
+
+    A branch into the second instruction must execute its own save. Restrict
+    grouping to the simple ALU encoder, which never uses the flags save slot.
+    """
+    targets = {
+        int(m.operands[0].value) for m in mops
+        if m.kind in (MicroopKind.BR, MicroopKind.BR_IF)
+        and m.operands and m.operands[0].tag == "label"
+    }
+
+    def eligible(m: Microop) -> bool:
+        return (
+            m.kind in _GROUPABLE_ALU_KINDS and len(m.operands) >= 2
+            and m.operands[0].tag == "reg"
+            and isinstance(m.operands[0].value, PhysReg)
+            and m.operands[0].value.cls is RegClass.GPR
+            and m.operands[0].value.idx != 4
+            and m.operands[1].tag in ("reg", "imm")
+        )
+
+    return {
+        i for i in range(len(mops) - 1)
+        if live_after[i] and live_after[i + 1] and i + 1 not in targets
+        and eligible(mops[i]) and eligible(mops[i + 1])
+    }
+
+
 def _emit_save_flags_with_layout(buf: bytearray, layout: _MaterializeLayout = _LINUX_LAYOUT) -> None:
     """Save RFLAGS into layout.flags_slot_addr without writing to program stack or SysV red zone,
     and restore original program RSP before the guarded instruction executes."""
@@ -657,6 +691,7 @@ def _encode_function(
     branch_fixups: List[Tuple[int, int]] = []
     call_fixups: List[Tuple[int, str]] = []
     flags_live_after = _compute_flags_live_after(fn.microops)
+    grouped_flag_edges = _grouped_flag_edges(fn.microops, flags_live_after)
 
     for mop_idx, mop in enumerate(fn.microops):
         mop_offsets.append(len(buf))
@@ -693,7 +728,8 @@ def _encode_function(
                 raise MaterializeError(
                     f"{fn.name}@{mop_idx}: cannot preserve live flags across {k.name} mutating RSP"
                 )
-            _emit_save_flags_redzone_safe(buf)
+            if mop_idx - 1 not in grouped_flag_edges:
+                _emit_save_flags_redzone_safe(buf)
 
         if k is MicroopKind.NOP:
             buf.append(0x90)
@@ -749,7 +785,7 @@ def _encode_function(
                 _finish_regs(buf, rplan)
             else:
                 raise MaterializeError(f"{fn.name}@{mop_idx}: unsupported ALU rhs {ops[1]!r}")
-            if preserve_flags:
+            if preserve_flags and mop_idx not in grouped_flag_edges:
                 _emit_restore_flags_redzone_safe(buf)
             continue
 
