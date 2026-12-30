@@ -1,0 +1,65 @@
+"""Tests for the guest gate's drop-in input path. No QEMU is required."""
+import hashlib
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+from tools import test_mantleos_binary_vertical as gate
+from ubeloer_primitives.self_compiler.mom.pe_lifter import build_minimal_pe32plus
+
+
+class DropinGuestTests(unittest.TestCase):
+    def test_pe_snapshot_and_artifact_provenance(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            source = root / "input.dll"
+            data = build_minimal_pe32plus(bytes.fromhex("b8 2a 00 00 00 c3"),
+                                          exports={"_entry": 0}, entry_offset=0)
+            source.write_bytes(data)
+            out = root / "out"
+            out.mkdir()
+            artifact, provenance = gate.materialize_guest_input(source, "_entry", [], None, out)
+            self.assertIsNotNone(artifact, provenance)
+            self.assertEqual(source.read_bytes(), data)
+            self.assertEqual((out / "dropped-in.bin").read_bytes(), data)
+            self.assertEqual(provenance["input_sha256"], hashlib.sha256(data).hexdigest())
+            self.assertTrue(gate.validate_elf_admission(artifact.read_bytes())["note_ok"])
+
+    def test_invalid_binary_fails_without_publishing_artifact(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            source = root / "bad.bin"
+            source.write_bytes(b"not an executable")
+            out = root / "out"
+            out.mkdir()
+            artifact, result = gate.materialize_guest_input(source, "main", [], None, out)
+            self.assertIsNone(artifact)
+            self.assertNotEqual(result["materialize_exit"], 0)
+            self.assertFalse((out / "dropped-in.elf").exists())
+            self.assertEqual(source.read_bytes(), b"not an executable")
+
+    def test_existing_snapshot_is_never_overwritten(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            source = root / "input.bin"
+            source.write_bytes(b"input")
+            out = root / "out"
+            out.mkdir()
+            snapshot = out / "dropped-in.bin"
+            snapshot.write_bytes(b"sentinel")
+            with self.assertRaises(FileExistsError):
+                gate.materialize_guest_input(source, "main", [], None, out)
+            self.assertEqual(snapshot.read_bytes(), b"sentinel")
+
+    def test_cli_rejects_conflicting_inputs(self):
+        proc = subprocess.run([sys.executable, str(gate.ROOT / "tools/test_mantleos_binary_vertical.py"),
+                               "--artifact", "a", "--input-binary", "b", "--input-entry", "main"],
+                              capture_output=True, text=True, timeout=10)
+        self.assertEqual(proc.returncode, 2)
+        self.assertIn("not allowed", proc.stderr)
+
+
+if __name__ == "__main__":
+    unittest.main()

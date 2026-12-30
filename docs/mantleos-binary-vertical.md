@@ -235,6 +235,45 @@ A future kernel slice should make the completion mailbox genuinely protected
 launch) before relying on QMP memory-cell observation or arbitrary adversarial
 guests.
 
+### 2.1d Materialize a dropped-in binary and boot it in one gate
+
+The guest gate accepts `--input-binary` with `--input-entry` to lift an ELF64
+or PE32+ function through the existing MantleOS producer. Repeat `--input-arg`
+for each integer argument. Use `--input-arg=-1` for a negative value. An
+optional `--input-data-base` passes an explicit data address to the producer.
+For example, for a `transform(10, 12)` function returning 42:
+
+```bash
+python3 tools/test_mantleos_binary_vertical.py \
+  --os-root /path/to/os --kernel /path/to/kernel.elf \
+  --input-binary /path/to/input.o --input-entry transform \
+  --input-arg 10 --input-arg 12 --expect-output-hex 2a00000000000000 \
+  --out /path/to/new-guest-run
+```
+
+The new output directory contains the input snapshot, materializer log, guest
+ELF, sidecar, serial log and report. The report records the input and artifact
+hashes and the selected entry and arguments. The guest runs the produced ELF
+through `spawn`; the original file is never executed. The producer supports a
+bounded set of instructions and functions, so successful runs establish only
+the selected function and arguments. The expected output is the raw eight-byte
+little-endian result for this producer. The default expected exit is 42 and can
+be changed with `--expect-exit`.
+
+On 2026-12-30, the gate booted GCC `-O2` versions of
+`long transform(long a, long b) { return a * 3 + b; }` for SysV ELF64 and
+Microsoft x64 PE32+. With arguments 10 and 12, both produced the expected
+eight bytes, exited 42, and reported zero faults under QEMU/KVM. Both used
+kernel SHA-256 `d27d205f964f9c8c66f5802186c04ecf9cb6110baeddf3fb06d9b86c467ab80b`.
+
+| Input | Input SHA-256 | Guest ELF SHA-256 |
+| --- | --- | --- |
+| ELF64 | `710ed92c60e1bd34d0172c38ad4a1358b7ad1ae9c0aab4458fe74701821584ed` | `aeca6b5678f04b8bf97ce7eee6e5320d330cdbf7a1bb26a7c25bfc3c92f92183` |
+| PE32+ | `6cc10e7958d5fb5cad1eb03388c28c3150bcf9dd0f1ac1ba4537d427528d0e42` | `543fa458a650e1ec121bbf5140ee5b35b37dcb0c4ed1d76b4880d83efe2d0a8c` |
+
+The corresponding reports and serial logs are in
+`~/Workspace/scratch/2026-12-30_codex_os-dropin-guest-{elf,pe}/`.
+
 ### 2.2 Recorded Linux-compat admission experiment (local untracked, 2026-12-18)
 
 The local Mantle checkout also contains an untracked

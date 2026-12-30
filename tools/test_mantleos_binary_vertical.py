@@ -163,6 +163,38 @@ def make_sidecar(elf: bytes) -> bytes:
     return b"SIDE" + struct.pack("<7I", 2, 32, 0, 32, 0, 32, len(elf)) + elf
 
 
+def materialize_guest_input(binary: Path, entry: str, entry_args: List[str],
+                            data_base: Optional[str], out: Path) -> Tuple[Optional[Path], Dict[str, object]]:
+    """Snapshot the input and materialize that snapshot into a new guest ELF."""
+    source = binary.resolve(strict=True)
+    snapshot = out / "dropped-in.bin"
+    data = source.read_bytes()
+    with snapshot.open("xb") as f:
+        f.write(data)
+    artifact = out / "dropped-in.elf"
+    tool = ROOT / "tools/mantle_dropin.py"
+    command = [sys.executable, str(tool), "materialize", str(snapshot),
+               f"--entry={entry}", "--output", str(artifact), "--os-profile", "mantleos", "--json"]
+    command.extend(f"--arg={arg}" for arg in entry_args)
+    if data_base is not None:
+        command.append(f"--data-base={data_base}")
+    log = out / "dropin-materialize.log"
+    provenance: Dict[str, object] = {
+        "input_path": str(source), "input_snapshot": str(snapshot), "input_sha256": sha256(data),
+        "entry": entry, "args": entry_args, "data_base": data_base,
+        "materializer_sha256": sha256_file(tool), "materialize_log": str(log),
+    }
+    with log.open("xb") as f:
+        try:
+            proc = subprocess.run(command, stdout=f, stderr=subprocess.STDOUT, timeout=120)
+        except subprocess.TimeoutExpired:
+            return None, {**provenance, "error": "drop-in materialization timed out"}
+    if proc.returncode != 0 or not artifact.is_file():
+        return None, {**provenance, "error": "drop-in materialization failed",
+                      "materialize_exit": proc.returncode}
+    return artifact, provenance
+
+
 def evaluate_guest_evidence(
     prelaunch: bytes,
     tail: bytes,
@@ -406,8 +438,16 @@ def main() -> int:
     parser.add_argument("--compiler", type=Path, default=DEFAULT_COMPILER)
     parser.add_argument("--kernel", type=Path, default=None,
                         help="existing kernel.elf; when omitted build pinned inputs into --out/kernel")
-    parser.add_argument("--artifact", type=Path, default=None,
-                        help="guest ELF to run; when omitted compile the built-in control app")
+    input_group = parser.add_mutually_exclusive_group()
+    input_group.add_argument("--artifact", type=Path, default=None,
+                             help="guest ELF to run")
+    input_group.add_argument("--input-binary", type=Path, default=None,
+                             help="ELF64 or PE32+ input to materialize for the guest")
+    parser.add_argument("--input-entry", default=None, help="lifted function name for --input-binary")
+    parser.add_argument("--input-arg", action="append", default=[],
+                        help="integer argument for --input-entry (repeatable)")
+    parser.add_argument("--input-data-base", default=None,
+                        help="explicit data segment base for --input-binary")
     parser.add_argument("--out", type=Path, default=None,
                         help="new output directory for isolated logs (required unless --self-test)")
     parser.add_argument("--expect-exit", type=lambda x: int(x, 0), default=42)
@@ -423,6 +463,13 @@ def main() -> int:
                         help="run synthetic attribution tests and exit")
     args = parser.parse_args()
 
+    if args.input_binary is not None and not args.input_entry:
+        parser.error("--input-binary requires --input-entry")
+    if args.input_binary is None and (args.input_entry is not None or args.input_arg or
+                                      args.input_data_base is not None):
+        parser.error("--input-entry, --input-arg and --input-data-base require --input-binary")
+    if args.self_test and (args.artifact is not None or args.input_binary is not None):
+        parser.error("--self-test cannot be combined with a guest input")
     if args.self_test:
         ok, results = run_self_tests()
         print(json.dumps({"passed": ok, "tests": results}, indent=2))
@@ -439,7 +486,7 @@ def main() -> int:
         fail(f"MantleOS os root not found or missing kernel/: {os_root}")
     manifest, kernel_dir = verify_os_inputs(os_root)
 
-    compiler_needed = args.kernel is None or args.artifact is None
+    compiler_needed = args.kernel is None or (args.artifact is None and args.input_binary is None)
     compiler: Optional[Path] = None
     compiler_sha: Optional[str] = None
     if compiler_needed:
@@ -490,7 +537,20 @@ def main() -> int:
 
     artifact_path: Path
     artifact_source: str = "provided"
-    if args.artifact is not None:
+    input_provenance: Optional[Dict[str, object]] = None
+    if args.input_binary is not None:
+        artifact_source = "materialized drop-in"
+        try:
+            artifact, input_provenance = materialize_guest_input(
+                args.input_binary, args.input_entry, args.input_arg, args.input_data_base, out
+            )
+        except OSError as exc:
+            return report_failure(out, f"cannot materialize drop-in: {exc}",
+                                  {"input_path": str(args.input_binary)})
+        if artifact is None:
+            return report_failure(out, "drop-in materialization failed", {"dropin": input_provenance})
+        artifact_path = artifact
+    elif args.artifact is not None:
         artifact_path = args.artifact.resolve(strict=True)
     else:
         assert compiler is not None
@@ -523,7 +583,8 @@ def main() -> int:
         validate_release_app(os_root, artifact_path)
     except Exception as exc:
         return report_failure(out, f"guest ELF rejected by admission contract: {exc}",
-                              {"artifact_sha256": sha256(elf), "artifact": str(artifact_path)})
+                              {"artifact_sha256": sha256(elf), "artifact": str(artifact_path),
+                               "dropin": input_provenance})
 
     admitted_entry = int(admission["entry"])
     expect_entry_override = int(args.expect_entry, 0) if args.expect_entry is not None else None
@@ -574,6 +635,7 @@ def main() -> int:
         "kernel_sha256": kernel_sha,
         "kernel_build_manifest": kernel_manifest,
         "artifact_source": artifact_source,
+        "dropin": input_provenance,
         "artifact_path": str(artifact_path),
         "artifact_sha256": sha256(elf),
         "admitted_entry": f"0x{admitted_entry:x}",
