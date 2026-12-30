@@ -1631,3 +1631,30 @@ Reports and serial logs are in
 The probe covers bounded stdout writes within the mapped user window.
 The gate matches a serial substring and does not establish a general
 Linux syscall implementation or arbitrary stream capture.
+
+### Stdout write length boundary
+
+Run `tools/probe_mantleos_write_bound_guest.py --os-root <os> --kernel
+<kernel.elf> --out <new-dir>` with clang and objdump installed. The static
+ELF writes 512 or 511 bytes from consecutive NUL-terminated startup argument
+strings, checks the returned count, and exits. The gate compares the full
+binary payload in the serial stream. Both cases remain within the adapter's
+512-byte limit.
+
+On 2026-12-30 both QEMU/KVM boots passed with exit 42, zero faults and
+successful shell challenges and kernel resumption. Input SHA-256 was
+`2b1ead789f439be44f140b5a5ed17b04161d6d1925a450ccd4ee098a3b505cdf`.
+Generated ELF hashes were
+`9b155aaf4a0bc870d40bae7fe793d0d87ebc2bfd64ab9c4f7d8e0ba1d83aa658`
+and `56ee446c376d9630df3faa40627cfeb73721cf4a401d5800a71bea7de7b248b0`.
+The kernel SHA-256 was
+`d27d205f964f9c8c66f5802186c04ecf9cb6110baeddf3fb06d9b86c467ab80b`,
+built from pinned local inputs with compiler
+`0dfb371b64ad1d0cf1fc03c94fb417f0f821db15951b869c9a65d1bee4e16a92`.
+The public seed `8496df30c6aee917f71a17cd4ddb761a73620c23d771c4fb118b001c862b0299`
+failed the kernel build with E0308 (integer condition, compiler exit 67).
+Reports and serial logs are in
+`~/Workspace/scratch/2026-12-30_codex_os_r14/guest/`.
+
+The gate matches a serial substring. This probe covers accepted lengths
+within the mapped user window and does not exercise an oversized write.
