@@ -1602,3 +1602,32 @@ The public seed `8496df30c6aee917f71a17cd4ddb761a73620c23d771c4fb118b001c862b029
 failed this kernel build with E0308 (integer condition, compiler exit 67).
 Reports and serial logs are in
 `~/Workspace/scratch/2026-12-30_codex_os_r12/guest-verified/`.
+
+### Repeated stdout writes
+
+Run `tools/probe_mantleos_write_sequence_guest.py --os-root <os> --kernel
+<kernel.elf> --out <new-dir>` with clang and objdump installed. The static
+ELF performs two four-byte writes from successive parts of an argument,
+checks both return counts, then checks that a zero-length write returns
+zero. Two boots use different argument bytes. The gate checks the captured
+serial stream, which contains a kernel period marker between writes. The
+probe also checks artifact and sidecar hashes, kernel resumption and faults.
+
+On 2026-12-30 both QEMU/KVM boots passed with exit 42, zero faults and
+successful shell challenges. Input SHA-256 was
+`d8756197a4a81e1c98155fbe5e1152d153b992bd060b18b9ce3580034379e197`.
+Generated ELF hashes were
+`7bc5d324c850992671a4ed1ff92a927d2f89b19bad7e90b45949a37b13e45927`
+and `e1063ba3fc281fc7f08f9e08d3a6383cdc276461415bfecfe81a96d15ea0bee5`.
+The kernel SHA-256 was
+`d27d205f964f9c8c66f5802186c04ecf9cb6110baeddf3fb06d9b86c467ab80b`,
+built from pinned local inputs with compiler
+`0dfb371b64ad1d0cf1fc03c94fb417f0f821db15951b869c9a65d1bee4e16a92`.
+The public seed `8496df30c6aee917f71a17cd4ddb761a73620c23d771c4fb118b001c862b0299`
+failed the kernel build with E0308 (integer condition, compiler exit 67).
+Reports and serial logs are in
+`~/Workspace/scratch/2026-12-30_codex_os_r13/guest-verified/`.
+
+The probe covers bounded stdout writes within the mapped user window.
+The gate matches a serial substring and does not establish a general
+Linux syscall implementation or arbitrary stream capture.
