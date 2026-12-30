@@ -1545,3 +1545,34 @@ The public seed `8496df30c6aee917f71a17cd4ddb761a73620c23d771c4fb118b001c862b029
 failed the kernel build with E0308 (integer condition, compiler exit 67).
 Reports and serial logs are in
 `~/Workspace/scratch/2026-12-30_codex_os_r10/guest-final/`.
+
+### Combined startup metadata guest probe
+
+Run `tools/probe_mantleos_process_combined_auxv_guest.py --os-root <os>
+--kernel <kernel.elf> --out <new-dir>` with clang and objdump installed.
+The probe compiles a static ELF and passes two arguments, one environment
+entry and all optional auxiliary metadata through the direct drop-in gate.
+The guest checks the argument and environment prefixes, page size, mapped
+ELF header and entry, random bytes and executable-name prefix. It writes
+all 16 caller-supplied bytes. A second boot omits the extended entries and
+must take the failure path. The probe verifies input, artifact, sidecar and
+kernel hashes against the gate reports.
+
+On 2026-12-30 both QEMU/KVM boots passed with zero faults, successful shell
+challenges and kernel resumption. The observed exits were 42 and 9.
+Input SHA-256 was
+`1e9f7cd346e80325efba41748c4eb075572c55a0d5d3fe8ee9ba60aef91991d5`.
+Generated ELF hashes were
+`e8db17ff03155663772f442e1c927cbbd2fb808f6a297881b486c89b1c5a5d7c`
+and `e317d3791486b29e3712f81229d9ced3878c21dd1e154779098043bef937cc25`.
+The kernel SHA-256 was
+`d27d205f964f9c8c66f5802186c04ecf9cb6110baeddf3fb06d9b86c467ab80b`,
+built from pinned local inputs with compiler
+`0dfb371b64ad1d0cf1fc03c94fb417f0f821db15951b869c9a65d1bee4e16a92`.
+The public seed `8496df30c6aee917f71a17cd4ddb761a73620c23d771c4fb118b001c862b0299`
+failed this kernel build with E0308 (integer condition, compiler exit 67).
+Reports and serial logs are in
+`~/Workspace/scratch/2026-12-30_codex_os_r11/guest-final/`.
+
+This checks the generated static startup frame. The random bytes are public
+fixture input and do not establish a kernel entropy service.
