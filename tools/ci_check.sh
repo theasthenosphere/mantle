@@ -28,6 +28,7 @@ case "${1:-}" in
     python3 tools/test_native_format_decimal.py --compiler ubeloer_primitives/self_compiler/bootstrap/seeds/rc2.seed
     python3 tools/test_native_format_interval.py --compiler ubeloer_primitives/self_compiler/bootstrap/seeds/rc2.seed
     python3 tools/test_native_binary64_parts.py --compiler ubeloer_primitives/self_compiler/bootstrap/seeds/rc2.seed
+    python3 tools/test_native_format_binary_interval.py --compiler ubeloer_primitives/self_compiler/bootstrap/seeds/rc2.seed
     python3 tools/test_native_decimal_candidate.py --compiler ubeloer_primitives/self_compiler/bootstrap/seeds/rc2.seed
     python3 tools/test_ubeloer_antt.py
     python3 tools/test_annotated_verifier.py
