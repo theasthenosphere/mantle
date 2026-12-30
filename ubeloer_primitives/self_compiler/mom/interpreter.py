@@ -648,6 +648,10 @@ class MicroopInterpreter:
             self._write_gpr(PhysReg(RegClass.GPR, 2), dividend % divisor)   # RDX = remainder
             return None
         if k == MicroopKind.MOD_R:
+            if (len(ops) != 2 or any(op.tag != "reg" or not isinstance(op.value, PhysReg)
+                    or op.value.cls is not RegClass.GPR or type(op.value.idx) is not int
+                    or not 0 <= op.value.idx < len(self._gprs) or op.value.idx == 4 for op in ops)):
+                raise MicroopRuntimeError("MOD_R requires two non-RSP GPRs")
             return self._binary_gpr(ops, lambda a, b: a % b if b != 0 else 0)
         if k == MicroopKind.NEG_R:
             dst = self._resolve_reg(ops[0])

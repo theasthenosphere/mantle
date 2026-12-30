@@ -54,6 +54,7 @@ case "${1:-}" in
     python3 tools/test_mom_native_locals.py
     python3 tools/test_mom_native_umod.py
     python3 tools/test_mom_native_alloca.py
+    python3 tools/test_mom_native_mod.py
     python3 tools/test_mantleos_dropin_guest.py
     python3 tools/test_mantleos_exit_group.py
     python3 tools/test_mantleos_write_sequence.py

@@ -76,6 +76,7 @@ CODE_VADDR = 0x10000000
 #   [128..135] _FLAGS_CF_SLOT_ADDR (post-op RFLAGS slot for CF-only merge; _FLAGS_CF_STACK_TOP = +136)
 #   [144..151] FNEG temporary RAX save (disjoint from virtual GPRs and flags)
 #   [160..175], [176..191] full XMM0/XMM1 saves for GPR float arithmetic
+#   [192..215] saved RAX/RDX/R11 and [216..223] MOD_R result
 #   [256..4095] bounded local slots for leaf functions
 SCRATCH_BASE = 0x21000000
 _SAVE_VREG0_ADDR = SCRATCH_BASE + 32
@@ -208,6 +209,7 @@ _FLAG_CLOBBERING_KINDS = frozenset({
     MicroopKind.DIV_R,
     MicroopKind.UDIV_R,
     MicroopKind.UMOD_R,
+    MicroopKind.MOD_R,
     MicroopKind.AND_R,
     MicroopKind.OR_R,
     MicroopKind.XOR_R,
@@ -920,6 +922,12 @@ def _encode_function(
         mop_offsets.append(len(buf))
         k = mop.kind
         ops = mop.operands
+        if k is MicroopKind.MOD_R and (
+            len(ops) != 2 or any(op.tag != "reg" or not isinstance(op.value, PhysReg)
+                                 or op.value.cls is not RegClass.GPR or type(op.value.idx) is not int
+                                 or not 0 <= op.value.idx <= 20 or op.value.idx == 4 for op in ops)
+        ):
+            raise MaterializeError(f"{fn.name}@{mop_idx}: MOD_R requires two non-RSP GPRs")
 
         # Preserve hardware RFLAGS across flag-inert MOM ALU/shift/rotate/inc/dec/neg ops
         # whenever a subsequent BR_IF can observe the prior CMP_R/TEST_R flags.
@@ -1158,6 +1166,68 @@ def _encode_function(
             _finish_regs(buf, rplan)
             if merge_cf:
                 _emit_merge_cf_into_saved_flags_redzone_safe(buf)
+            continue
+
+        if k is MicroopKind.MOD_R:
+            dst, src = _check_gpr(ops[0]), _check_gpr(ops[1])
+            # MOM MOD_R follows Python's signed floor remainder, with zero
+            # for a zero divisor. Preserve all implicit hardware registers.
+            saved = {0: layout.scratch_base + 192, 2: layout.scratch_base + 200,
+                     11: layout.scratch_base + 208}
+            result_addr = layout.scratch_base + 216
+            for reg, addr in saved.items():
+                _emit_mov_abs32_store(buf, addr, reg)
+            if src >= 16:
+                _emit_mov_abs32_load(buf, 11, layout.scratch_addr(src))
+            else:
+                _emit_mov_r64_r64(buf, 11, src)
+            if dst == 11:
+                _emit_mov_abs32_load(buf, 0, saved[11])
+            elif dst >= 16:
+                _emit_mov_abs32_load(buf, 0, layout.scratch_addr(dst))
+            else:
+                _emit_mov_r64_r64(buf, 0, dst)
+            # Relative branches are patched after their destinations are known.
+            def jcc(opcode: int) -> int:
+                buf.extend((0x0F, opcode))
+                pos = len(buf)
+                buf.extend(b"\x00" * 4)
+                return pos
+            def patch(pos: int, target: int) -> None:
+                struct.pack_into("<i", buf, pos, target - (pos + 4))
+            buf.extend((0x49, 0x83, 0xFB, 0x00))  # cmp r11, 0
+            zero_divisor = jcc(0x84)
+            buf.extend((0x49, 0x83, 0xFB, 0xFF))  # cmp r11, -1 (also avoids idiv overflow)
+            minus_one = jcc(0x84)
+            buf.extend((0x48, 0x99, 0x49, 0xF7, 0xFB))  # cqo; idiv r11
+            buf.extend((0x48, 0x85, 0xD2))  # test rdx, rdx
+            exact = jcc(0x84)
+            _emit_mov_r64_r64(buf, 0, 2)
+            buf.extend((0x4C, 0x31, 0xD8))  # xor rax, r11
+            same_sign = jcc(0x89)  # jns
+            buf.extend((0x4C, 0x01, 0xDA))  # add rdx, r11
+            buf.extend((0xE9,))
+            finished = len(buf)
+            buf.extend(b"\x00" * 4)
+            zero_at = len(buf)
+            buf.extend((0x31, 0xD2))  # xor edx, edx
+            done = len(buf)
+            for pos in (zero_divisor, minus_one):
+                patch(pos, zero_at)
+            for pos in (exact, same_sign, finished):
+                patch(pos, done)
+            _emit_mov_abs32_store(buf, result_addr, 2)
+            for reg, addr in saved.items():
+                _emit_mov_abs32_load(buf, reg, addr)
+            if dst >= 16:
+                _emit_mov_abs32_store(buf, layout.save_vreg0_addr, 11)
+                _emit_mov_abs32_load(buf, 11, result_addr)
+                _emit_mov_abs32_store(buf, layout.scratch_addr(dst), 11)
+                _emit_mov_abs32_load(buf, 11, layout.save_vreg0_addr)
+            else:
+                _emit_mov_abs32_load(buf, dst, result_addr)
+            if preserve_flags:
+                _emit_restore_flags_redzone_safe(buf)
             continue
 
         if k in (MicroopKind.DIV_R, MicroopKind.UDIV_R, MicroopKind.UMOD_R):
