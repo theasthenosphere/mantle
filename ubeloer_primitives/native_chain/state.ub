@@ -350,3 +350,32 @@ pub fn chain_replay_ed25519(balances: &mut Vec<u64>, nonces: &mut Vec<u64>,
     while i < 8 { head[i] = staged_head[i]; i = i + 1; }
     Some([height, timestamp])
 }
+
+// Cold-start from an independently authenticated checkpoint and replay a
+// signed batch. The trusted digest covers chain ID, height, timestamp, head
+// and all account balances/nonces. The caller authenticates that digest, the
+// registry and target. Output vectors must be empty. All outputs remain
+// unchanged unless both checkpoint loading and replay succeed.
+pub fn chain_checkpoint_replay_ed25519(checkpoint: &Vec<u8>, trusted_digest: &[u32; 8],
+    chain_id: u64, target: &[u32; 8], registry: &Vec<u8>, records: &Vec<u8>,
+    head: &mut [u32; 8], balances: &mut Vec<u64>, nonces: &mut Vec<u64>) -> Option<[u64; 2]> {
+    if balances.len() != 0 || nonces.len() != 0 { return None; }
+    let mut staged_b: Vec<u64> = Vec::new();
+    let mut staged_n: Vec<u64> = Vec::new();
+    let mut staged_head: [u32; 8] = [0u32; 8];
+    let meta = match chain_checkpoint_load(checkpoint, chain_id, trusted_digest,
+                                            &mut staged_head, &mut staged_b, &mut staged_n) {
+        Some(m) => m, None => { return None; },
+    };
+    let final_meta = match chain_replay_ed25519(&mut staged_b, &mut staged_n, &mut staged_head,
+        chain_id, meta[0], meta[1], target, registry, records) {
+        Some(m) => m, None => { return None; },
+    };
+    let mut i: usize = 0;
+    while i < staged_b.len() {
+        balances.push(staged_b[i]); nonces.push(staged_n[i]); i = i + 1;
+    }
+    i = 0;
+    while i < 8 { head[i] = staged_head[i]; i = i + 1; }
+    Some(final_meta)
+}
