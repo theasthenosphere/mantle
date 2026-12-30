@@ -702,6 +702,36 @@ def _emit_rotate_cl(buf: bytearray, ext: int, hd: int, width: int) -> None:
         raise MaterializeError(f"Unsupported rotate width: {width}")
 
 
+def _emit_shift_rotate_reg(
+    buf: bytearray, ext: int, dst: int, src: int, width: int,
+    layout: _MaterializeLayout,
+) -> None:
+    """Emit a shift or rotate with an arbitrary MOM count register.
+
+    x86 uses CL. Preserve the original RCX unless it is the destination.
+    Register moves and scratch accesses leave condition flags unchanged.
+    """
+    vmap, plan = _resolve_regs_with_layout(buf, [dst, src], [dst], layout)
+    hd, hs = vmap.get(dst, dst), vmap.get(src, src)
+    save = layout.save_rcx_addr
+    if hs == 1:
+        _emit_rotate_cl(buf, ext, hd, width)
+    elif hd != 1:
+        _emit_mov_abs32_store(buf, save, 1)
+        _emit_mov_r64_r64(buf, 1, hs)
+        _emit_rotate_cl(buf, ext, hd, width)
+        _emit_mov_abs32_load(buf, 1, save)
+    else:
+        tmp = 11 if hs != 11 else 10
+        _emit_mov_abs32_store(buf, save, tmp)
+        _emit_mov_r64_r64(buf, tmp, 1)
+        _emit_mov_r64_r64(buf, 1, hs)
+        _emit_rotate_cl(buf, ext, tmp, width)
+        _emit_mov_r64_r64(buf, 1, tmp)
+        _emit_mov_abs32_load(buf, tmp, save)
+    _finish_regs_with_layout(buf, plan, layout)
+
+
 def _relax_local_branches(
     name: str,
     buf: bytearray,
@@ -1127,12 +1157,7 @@ def _encode_function(
                 _finish_regs(buf, rplan)
             elif ops[1].tag == "reg":
                 src = _check_gpr(ops[1])
-                if src != 1:  # CL
-                    raise MaterializeError(f"{fn.name}@{mop_idx}: register shift count must be RCX/CL")
-                vmap, rplan = _resolve_regs(buf, [dst, 1], [dst])
-                hd = vmap.get(dst, dst)
-                _emit_rotate_cl(buf, ext, hd, width)
-                _finish_regs(buf, rplan)
+                _emit_shift_rotate_reg(buf, ext, dst, src, width, layout)
             else:
                 raise MaterializeError(f"{fn.name}@{mop_idx}: unsupported shift operand {ops[1]!r}")
             if preserve_flags:
@@ -1240,30 +1265,7 @@ def _encode_function(
                 _finish_regs(buf, rplan)
             elif ops[1].tag == "reg":
                 src = _check_gpr(ops[1])
-                if src == 1:  # CL / RCX
-                    vmap, rplan = _resolve_regs(buf, [dst, 1], [dst])
-                    hd = vmap.get(dst, dst)
-                    _emit_rotate_cl(buf, ext, hd, width)
-                    _finish_regs(buf, rplan)
-                else:
-                    vmap, rplan = _resolve_regs(buf, [dst, src], [dst])
-                    hd = vmap.get(dst, dst)
-                    hs = vmap.get(src, src)
-                    if hd != 1:
-                        _emit_mov_abs32_store(buf, _SAVE_RCX_ADDR, 1)
-                        _emit_mov_r64_r64(buf, 1, hs)
-                        _emit_rotate_cl(buf, ext, hd, width)
-                        _emit_mov_abs32_load(buf, 1, _SAVE_RCX_ADDR)
-                    else:
-                        # dst is RCX and count is in another register hs.
-                        tmp = 11 if hs != 11 else 10
-                        _emit_mov_abs32_store(buf, _SAVE_RCX_ADDR, tmp)
-                        _emit_mov_r64_r64(buf, tmp, 1)
-                        _emit_mov_r64_r64(buf, 1, hs)
-                        _emit_rotate_cl(buf, ext, tmp, width)
-                        _emit_mov_r64_r64(buf, 1, tmp)
-                        _emit_mov_abs32_load(buf, tmp, _SAVE_RCX_ADDR)
-                    _finish_regs(buf, rplan)
+                _emit_shift_rotate_reg(buf, ext, dst, src, width, layout)
             else:
                 raise MaterializeError(f"{fn.name}@{mop_idx}: unsupported {k.name} count operand {ops[1]!r}")
             if preserve_flags:

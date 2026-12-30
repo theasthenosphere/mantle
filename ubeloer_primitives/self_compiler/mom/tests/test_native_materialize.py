@@ -4269,13 +4269,15 @@ int64_t qdot_table(uint64_t x_pack, int64_t bias) {
                     materialize_crate_to_elf64(crate, bname)
                 with self.assertRaisesRegex(Exception, msg):
                     run_dropin_crate(crate, bname, [1])
-        # Non-RCX register count fails closed in native_materialize
+        # Non-RCX register counts are supported.
         non_rcx_crate = _make_crate("non_rcx_shift", [
             Microop(MicroopKind.SHR_R, [rax, rsi, Operand.imm(4)]),
             Microop(MicroopKind.RET, []),
         ])
-        with self.assertRaisesRegex(MaterializeError, "register shift count must be RCX/CL"):
-            materialize_crate_to_elf64(non_rcx_crate, "non_rcx_shift")
+        self.assertEqual(
+            _run_materialized_native(non_rcx_crate, "non_rcx_shift", [0, 0]),
+            run_dropin_crate(non_rcx_crate, "non_rcx_shift", [0, 0]),
+        )
 
     def test_scalar_f64_sse2_parity_nan_signed_zero_conversions_and_fail_closed(self) -> None:
         """All 8 scalar f64 microops (FADD, FSUB, FMUL, FDIV, FMOV, FCMP, FCVT_I2F, FCVT_F2I)
