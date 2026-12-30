@@ -17,6 +17,7 @@ case "${1:-}" in
     python3 tools/test_native_decimal.py --compiler ubeloer_primitives/self_compiler/bootstrap/seeds/rc2.seed
     python3 tools/test_native_decimal_cmp.py --compiler ubeloer_primitives/self_compiler/bootstrap/seeds/rc2.seed
     python3 tools/test_native_decimal_shift.py --compiler ubeloer_primitives/self_compiler/bootstrap/seeds/rc2.seed
+    python3 tools/test_native_decimal_set.py --compiler ubeloer_primitives/self_compiler/bootstrap/seeds/rc2.seed
     python3 tools/test_ubeloer_antt.py
     python3 tools/test_annotated_verifier.py
     python3 tools/test_ubeloer_compile.py

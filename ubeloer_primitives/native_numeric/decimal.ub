@@ -48,3 +48,23 @@ pub fn decimal_shift10(out: &mut [u8; 1100], a: &[u8; 1100], n: usize, t: usize)
     while len > 1 && out[len - 1] == 0 { len = len - 1; }
     len
 }
+
+// Mantle port of big_set_u64 in the same pinned C formatter source.
+// Clear the entire buffer and write canonical least-significant-first digits.
+// Zero has one digit. Return the active digit count.
+pub fn decimal_set_u64(out: &mut [u8; 1100], value: u64) -> usize {
+    let mut i: usize = 0;
+    while i < 1100 {
+        out[i] = 0;
+        i = i + 1;
+    }
+    let mut v = value;
+    let mut len: usize = 0;
+    while v != 0 {
+        out[len] = (v % 10) as u8;
+        len = len + 1;
+        v = v / 10;
+    }
+    if len == 0 { return 1; }
+    len
+}
