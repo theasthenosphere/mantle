@@ -371,6 +371,8 @@ pub fn infer_token_embeddings(ids: &Vec<usize>, table: &Vec<f64>, dim: usize) ->
 
 // Project the final token to vocabulary logits. The caller can chain blocks
 // before this operation. Vocabulary rows are stored contiguously.
+// Earlier hidden rows are ignored. The projection uses compensated dense
+// summation and rejects nonfinite inputs and intermediate results.
 pub fn infer_last_logits(hidden: &Vec<f64>, head: &Vec<f64>, dim: usize) -> Option<Vec<f64>> {
     if dim == 0 { return None; }
     if hidden.len() < dim || hidden.len() % dim != 0 || head.len() == 0 || head.len() % dim != 0 {
@@ -378,16 +380,13 @@ pub fn infer_last_logits(hidden: &Vec<f64>, head: &Vec<f64>, dim: usize) -> Opti
     }
     let start: usize = hidden.len() - dim;
     let vocab: usize = head.len() / dim;
-    let mut out: Vec<f64> = Vec::new();
+    let mut last: Vec<f64> = Vec::new();
+    let mut c: usize = 0;
+    while c < dim { last.push(hidden[start + c]); c = c + 1; }
+    let mut bias: Vec<f64> = Vec::new();
     let mut r: usize = 0;
-    while r < vocab {
-        let mut sum: f64 = 0.0;
-        let mut c: usize = 0;
-        while c < dim { sum = sum + hidden[start + c] * head[r * dim + c]; c = c + 1; }
-        out.push(sum);
-        r = r + 1;
-    }
-    Some(out)
+    while r < vocab { bias.push(0.0); r = r + 1; }
+    infer_dense(&last, head, &bias)
 }
 
 // Multi-head causal attention. Q/K/V are row-major [tokens, dim], with

@@ -36,6 +36,7 @@ def main():
         ROOT/"tools/test_attention_finite.py",
         ROOT/"tools/test_dense_accumulation.py",
         ROOT/"tools/test_transformer_finite.py",
+        ROOT/"tools/test_last_logits_stability.py",
     ))
     errors = []
     for name, files in modules.items():
