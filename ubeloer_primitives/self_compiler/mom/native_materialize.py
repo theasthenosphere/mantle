@@ -31,6 +31,7 @@ from bisect import bisect_right
 import struct
 from typing import Dict, List, Optional, Tuple
 
+from ubeloer_primitives.self_compiler.mom.alloca_contract import allocation_contract
 from ubeloer_primitives.self_compiler.mom import microop as _microop_mod
 from ubeloer_primitives.self_compiler.mom.elf_lifter import GLOBAL_DATA_BASE
 from ubeloer_primitives.self_compiler.mom.microop import (
@@ -876,6 +877,21 @@ def _encode_function(
     _SAVE_RCX_ADDR = layout.save_rcx_addr
 
     buf = bytearray()
+    # Allocate only for the shared, statically checked non-escape contract.
+    try:
+        allocations, alloca_regs = allocation_contract(fn.microops)
+    except ValueError as exc:
+        raise MaterializeError(f"{fn.name}: {exc}") from exc
+    alloca_offsets: Dict[int, int] = {}
+    frame_size = 0
+    for i, size in allocations.items():
+        alloca_offsets[i] = frame_size
+        frame_size += (size + 7) & ~7
+    if alloca_offsets:
+        frame_size = (frame_size + 15) & ~15
+        buf.append(_rex(w=1))
+        buf.append(0x8D)
+        _emit_mem_modrm(buf, 4, 4, -frame_size)
     # Local slots use the existing private scratch page. A function with
     # locals cannot call another function, so its slots cannot be reused by
     # a nested invocation. Initialize each referenced slot on every entry.
@@ -945,7 +961,32 @@ def _encode_function(
             continue
 
         if k is MicroopKind.RET:
+            if alloca_offsets:
+                for reg in sorted(alloca_regs):
+                    if reg >= 16:
+                        _emit_mov_abs32_imm32_signext(buf, layout.scratch_addr(reg), 0)
+                    else:
+                        _emit_mov_r64_imm64(buf, reg, 0)
+                buf.append(_rex(w=1))
+                buf.append(0x8D)
+                _emit_mem_modrm(buf, 4, 4, frame_size)
             buf.append(0xC3)
+            continue
+
+        if k is MicroopKind.ALLOCA:
+            dst = _check_gpr(ops[0])
+            offset = alloca_offsets[mop_idx]
+            size = (ops[1].value + 7) & ~7
+            for disp in range(offset, offset + size, 8):
+                buf.extend((0x48, 0xC7))
+                _emit_mem_modrm(buf, 0, 4, disp)
+                buf.extend(b"\x00\x00\x00\x00")
+            vmap, rplan = _resolve_regs(buf, [], [dst])
+            hw = vmap.get(dst, dst)
+            buf.append(_rex(w=1, r=hw >> 3))
+            buf.append(0x8D)
+            _emit_mem_modrm(buf, hw, 4, offset)
+            _finish_regs(buf, rplan)
             continue
 
         if k in (MicroopKind.LOAD_LOCAL, MicroopKind.STORE_LOCAL):

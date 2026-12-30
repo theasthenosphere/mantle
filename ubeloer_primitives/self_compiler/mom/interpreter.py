@@ -36,6 +36,7 @@ _DIRECTIVES_DIR = os.path.dirname(_PRIMITIVES_DIR)
 if _DIRECTIVES_DIR not in sys.path:
     sys.path.insert(0, _DIRECTIVES_DIR)
 
+from ubeloer_primitives.self_compiler.mom.alloca_contract import allocation_contract
 from ubeloer_primitives.self_compiler.mom.microop import (
     FS_TLS_BASE, GS_TLS_BASE, TLS_REGION_SIZE,
     Microop, MicroopKind, Operand,
@@ -240,6 +241,23 @@ class MicroopInterpreter:
                 self._fn_by_idx[fn_idx] = (fn, mod.name)
 
     def _execute_fn(self, fn: MicroopFn, mod_name: str) -> int:
+        """Execute with bounded, frame-scoped allocations."""
+        try:
+            allocations, pointer_regs = allocation_contract(fn.microops)
+        except ValueError as exc:
+            raise MicroopRuntimeError(f"{fn.name}: {exc}") from exc
+        if not allocations:
+            return self._execute_fn_body(fn, mod_name)
+        existing = set(self._heap)
+        try:
+            return self._execute_fn_body(fn, mod_name)
+        finally:
+            for addr in set(self._heap) - existing:
+                del self._heap[addr]
+            for reg in pointer_regs:
+                self._gprs[reg] = 0
+
+    def _execute_fn_body(self, fn: MicroopFn, mod_name: str) -> int:
         """What: Execute a function's microop stream to completion."""
         pc = 0
         data = self._data_segments.get(mod_name, b"")
@@ -347,7 +365,9 @@ class MicroopInterpreter:
                 base_reg, offset = ops[1].value
                 addr = self._read_gpr(base_reg) + offset
                 width_bytes = ops[2].value if len(ops) >= 3 and ops[2].tag == "imm" else 8
-                if width_bytes == 2:
+                if width_bytes == 1:
+                    val = self._read_mem_byte(addr)
+                elif width_bytes == 2:
                     val = self._read_mem16(addr)
                 elif width_bytes == 4:
                     val = self._read_mem32(addr)
@@ -372,7 +392,9 @@ class MicroopInterpreter:
                 addr = self._read_gpr(base_reg) + offset
                 src = self._resolve_reg(ops[1])
                 width_bytes = ops[2].value if len(ops) >= 3 and ops[2].tag == "imm" else 8
-                if width_bytes == 2:
+                if width_bytes == 1:
+                    self._write_mem_byte(addr, self._read_gpr(src))
+                elif width_bytes == 2:
                     self._write_mem16(addr, self._read_gpr(src))
                 elif width_bytes == 4:
                     self._write_mem32(addr, self._read_gpr(src))
@@ -1328,6 +1350,10 @@ class MicroopInterpreter:
 
         # What: Alloca (stack allocation).
         if k == MicroopKind.ALLOCA:
+            if (len(ops) != 2 or ops[0].tag != "reg" or not isinstance(ops[0].value, PhysReg)
+                    or ops[0].value.cls is not RegClass.GPR or not 0 <= ops[0].value.idx < len(self._gprs)
+                    or ops[1].tag != "imm" or type(ops[1].value) is not int or ops[1].value <= 0):
+                raise MicroopRuntimeError("ALLOCA requires a GPR and positive immediate size")
             dst = self._resolve_reg(ops[0])
             size = ops[1].value if len(ops) > 1 and ops[1].tag == "imm" else 0
             # What: Allocate from our simulated heap for simplicity.
