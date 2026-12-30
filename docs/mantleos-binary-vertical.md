@@ -411,6 +411,34 @@ Reports, disassemblies and serial logs are in
 This probe covers the selected AX immediate and ZF branch, including a
 nonzero upper bit outside AX. It does not cover arbitrary instruction forms.
 
+### Guest execution with indexed mutable data
+
+The opt-in probe updates a volatile array through one index and reads it
+through two indices. It checks the compiler output for an indexed 64-bit
+store and subsequent load. The guest artifact must contain the initialized
+writable array at `0x04100000`. Each case starts a fresh guest and the
+independent oracle computes the result with the updated array, including
+indices that alias after masking.
+
+```bash
+python3 tools/probe_mantleos_indexed_data_guest.py \
+  --os-root /path/to/os --kernel /path/to/kernel.elf --out /path/to/new-run
+```
+
+On 2026-12-30 eight QEMU/KVM boots passed across ELF64 and PE32+ with zero
+faults and successful shell challenges. Inputs `(2,2,5)`, `(2,1,5)`,
+`(7,3,-4)`, and `(0,2,0)` returned 1212, 512, 707, and 703 respectively.
+The kernel SHA-256 was
+`d27d205f964f9c8c66f5802186c04ecf9cb6110baeddf3fb06d9b86c467ab80b`.
+The ELF input SHA-256 was
+`52867f7ef4de385cfc1b30b9ee73c322935a68fc3b455faa04f83a3ac4e15677`
+and the PE input SHA-256 was
+`39ac1d4bb311f5aa92d3d5fa2576c846032c2f8abb0c3050a2ff95b7c302628e`.
+Reports, disassemblies and serial logs are in
+`~/Workspace/scratch/2026-12-30_codex_os-indexed-data-guest/`.
+The probe covers indexed mutation and subsequent reads within one invocation.
+It does not establish persistence across separate guest launches.
+
 ### 2.2 Recorded Linux-compat admission experiment (local untracked, 2026-12-18)
 
 The local Mantle checkout also contains an untracked
