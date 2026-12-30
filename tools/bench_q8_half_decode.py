@@ -65,7 +65,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--compiler", type=Path, required=True)
     parser.add_argument("--baseline", required=True)
-    parser.add_argument("--workload", choices=("decode", "matvec"), default="matvec")
+    parser.add_argument("--workload", choices=("decode", "matvec", "quantized"), default="matvec")
     args = parser.parse_args()
     target = "ubeloer_primitives/native_inference/q8_0.ub"
     old = subprocess.check_output(["git", "-C", str(ROOT), "show", f"{args.baseline}:{target}"], text=True)
@@ -80,7 +80,10 @@ def main():
     with tempfile.TemporaryDirectory() as tmp:
         directory = Path(tmp)
         entry = directory / "entry.ub"
-        entry.write_text(DECODE if args.workload == "decode" else MATVEC)
+        workload = DECODE if args.workload == "decode" else MATVEC
+        if args.workload == "quantized":
+            workload = workload.replace("infer_q8_0_matmul_f64_slice", "infer_q8_0_matmul_slice")
+        entry.write_text(workload)
         source = bundle(entry)
         if source.count(qualify(new)) != 1:
             raise SystemExit("Cannot locate bundled Q8 source")

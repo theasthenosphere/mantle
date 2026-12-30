@@ -242,20 +242,7 @@ pub fn infer_q8_0_matmul(x: &Vec<f64>, w_q8: &Vec<u8>, n: usize, d: usize) -> Op
     if d > 16777216 / row_bytes || w_q8.len() != d * row_bytes {
         return None;
     }
-    let x_q8: Vec<u8> = match infer_q8_0_quantize(x) {
-        Some(q) => q,
-        None => { return None; },
-    };
-    let mut out: Vec<f64> = Vec::new();
-    let mut r: usize = 0;
-    while r < d {
-        match infer_q8_0_vec_dot(w_q8, r * row_bytes, &x_q8, 0, nb) {
-            Some(dot) => { out.push(dot); },
-            None => { return None; },
-        }
-        r = r + 1;
-    }
-    Some(out)
+    infer_q8_0_matmul_slice(x, w_q8, 0, n, d)
 }
 
 // Mixed-precision Q8_0 matrix-vector multiply: y[0..d] = dequant(W_q8[d, n]) * x_f64[n].
@@ -317,6 +304,36 @@ pub fn infer_q8_0_matmul_f64_slice(x: &Vec<f64>, w_q8: &Vec<u8>, w_byte_off: usi
     Some(out)
 }
 
+// The activation blocks are shared by every output row. Decode their scales
+// once, while keeping the same integer products and block accumulation order
+// as infer_q8_0_vec_dot. The caller validates both packed buffer lengths.
+fn q8_0_dot_cached_scales(w: &Vec<u8>, w_off: usize, x: &Vec<u8>,
+                         scales: &Vec<f64>, nb: usize) -> Option<f64> {
+    let mut sum: f64 = 0.0;
+    let mut blk: usize = 0;
+    while blk < nb {
+        let wo: usize = w_off + blk * 34;
+        let xo: usize = blk * 34;
+        let dw: f64 = match infer_f16_bits_to_f64(q8_0_u16_le(w, wo)) {
+            Some(v) => v,
+            None => { return None; },
+        };
+        let mut isum: i64 = 0;
+        let mut k: usize = 0;
+        while k < 32 {
+            let p0: i64 = q8_0_i8(w[wo + 2 + k]) * q8_0_i8(x[xo + 2 + k]);
+            let p1: i64 = q8_0_i8(w[wo + 3 + k]) * q8_0_i8(x[xo + 3 + k]);
+            let p2: i64 = q8_0_i8(w[wo + 4 + k]) * q8_0_i8(x[xo + 4 + k]);
+            let p3: i64 = q8_0_i8(w[wo + 5 + k]) * q8_0_i8(x[xo + 5 + k]);
+            isum = isum + p0 + p1 + p2 + p3;
+            k = k + 4;
+        }
+        sum = sum + (dw * scales[blk]) * (isum as f64);
+        blk = blk + 1;
+    }
+    Some(sum)
+}
+
 // Quantized matrix-vector multiply from a byte offset inside a packed Q8_0 weight buffer.
 pub fn infer_q8_0_matmul_slice(x: &Vec<f64>, w_q8: &Vec<u8>, w_byte_off: usize,
                                n: usize, d: usize) -> Option<Vec<f64>> {
@@ -333,10 +350,19 @@ pub fn infer_q8_0_matmul_slice(x: &Vec<f64>, w_q8: &Vec<u8>, w_byte_off: usize,
         Some(q) => q,
         None => { return None; },
     };
+    let mut scales: Vec<f64> = Vec::new();
+    let mut b: usize = 0;
+    while b < nb {
+        match infer_f16_bits_to_f64(q8_0_u16_le(&x_q8, b * 34)) {
+            Some(v) => { scales.push(v); },
+            None => { return None; },
+        }
+        b = b + 1;
+    }
     let mut out: Vec<f64> = Vec::new();
     let mut r: usize = 0;
     while r < d {
-        match infer_q8_0_vec_dot(w_q8, w_byte_off + r * row_bytes, &x_q8, 0, nb) {
+        match q8_0_dot_cached_scales(w_q8, w_byte_off + r * row_bytes, &x_q8, &scales, nb) {
             Some(dot) => { out.push(dot); },
             None => { return None; },
         }
