@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 """Exercise the native chain demo over loopback with valid and hostile peers."""
 import argparse
+import hashlib
 from pathlib import Path
 import socket
+import struct
 import subprocess
 import tempfile
 import threading
@@ -50,7 +52,7 @@ def finish_server(proc):
         raise RuntimeError(f"Node server failed {proc.returncode}: {out} {err}")
 
 
-def fake_sync(node, wire, checkpoint):
+def fake_sync(node, wire, checkpoint, trusted_digest=None):
     with socket.socket() as listener:
         listener.bind(("127.0.0.1", 0))
         listener.listen(1)
@@ -64,8 +66,11 @@ def fake_sync(node, wire, checkpoint):
         thread = threading.Thread(target=send)
         thread.start()
         try:
-            result = subprocess.run([str(node), "sync", str(port), str(checkpoint)],
-                                    capture_output=True, text=True, timeout=60)
+            command = [str(node), "sync", str(port), str(checkpoint)]
+            if trusted_digest is not None:
+                command[1] = "resume"
+                command.append(trusted_digest)
+            result = subprocess.run(command, capture_output=True, text=True, timeout=60)
         finally:
             thread.join(timeout=65)
         if thread.is_alive():
@@ -131,6 +136,58 @@ def main():
             result = fake_sync(node, payload, destination)
             if result.returncode == 0 or destination.read_bytes() != b"existing checkpoint":
                 raise RuntimeError(f"{name} peer was accepted or changed the checkpoint")
+        # Recover from authenticated checkpoints at every supported height.
+        def checkpoint_bytes(height, timestamp, head, accounts):
+            return (b"UBEL-CKPT-v1\0" + struct.pack(">QQQ", 777, height, timestamp)
+                    + head + struct.pack(">Q", len(accounts))
+                    + b"".join(struct.pack(">QQ", *account) for account in accounts))
+
+        height0 = checkpoint_bytes(0, 1000, bytes(32), [(100, 0), (0, 0), (0, 0)])
+        height1_head = hashlib.sha256(
+            b"UBEL-BLOCK-v1\0" + struct.pack(">QQ", 777, 1)
+            + wire[24:56] + wire[56:88] + struct.pack(">QQ", 1001, int.from_bytes(wire[16:24], "big"))
+        ).digest()
+        height1 = checkpoint_bytes(1, 1001, height1_head, [(75, 1), (25, 0), (0, 0)])
+        height2 = bytes.fromhex(served.read_text())
+        for height, checkpoint in enumerate((height0, height1, height2)):
+            destination = folder / f"resume-{height}.ckpt"
+            destination.write_text(checkpoint.hex())
+            trusted = hashlib.sha256(checkpoint).hexdigest()
+            result = fake_sync(node, wire, destination, trusted)
+            if result.returncode or destination.read_bytes() != served.read_bytes():
+                raise RuntimeError(f"Resume from height {height} failed: {result.returncode}")
+
+        # A validly authenticated checkpoint from a different branch is rejected.
+        alternate = bytearray(height1)
+        alternate[37] ^= 1
+        destination = folder / "alternate.ckpt"
+        destination.write_text(alternate.hex())
+        original = destination.read_bytes()
+        result = fake_sync(node, wire, destination, hashlib.sha256(alternate).hexdigest())
+        if result.returncode == 0 or destination.read_bytes() != original:
+            raise RuntimeError("Nonancestor checkpoint was accepted or changed")
+
+        # Local parsing and authentication must fail before trying the network.
+        for name, contents, trusted in (
+            ("bad-digest", height1.hex(), "0" * 64),
+            ("bad-hex", "z" * 250, hashlib.sha256(height1).hexdigest()),
+            ("oversized", "0" * 251, hashlib.sha256(height1).hexdigest()),
+            ("bad-trust", height1.hex(), "x" * 64),
+        ):
+            destination = folder / f"{name}.ckpt"
+            destination.write_text(contents)
+            result = subprocess.run([str(node), "resume", "0", str(destination), trusted],
+                                    capture_output=True, timeout=60)
+            if result.returncode not in (51, 52, 53) or destination.read_text() != contents:
+                raise RuntimeError(f"{name} local checkpoint was not rejected safely")
+
+        destination = folder / "resume-hostile.ckpt"
+        destination.write_text(height1.hex())
+        original = destination.read_bytes()
+        result = fake_sync(node, bad_sig, destination, hashlib.sha256(height1).hexdigest())
+        if result.returncode == 0 or destination.read_bytes() != original:
+            raise RuntimeError("Hostile resume peer changed the checkpoint")
+
         destination = folder / "blocked.ckpt"
         destination.write_bytes(b"existing checkpoint")
         temporary = folder / "blocked.ckpt.tmp"

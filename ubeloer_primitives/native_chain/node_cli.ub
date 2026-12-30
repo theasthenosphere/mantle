@@ -1,11 +1,14 @@
 // Loopback demo node with fixed-supply and timestamp policy.
 // Wire v2: two canonical 216-byte replay records followed by the 32-byte
 // checkpoint digest. Demo keys and genesis are derived locally on both nodes.
+// Resume accepts an independently trusted lowercase SHA-256 checkpoint digest.
+// The demo can resume from heights 0, 1 or 2 of its fixed two-block chain.
 // The peer digest is a consistency check; local rules govern acceptance.
 // Usage:
 //   node_cli serve <port> <ckpt_file>
 //   node_cli sync  <port> <ckpt_file>
 use std::alloc;
+use std::fs;
 
 fn parse_usize(s: &str) -> usize {
     let bytes = s.as_bytes();
@@ -269,7 +272,73 @@ fn run_serve(port: usize, ckpt_path: &str) -> i32 {
     0
 }
 
-fn run_sync(port: usize, ckpt_path: &str) -> i32 {
+fn hex_digit(b: u8) -> u8 {
+    if b >= 48u8 && b <= 57u8 { return b - 48u8; }
+    if b >= 97u8 && b <= 102u8 { return b - 87u8; }
+    16u8
+}
+
+fn parse_digest(text: &str) -> Option<[u32; 8]> {
+    if text.len() != 64 { return None; }
+    let bytes = text.as_bytes();
+    let mut result: [u32; 8] = [0u32; 8];
+    let mut i: usize = 0;
+    while i < 64 {
+        let digit = hex_digit(bytes[i]);
+        if digit > 15u8 { return None; }
+        result[i / 8] = (result[i / 8] << 4) | (digit as u32);
+        i = i + 1;
+    }
+    Some(result)
+}
+
+// Read the exact three-account demo checkpoint in its lowercase hex format.
+fn read_checkpoint(path: &str) -> Option<Vec<u8>> {
+    let hex = match fs::read_bounded(path, 250) { Ok(v) => v, Err(_) => { return None; }, };
+    if hex.len() != 250 { return None; }
+    let mut bytes: Vec<u8> = Vec::new();
+    let mut i: usize = 0;
+    while i < 250 {
+        let hi = hex_digit(hex[i]); let lo = hex_digit(hex[i + 1]);
+        if hi > 15u8 || lo > 15u8 { return None; }
+        bytes.push((hi << 4) | lo); i = i + 2;
+    }
+    Some(bytes)
+}
+
+// Reconstruct the local checkpoint from the corresponding network prefix.
+fn prefix_matches(height: u64, trusted: &[u32; 8], snapshot: &Vec<u8>, digest: &[u32; 8],
+                  target: &[u32; 8], records: &Vec<u8>) -> bool {
+    if height > 2 { return false; }
+    let mut head: [u32; 8] = [0u32; 8];
+    let mut balances: Vec<u64> = Vec::new();
+    let mut nonces: Vec<u64> = Vec::new();
+    let mut registry: Vec<u8> = Vec::new();
+    let mut timestamp: u64 = 1000;
+    if height == 0 {
+        match native_chain::chain_snapshot_load(snapshot, 777, digest, &mut head,
+            &mut balances, &mut nonces, &mut registry) {
+            Some(_) => {}, None => { return false; },
+        }
+    } else {
+        let mut prefix: Vec<u8> = Vec::new();
+        let mut i: usize = 0;
+        while i < (height as usize) * 216 { prefix.push(records[i]); i = i + 1; }
+        let meta = match native_chain::chain_snapshot_replay_ed25519_supply_policy(snapshot, digest,
+            777, target, &prefix, 100, 1002, 1, &mut head, &mut balances, &mut nonces, &mut registry) {
+            Some(m) => m, None => { return false; },
+        };
+        if meta[0] != height { return false; }
+        timestamp = meta[1];
+    }
+    let checkpoint = match native_chain::chain_checkpoint_encode(777, height, timestamp, &head,
+        &balances, &nonces) { Some(c) => c, None => { return false; }, };
+    let actual = native_ledger::sha256(&checkpoint);
+    native_ledger::ledger_equal(&actual, trusted)
+}
+
+fn run_sync(port: usize, ckpt_path: &str, resume: bool, checkpoint_height: u64,
+            trusted_checkpoint: &[u32; 8]) -> i32 {
     let registry = match demo_registry() { Some(r) => r, None => { return 30; }, };
     let snapshot = match demo_snapshot(&registry) { Some(s) => s, None => { return 30; }, };
     let digest = native_ledger::sha256(&snapshot);
@@ -286,6 +355,8 @@ fn run_sync(port: usize, ckpt_path: &str) -> i32 {
     let mut i: usize = 0;
     while i < 432 { records.push(wire[i]); i = i + 1; }
     let peer_digest = read_words(&wire, 432);
+    if resume && !prefix_matches(checkpoint_height, trusted_checkpoint, &snapshot, &digest,
+                                 &target, &records) { return 54; }
     let mut head: [u32; 8] = [0u32; 8];
     let mut balances: Vec<u64> = Vec::new();
     let mut nonces: Vec<u64> = Vec::new();
@@ -305,13 +376,35 @@ fn run_sync(port: usize, ckpt_path: &str) -> i32 {
 fn main() -> i32 {
     let args = std::env::args();
     if args.len() < 4 {
-        println!("usage: node_cli <serve|sync> <port> <ckpt_file>");
+        println!("usage: node_cli <serve|sync|resume> <port> <ckpt_file> [trusted_checkpoint_sha256]");
         return 1;
     }
     let mode = args[1].as_str();
     let port: usize = parse_usize(args[2].as_str());
     let ckpt = args[3].as_str();
     if mode == "serve" { return run_serve(port, ckpt); }
-    if mode == "sync" { return run_sync(port, ckpt); }
+    if mode == "sync" {
+        let zero: [u32; 8] = [0u32; 8];
+        return run_sync(port, ckpt, false, 0, &zero);
+    }
+    if mode == "resume" {
+        if args.len() != 5 { return 50; }
+        let trusted = match parse_digest(args[4].as_str()) { Some(d) => d, None => { return 51; }, };
+        let checkpoint = match read_checkpoint(ckpt) { Some(c) => c, None => { return 52; }, };
+        let mut head: [u32; 8] = [0u32; 8];
+        let mut balances: Vec<u64> = Vec::new();
+        let mut nonces: Vec<u64> = Vec::new();
+        let meta = match native_chain::chain_checkpoint_load(&checkpoint, 777, &trusted, &mut head,
+            &mut balances, &mut nonces) { Some(m) => m, None => { return 53; }, };
+        if meta[0] > 2 || meta[1] != 1000 + meta[0] || balances.len() != 3 { return 53; }
+        let mut remaining: u64 = 100;
+        let mut i: usize = 0;
+        while i < balances.len() {
+            if balances[i] > remaining { return 53; }
+            remaining = remaining - balances[i]; i = i + 1;
+        }
+        if remaining != 0 { return 53; }
+        return run_sync(port, ckpt, true, meta[0], &trusted);
+    }
     2
 }
