@@ -131,6 +131,11 @@ pub fn infer_rmsnorm(x: &Vec<f64>, weight: &Vec<f64>, w_off: usize, eps: f64) ->
                 if weight_scale - weight_scale == 0.0 && ws_abs >= min_normal {
                     if denom < 1.0 { value = (v / denom) * weight_scale; }
                     else { value = (v * weight_scale) / denom; }
+                } else if weight_scale - weight_scale == 0.0 {
+                    // A subnormal w/scale can lose precision before v restores
+                    // the result. Here both v and w are small relative to scale.
+                    if scale >= 1.0 { value = ((v / denom) * w) / scale; }
+                    else { value = ((v / denom) / scale) * w; }
                 } else if weight_scale - weight_scale != 0.0 {
                     // Here scale is small enough for w/scale to overflow. The
                     // input is correspondingly tiny, so multiply it by w first.

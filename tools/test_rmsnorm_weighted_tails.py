@@ -35,6 +35,10 @@ def source():
     small = math.ldexp(1.0, -1000)
     tiny = math.ldexp(1.0, -1074)
     cases = [
+        ([1e308, 1e-16], [1.0, 2.0], 1.0),
+        ([1e308, -1e-16], [1.0, -3.0], 1.0),
+        ([1e308, 1e-12], [1.0, 2.0], 1.0),
+        ([1e308, 1e-16], [1.0, 0.25], 1.0),
         ([big, small, -small], [1.0, big, -big], small),
         ([big, math.ldexp(1.0, -70)], [1.0, big], small),
         ([big, tiny], [1.0, big], small),
