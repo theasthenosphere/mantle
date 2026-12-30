@@ -31,6 +31,8 @@ case "${1:-}" in
     python3 tools/test_chain_checkpoint_replay_ed25519.py --compiler ubeloer_primitives/self_compiler/bootstrap/seeds/rc2.seed
     python3 tools/test_chain_fork_adoption.py --compiler ubeloer_primitives/self_compiler/bootstrap/seeds/rc2.seed
     python3 tools/test_llama2_topk_sampling.py --compiler ubeloer_primitives/self_compiler/bootstrap/seeds/rc2.seed
+    python3 tools/test_chain_snapshot_supply.py --compiler ubeloer_primitives/self_compiler/bootstrap/seeds/rc2.seed
+    python3 tools/test_llama2_load_validation.py --compiler ubeloer_primitives/self_compiler/bootstrap/seeds/rc2.seed
     python3 tools/test_chain_snapshot_fork_time_policy.py --compiler ubeloer_primitives/self_compiler/bootstrap/seeds/rc2.seed
     python3 tools/test_rope_head_reuse.py --compiler ubeloer_primitives/self_compiler/bootstrap/seeds/rc2.seed
     python3 tools/test_chain_proposal_batch_time_policy.py --compiler ubeloer_primitives/self_compiler/bootstrap/seeds/rc2.seed
