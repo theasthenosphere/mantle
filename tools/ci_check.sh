@@ -1,9 +1,14 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
+if [[ "${1:-}" == proof && ${MANTLE_PROOF_JOBS+x} ]]; then
+  : "${MANTLE_PROOF_LOG_DIR:?set MANTLE_PROOF_LOG_DIR to a new log directory}"
+  exec python3 tools/proof_parallel.py --jobs "$MANTLE_PROOF_JOBS" --out "$MANTLE_PROOF_LOG_DIR"
+fi
 case "${1:-}" in
   inventory)
     python3 tools/test_corpus_inventory.py
+    python3 tools/test_proof_parallel.py
     python3 ubeloer_primitives/self_compiler/bootstrap/tests/selfhost_corpus/check_inventory.py --require-git-tracked
     python3 tools/check_native_surface_inventory.py
     python3 tools/check_release_contract.py

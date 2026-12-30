@@ -84,6 +84,21 @@ python3 -m pip install --require-hashes --only-binary=:all: -r tools/ci-requirem
 bash tools/ci_check.sh proof
 ```
 
+Proof runs sequentially by default. On Linux, opt in to bounded parallel
+execution with a new output directory in writable scratch space.
+
+```sh
+MANTLE_PROOF_JOBS=2 MANTLE_PROOF_LOG_DIR="$SCRATCH/proof-logs" bash tools/ci_check.sh proof
+```
+
+Set `SCRATCH` first. Jobs may be 1, 2, or 3. The runner executes every
+listed command, writes individual combined stdout/stderr logs and an ordered
+`report.json`, and exits nonzero if any command fails. Existing output
+directories are rejected. The runner accepts only the literal test commands
+and compiler argument form used in the proof block of `tools/ci_check.sh`.
+Unsupported shell syntax fails before any test starts. Parallel runs can
+increase peak resource use, so reduce the job count on constrained hosts.
+
 The full self-host corpus requires Linux x86-64 and additional resources.
 See the language reference under `ubeloer_primitives/self_compiler/docs/`.
 The optional Python bootstrap lane is frozen.
