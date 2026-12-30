@@ -134,3 +134,41 @@ pub fn decimal_add(out: &mut [u8; 1100], a: &[u8; 1100], an: usize,
     if carry != 0 { out[n] = carry as u8; return n + 1; }
     n
 }
+
+// Mantle port of big_sub in the same pinned C formatter source.
+// Require 1 <= bn <= an <= 1100 and decimal digits 0..9. Return 0 without
+// modifying output on invalid input or underflow. Trim high zeroes as C does.
+pub fn decimal_sub(out: &mut [u8; 1100], a: &[u8; 1100], an: usize,
+                   b: &[u8; 1100], bn: usize) -> usize {
+    if bn == 0 || bn > an || an > 1100 { return 0; }
+    let mut borrow: u32 = 0;
+    let mut i: usize = 0;
+    while i < an {
+        let x = a[i] as u32;
+        let y = if i < bn { b[i] as u32 } else { 0 };
+        if x > 9 || y > 9 { return 0; }
+        borrow = if x < y + borrow { 1 } else { 0 };
+        i = i + 1;
+    }
+    if borrow != 0 { return 0; }
+    i = 0;
+    while i < 1100 { out[i] = 0; i = i + 1; }
+    borrow = 0;
+    i = 0;
+    while i < an {
+        let x = a[i] as u32;
+        let y = if i < bn { b[i] as u32 } else { 0 };
+        let sub = y + borrow;
+        if x < sub {
+            out[i] = (x + 10 - sub) as u8;
+            borrow = 1;
+        } else {
+            out[i] = (x - sub) as u8;
+            borrow = 0;
+        }
+        i = i + 1;
+    }
+    let mut len = an;
+    while len > 1 && out[len - 1] == 0 { len = len - 1; }
+    len
+}
