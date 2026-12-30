@@ -910,7 +910,10 @@ def _encode_function(
             dst = _check_gpr(ops[0])
             if ops[1].tag == "reg":
                 src = _check_gpr(ops[1])
-                if dst >= 16 and src < 16:
+                if dst >= 16 and dst == src and k in (MicroopKind.SUB_R, MicroopKind.XOR_R):
+                    # MOM integer ALU operations preserve condition flags.
+                    _emit_mov_abs32_imm32_signext(buf, layout.scratch_addr(dst), 0)
+                elif dst >= 16 and src < 16:
                     _encode_alu_abs32_reg(buf, rr_op, src, layout.scratch_addr(dst))
                 elif dst < 16 and src >= 16:
                     _encode_alu_abs32_reg(buf, rr_op + 2, dst, layout.scratch_addr(src))
