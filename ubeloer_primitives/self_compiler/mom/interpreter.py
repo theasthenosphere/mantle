@@ -236,10 +236,10 @@ class MicroopInterpreter:
                 statics = static_initializers(mod.bss_symbols, mod.bss_inits)
             except ValueError as exc:
                 raise MicroopRuntimeError(str(exc)) from exc
-            for symbol, value in statics.items():
+            for symbol in statics:
                 if symbol in self._externs:
                     raise MicroopRuntimeError(f"Duplicate static symbol '{symbol}'")
-                self._externs[symbol] = _to_i64(value)
+                self._externs[symbol] = 0  # Reserve the name before allocating storage.
             self._data_segments[mod.name] = mod.data_segment.data
             data = mod.data_segment.data
             if data:
@@ -250,6 +250,18 @@ class MicroopInterpreter:
             for fn_idx, fn in enumerate(mod.functions):
                 self._fn_table[fn.name] = (fn, mod.name)
                 self._fn_by_idx[fn_idx] = (fn, mod.name)
+        # Allocate after loading all data segments so static addresses cannot
+        # overlap them. The ordinary memory operations and symbol operations
+        # then observe the same bytes.
+        for mod in crate.modules:
+            for symbol, value in static_initializers(mod.bss_symbols, mod.bss_inits).items():
+                addr = (self._next_heap_addr + 7) & ~7
+                for base, data in sorted(self._heap.items()):
+                    if addr < base + len(data) and base < addr + 8:
+                        addr = (base + len(data) + 7) & ~7
+                self._heap[addr] = bytearray(struct.pack("<Q", value & 0xFFFFFFFFFFFFFFFF))
+                self._externs[symbol] = addr
+                self._next_heap_addr = addr + 8
 
     def _execute_fn(self, fn: MicroopFn, mod_name: str) -> int:
         """Execute with bounded, frame-scoped allocations."""
@@ -367,9 +379,9 @@ class MicroopInterpreter:
                     or not 0 <= reg_op.value.idx <= 20 or reg_op.value.idx == 4):
                 raise MicroopRuntimeError(f"Invalid or unresolved {k.name}")
             if load:
-                self._write_gpr(reg_op.value, self._externs[sym.value])
+                self._write_gpr(reg_op.value, self._read_mem(self._externs[sym.value]))
             else:
-                self._externs[sym.value] = self._read_gpr(reg_op.value)
+                self._write_mem(self._externs[sym.value], self._read_gpr(reg_op.value))
             return None
 
         # What: Load from data segment (constant reference).
@@ -540,8 +552,19 @@ class MicroopInterpreter:
         #       native binary. The actual indirect CALL is validated on the ELF path
         #       (CALL_INDIRECT is a no-op in the oracle).
         if k == MicroopKind.LEA_SYM:
+            if (len(ops) != 2 or ops[0].tag != "reg" or not isinstance(ops[0].value, PhysReg)
+                    or ops[0].value.cls is not RegClass.GPR or type(ops[0].value.idx) is not int
+                    or not 0 <= ops[0].value.idx <= 20 or ops[0].value.idx == 4
+                    or ops[1].tag != "sym" or type(ops[1].value) is not str):
+                raise MicroopRuntimeError("LEA_SYM requires a GPR and symbol")
             dst = self._resolve_reg(ops[0])
-            self._write_gpr(dst, 0x401000)
+            symbol = ops[1].value
+            if symbol in self._externs:
+                self._write_gpr(dst, self._externs[symbol])
+            elif symbol in self._fn_table:
+                self._write_gpr(dst, 0x401000)
+            else:
+                raise MicroopRuntimeError(f"Unresolved LEA_SYM '{symbol}'")
             return None
 
         # What: Store local.

@@ -1930,6 +1930,20 @@ def _encode_function(
             _finish_regs(buf, rplan)
             continue
 
+        if k is MicroopKind.LEA_SYM:
+            if (len(ops) != 2 or ops[0].tag != "reg" or not isinstance(ops[0].value, PhysReg)
+                    or type(ops[0].value.idx) is not int or ops[1].tag != "sym"
+                    or type(ops[1].value) is not str or not extern_addrs
+                    or ops[1].value not in extern_addrs):
+                raise MaterializeError(f"{fn.name}@{mop_idx}: unresolved or malformed LEA_SYM")
+            dst = _check_gpr(ops[0])
+            if dst == 4:
+                raise MaterializeError(f"{fn.name}@{mop_idx}: LEA_SYM cannot use RSP")
+            vmap, rplan = _resolve_regs(buf, [], [dst])
+            _emit_mov_r64_imm64(buf, vmap.get(dst, dst), extern_addrs[ops[1].value])
+            _finish_regs(buf, rplan)
+            continue
+
         if k in (MicroopKind.LOAD_EXTERN, MicroopKind.STORE_EXTERN):
             if len(ops) != 2:
                 raise MaterializeError(f"{fn.name}@{mop_idx}: {k.name} requires a symbol and GPR")

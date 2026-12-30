@@ -35,6 +35,9 @@ class NativeStaticTests(unittest.TestCase):
             crate([Microop(K.STORE_EXTERN, [O.data_ref(0), g(0)]), ret]),
             crate([Microop(K.LOAD_EXTERN, [g(4), O.sym_ref("count")]), ret]),
             crate([Microop(K.STORE_EXTERN, [O.sym_ref("count"), g(4)]), ret]),
+            crate([Microop(K.LEA_SYM, [g(0), O.sym_ref("missing")]), ret]),
+            crate([Microop(K.LEA_SYM, [g(4), O.sym_ref("count")]), ret]),
+            crate([Microop(K.LEA_SYM, [g(0), O.data_ref(0)]), ret]),
         ]
         for c in cases:
             for profile in ("linux", "mantleos"):
@@ -42,6 +45,22 @@ class NativeStaticTests(unittest.TestCase):
                     materialize_crate_to_elf64(c, "f", os_profile=profile)
             with self.assertRaises(MicroopRuntimeError):
                 MicroopInterpreter().run(c, "f", [])
+
+    @unittest.skipUnless(platform.machine() == "x86_64", "requires x86-64")
+    def test_static_address_aliases_named_load_and_store(self):
+        c = crate([
+            Microop(K.LEA_SYM, [g(16), O.sym_ref("count")]),
+            Microop(K.STORE_R, [O.mem(PhysReg(RegClass.GPR, 16), 0), g(7)]),
+            Microop(K.LOAD_EXTERN, [g(19), O.sym_ref("count")]),
+            Microop(K.STORE_EXTERN, [O.sym_ref("count"), g(6)]),
+            Microop(K.LOAD_R, [g(0), O.mem(PhysReg(RegClass.GPR, 16), 0)]),
+            Microop(K.ADD_R, [g(0), g(19)]), Microop(K.RET, []),
+        ])
+        for a, b in ((7, 11), (-1, 3), (1 << 40, -(1 << 39))):
+            with self.subTest(a=a, b=b):
+                self.assertEqual(MicroopInterpreter().run(c, "f", [a, b]), a + b)
+                self.assertEqual(_run_materialized_native(c, "f", [a, b]), a + b)
+        self.assertTrue(materialize_crate_to_elf64(c, "f", os_profile="mantleos"))
 
     @unittest.skipUnless(platform.machine() == "x86_64", "requires x86-64")
     def test_static_storage_shared_across_calls(self):
