@@ -54,8 +54,10 @@ pub fn infer_exp_negative(x: f64) -> f64 {
 pub fn infer_softmax(x: &Vec<f64>) -> Option<Vec<f64>> {
     if x.len() == 0 { return None; }
     let mut mx: f64 = x[0];
-    let mut i: usize = 1;
+    let mut i: usize = 0;
     while i < x.len() {
+        // A nonfinite score makes the normalization undefined.
+        if x[i] - x[i] != 0.0 { return None; }
         if x[i] > mx { mx = x[i]; }
         i = i + 1;
     }
