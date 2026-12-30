@@ -1,0 +1,13 @@
+// Mantle port of big_low_zero in emit/runtime/fmt_f64_shortest.c.
+// Source SHA-256 d33b588fb7b1c437f77ccc38ff4c94bd57c6943a45d2c8078f93005a0c2ec9e1.
+// Digits are least significant first. n is the number of active digits.
+// An invalid n is rejected; t may exceed n.
+pub fn decimal_low_zero(digits: &[u8; 1100], n: usize, t: usize) -> bool {
+    if n > 1100 { return false; }
+    let mut i: usize = 0;
+    while i < t && i < n {
+        if digits[i] != 0 { return false; }
+        i = i + 1;
+    }
+    true
+}
