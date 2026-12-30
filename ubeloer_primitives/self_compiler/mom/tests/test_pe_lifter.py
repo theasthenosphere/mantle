@@ -2935,6 +2935,152 @@ __declspec(dllexport) int64_t __cdecl relu_clamp4_l2_i64(int64_t a, int64_t b, i
                 )
                 self.assertGreaterEqual(len(r_map), 4, f"expected >=4 .rdata relocs, got {len(r_map)}")
 
+                # End-to-end Win64 PE lift + MOM interpreter == materialized native Linux ELF + MantleOS ELF
+                # (exercises MOVAPD + all-6-volatile-XMM0..5 Win64 GPR20 spill fallback + MAXSD + MINSD + SQRTSD)
+                from ubeloer_primitives.self_compiler.mom.native_dropin import materialize_dropin_binary
+
+                crate_rc4 = lift_pe32plus_to_mom(dll_bytes, module_name="win64_relu_clamp4")
+                rc4_cases = [
+                    ((0, 0, 20, 0), 50),       # lane2=60.0 clamped to 50.0 -> sqrt(50^2) = 50
+                    ((2, 2, -10, -5), 5),      # negative lanes ReLU'd -> sqrt(3^2 + 4^2) = 5
+                    ((-1, -2, -3, -4), 0),     # all lanes ReLU'd to 0.0 -> 0
+                    ((100, 100, 0, 0), 70),    # two lanes clamped to 50.0 -> sqrt(5000) = 70.71 -> 70
+                ]
+                for idx, (args, expected) in enumerate(rc4_cases):
+                    with self.subTest(relu_clamp4_l2_i64=args):
+                        self.assertEqual(run_lifted_pe_function(crate_rc4, "relu_clamp4_l2_i64", list(args)), expected)
+                        elf_lin = materialize_dropin_binary(
+                            dll_bytes, entry="relu_clamp4_l2_i64", args=list(args), module_name=f"rc4_{idx}"
+                        )
+                        exe_p = td_path / f"rc4_{idx}"
+                        exe_p.write_bytes(elf_lin)
+                        exe_p.chmod(0o755)
+                        proc = subprocess.run([str(exe_p)], capture_output=True, timeout=10)
+                        self.assertEqual(proc.returncode, 0, proc.stderr)
+                        self.assertEqual(struct.unpack("<q", proc.stdout)[0], expected)
+
+                elf_mos = materialize_dropin_binary(
+                    dll_bytes, entry="relu_clamp4_l2_i64", args=[0, 0, 20, 0], module_name="mos_rc4", os_profile="mantleos"
+                )
+                self.assertTrue(elf_mos.startswith(b"\x7fELF"))
+
+        # 4. Synthetic Win64 PE32+ reg-direct MOVAPS/MOVAPD low-64 differential parity
+        #    (-0.0, qNaN, sNaN, normal) + RFLAGS preservation across MOVAPS/MOVAPD.
+        from ubeloer_primitives.self_compiler.mom.native_dropin import materialize_dropin_binary
+
+        movap_code = bytes.fromhex(
+            "66 48 0f 6e c1"       # movq xmm0, rcx
+            "0f 28 c8"             # movaps xmm1, xmm0
+            "66 0f 28 d1"          # movapd xmm2, xmm1
+            "48 83 fa 09"          # cmp rdx, 9
+            "0f 28 da"             # movaps xmm3, xmm2 (must preserve RFLAGS)
+            "66 0f 28 c3"          # movapd xmm0, xmm3 (must preserve RFLAGS)
+            "74 06"                # je +6
+            "66 48 0f 7e c0"       # movq rax, xmm0
+            "c3"                   # ret
+            "66 48 0f 7e c0"       # movq rax, xmm0
+            "48 83 f0 01"          # xor rax, 1 (proves ZF=1 survived MOVAPS/MOVAPD)
+            "c3"                   # ret
+        )
+        pe_movap = build_minimal_pe32plus(movap_code, exports={"pe_movap_rt": 0})
+        crate_movap = lift_pe32plus_to_mom(pe_movap, module_name="pe_movap_synth")
+
+        def _s64(u: int) -> int:
+            return struct.unpack("<q", struct.pack("<Q", u))[0]
+
+        with tempfile.TemporaryDirectory(prefix="pe-a6-movap-") as td:
+            td_path = Path(td)
+            for idx, (label, bits, flag_arg, xor_mask) in enumerate((
+                ("neg_zero_ne", 0x8000000000000000, 10, 0),
+                ("qnan_ne", 0x7FF8000000000123, 10, 0),
+                ("snan_ne", 0x7FF0000000000001, 10, 0),
+                ("normal_eq", 0x4045000000000000, 9, 1),
+            )):
+                with self.subTest(synth_movap=label):
+                    exp_u = bits ^ xor_mask
+                    got_i = run_lifted_pe_function(crate_movap, "pe_movap_rt", [_s64(bits), flag_arg])
+                    self.assertEqual(got_i & 0xFFFFFFFFFFFFFFFF, exp_u)
+                    elf_lin = materialize_dropin_binary(
+                        pe_movap, entry="pe_movap_rt", args=[_s64(bits), flag_arg], module_name=f"movap_{idx}"
+                    )
+                    exe_p = td_path / f"movap_{idx}"
+                    exe_p.write_bytes(elf_lin)
+                    exe_p.chmod(0o755)
+                    proc = subprocess.run([str(exe_p)], capture_output=True, timeout=10)
+                    self.assertEqual(proc.returncode, 0, proc.stderr)
+                    self.assertEqual(struct.unpack("<Q", proc.stdout)[0], exp_u)
+
+        # 5. Synthetic Win64 PE32+ all-6-volatile-XMM0..5-live memory-FP spill regression:
+        #    all XMM0..5 hold live doubles, then ADDSD xmm0, [rip+.data+0] + UCOMISD xmm1, [rip+.data+8]
+        #    trigger the Win64 GPR20 spill fallback while preserving XMM0..5 and UCOMISD flags.
+        text_rva = 0x1000
+        data_rva = 0x3000  # .text=0x1000, .edata=0x2000, .data=0x3000
+        # Load XMM0..5 from rcx/rdx/r8/r9 + movapd copies, add [rip+.data+0] (10.0) into xmm0,
+        # ucomisd xmm1, [rip+.data+8] (5.0), jb +add_bonus, sum all 6 live XMMs -> int64.
+        all6_code = (
+            bytes.fromhex("f2 48 0f 2a c1")                                        # 0x00: cvtsi2sd xmm0, rcx
+            + bytes.fromhex("f2 48 0f 2a ca")                                      # 0x05: cvtsi2sd xmm1, rdx
+            + bytes.fromhex("f2 49 0f 2a d0")                                      # 0x0a: cvtsi2sd xmm2, r8
+            + bytes.fromhex("f2 49 0f 2a d9")                                      # 0x0f: cvtsi2sd xmm3, r9
+            + bytes.fromhex("66 0f 28 e0")                                         # 0x14: movapd xmm4, xmm0
+            + bytes.fromhex("66 0f 28 e9")                                         # 0x18: movapd xmm5, xmm1
+            + bytes.fromhex("f2 0f 58 05") + struct.pack("<i", data_rva - (text_rva + 0x24))        # 0x1c: addsd xmm0, [rip+.data+0]
+            + bytes.fromhex("66 0f 2e 0d") + struct.pack("<i", (data_rva + 8) - (text_rva + 0x2c))  # 0x24: ucomisd xmm1, [rip+.data+8]
+            + bytes.fromhex("73 04")                                               # 0x2c: jae +4 (skip addsd xmm0, xmm5)
+            + bytes.fromhex("f2 0f 58 c5")                                         # 0x2e: addsd xmm0, xmm5
+            + bytes.fromhex("f2 0f 58 c1")                                         # 0x32: addsd xmm0, xmm1
+            + bytes.fromhex("f2 0f 58 c2")                                         # 0x36: addsd xmm0, xmm2
+            + bytes.fromhex("f2 0f 58 c3")                                         # 0x3a: addsd xmm0, xmm3
+            + bytes.fromhex("f2 0f 58 c4")                                         # 0x3e: addsd xmm0, xmm4
+            + bytes.fromhex("f2 0f 58 c5")                                         # 0x42: addsd xmm0, xmm5
+            + bytes.fromhex("f2 48 0f 2c c0")                                      # 0x46: cvttsd2si rax, xmm0
+            + bytes.fromhex("c3")                                                  # 0x4b: ret
+        )
+        pe_all6 = build_minimal_pe32plus(
+            all6_code,
+            exports={"pe_all6_spill": 0},
+            data_bytes=struct.pack("<dd", 10.0, 5.0),
+        )
+        crate_all6 = lift_pe32plus_to_mom(pe_all6, module_name="pe_all6_spill_synth")
+        with tempfile.TemporaryDirectory(prefix="pe-a6-all6-") as td:
+            td_path = Path(td)
+            for idx, (args, expected) in enumerate((
+                # rdx=2 < 5.0 -> jb taken (bonus +2): (1+10) + 2 + 2 + 3 + 4 + 1 + 2 = 25
+                ([1, 2, 3, 4], 25),
+                # rdx=6 >= 5.0 -> jae taken (no bonus): (1+10) + 6 + 3 + 4 + 1 + 6 = 31
+                ([1, 6, 3, 4], 31),
+            )):
+                with self.subTest(all6_spill=args):
+                    self.assertEqual(run_lifted_pe_function(crate_all6, "pe_all6_spill", args), expected)
+                    elf_lin = materialize_dropin_binary(
+                        pe_all6, entry="pe_all6_spill", args=args, module_name=f"all6_{idx}"
+                    )
+                    exe_p = td_path / f"all6_{idx}"
+                    exe_p.write_bytes(elf_lin)
+                    exe_p.chmod(0o755)
+                    proc = subprocess.run([str(exe_p)], capture_output=True, timeout=10)
+                    self.assertEqual(proc.returncode, 0, proc.stderr)
+                    self.assertEqual(struct.unpack("<q", proc.stdout)[0], expected)
+
+        # 6. High-level lift_pe32plus_to_mom fail-closed checks for unsupported MOVAPS/MOVAPD forms
+        high_level_bad_a6 = [
+            ("lift_movaps_mem_rax", "0f 28 00 c3"),
+            ("lift_movapd_mem_rax", "66 0f 28 00 c3"),
+            ("lift_movaps_29_reg", "0f 29 c1 c3"),
+            ("lift_movapd_29_reg", "66 0f 29 c1 c3"),
+            ("lift_movaps_f2", "f2 0f 28 c1 c3"),
+            ("lift_movaps_f3", "f3 0f 28 c1 c3"),
+            ("lift_movaps_f0", "f0 0f 28 c1 c3"),
+            ("lift_movapd_dup_66", "66 66 0f 28 c1 c3"),
+            ("lift_movaps_rex_w", "48 0f 28 c1 c3"),
+            ("lift_movapd_rex_x", "66 42 0f 28 c1 c3"),
+        ]
+        for label, hex_bytes in high_level_bad_a6:
+            with self.subTest(lift_bad_a6=label):
+                pe_bad = build_minimal_pe32plus(bytes.fromhex(hex_bytes), exports={"bad_a6": 0})
+                with self.assertRaises(PeLiftError, msg=f"{label} must fail closed in lift_pe32plus_to_mom"):
+                    lift_pe32plus_to_mom(pe_bad, module_name=label)
+
 
 if __name__ == "__main__":
     unittest.main()
