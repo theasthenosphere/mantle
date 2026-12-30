@@ -27,3 +27,24 @@ pub fn decimal_cmp(a: &[u8; 1100], an: usize, b: &[u8; 1100], bn: usize) -> i32 
     }
     0
 }
+
+// Mantle port of big_shift10 in the same pinned C formatter source.
+// Clear the entire output, shift toward the least significant end, and trim
+// high zeroes. Return the active length, or 0 for invalid n (output unchanged).
+pub fn decimal_shift10(out: &mut [u8; 1100], a: &[u8; 1100], n: usize, t: usize) -> usize {
+    if n > 1100 { return 0; }
+    let mut i: usize = 0;
+    while i < 1100 {
+        out[i] = 0;
+        i = i + 1;
+    }
+    if t >= n { return 1; }
+    let mut len = n - t;
+    i = 0;
+    while i < len {
+        out[i] = a[i + t];
+        i = i + 1;
+    }
+    while len > 1 && out[len - 1] == 0 { len = len - 1; }
+    len
+}
