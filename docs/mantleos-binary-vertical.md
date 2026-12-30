@@ -653,6 +653,31 @@ Each run starts a fresh guest. The materializer emits the zero bytes in the
 load image, so the probe does not establish lazy page initialization or state
 persistence across launches.
 
+### Guest execution from a linked ELF64 input
+
+The opt-in probe compiles and links a fixed-address ELF64 executable. It
+checks that the ELF entry names the selected function and that its writable
+data is linked at `0x04100000`. The drop-in materializer receives the same
+data base and the guest checks the function result against an independent
+calculation. Each run verifies the initialized data in the materialized load.
+
+```bash
+python3 tools/probe_mantleos_linked_elf_guest.py \
+  --os-root /path/to/os --kernel /path/to/kernel.elf --out /path/to/new-run
+```
+
+On 2026-12-30 four QEMU/KVM boots passed with zero faults and successful
+shell challenges. Inputs 0, 25, -20 and 100 returned 51, 126, -9 and 351.
+The kernel SHA-256 was
+`d27d205f964f9c8c66f5802186c04ecf9cb6110baeddf3fb06d9b86c467ab80b`.
+The linked ELF SHA-256 was
+`786495f9c4135c83a0573799d78941fbc6016579e2fc1531e7e85df48cb1a72b`.
+Reports, source, linker script and serial logs are in
+`~/Workspace/scratch/2026-12-30_codex_os-linked-elf-guest/`.
+The probe covers one static executable with a fixed data address. It uses
+the materializer's entry harness and does not exercise a dynamic linker or
+a process startup stack.
+
 ### 2.2 Recorded Linux-compat admission experiment (local untracked, 2026-12-18)
 
 The local Mantle checkout also contains an untracked
