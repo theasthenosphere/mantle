@@ -475,3 +475,32 @@ pub fn chain_snapshot_load(data: &Vec<u8>, chain_id: u64, trusted_digest: &[u32;
     while i < 8 { head[i] = staged_head[i]; i = i + 1; }
     Some(meta)
 }
+
+// Restore and replay from a snapshot whose digest commits both state and
+// account keys. The caller authenticates the snapshot digest and fixed target.
+// Output vectors must be empty. No output is changed unless the entire
+// snapshot and signed batch validate. Returns final height and timestamp.
+pub fn chain_snapshot_replay_ed25519(snapshot: &Vec<u8>, trusted_digest: &[u32; 8],
+    chain_id: u64, target: &[u32; 8], records: &Vec<u8>, head: &mut [u32; 8],
+    balances: &mut Vec<u64>, nonces: &mut Vec<u64>, registry: &mut Vec<u8>) -> Option<[u64; 2]> {
+    if balances.len() != 0 || nonces.len() != 0 || registry.len() != 0 { return None; }
+    let mut staged_head: [u32; 8] = [0u32; 8];
+    let mut staged_b: Vec<u64> = Vec::new();
+    let mut staged_n: Vec<u64> = Vec::new();
+    let mut staged_registry: Vec<u8> = Vec::new();
+    let base = match chain_snapshot_load(snapshot, chain_id, trusted_digest, &mut staged_head,
+        &mut staged_b, &mut staged_n, &mut staged_registry) {
+        Some(m) => m, None => { return None; },
+    };
+    let result = match chain_replay_ed25519(&mut staged_b, &mut staged_n, &mut staged_head,
+        chain_id, base[0], base[1], target, &staged_registry, records) {
+        Some(m) => m, None => { return None; },
+    };
+    let mut i: usize = 0;
+    while i < staged_b.len() { balances.push(staged_b[i]); nonces.push(staged_n[i]); i = i + 1; }
+    i = 0;
+    while i < staged_registry.len() { registry.push(staged_registry[i]); i = i + 1; }
+    i = 0;
+    while i < 8 { head[i] = staged_head[i]; i = i + 1; }
+    Some(result)
+}
