@@ -698,6 +698,13 @@ pub fn chain_verify_snapshot_range_ed25519(start: &Vec<u8>, start_digest: &[u32;
     native_ledger::ledger_equal(&actual, end_digest)
 }
 
+// Shared timestamp policy for block producers and replay validators.
+fn chain_time_allowed(previous: u64, next: u64, ceiling: u64, step: u64) -> bool {
+    if step == 0 || next <= previous || next == 18446744073709551615u64 ||
+       next > ceiling { return false; }
+    next - previous <= step
+}
+
 // Opt-in timestamp policy for replay. The caller authenticates the ceiling
 // and maximum increment as consensus parameters. Each timestamp must be
 // strictly increasing, <= max_timestamp, less than u64::MAX and at most
@@ -713,8 +720,7 @@ pub fn chain_replay_ed25519_time_policy(balances: &mut Vec<u64>, nonces: &mut Ve
     let mut offset: usize = 0;
     while offset < records.len() {
         let next = chain_read_u64(records, offset + 8);
-        if next <= timestamp || next == 18446744073709551615u64 ||
-           next > max_timestamp || next - timestamp > max_step { return None; }
+        if !chain_time_allowed(timestamp, next, max_timestamp, max_step) { return None; }
         timestamp = next;
         offset = offset + 216;
     }
@@ -747,4 +753,25 @@ pub fn chain_verify_snapshot_range_time_policy_ed25519(start: &Vec<u8>, start_di
     };
     let actual = native_ledger::sha256(&end);
     native_ledger::ledger_equal(&actual, end_digest)
+}
+
+// Build a signed batch under the same timestamp policy as
+// chain_replay_ed25519_time_policy. The caller authenticates the ceiling
+// and maximum increment. Preflight all timestamps before constructing any
+// proposals. Legacy batch construction retains its original behavior.
+pub fn chain_propose_batch_ed25519_time_policy(balances: &Vec<u64>, nonces: &Vec<u64>,
+    chain_id: u64, previous_height: u64, previous_timestamp: u64, parent: &[u32; 8],
+    target: &[u32; 8], registry: &Vec<u8>, requests: &Vec<u8>, attempts: usize,
+    max_timestamp: u64, max_step: u64) -> Option<Vec<u8>> {
+    if max_step == 0 || requests.len() < 144 || requests.len() > 144 * 64 ||
+       requests.len() % 144 != 0 || attempts == 0 || attempts > 4096 { return None; }
+    let mut timestamp = previous_timestamp;
+    let mut offset: usize = 0;
+    while offset < requests.len() {
+        let next = chain_read_u64(requests, offset);
+        if !chain_time_allowed(timestamp, next, max_timestamp, max_step) { return None; }
+        timestamp = next; offset = offset + 144;
+    }
+    chain_propose_batch_ed25519(balances, nonces, chain_id, previous_height,
+        previous_timestamp, parent, target, registry, requests, attempts)
 }
