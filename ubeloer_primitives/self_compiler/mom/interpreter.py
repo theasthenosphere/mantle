@@ -833,18 +833,14 @@ class MicroopInterpreter:
             #       the result is UNORDERED: x86 sets ZF=CF=PF=1. The PF-aware
             #       lowering's CC_NP guard corrects the boolean. NaN detected via
             #       the IEEE self-inequality `x != x`.
-            if a != a or b != b:
-                self._flags_unord = True
-                self._flags_zero = True
-                self._flags_less = True
-                self._flags_below = True
-                self._flags_sign = True
-            else:
-                self._flags_unord = False
-                self._flags_zero = (a == b)
-                self._flags_less = (a < b)
-                self._flags_below = (a < b)
-                self._flags_sign = (a < b)
+            unordered = a != a or b != b
+            self._flags_unord = unordered
+            self._flags_zero = unordered or a == b
+            self._flags_below = unordered or a < b
+            # UCOMISD clears SF and OF for every outcome. Signed conditions
+            # therefore observe SF != OF as false, including for unordered.
+            self._flags_less = False
+            self._flags_sign = False
             return None
 
         # What: Bitwise.
