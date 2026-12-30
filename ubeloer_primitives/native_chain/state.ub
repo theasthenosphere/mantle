@@ -565,3 +565,55 @@ pub fn chain_find_header_work(chain_id: u64, height: u64, parent: &[u32; 8],
     }
     None
 }
+
+// Build one canonical 216-byte replay record from a signed transfer. State,
+// head and registry are caller-authenticated and remain unchanged. Validate
+// the transfer before searching at most 4096 nonces for the fixed target.
+// This constructs a candidate; peers must independently validate the record.
+pub fn chain_propose_ed25519(balances: &Vec<u64>, nonces: &Vec<u64>, chain_id: u64,
+    previous_height: u64, previous_timestamp: u64, parent: &[u32; 8], timestamp: u64,
+    target: &[u32; 8], sender: usize, recipient: usize, transfer_nonce: u64, amount: u64,
+    registry: &Vec<u8>, pubkey: &Vec<u8>, signature: &Vec<u8>, start_nonce: u64,
+    attempts: usize) -> Option<Vec<u8>> {
+    if balances.len() > 65536 || balances.len() != nonces.len() ||
+       registry.len() != balances.len() * 32 || sender >= balances.len() ||
+       pubkey.len() != 32 || previous_height == 18446744073709551615u64 ||
+       timestamp <= previous_timestamp || attempts == 0 || attempts > 4096 { return None; }
+    let mut i: usize = 0;
+    while i < 32 {
+        if registry[sender * 32 + i] != pubkey[i] { return None; }
+        i = i + 1;
+    }
+    let mut staged_b: Vec<u64> = Vec::new();
+    let mut staged_n: Vec<u64> = Vec::new();
+    i = 0;
+    while i < balances.len() {
+        staged_b.push(balances[i]); staged_n.push(nonces[i]); i = i + 1;
+    }
+    if !native_transactions::transfer_apply_ed25519(&mut staged_b, &mut staged_n,
+        sender, recipient, chain_id, transfer_nonce, amount, pubkey, signature) { return None; }
+    let root = match chain_state_root(chain_id, &staged_b, &staged_n) {
+        Some(r) => r, None => { return None; },
+    };
+    let height = previous_height + 1;
+    let mut hash: [u32; 8] = [0u32; 8];
+    let nonce = match chain_find_header_work(chain_id, height, parent, &root, timestamp,
+        target, start_nonce, attempts, &mut hash) {
+        Some(n) => n, None => { return None; },
+    };
+    let mut record: Vec<u8> = Vec::new();
+    chain_u64(&mut record, height); chain_u64(&mut record, timestamp); chain_u64(&mut record, nonce);
+    let parent_bytes = native_ledger::ledger_digest_bytes(parent);
+    let root_bytes = native_ledger::ledger_digest_bytes(&root);
+    i = 0;
+    while i < 32 { record.push(parent_bytes[i]); i = i + 1; }
+    i = 0;
+    while i < 32 { record.push(root_bytes[i]); i = i + 1; }
+    chain_u64(&mut record, sender as u64); chain_u64(&mut record, recipient as u64);
+    chain_u64(&mut record, transfer_nonce); chain_u64(&mut record, amount);
+    i = 0;
+    while i < 32 { record.push(pubkey[i]); i = i + 1; }
+    i = 0;
+    while i < 64 { record.push(signature[i]); i = i + 1; }
+    Some(record)
+}
