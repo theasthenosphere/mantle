@@ -11,3 +11,19 @@ pub fn decimal_low_zero(digits: &[u8; 1100], n: usize, t: usize) -> bool {
     }
     true
 }
+
+// Mantle port of big_cmp in the same pinned C formatter source above.
+// Compare active lengths first, including noncanonical leading zeroes.
+// Return 2 for invalid lengths, otherwise -1, 0 or 1.
+pub fn decimal_cmp(a: &[u8; 1100], an: usize, b: &[u8; 1100], bn: usize) -> i32 {
+    if an > 1100 || bn > 1100 { return 2; }
+    if an < bn { return -1; }
+    if an > bn { return 1; }
+    let mut i: usize = an;
+    while i > 0 {
+        i = i - 1;
+        if a[i] < b[i] { return -1; }
+        if a[i] > b[i] { return 1; }
+    }
+    0
+}
