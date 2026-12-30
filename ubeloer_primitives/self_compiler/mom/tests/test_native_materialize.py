@@ -85,6 +85,42 @@ def _run_materialized_native(crate: MicroopCrate, entry: str, args: list[int]) -
 
 
 class NativeMaterializeTests(unittest.TestCase):
+    def test_virtual_identity_alu_emits_no_code_or_guards(self) -> None:
+        from ubeloer_primitives.self_compiler.mom import native_materialize as native
+
+        reg = lambda i: Operand.reg(PhysReg(RegClass.GPR, i))
+        for layout in (native._LINUX_LAYOUT, native._MANTLEOS_LAYOUT):
+            for kind in (MicroopKind.AND_R, MicroopKind.OR_R):
+                for dst in range(16, 21):
+                    fn = MicroopFn(name="identity", microops=[
+                        Microop(kind, [reg(dst), reg(dst)]), Microop(MicroopKind.RET, [])])
+                    code, _ = native._encode_function(fn, {}, layout)
+                    self.assertEqual(code, b"\xc3")
+
+    def test_virtual_identity_branch_entry_and_grouped_flags(self) -> None:
+        reg = lambda i: Operand.reg(PhysReg(RegClass.GPR, i))
+        fn = MicroopFn(name="identity", microops=[
+            Microop(MicroopKind.LOAD_IMM, [reg(20), Operand.imm(10)]),
+            Microop(MicroopKind.CMP_R, [reg(7), Operand.imm(0), Operand.imm(64)]),
+            Microop(MicroopKind.BR_IF, [Operand.label(4), Operand.cond(CC_EQ)]),
+            Microop(MicroopKind.ADD_R, [reg(20), Operand.imm(3)]),
+            Microop(MicroopKind.AND_R, [reg(20), reg(20)]),
+            Microop(MicroopKind.SUB_R, [reg(20), Operand.imm(2)]),
+            Microop(MicroopKind.OR_R, [reg(20), reg(20)]),
+            Microop(MicroopKind.ADD_R, [reg(20), Operand.imm(5)]),
+            Microop(MicroopKind.BR_IF, [Operand.label(11), Operand.cond(CC_EQ)]),
+            Microop(MicroopKind.LOAD_IMM, [reg(0), Operand.imm(37)]),
+            Microop(MicroopKind.RET, []),
+            Microop(MicroopKind.MOV_R, [reg(0), reg(20)]),
+            Microop(MicroopKind.RET, []),
+        ])
+        crate = MicroopCrate(name="c", target=Target.X86_64Linux, modules=[
+            MicroopModule(name="m", functions=[fn], data_segment=DataSegment(data=b""))
+        ])
+        for arg, expected in ((0, 13), (1, 37), (-1, 37)):
+            self.assertEqual(_run_materialized_native(crate, "identity", [arg]), expected)
+            self.assertEqual(run_dropin_crate(crate, "identity", [arg]), expected)
+
     def test_virtual_self_zero_size_and_layout(self) -> None:
         from ubeloer_primitives.self_compiler.mom import native_materialize as native
 

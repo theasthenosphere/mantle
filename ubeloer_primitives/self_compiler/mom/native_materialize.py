@@ -565,6 +565,18 @@ def _compute_flags_live_after(mops: List[Microop]) -> List[bool]:
     return live_out
 
 
+def _is_virtual_identity_alu(mop: Microop) -> bool:
+    """Return whether this flag-inert ALU operation leaves its value unchanged."""
+    if mop.kind not in (MicroopKind.AND_R, MicroopKind.OR_R) or len(mop.operands) < 2:
+        return False
+    dst, src = mop.operands[:2]
+    return (
+        dst.tag == src.tag == "reg" and isinstance(dst.value, PhysReg)
+        and dst.value.cls is RegClass.GPR and 16 <= dst.value.idx <= 20
+        and dst.value == src.value
+    )
+
+
 def _grouped_flag_edges(mops: List[Microop], live_after: List[bool]) -> set[int]:
     """Return indices whose flag guard can extend to the next instruction.
 
@@ -579,7 +591,8 @@ def _grouped_flag_edges(mops: List[Microop], live_after: List[bool]) -> set[int]
 
     def eligible(m: Microop) -> bool:
         return (
-            m.kind in _GROUPABLE_ALU_KINDS and len(m.operands) >= 2
+            not _is_virtual_identity_alu(m)
+            and m.kind in _GROUPABLE_ALU_KINDS and len(m.operands) >= 2
             and m.operands[0].tag == "reg"
             and isinstance(m.operands[0].value, PhysReg)
             and m.operands[0].value.cls is RegClass.GPR
@@ -830,6 +843,7 @@ def _encode_function(
         preserve_flags = (
             (k in _FLAG_CLOBBERING_KINDS)
             and (not is_flag_setting_shift)
+            and not _is_virtual_identity_alu(mop)
             and flags_live_after[mop_idx]
         )
         if preserve_flags:
@@ -910,6 +924,8 @@ def _encode_function(
             dst = _check_gpr(ops[0])
             if ops[1].tag == "reg":
                 src = _check_gpr(ops[1])
+                if _is_virtual_identity_alu(mop):
+                    continue
                 if dst >= 16 and dst == src and k in (MicroopKind.SUB_R, MicroopKind.XOR_R):
                     # MOM integer ALU operations preserve condition flags.
                     _emit_mov_abs32_imm32_signext(buf, layout.scratch_addr(dst), 0)
