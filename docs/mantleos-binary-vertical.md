@@ -493,6 +493,34 @@ Reports, disassemblies and serial logs are in
 Division exceptions and arbitrary double-width dividends remain outside this
 probe.
 
+### Guest execution with scalar binary64 arithmetic
+
+The opt-in probe passes IEEE binary64 bit patterns through integer arguments
+and returns the result as bits. It checks disassembly for `MOVQ`, `MULSD`
+and `ADDSD`, then compares each guest result with an independent Python
+calculation. The selected finite inputs and intermediate results are exactly
+representable in binary64.
+
+```bash
+python3 tools/probe_mantleos_f64_guest.py \
+  --os-root /path/to/os --kernel /path/to/kernel.elf --out /path/to/new-run
+```
+
+On 2026-12-30 eight QEMU/KVM boots passed across ELF64 and PE32+ with zero
+faults and successful shell challenges. The four results were 3.875, -13.0,
+7.0, and 0.5000000018626451. The last result also has nonzero low 32 bits.
+The kernel SHA-256 was
+`d27d205f964f9c8c66f5802186c04ecf9cb6110baeddf3fb06d9b86c467ab80b`.
+The ELF input SHA-256 was
+`b78a312b7e4a8289314ea037b34f53c286134fa5c2b306437696d17322238c87`
+and the PE input SHA-256 was
+`f7ac2cba548f182153cd3795442fcd8f0759d6a087f18f1a338c6218170b3f31`.
+Reports, disassemblies and serial logs are in
+`~/Workspace/scratch/2026-12-30_codex_os-f64-guest-v2/`.
+This probe covers scalar multiply and add with integer bit-pattern entry
+arguments. NaNs, infinities, rounding modes, floating-point ABI arguments and
+exception handling remain outside its scope.
+
 ### 2.2 Recorded Linux-compat admission experiment (local untracked, 2026-12-18)
 
 The local Mantle checkout also contains an untracked
