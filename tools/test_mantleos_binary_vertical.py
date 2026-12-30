@@ -373,7 +373,8 @@ def shell_liveness_challenge(client: QMP, serial: Path, timeout: float) -> Tuple
         # Require the nonce on its own output line (not just typed input
         # echo) and a fresh kernel prompt after the challenge.
         nonce_output = b"\n" + nonce.encode() + b"\n"
-        if nonce_output in flat and b"RDY>" in flat:
+        nonce_end = flat.find(nonce_output)
+        if nonce_end >= 0 and b"RDY>" in flat[nonce_end + len(nonce_output):]:
             try:
                 state = client.info_registers()
             except Exception as exc:
