@@ -111,12 +111,37 @@ fn tcp_write_all(fd: usize, data: &Vec<u8>) -> bool {
     true
 }
 
+// Linux CLOCK_MONOTONIC, expressed in milliseconds for frame deadlines.
+fn monotonic_ms() -> Option<u64> {
+    let ts: *mut u8 = alloc::alloc(16);
+    let addr: usize = ts as usize;
+    if (__ubeloer_syscall3(228, 1, addr, 0) as i64) < 0 { return None; }
+    let seconds = *(addr as *const u64);
+    let nanos = *((addr + 8) as *const u64);
+    Some(seconds * 1000 + nanos / 1000000)
+}
+
+// Bound the entire frame, including a peer that sends small fragments.
+// poll and MSG_DONTWAIT keep a stalled connection from blocking the node.
 fn tcp_read_exact(fd: usize, n: usize) -> Option<Vec<u8>> {
+    if n > 464 { return None; }
+    let start = match monotonic_ms() { Some(t) => t, None => { return None; }, };
     let buf: *mut u8 = alloc::alloc(n + 1);
     let base: usize = buf as usize;
+    let pollfd: *mut u8 = alloc::alloc(8);
+    let poll_addr: usize = pollfd as usize;
+    *((poll_addr + 0) as *mut u32) = fd as u32;
+    *((poll_addr + 4) as *mut u16) = 1u16; // POLLIN
     let mut got: usize = 0;
     while got < n {
-        let rc: i64 = __ubeloer_syscall3(0, fd, base + got, n - got) as i64;
+        let now = match monotonic_ms() { Some(t) => t, None => { return None; }, };
+        if now < start || now - start >= 3000 { return None; }
+        let remaining = 3000 - (now - start);
+        let ready = __ubeloer_syscall3(7, poll_addr, 1, remaining as usize) as i64;
+        if ready <= 0 { return None; }
+        // recvfrom with MSG_DONTWAIT, in case readiness changed after poll.
+        let rc = __ubeloer_syscall6(45, fd, base + got, n - got, 64, 0, 0) as i64;
+        if rc == -11 { continue; }
         if rc <= 0 { return None; }
         got = got + (rc as usize);
     }

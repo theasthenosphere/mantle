@@ -53,7 +53,7 @@ def finish_server(proc):
         raise RuntimeError(f"Node server failed {proc.returncode}: {out} {err}")
 
 
-def fake_sync(node, wire, checkpoint, trusted_digest=None):
+def fake_sync(node, wire, checkpoint, trusted_digest=None, fragment=False):
     with socket.socket() as listener:
         listener.bind(("127.0.0.1", 0))
         listener.listen(1)
@@ -62,7 +62,12 @@ def fake_sync(node, wire, checkpoint, trusted_digest=None):
 
         def send():
             with listener.accept()[0] as peer:
-                peer.sendall(wire)
+                if fragment:
+                    for i in range(0, len(wire), 13):
+                        peer.sendall(wire[i:i + 13])
+                        time.sleep(0.001)
+                else:
+                    peer.sendall(wire)
 
         thread = threading.Thread(target=send)
         thread.start()
@@ -78,6 +83,42 @@ def fake_sync(node, wire, checkpoint, trusted_digest=None):
             raise RuntimeError("Fake peer did not finish")
         return result
 
+
+
+def stalled_sync(node, checkpoint, drip=False):
+    # Keep the connection open after a partial frame until the node closes it.
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        listener.listen(1)
+        listener.settimeout(10)
+        port = listener.getsockname()[1]
+
+        stop = threading.Event()
+
+        def send_partial():
+            with listener.accept()[0] as peer:
+                peer.settimeout(10)
+                peer.sendall(b"partial")
+                if drip:
+                    while not stop.wait(0.7):
+                        try:
+                            peer.sendall(b"x")
+                        except OSError:
+                            break
+                else:
+                    peer.recv(1)
+
+        thread = threading.Thread(target=send_partial)
+        thread.start()
+        try:
+            result = subprocess.run([str(node), "sync", str(port), str(checkpoint)],
+                                    capture_output=True, text=True, timeout=9)
+        finally:
+            stop.set()
+            thread.join(timeout=11)
+        if thread.is_alive():
+            raise RuntimeError("Stalled peer did not observe connection closure")
+        return result
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
@@ -197,6 +238,17 @@ def main():
         result = fake_sync(node, bad_sig, destination, hashlib.sha256(height1).hexdigest())
         if result.returncode == 0 or destination.read_bytes() != original:
             raise RuntimeError("Hostile resume peer changed the checkpoint")
+
+        destination = folder / "stalled.ckpt"
+        destination.write_bytes(b"existing checkpoint")
+        for drip in (False, True):
+            result = stalled_sync(node, destination, drip=drip)
+            if result.returncode != 32 or destination.read_bytes() != b"existing checkpoint":
+                raise RuntimeError("Stalled peer was accepted or changed the checkpoint")
+        fragmented = folder / "fragmented.ckpt"
+        result = fake_sync(node, wire, fragmented, fragment=True)
+        if result.returncode or fragmented.read_bytes() != served.read_bytes():
+            raise RuntimeError("Valid fragmented frame was rejected")
 
         destination = folder / "blocked.ckpt"
         destination.write_bytes(b"existing checkpoint")
