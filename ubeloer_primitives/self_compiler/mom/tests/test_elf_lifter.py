@@ -12173,6 +12173,787 @@ __attribute__((noinline, visibility("default"))) uint64_t run_shld_g64(uint64_t 
     )
 
 
+def test_memory_bit_test_lift_matrix_and_fail_closed() -> None:
+    """A15-ELF memory-destination BT/BTS/BTR/BTC exact lowering, target/
+    indexed-SIB/prefix/truncation fail-closed, signed register bit-string
+    addressing, RSP/base/index aliasing, and live non-CF flags."""
+    from ubeloer_primitives.self_compiler.mom.elf_lifter import lift_function_bytes
+    from ubeloer_primitives.self_compiler.mom.microop import (
+        MicroopCrate, MicroopKind, MicroopModule, RegClass, Target,
+    )
+
+    def _lift(name: str, raw, target: Target = Target.X86_64Linux):
+        raw_bytes = raw if isinstance(raw, (bytes, bytearray)) else bytes.fromhex(raw)
+        return lift_function_bytes(
+            name, bytes(raw_bytes), 0, {}, {}, {}, target=target,
+        )
+
+    def _assert_no_gpr20(fn) -> None:
+        for mop in fn.microops:
+            for op in mop.operands:
+                if op.tag == "reg":
+                    assert op.value.idx != 20, (fn.name, mop, "clobbered GPR20")
+
+    op_kind = {
+        "bt": MicroopKind.BT_R,
+        "bts": MicroopKind.BTS_R,
+        "btr": MicroopKind.BTR_R,
+        "btc": MicroopKind.BTC_R,
+    }
+
+    # 1. Exact accepted immediate and register-offset memory shapes at 32/64.
+    #    Base RDI, disp 0 for RDI-based forms.
+    reg_cases = (
+        ("bt32_eax", "0f a3 07 c3", "bt", 4, 0),
+        ("bts32_ecx", "0f ab 0f c3", "bts", 4, 1),
+        ("btr32_edx", "0f b3 17 c3", "btr", 4, 2),
+        ("btc32_edi", "0f bb 3f c3", "btc", 4, 7),
+        ("bt64_rax", "48 0f a3 07 c3", "bt", 8, 0),
+        ("bts64_rcx", "48 0f ab 0f c3", "bts", 8, 1),
+        ("btr64_rdx", "48 0f b3 17 c3", "btr", 8, 2),
+        ("btc64_rdi", "48 0f bb 3f c3", "btc", 8, 7),
+    )
+    for name, raw, opname, width, bit_idx in reg_cases:
+        fn = _lift(name, raw)
+        _assert_no_gpr20(fn)
+        kinds = [m.kind for m in fn.microops]
+        expected = [MicroopKind.MOV_R]
+        if width == 4:
+            expected += [MicroopKind.AND_R, MicroopKind.XOR_R, MicroopKind.SUB_R]
+        expected += [
+            MicroopKind.SAR_R, MicroopKind.SHL_R,
+            MicroopKind.MOV_R, MicroopKind.ADD_R,
+            MicroopKind.LOAD_R, op_kind[opname],
+        ]
+        if opname != "bt":
+            expected.append(MicroopKind.STORE_R)
+        expected.append(MicroopKind.RET)
+        assert kinds == expected, (name, kinds)
+        ops = fn.microops
+        # Offset preparation uses GPR17 only; address is GPR16; data is GPR18.
+        assert ops[0].operands[0].value.idx == 17
+        assert ops[0].operands[1].value.idx == bit_idx
+        sar_mop = [m for m in ops if m.kind is MicroopKind.SAR_R][0]
+        assert sar_mop.operands[0].value.idx == 17
+        assert sar_mop.operands[1].tag == "imm"
+        assert sar_mop.operands[1].value == (5 if width == 4 else 6)
+        shl_mop = [m for m in ops if m.kind is MicroopKind.SHL_R][0]
+        assert shl_mop.operands[1].value == (2 if width == 4 else 3)
+        addr_mov = [m for m in ops if m.kind is MicroopKind.MOV_R][1]
+        assert addr_mov.operands[0].value.idx == 16
+        assert addr_mov.operands[1].value.idx == 7
+        load = [m for m in ops if m.kind is MicroopKind.LOAD_R][0]
+        assert load.operands[0].value.idx == 18
+        assert load.operands[1].tag == "mem"
+        assert load.operands[1].value[0].idx == 16
+        assert load.operands[1].value[1] == 0
+        assert load.operands[2].tag == "imm" and load.operands[2].value == width
+        bitop = [m for m in ops if m.kind is op_kind[opname]][0]
+        assert bitop.operands[0].value.idx == 18
+        assert bitop.operands[1].tag == "reg"
+        assert bitop.operands[1].value.idx == bit_idx
+        assert bitop.operands[2].tag == "imm" and bitop.operands[2].value == width
+        if opname != "bt":
+            store = [m for m in ops if m.kind is MicroopKind.STORE_R][0]
+            assert store.operands[0].tag == "mem"
+            assert store.operands[0].value[0].idx == 16
+            assert store.operands[0].value[1] == 0
+            assert store.operands[1].value.idx == 18
+            assert store.operands[2].value == width
+
+    imm_cases = (
+        ("bt32_imm", "0f ba 27 21 c3", "bt", 4, 0x21),
+        ("bts32_imm", "0f ba 2f 21 c3", "bts", 4, 0x21),
+        ("btr32_imm", "0f ba 37 21 c3", "btr", 4, 0x21),
+        ("btc32_imm", "0f ba 3f 21 c3", "btc", 4, 0x21),
+        ("bt64_imm", "48 0f ba 27 3f c3", "bt", 8, 0x3F),
+        ("bts64_imm", "48 0f ba 2f 3f c3", "bts", 8, 0x3F),
+        ("btr64_imm", "48 0f ba 37 3f c3", "btr", 8, 0x3F),
+        ("btc64_imm", "48 0f ba 3f 3f c3", "btc", 8, 0x3F),
+    )
+    for name, raw, opname, width, bit_imm in imm_cases:
+        fn = _lift(name, raw)
+        _assert_no_gpr20(fn)
+        kinds = [m.kind for m in fn.microops]
+        expected = [MicroopKind.LOAD_R, op_kind[opname]]
+        if opname != "bt":
+            expected.append(MicroopKind.STORE_R)
+        expected.append(MicroopKind.RET)
+        assert kinds == expected, (name, kinds)
+        load = fn.microops[0]
+        assert load.operands[0].value.idx == 18
+        assert load.operands[1].tag == "mem"
+        assert load.operands[1].value[0].idx == 7
+        assert load.operands[1].value[1] == 0
+        assert load.operands[2].tag == "imm" and load.operands[2].value == width
+        bitop = fn.microops[1]
+        assert bitop.operands[0].value.idx == 18
+        assert bitop.operands[1].tag == "imm"
+        assert bitop.operands[1].value == bit_imm
+        assert bitop.operands[2].tag == "imm" and bitop.operands[2].value == width
+
+    # 2. Accepted addressing shapes for immediate memory forms.
+    for name, raw, expected_base, expected_disp, has_prep in (
+        ("disp8", "0f ba 67 04 21 c3", 7, 4, False),
+        ("disp32", "0f ba a7 78 56 34 12 21 c3", 7, 0x12345678, False),
+        ("sib_base_rsp", "0f ba 24 24 21 c3", 4, 0, False),
+        ("abs_disp32", "0f ba 24 25 00 10 00 00 21 c3", 16, 0, True),
+    ):
+        fn = _lift(f"addr_{name}", raw)
+        _assert_no_gpr20(fn)
+        ops = fn.microops
+        assert [m.kind for m in ops] == [
+            *([MicroopKind.LOAD_IMM] if has_prep else []),
+            MicroopKind.LOAD_R,
+            MicroopKind.BT_R,
+            MicroopKind.RET,
+        ], (name, [m.kind for m in ops])
+        if has_prep:
+            imm = ops[0]
+            assert imm.operands[0].tag == "reg" and imm.operands[0].value.idx == 16
+            assert imm.operands[1].tag == "imm" and imm.operands[1].value == 0x1000
+            ops = ops[1:]
+        load, bitop, _ = ops
+        mem = load.operands[1]
+        assert mem.tag == "mem"
+        assert mem.value[0].idx == expected_base
+        assert mem.value[1] == expected_disp
+        assert load.operands[0].value.idx == 18
+        assert bitop.operands[0].value.idx == 18
+        assert bitop.operands[1].value == 0x21
+        assert bitop.operands[2].value == 4
+
+    # 3. New memory forms reject every non-Linux target explicitly.
+    target_forms = (
+        ("bt32", "0f a3 07 c3"),
+        ("bts32", "0f ab 07 c3"),
+        ("btr32", "0f b3 17 c3"),
+        ("btc32", "0f bb 3f c3"),
+        ("bt64", "48 0f a3 07 c3"),
+        ("bt32_imm", "0f ba 27 21 c3"),
+        ("bts32_imm", "0f ba 2f 21 c3"),
+        ("btr32_imm", "0f ba 37 21 c3"),
+        ("btc32_imm", "0f ba 3f 21 c3"),
+        ("bt64_imm", "48 0f ba 27 3f c3"),
+    )
+    for target in (
+        Target.X86_64Windows, Target.ARM64Linux, Target.RiscV64Linux,
+    ):
+        for label, raw in target_forms:
+            try:
+                _lift(f"target_{label}", raw, target=target)
+            except ElfLiftError as exc:
+                msg = str(exc)
+                assert "unsupported target" in msg, (target, label, msg)
+                assert target.value in msg, (target, label, msg)
+            else:
+                raise AssertionError(
+                    f"expected target fail-closed for {target} {label}"
+                )
+
+    # 4. Indexed SIB, invalid subops, prefixes, word/lock forms and truncated
+    #    encodings stay fail-closed.
+    for label, raw in (
+        ("indexed_reg32", "0f a3 04 07 c3"),
+        ("indexed_reg64", "48 0f a3 04 07 c3"),
+        ("indexed_imm32", "0f ba 24 07 21 c3"),
+        ("indexed_imm64", "48 0f ba 24 07 21 c3"),
+        ("indexed_disp", "0f a3 44 07 04 c3"),
+    ):
+        try:
+            _lift(f"reject_{label}", raw)
+        except ElfLiftError as exc:
+            assert "indexed SIB" in str(exc), (label, str(exc))
+        else:
+            raise AssertionError(f"expected indexed SIB rejection for {label}")
+
+    for label, raw in (
+        ("ba_subop0_mem", "0f ba 07 21 c3"),
+        ("ba_subop1_mem", "0f ba 0f 21 c3"),
+        ("ba_subop2_mem", "0f ba 17 21 c3"),
+        ("ba_subop3_mem", "0f ba 1f 21 c3"),
+        ("lock_bt", "f0 0f a3 07 c3"),
+        ("lock_bts_imm", "f0 0f ba 2f 21 c3"),
+        ("word_bt", "66 0f a3 07 c3"),
+        ("word_bt_imm", "66 0f ba 27 21 c3"),
+        ("f2_bt", "f2 0f a3 07 c3"),
+        ("f3_bt", "f3 0f a3 07 c3"),
+        ("combined_fs_gs", "64 65 0f a3 07 c3"),
+        ("trunc_modrm_reg", "0f a3"),
+        ("trunc_disp8_reg", "0f a3 47"),
+        ("trunc_sib_reg", "0f a3 04"),
+        ("trunc_sib_disp32_reg", "0f a3 04 25"),
+        ("trunc_modrm_imm", "0f ba"),
+        ("trunc_imm_mem", "0f ba 27"),
+        ("trunc_imm_reg", "0f ba e7"),
+        ("trunc_disp32_imm64", "48 0f ba a7 01"),
+        ("trunc_disp8_reg64", "48 0f a3 47"),
+        ("rip_no_reloc_reg", "0f a3 05 00 00 00 00 c3"),
+        ("rip_no_reloc_imm", "0f ba 25 00 00 00 00 21 c3"),
+    ):
+        try:
+            _lift(f"reject_{label}", raw)
+        except ElfLiftError:
+            continue
+        raise AssertionError(f"expected fail-closed ElfLiftError for {label}")
+
+    class _MemInterp(MicroopInterpreter):
+        def __init__(self, initial: bytes, rsp: int = 0, base: int = 4096) -> None:
+            super().__init__()
+            self._initial = initial
+            self._rsp = rsp
+            self._base = base
+
+        def _reset(self) -> None:
+            super()._reset()
+            self._stack[self._base:self._base + len(self._initial)] = self._initial
+            self._gprs[4] = self._rsp
+
+    def _crate(fn):
+        return MicroopCrate(
+            name=fn.name,
+            modules=[MicroopModule(name=fn.name, functions=[fn])],
+        )
+
+    # 5. Base/bit-index aliasing: bit index uses the same register as the base
+    #    pointer (value 4160 -> floor(4160/32 or 64)*width = +520 bytes).
+    pattern = bytes((0x31 + i * 5) & 0xFF for i in range(0x300))
+    for bits, width, raw in (
+        (32, 4, "0f ab 3f c3"),   # BTS m32 [RDI], EDI
+        (64, 8, "48 0f bb 09 c3"),  # BTC m64 [RCX], RCX
+    ):
+        fn = _lift(f"alias_{bits}", raw)
+        crate = _crate(fn)
+        ptr = 4096 + 64
+        addr = ptr + ((ptr // (width * 8)) * width)
+        assert addr == 4096 + 64 + 520
+        for initial_bit in (0, 1):
+            buf = bytearray(pattern)
+            if initial_bit:
+                buf[addr - 4096] |= 1
+            else:
+                buf[addr - 4096] &= ~1
+            it = _MemInterp(bytes(buf))
+            args = [0, 0, 0, ptr] if bits == 64 else [ptr]
+            it.run(crate, fn.name, args)
+            got = bytes(it._stack[4096:4096 + len(buf)])
+            exp = bytearray(buf)
+            if fn.name.startswith("alias_32"):
+                # BTS sets; BTC toggles.
+                if fn.name == "alias_32":
+                    exp[addr - 4096] |= 1
+                else:
+                    exp[addr - 4096] ^= 1
+            else:
+                exp[addr - 4096] ^= 1
+            assert got == bytes(exp), (fn.name, initial_bit, addr)
+            assert bytes(it._stack[4096:4096 + 64]) == pattern[:64]
+            assert bytes(it._stack[addr + width:4096 + len(buf)]) == pattern[
+                addr - 4096 + width:
+            ]
+            assert it._gprs[7 if bits == 32 else 1] == ptr
+
+    # 6. RSP base and RSP-as-base aliasing. The interpreter fixes entry RSP at
+    #    65528 (8 mod 16); place the fixture around it and include negative
+    #    signed bit offsets crossing word boundaries.
+    rsp = 65528
+    rsp_base = rsp - 64
+    rsp_pattern = bytes((0x70 + i * 3) & 0xFF for i in range(128))
+    for name, raw, args, bit_idx, width in (
+        # EDI bit offset -33 -> floor(-33/32)*4 = -8, bit 31 at rsp-8.
+        ("rsp_bts32", "0f ab 3c 24 c3", [-33], (rsp - 8 - rsp_base, 31), 4),
+        # EDI bit offset -65 -> floor(-65/64)*8 = -16, bit 63 at rsp-16.
+        ("rsp_bts64", "48 0f ab 3c 24 c3", [-65], (rsp - 16 - rsp_base, 63), 8),
+        # RSP is both base and bit-index: ESP/RSP = 65528, offset +8188/+8184,
+        # absolute disp32 -8188/-8184 returns to [RSP].
+        (
+            "rsp_alias_bts32",
+            "0f ab a4 24 04 e0 ff ff c3",
+            [],
+            (rsp - rsp_base, 65528 & 31),
+            4,
+        ),
+        (
+            "rsp_alias_bts64",
+            "48 0f ab a4 24 08 e0 ff ff c3",
+            [],
+            (rsp - rsp_base, 65528 & 63),
+            8,
+        ),
+    ):
+        fn = _lift(name, raw)
+        crate = _crate(fn)
+        buf = bytearray(rsp_pattern)
+        it = _MemInterp(bytes(buf), base=rsp_base)
+        it.run(crate, fn.name, args)
+        exp = bytearray(buf)
+        byte_off, bit = bit_idx
+        exp[byte_off + (bit // 8)] |= (1 << (bit % 8))
+        got = bytes(it._stack[rsp_base:rsp_base + len(buf)])
+        assert got == bytes(exp), (name, byte_off, bit, got.hex(), bytes(exp).hex())
+        assert it._gprs[4] == rsp
+
+    # 7. Prior non-CF flags survive register-offset address preparation and
+    #    immediate abs-disp32 preparation; CF reflects the addressed word.
+    class _AbsInterp(MicroopInterpreter):
+        def __init__(self, initial: bytes) -> None:
+            super().__init__()
+            self._initial = initial
+
+        def _reset(self) -> None:
+            super()._reset()
+            self._stack[0x2000:0x2000 + len(self._initial)] = self._initial
+
+    abs_base = 0x2000
+    abs_target = 0x80
+    abs_initial = bytes((0x91 + i * 7) & 0xFF for i in range(0x100))
+    pack = bytes.fromhex(
+        "0f 92 c0"      # setc al
+        "0f 94 c2"      # setz dl
+        "c0 e2 01"      # shl dl,1
+        "0f b6 c0"      # movzx eax,al
+        "0f b6 d2"      # movzx edx,dl
+        "09 d0"         # or eax,edx
+        "c3"
+    )
+    for width in (4, 8):
+        bits = width * 8
+        mask = (1 << bits) - 1
+        sfx = "48 " if width == 8 else ""
+        for op, op2 in (
+            ("bt", "a3"), ("bts", "ab"), ("btr", "b3"), ("btc", "bb"),
+        ):
+            kind = op_kind[op]
+            # Register bit offset: cmp edi,esi; <op> [abs 0x2080], esi.
+            raw_reg = (
+                bytes.fromhex("39 f7")
+                + bytes.fromhex(f"{sfx}0f {op2} 34 25 80 20 00 00")
+                + pack
+            )
+            fn = _lift(f"abs_reg_{width}_{op}", raw_reg)
+            crate = _crate(fn)
+            for idx, edi, zf in (
+                (0, 0, True),
+                (1, 0, False),
+                (31, 31, True),
+                (32, 0, False),
+                (33, 33, True),
+                (-1, 0, False),
+                (-32, -32, True),
+                (-33, 0, False),
+            ):
+                if width == 4:
+                    signed_idx = idx & 0xFFFFFFFF
+                    if signed_idx & 0x80000000:
+                        signed_idx -= 1 << 32
+                else:
+                    signed_idx = idx & 0xFFFFFFFFFFFFFFFF
+                    if signed_idx & (1 << 63):
+                        signed_idx -= 1 << 64
+                word_off = (signed_idx // bits) * width
+                bit_off = signed_idx % bits
+                addr = abs_base + abs_target + word_off
+                assert abs_base <= addr < abs_base + len(abs_initial)
+                old_word = int.from_bytes(
+                    abs_initial[addr - abs_base:addr - abs_base + width], "little",
+                )
+                cf = (old_word >> bit_off) & 1
+                new_word = old_word
+                if op == "bts":
+                    new_word |= (1 << bit_off)
+                elif op == "btr":
+                    new_word &= ~(1 << bit_off) & mask
+                elif op == "btc":
+                    new_word ^= (1 << bit_off)
+                exp_buf = bytearray(abs_initial)
+                exp_buf[addr - abs_base:addr - abs_base + width] = (
+                    new_word & mask
+                ).to_bytes(width, "little")
+                it = _AbsInterp(abs_initial)
+                got = it.run(crate, fn.name, [edi, idx])
+                assert got == (cf | (int(zf) << 1)), (
+                    fn.name, idx, edi, got, cf, zf,
+                )
+                assert bytes(it._stack[abs_base:abs_base + len(abs_initial)]) == bytes(exp_buf), (
+                    fn.name, idx, edi,
+                )
+                assert it._gprs[6] == idx and it._gprs[7] == edi
+
+            # Immediate bit offset: cmp edi,esi; <op> [abs 0x2080], imm8.
+            subop = {"bt": 4, "bts": 5, "btr": 6, "btc": 7}[op]
+            modrm = 0x24 | (subop << 3)
+            for imm in (0, 1, 31, 32, 33, 63, 64, 65, 255):
+                raw_imm = (
+                    bytes.fromhex("39 f7")
+                    + bytes.fromhex(f"{sfx}0f ba {modrm:02x} 25 80 20 00 00")
+                    + bytes([imm])
+                    + pack
+                )
+                fn = _lift(f"abs_imm_{width}_{op}_{imm}", raw_imm)
+                crate = _crate(fn)
+                bit_off = imm & (bits - 1)
+                old_word = int.from_bytes(
+                    abs_initial[abs_target:abs_target + width], "little",
+                )
+                cf = (old_word >> bit_off) & 1
+                new_word = old_word
+                if op == "bts":
+                    new_word |= (1 << bit_off)
+                elif op == "btr":
+                    new_word &= ~(1 << bit_off) & mask
+                elif op == "btc":
+                    new_word ^= (1 << bit_off)
+                exp_buf = bytearray(abs_initial)
+                exp_buf[abs_target:abs_target + width] = (
+                    new_word & mask
+                ).to_bytes(width, "little")
+                for edi, esi, zf in ((0, 0, True), (1, 2, False)):
+                    it = _AbsInterp(abs_initial)
+                    got = it.run(crate, fn.name, [edi, esi])
+                    assert got == (cf | (int(zf) << 1)), (
+                        fn.name, edi, esi, got, cf, zf,
+                    )
+                    assert bytes(it._stack[abs_base:abs_base + len(abs_initial)]) == bytes(exp_buf), (
+                        fn.name, imm,
+                    )
+
+    print(
+        "memory_bit_test_lift_matrix_and_fail_closed: PASS "
+        "(exact 32/64 BT/BTS/BTR/BTC memory shapes, target/indexed-SIB/"
+        "prefix/truncation fail-closed, signed bit-string offsets, base/index/"
+        "RSP aliasing, abs-disp live non-CF flags)"
+    )
+
+
+def test_memory_bit_test_parity_and_compiled_fixtures() -> None:
+    """A15-ELF differential parity: memory-destination BT/BTS/BTR/BTC via
+    GCC/Clang inline-asm fixtures, native .so vs MOM interpreter and
+    materialized ELF64, including RIP-relative relocations."""
+    import ctypes
+    import shutil
+    from ubeloer_primitives.self_compiler.mom.native_materialize import (
+        materialize_crate_to_elf64,
+    )
+
+    if not shutil.which("gcc") or not shutil.which("clang"):
+        raise unittest.SkipTest("gcc and clang required for A15 tests")
+
+    width_info = (
+        (32, 4, "l", "uint32_t"),
+        (64, 8, "q", "uint64_t"),
+    )
+    ops = ("bt", "bts", "btr", "btc")
+
+    lines = [
+        "#include <stdint.h>",
+        "",
+        "__attribute__((visibility(\"hidden\"))) uint32_t rip_words32[3] = {",
+        "    0x11223344u, 0x80000001u, 0x55667788u};",
+        "__attribute__((visibility(\"hidden\"))) uint64_t rip_words64[3] = {",
+        "    0x1122334455667788ULL, 0x8000000000000001ULL,",
+        "    0x5566778899aabbccULL};",
+        "",
+    ]
+
+    ptr_meta = []
+    mat_meta = []
+
+    def emit_pointer_wrapper(name: str, bits: int, op: str, form: str, imm=None) -> None:
+        ctype = "uint32_t" if bits == 32 else "uint64_t"
+        sfx = "l" if bits == 32 else "q"
+        if form == "reg":
+            inst = f"{op}{sfx} %[idx], (%[p])"
+        else:
+            inst = f"{op}{sfx} ${imm}, (%[p])"
+        lines.extend([
+            f"uint64_t {name}({ctype} *p, {ctype} idx) {{",
+            "  uint64_t out, tmp;",
+            "  __asm__ volatile(",
+            '    "cmp $1, %[idx]\\n\\t"',
+            f'    "{inst}\\n\\t"',
+            '    "xorq %[out], %[out]\\n\\t"',
+            '    "setc %b[out]\\n\\t"',
+            '    "xorq %[tmp], %[tmp]\\n\\t"',
+            '    "setz %b[tmp]\\n\\t"',
+            '    "shlq $1, %[tmp]\\n\\t"',
+            '    "orq %[tmp], %[out]\\n\\t"',
+            '    : [out] "=&r"(out), [tmp] "=&r"(tmp)',
+            '    : [p] "r"(p), [idx] "r"(idx)',
+            '    : "cc", "memory");',
+            "  return out;",
+            "}",
+            "",
+        ])
+        ptr_meta.append((name, bits, op, form, imm))
+
+    def emit_mat_wrapper(
+        name: str, bits: int, op: str, form: str, imm=None, is_stat: bool = False,
+    ) -> None:
+        ctype = "uint32_t" if bits == 32 else "uint64_t"
+        sfx = "l" if bits == 32 else "q"
+        prev_off = -52 if bits == 32 else -56
+        next_off = -44 if bits == 32 else -40
+        if form == "reg":
+            inst = f"{op}{sfx} %[idx], -48(%%rsp)"
+        else:
+            inst = f"{op}{sfx} ${imm}, -48(%%rsp)"
+        asm_lines = [
+            f'"mov{sfx} %[init], -48(%%rsp)\\n\\t"',
+            f'"mov{sfx} %[prev], {prev_off}(%%rsp)\\n\\t"',
+            f'"mov{sfx} %[next], {next_off}(%%rsp)\\n\\t"',
+            '"cmp $1, %[idx]\\n\\t"',
+            f'"{inst}\\n\\t"',
+        ]
+        if is_stat:
+            asm_lines.extend([
+                '"xorq %[out], %[out]\\n\\t"',
+                '"setc %b[out]\\n\\t"',
+                '"xorq %[tmp], %[tmp]\\n\\t"',
+                '"setz %b[tmp]\\n\\t"',
+                '"shlq $1, %[tmp]\\n\\t"',
+                '"orq %[tmp], %[out]\\n\\t"',
+                '"xorq %[tmp], %[tmp]\\n\\t"',
+                f'"cmp{sfx} {prev_off}(%%rsp), %[prev]\\n\\t"',
+                '"sete %b[tmp]\\n\\t"',
+                '"shlq $2, %[tmp]\\n\\t"',
+                '"orq %[tmp], %[out]\\n\\t"',
+                '"xorq %[tmp], %[tmp]\\n\\t"',
+                f'"cmp{sfx} {next_off}(%%rsp), %[next]\\n\\t"',
+                '"sete %b[tmp]\\n\\t"',
+                '"shlq $3, %[tmp]\\n\\t"',
+                '"orq %[tmp], %[out]\\n\\t"',
+                '    : [out] "=&r"(out), [tmp] "=&r"(tmp)',
+            ])
+        else:
+            load = (
+                "movl -48(%%rsp), %k[out]"
+                if bits == 32 else "movq -48(%%rsp), %[out]"
+            )
+            asm_lines.extend([
+                f'"{load}\\n\\t"',
+                '    : [out] "=&r"(out)',
+            ])
+        asm_lines.extend([
+            '    : [init] "r"(init), [idx] "r"(idx), '
+            '[prev] "r"(prev), [next] "r"(next)',
+            '    : "cc", "memory");',
+        ])
+        lines.extend([
+            f"uint64_t {name}({ctype} init, {ctype} idx, "
+            f"{ctype} prev, {ctype} next) {{",
+            *(["  uint64_t out, tmp;"] if is_stat else ["  uint64_t out;"]),
+            "  __asm__ volatile(",
+            *["  " + x for x in asm_lines],
+            "  return out;",
+            "}",
+            "",
+        ])
+        mat_meta.append((name, bits, op, form, imm, is_stat))
+
+    def emit_rip_wrapper(name: str, bits: int) -> None:
+        ctype = "uint32_t" if bits == 32 else "uint64_t"
+        sfx = "l" if bits == 32 else "q"
+        symbol = "rip_words32" if bits == 32 else "rip_words64"
+        center_off = 4 if bits == 32 else 8
+        lines.extend([
+            f"uint64_t {name}({ctype} idx) {{",
+            "  uint64_t out, tmp;",
+            "  __asm__ volatile(",
+            '    "cmp $1, %[idx]\\n\\t"',
+            f'    "bt{sfx} %[idx], {symbol}+{center_off}(%%rip)\\n\\t"',
+            '    "xorq %[out], %[out]\\n\\t"',
+            '    "setc %b[out]\\n\\t"',
+            '    "xorq %[tmp], %[tmp]\\n\\t"',
+            '    "setz %b[tmp]\\n\\t"',
+            '    "shlq $1, %[tmp]\\n\\t"',
+            '    "orq %[tmp], %[out]\\n\\t"',
+            '    : [out] "=&r"(out), [tmp] "=&r"(tmp)',
+            '    : [idx] "r"(idx)',
+            '    : "cc", "memory");',
+            "  return out;",
+            "}",
+            "",
+        ])
+
+    for bits, _width, _sfx, _ctype in width_info:
+        for op in ops:
+            emit_pointer_wrapper(f"ptr_{op}{bits}_reg", bits, op, "reg")
+            for imm in ((33,) if bits == 32 else (33, 65)):
+                emit_pointer_wrapper(
+                    f"ptr_{op}{bits}_imm{imm}", bits, op, "imm", imm,
+                )
+            for is_stat, suffix in ((False, "val"), (True, "stat")):
+                emit_mat_wrapper(
+                    f"mat_{op}{bits}_reg_{suffix}", bits, op, "reg",
+                    is_stat=is_stat,
+                )
+                for imm in ((33,) if bits == 32 else (33, 65)):
+                    emit_mat_wrapper(
+                        f"mat_{op}{bits}_imm{imm}_{suffix}", bits, op, "imm",
+                        imm, is_stat=is_stat,
+                    )
+        emit_rip_wrapper(f"rip_bt{bits}_reg", bits)
+
+    c_source = "\n".join(lines) + "\n"
+
+    class _PtrInterp(MicroopInterpreter):
+        def __init__(self, initial: bytes, base: int = 4096) -> None:
+            super().__init__()
+            self._initial = initial
+            self._base = base
+
+        def _reset(self) -> None:
+            super()._reset()
+            self._stack[self._base:self._base + len(self._initial)] = self._initial
+
+    mat_counter = [0]
+
+    def _run_materialized(crate, root: pathlib.Path, name: str, args: list[int]) -> int:
+        mat_counter[0] += 1
+        elf = materialize_crate_to_elf64(crate, name, args)
+        exe = root / f"a15_mat_{mat_counter[0]}"
+        exe.write_bytes(elf)
+        exe.chmod(0o755)
+        proc = subprocess.run([str(exe)], capture_output=True, timeout=10)
+        assert proc.returncode == 0, (name, args, proc.stderr)
+        assert len(proc.stdout) == 8, (name, args, proc.stdout)
+        return struct.unpack("<Q", proc.stdout)[0]
+
+    ptr_indices = {
+        32: (-65, -64, -33, -32, -31, -1, 0, 1, 31, 32, 33, 63, 64),
+        64: (-129, -128, -65, -64, -63, -33, -1, 0, 1, 31, 32, 33, 63, 64, 65, 127, 128),
+    }
+    patterns = (
+        bytes((0xA5 ^ ((i * 7) & 0xFF)) for i in range(512)),
+        bytes((0x5A ^ ((i * 13) & 0xFF)) for i in range(512)),
+    )
+    center = 256
+
+    with tempfile.TemporaryDirectory() as td:
+        root = pathlib.Path(td)
+        cfile = root / "a15_fixtures.c"
+        cfile.write_text(c_source)
+
+        for cc in ("gcc", "clang"):
+            obj = root / f"a15_{cc}.o"
+            so = root / f"a15_{cc}.so"
+            subprocess.run([
+                cc, "-O2", "-fPIC", "-fno-asynchronous-unwind-tables",
+                "-fno-stack-protector", "-c", str(cfile), "-o", str(obj),
+            ], check=True, capture_output=True)
+            subprocess.run([
+                cc, "-O2", "-shared", "-fPIC", "-fno-stack-protector",
+                str(cfile), "-o", str(so),
+            ], check=True, capture_output=True)
+            crate = lift_elf64_to_mom(obj.read_bytes(), module_name=f"a15_{cc}")
+            lib = ctypes.CDLL(str(so))
+
+            cases = 0
+            for name, bits, op, form, imm in ptr_meta:
+                fn = getattr(lib, name)
+                fn.argtypes = [
+                    ctypes.c_void_p,
+                    ctypes.c_uint32 if bits == 32 else ctypes.c_uint64,
+                ]
+                fn.restype = ctypes.c_uint64
+                if form == "reg":
+                    indices = ptr_indices[bits]
+                else:
+                    # Immediate forms ignore idx for addressing; idx only sets ZF.
+                    indices = (0, 1)
+                mask = (1 << bits) - 1
+                for pat_idx, pattern in enumerate(patterns):
+                    for idx in indices:
+                        init = bytearray(pattern)
+                        idx_arg = idx & mask
+                        arr = (ctypes.c_uint8 * len(init))(*init)
+                        nat = int(fn(
+                            ctypes.c_void_p(ctypes.addressof(arr) + center),
+                            idx_arg,
+                        ))
+                        nat_bytes = bytes(arr)
+                        it = _PtrInterp(bytes(init), 4096)
+                        mom = int(it.run(
+                            crate, name, [4096 + center, idx_arg],
+                        )) & 0xFFFFFFFFFFFFFFFF
+                        mom_bytes = bytes(it._stack[4096:4096 + len(init)])
+                        assert nat == mom, (
+                            name, cc, idx, pat_idx, nat, mom,
+                        )
+                        assert nat_bytes == mom_bytes, (
+                            name, cc, idx, pat_idx,
+                        )
+                        cases += 1
+            assert cases > 0
+
+            # Materialized wrappers (stack red-zone memory) execute on the host.
+            for name, bits, op, form, imm, is_stat in mat_meta:
+                libfn = getattr(lib, name)
+                c_t = ctypes.c_uint32 if bits == 32 else ctypes.c_uint64
+                libfn.argtypes = [c_t, c_t, c_t, c_t]
+                libfn.restype = ctypes.c_uint64
+                mask = (1 << bits) - 1
+                allones = mask
+                pattern = (0x8000000080000001 if bits == 64 else 0x80000001) & mask
+                prev_val = (0x1111222233334444 if bits == 64 else 0x11112222) & mask
+                next_val = (0x5555666677778888 if bits == 64 else 0x55556666) & mask
+                if form == "reg":
+                    # -1 and 32/64 both cross word boundaries (prev/next word).
+                    neg_idx = -1
+                    pos_idx = 32 if bits == 32 else 64
+                    idx_cases = (neg_idx, 1, pos_idx)
+                else:
+                    idx_cases = (0, 1, 1)
+                init_cases = (0, allones, pattern)
+                for init_val, idx in zip(init_cases, idx_cases):
+                    idx_arg = idx & mask
+                    args = [init_val, idx_arg, prev_val, next_val]
+                    nat = int(libfn(*args)) & 0xFFFFFFFFFFFFFFFF
+                    mom = int(
+                        MicroopInterpreter().run(crate, name, list(args))
+                    ) & 0xFFFFFFFFFFFFFFFF
+                    assert nat == mom, (name, cc, args, nat, mom)
+                    assert _run_materialized(crate, root, name, args) == nat, (
+                        name, cc, args, "materialized mismatch",
+                    )
+                    if is_stat:
+                        if form == "imm" or idx == 1:
+                            # In-word immediate/target: both neighbors unchanged.
+                            assert (nat & 0xC) == 0xC, (name, cc, args, hex(nat))
+                        elif idx == neg_idx:
+                            # Operand hit previous word; next neighbor untouched.
+                            assert (nat & 0x8) == 0x8, (name, cc, args, hex(nat))
+                        else:
+                            # Operand hit next word; previous neighbor untouched.
+                            assert (nat & 0x4) == 0x4, (name, cc, args, hex(nat))
+
+            # RIP-relative relocation fixtures use hidden .data arrays.
+            for bits in (32, 64):
+                name = f"rip_bt{bits}_reg"
+                fn = getattr(lib, name)
+                fn.argtypes = [ctypes.c_uint32 if bits == 32 else ctypes.c_uint64]
+                fn.restype = ctypes.c_uint64
+                mask = (1 << bits) - 1
+                if bits == 32:
+                    indices = (-32, -1, 0, 1, 31, 32, 63)
+                else:
+                    indices = (-64, -1, 0, 1, 63, 64, 127)
+                for idx in indices:
+                    idx_arg = idx & mask
+                    nat = int(fn(idx_arg))
+                    mom = int(MicroopInterpreter().run(crate, name, [idx_arg]))
+                    assert nat == mom, (name, cc, idx, nat, mom)
+                    assert _run_materialized(
+                        crate, root, name, [idx_arg],
+                    ) == nat, (name, cc, idx, "materialized mismatch")
+
+    print(
+        "memory_bit_test_parity_and_compiled_fixtures: PASS "
+        "(GCC/Clang inline asm pointer + stack wrappers + RIP-rel; "
+        "native vs MOM vs materialized CF/ZF/target/neighbors)"
+    )
+
+
 if __name__ == "__main__":
     test_differential_native_vs_mom()
     test_adversarial_fail_closed()

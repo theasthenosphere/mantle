@@ -1433,6 +1433,64 @@ def _emit_mem_double_shift(
     ]))
 
 
+def _emit_mem_bit_test(
+    mops: List[Microop],
+    kind: MicroopKind,
+    eff_base: PhysReg,
+    eff_disp: int,
+    bit_op: Operand,
+    width_bytes: int,
+) -> None:
+    """Lower memory-destination BT/BTS/BTR/BTC via LOAD -> bitop -> STORE.
+
+    Register bit offsets use x86-64 signed bit-string addressing:
+    address += floor(signed_bit_offset / bits_per_word) * width_bytes.
+    GPR16 holds the adjusted address, GPR17 the signed byte offset, and GPR18
+    the loaded word; all inserted preparation ops are flag-inert in MOM and
+    preserve aliased base/bit-index registers. GPR20 stays untouched.
+    """
+    if bit_op.tag == "reg":
+        offset = _SCRATCH_VAL
+        mops.append(Microop(MicroopKind.MOV_R, [
+            Operand.reg(offset), Operand.reg(bit_op.value),
+        ]))
+        if width_bytes == 4:
+            # m32 register bit offsets use the signed low 32 bits.
+            _emit_sext32(mops, offset)
+        mops.append(Microop(MicroopKind.SAR_R, [
+            Operand.reg(offset), Operand.imm(5 if width_bytes == 4 else 6),
+        ]))
+        mops.append(Microop(MicroopKind.SHL_R, [
+            Operand.reg(offset), Operand.imm(2 if width_bytes == 4 else 3),
+        ]))
+        addr = _SCRATCH_ADDR
+        if eff_base == addr:
+            mops.append(Microop(MicroopKind.ADD_R, [
+                Operand.reg(addr), Operand.reg(offset),
+            ]))
+        else:
+            mops.append(Microop(MicroopKind.MOV_R, [
+                Operand.reg(addr), Operand.reg(eff_base),
+            ]))
+            mops.append(Microop(MicroopKind.ADD_R, [
+                Operand.reg(addr), Operand.reg(offset),
+            ]))
+        eff_base = addr
+    tmp = _SCRATCH_TMP1
+    mops.append(Microop(MicroopKind.LOAD_R, [
+        Operand.reg(tmp), Operand.mem(eff_base, eff_disp),
+        Operand.imm(width_bytes),
+    ]))
+    mops.append(Microop(kind, [
+        Operand.reg(tmp), bit_op, Operand.imm(width_bytes),
+    ]))
+    if kind is not MicroopKind.BT_R:
+        mops.append(Microop(MicroopKind.STORE_R, [
+            Operand.mem(eff_base, eff_disp), Operand.reg(tmp),
+            Operand.imm(width_bytes),
+        ]))
+
+
 # Placeholder XMM index for scalar f64 memory temporaries. Selected after the
 # full function decode to an architectural XMM0..15 not referenced by any
 # instruction in the lifted function (fail-closed if all 16 are referenced).
@@ -3026,19 +3084,33 @@ def lift_function_bytes(
                 modrm = code[pos]
                 pos += 1
                 mod, reg_f, rm = (modrm >> 6) & 3, (modrm >> 3) & 7, modrm & 7
-                if mod != 3:
-                    raise ElfLiftError(
-                        f"{fn_name}+0x{insn_off:x}: memory operand in bit test/op 0F {op2:02x} unsupported"
-                    )
                 kind = {
                     0xA3: MicroopKind.BT_R, 0xAB: MicroopKind.BTS_R,
                     0xB3: MicroopKind.BTR_R, 0xBB: MicroopKind.BTC_R,
                 }[op2]
-                dst = _GPRS[rm | (rex_b << 3)]
                 bit_reg = _GPRS[reg_f | (rex_r << 3)]
-                mops.append(Microop(
-                    kind, [Operand.reg(dst), Operand.reg(bit_reg), Operand.imm(8 if rex_w else 4)],
-                ))
+                width = 8 if rex_w else 4
+                if mod == 3:
+                    dst = _GPRS[rm | (rex_b << 3)]
+                    mops.append(Microop(
+                        kind, [Operand.reg(dst), Operand.reg(bit_reg), Operand.imm(width)],
+                    ))
+                    continue
+                base, index, scale, disp, pos = _decode_mem(
+                    pos, mod, rm, rex_b, rex_x, insn_off,
+                )
+                if target is not Target.X86_64Linux:
+                    raise ElfLiftError(
+                        f"{fn_name}+0x{insn_off:x}: memory-destination bit test/op "
+                        f"0F {op2:02x} unsupported target {target!r} fail-closed"
+                    )
+                eff_base, eff_disp = _checked_mem_rmw_addr(
+                    mops, base, index, scale, disp, fn_name, insn_off,
+                    f"bit test/op 0F {op2:02x}",
+                )
+                _emit_mem_bit_test(
+                    mops, kind, eff_base, eff_disp, Operand.reg(bit_reg), width,
+                )
                 continue
             if op2 == 0xBA:
                 if pos >= n:
@@ -3046,24 +3118,42 @@ def lift_function_bytes(
                 modrm = code[pos]
                 pos += 1
                 mod, subop, rm = (modrm >> 6) & 3, (modrm >> 3) & 7, modrm & 7
-                if mod != 3:
-                    raise ElfLiftError(
-                        f"{fn_name}+0x{insn_off:x}: memory operand in bit test/op 0F BA unsupported"
-                    )
                 if subop not in (4, 5, 6, 7):
                     raise ElfLiftError(f"{fn_name}+0x{insn_off:x}: unsupported 0F BA /{subop}")
-                if pos >= n:
-                    raise ElfLiftError(f"{fn_name}+0x{insn_off:x}: truncated 0F BA imm8")
-                bit_imm = code[pos]
-                pos += 1
                 kind = {
                     4: MicroopKind.BT_R, 5: MicroopKind.BTS_R,
                     6: MicroopKind.BTR_R, 7: MicroopKind.BTC_R,
                 }[subop]
-                dst = _GPRS[rm | (rex_b << 3)]
-                mops.append(Microop(
-                    kind, [Operand.reg(dst), Operand.imm(bit_imm), Operand.imm(8 if rex_w else 4)],
-                ))
+                width = 8 if rex_w else 4
+                if mod == 3:
+                    if pos >= n:
+                        raise ElfLiftError(f"{fn_name}+0x{insn_off:x}: truncated 0F BA imm8")
+                    bit_imm = code[pos]
+                    pos += 1
+                    dst = _GPRS[rm | (rex_b << 3)]
+                    mops.append(Microop(
+                        kind, [Operand.reg(dst), Operand.imm(bit_imm), Operand.imm(width)],
+                    ))
+                    continue
+                base, index, scale, disp, pos = _decode_mem(
+                    pos, mod, rm, rex_b, rex_x, insn_off, 1,
+                )
+                if pos >= n:
+                    raise ElfLiftError(f"{fn_name}+0x{insn_off:x}: truncated 0F BA imm8")
+                bit_imm = code[pos]
+                pos += 1
+                if target is not Target.X86_64Linux:
+                    raise ElfLiftError(
+                        f"{fn_name}+0x{insn_off:x}: memory-destination bit test/op "
+                        f"0F BA /{subop} unsupported target {target!r} fail-closed"
+                    )
+                eff_base, eff_disp = _checked_mem_rmw_addr(
+                    mops, base, index, scale, disp, fn_name, insn_off,
+                    f"bit test/op 0F BA /{subop}",
+                )
+                _emit_mem_bit_test(
+                    mops, kind, eff_base, eff_disp, Operand.imm(bit_imm), width,
+                )
                 continue
             # CMOVcc r, r/m (0F 40..4F)
             if 0x40 <= op2 <= 0x4F:
