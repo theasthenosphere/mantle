@@ -83,6 +83,8 @@ def main() -> int:
                     and guest["observed_exit"] == expected & 0xffffffff
                     and guest["output_observed"] and guest["expected_output_hex"] == expected_hex
                     and guest["dropin"]["input_sha256"] == report["input_sha256"]
+                    and guest["dropin"]["entry"] == entry
+                    and guest["dropin"]["args"] == [str(a), str(b)]
                     and guest["artifact_sha256"] == digest(artifact)
                     and guest["sidecar_sha256"] == digest(run / "guest.side")):
                 raise ValueError(f"guest evidence mismatch for {entry}")
