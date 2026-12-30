@@ -206,6 +206,7 @@ _FLAG_CLOBBERING_KINDS = frozenset({
     MicroopKind.MUL_R,
     MicroopKind.DIV_R,
     MicroopKind.UDIV_R,
+    MicroopKind.UMOD_R,
     MicroopKind.AND_R,
     MicroopKind.OR_R,
     MicroopKind.XOR_R,
@@ -961,7 +962,9 @@ def _encode_function(
             _finish_regs(buf, rplan)
             continue
 
-        if k is MicroopKind.LOAD_IMM:
+        if k is MicroopKind.LOAD_IMM or (
+            k is MicroopKind.MOV_R and len(ops) == 2 and ops[1].tag == "imm"
+        ):
             dst = _check_gpr(ops[0])
             if ops[1].tag != "imm":
                 raise MaterializeError(f"{fn.name}@{mop_idx}: LOAD_IMM requires imm operand")
@@ -1116,7 +1119,11 @@ def _encode_function(
                 _emit_merge_cf_into_saved_flags_redzone_safe(buf)
             continue
 
-        if k in (MicroopKind.DIV_R, MicroopKind.UDIV_R):
+        if k in (MicroopKind.DIV_R, MicroopKind.UDIV_R, MicroopKind.UMOD_R):
+            if k is MicroopKind.UMOD_R and len(ops) != 2:
+                raise MaterializeError(
+                    f"{fn.name}@{mop_idx}: UMOD_R requires two GPR operands"
+                )
             if len(ops) < 2 or len(ops) > 4:
                 raise MaterializeError(
                     f"{fn.name}@{mop_idx}: {k.name} expects 2 to 4 operands, got {len(ops)}"
@@ -1157,7 +1164,7 @@ def _encode_function(
                 hs = vmap.get(divisor, divisor)
                 if hs in (0, 2):
                     tmp = 11 if hd != 11 else 10
-                    _emit_mov_abs32_store(buf, _SAVE_RCX_ADDR, tmp)
+                    _emit_mov_abs32_store(buf, layout.save_rcx_addr, tmp)
                     _emit_mov_r64_r64(buf, tmp, hs)
                     _emit_mov_r64_r64(buf, 0, hd)
                     if k is MicroopKind.DIV_R:
@@ -1166,7 +1173,7 @@ def _encode_function(
                         buf.extend((0x48, 0x31, 0xD2))  # XOR RDX, RDX
                     buf.append(_rex(w=1, b=(tmp >> 3)))
                     buf.extend((0xF7, _modrm(3, ext, tmp & 7)))
-                    _emit_mov_abs32_load(buf, tmp, _SAVE_RCX_ADDR)
+                    _emit_mov_abs32_load(buf, tmp, layout.save_rcx_addr)
                 else:
                     _emit_mov_r64_r64(buf, 0, hd)
                     if k is MicroopKind.DIV_R:

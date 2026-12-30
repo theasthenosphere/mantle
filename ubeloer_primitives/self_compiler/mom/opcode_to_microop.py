@@ -427,10 +427,11 @@ def _map_umod(instr: Instruction, ctx: OpcodeMapContext) -> List[Microop]:
     result: List[Microop] = []
     divisor_reg = r
     if r == RAX or r == RDX:
+        temp = R11 if l == R10 else R10
         result.append(Microop(MicroopKind.MOV_R,
-                              (Operand.reg(R10), Operand.reg(r)),
-                              comment=f"umod: save divisor {r} -> R10 (anti-clobber)"))
-        divisor_reg = R10
+                              (Operand.reg(temp), Operand.reg(r)),
+                              comment=f"umod: save divisor {r} -> {temp} (anti-clobber)"))
+        divisor_reg = temp
     result.append(Microop(MicroopKind.MOV_R, (Operand.reg(RAX), Operand.reg(l)),
                           comment="umod: dividend -> RAX"))
     # What: RETAIN clear-RDX for spill-schedule stability (NOT removed by C3; see

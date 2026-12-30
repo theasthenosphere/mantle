@@ -588,7 +588,16 @@ class MicroopInterpreter:
             self._write_gpr(PhysReg(RegClass.GPR, 0), quot)  # RAX = quotient
             self._write_gpr(PhysReg(RegClass.GPR, 2), rem)   # RDX = remainder
             return None
-        if k == MicroopKind.UDIV_R:
+        # UMOD_R uses the same hardware division result registers as UDIV_R.
+        # The lowering reads RDX for the remainder.
+        if k == MicroopKind.UMOD_R:
+            if len(ops) != 2 or any(
+                op.tag != "reg" or not isinstance(op.value, PhysReg)
+                or op.value.cls is not RegClass.GPR or not 0 <= op.value.idx < len(self._gprs)
+                for op in ops
+            ):
+                raise MicroopRuntimeError("UMOD_R requires two GPR operands")
+        if k in (MicroopKind.UDIV_R, MicroopKind.UMOD_R):
             dst = self._resolve_reg(ops[0])
             divisor_reg = self._resolve_reg(ops[1])
             if len(ops) >= 3:

@@ -52,6 +52,7 @@ case "${1:-}" in
     python3 tools/test_q8_half_decode.py --compiler ubeloer_primitives/self_compiler/bootstrap/seeds/rc2.seed
     python3 tools/test_q8_cached_scales.py --compiler ubeloer_primitives/self_compiler/bootstrap/seeds/rc2.seed
     python3 tools/test_mom_native_locals.py
+    python3 tools/test_mom_native_umod.py
     python3 tools/test_mantleos_dropin_guest.py
     python3 tools/test_chain_linked_block.py --compiler ubeloer_primitives/self_compiler/bootstrap/seeds/rc2.seed
     python3 tools/test_chain_linked_ed25519.py --compiler ubeloer_primitives/self_compiler/bootstrap/seeds/rc2.seed
