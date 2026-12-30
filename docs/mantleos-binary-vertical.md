@@ -355,6 +355,35 @@ Reports and disassemblies are in
 This covers direct calls in the selected integer functions. Indirect calls,
 recursion and exception unwinding remain outside this probe.
 
+### 2.1h Guest execution with bounded control flow
+
+The opt-in probe runs an integer loop with a branch on the low two bits.
+It checks the compiled disassembly for the bit test, shift and conditional
+backedges before booting. It records the number of iterations on each branch
+from an independent Python oracle. GCC and GNU `objdump` are required.
+
+```bash
+python3 tools/probe_mantleos_control_flow_guest.py \
+  --os-root /path/to/os --kernel /path/to/kernel.elf --out /path/to/new-run
+```
+
+On 2026-12-30, eight QEMU/KVM boots passed across ELF64 and PE32+ with zero
+faults and successful shell challenges. Inputs `(6, 0)`, `(6, 1)`, `(7, 6)`
+and `(10, 7)` returned 6, 3, 4 and 4 respectively. The last two cases each
+exercise both branches. The kernel SHA-256 was
+`d27d205f964f9c8c66f5802186c04ecf9cb6110baeddf3fb06d9b86c467ab80b`.
+The ELF input SHA-256 was
+`ff098b7ec335a489951cc840b2d1365004e17b5c5b7398561c21cb26a5301954`.
+The PE input SHA-256 was
+`6ad204363adae57cb76c5384e3b545df17db174154bbf510a9099749deb3a348`.
+Reports and disassemblies are in
+`~/Workspace/scratch/2026-12-30_codex_os-flow-guest-v2/`.
+
+An earlier parity branch compiled to `TEST AL,imm8`, which the PE lifter
+rejected. The passing probe uses the wider mask shown above. It covers the
+selected bounded integer loop and does not establish support for every branch
+encoding or arbitrary loops.
+
 ### 2.2 Recorded Linux-compat admission experiment (local untracked, 2026-12-18)
 
 The local Mantle checkout also contains an untracked
