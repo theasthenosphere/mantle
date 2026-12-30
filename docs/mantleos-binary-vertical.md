@@ -573,6 +573,32 @@ Reports, disassemblies and serial logs are in
 Unordered NaN comparisons and floating-point argument registers remain outside
 the probe.
 
+### Guest execution with scalar binary64 division
+
+The opt-in probe divides finite binary64 values supplied as integer bit
+patterns. It checks disassembly for `MOVQ` and `DIVSD`, then compares the
+result bits with an independent Python calculation. Cases include exact and
+rounded quotients and negative operands.
+
+```bash
+python3 tools/probe_mantleos_fdiv_guest.py \
+  --os-root /path/to/os --kernel /path/to/kernel.elf --out /path/to/new-run
+```
+
+On 2026-12-30 twelve QEMU/KVM boots passed across ELF64 and PE32+ with zero
+faults and successful shell challenges. Inputs `(1,3)`, `(-7,2)`,
+`(5,-3)`, `(0,2)`, `(2,4)` and `(22,7)` matched the expected result bits.
+The kernel SHA-256 was
+`d27d205f964f9c8c66f5802186c04ecf9cb6110baeddf3fb06d9b86c467ab80b`.
+The ELF input SHA-256 was
+`26730a2d5fb28a260b185a02a1b6d9c16deefd7b9bdc816a125b964056d8d24b`
+and the PE input SHA-256 was
+`c2ecab9e8c28170752ec8f12d9134c3837f583feaae5506ceb327a93399ef8aa`.
+Reports, disassemblies and serial logs are in
+`~/Workspace/scratch/2026-12-30_codex_os-fdiv-guest/`.
+The probe excludes zero divisors, NaNs, infinities, subnormal behavior and
+nondefault rounding modes.
+
 ### 2.2 Recorded Linux-compat admission experiment (local untracked, 2026-12-18)
 
 The local Mantle checkout also contains an untracked
