@@ -451,6 +451,14 @@ def _encode_alu_rr(buf: bytearray, opcode: int, dst: int, src: int) -> None:
     buf.append(_modrm(3, src & 7, dst & 7))
 
 
+def _encode_alu_abs32_imm(buf: bytearray, ext: int, addr: int, imm: int) -> None:
+    """Apply a 64-bit ALU operation directly to a scratch slot."""
+    short = _fits_i8(imm)
+    buf.extend((0x48, 0x83 if short else 0x81, _modrm(0, ext, 4), 0x25))
+    buf.extend(struct.pack("<I", addr))
+    buf.extend(struct.pack("<b" if short else "<i", imm))
+
+
 def _encode_alu_ri_with_layout(
     buf: bytearray,
     ext: int,
@@ -890,9 +898,12 @@ def _encode_function(
                 _finish_regs(buf, rplan)
             elif ops[1].tag == "imm":
                 imm = int(ops[1].value)
-                vmap, rplan = _resolve_regs(buf, [dst], [dst])
-                _encode_alu_ri(buf, ri_ext, vmap.get(dst, dst), imm)
-                _finish_regs(buf, rplan)
+                if dst >= 16 and _fits_i32(imm):
+                    _encode_alu_abs32_imm(buf, ri_ext, layout.scratch_addr(dst), imm)
+                else:
+                    vmap, rplan = _resolve_regs(buf, [dst], [dst])
+                    _encode_alu_ri(buf, ri_ext, vmap.get(dst, dst), imm)
+                    _finish_regs(buf, rplan)
             else:
                 raise MaterializeError(f"{fn.name}@{mop_idx}: unsupported ALU rhs {ops[1]!r}")
             if preserve_flags and mop_idx not in grouped_flag_edges:
