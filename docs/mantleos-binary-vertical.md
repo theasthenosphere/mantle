@@ -1430,3 +1430,19 @@ kernel randomness service, or security guarantee. The bytes are embedded in
 the executable and should be treated as public. The opt-in guest probe
 `tools/probe_mantleos_process_random_guest.py` checks both the supplied
 bytes and the missing-entry path through the QEMU binary vertical gate.
+
+### Generated ELF image auxiliary entries
+
+With `process_argv` and `process_auxv=True`, opt in to
+`process_image_auxv=True` to add AT_PHDR, AT_PHENT, AT_PHNUM and AT_ENTRY.
+These describe the generated MantleOS ELF, including its mapped program
+headers and the generated startup stub as its ELF entry. They do not describe
+the original input ELF. The option also works through
+`native_dropin.materialize_dropin_binary` and can coexist with
+`process_random`. Default output remains unchanged.
+
+Run `tools/probe_mantleos_process_image_auxv_guest.py --os-root <os>
+--kernel <kernel> --out <new-dir>` to lift a static ELF and check the mapped
+header, entry and auxiliary entries in QEMU. The second boot checks the
+disabled option. This supplies generated-image metadata only and does not
+implement a dynamic linker or a general Linux process ABI.

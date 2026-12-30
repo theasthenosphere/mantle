@@ -45,6 +45,11 @@ def materialize_dropin_binary(
     *,
     os_profile: str = "linux",
     data_base: Optional[int] = None,
+    process_argv: Optional[List[str]] = None,
+    process_env: Optional[List[str]] = None,
+    process_auxv: bool = False,
+    process_random: Optional[bytes] = None,
+    process_image_auxv: bool = False,
 ) -> bytes:
     """Auto-detect and lift an ELF64/PE32+ binary, then return native ELF64 bytes.
 
@@ -55,6 +60,9 @@ def materialize_dropin_binary(
     relocatable binary data sections are lifted into `MANTLEOS_DATA_BASE`
     (`0x04100000`) inside the MantleOS guest load window; fixed-address linked
     `ET_EXEC` binaries whose data cannot be relocated still fail closed.
+    Process options select the bounded MantleOS Linux entry contract of
+    `materialize_crate_to_elf64`. The generated image describes its own ELF
+    headers when `process_image_auxv` is enabled.
     No dropped-in code is executed by this function.
     """
     if not isinstance(data, (bytes, bytearray, memoryview)):
@@ -68,4 +76,8 @@ def materialize_dropin_binary(
         fn_filter=fn_filter,
         data_base=lift_data_base,
     )
-    return materialize_crate_to_elf64(crate, entry, args, os_profile=os_profile)
+    return materialize_crate_to_elf64(
+        crate, entry, args, os_profile=os_profile, process_argv=process_argv,
+        process_env=process_env, process_auxv=process_auxv,
+        process_random=process_random, process_image_auxv=process_image_auxv,
+    )
