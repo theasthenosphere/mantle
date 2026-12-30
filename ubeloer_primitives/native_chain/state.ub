@@ -241,3 +241,17 @@ pub fn chain_apply_block_ed25519_linked(balances: &mut Vec<u64>, nonces: &mut Ve
         trusted_head, height, timestamp, root, nonce, target, sender, recipient,
         transfer_nonce, amount, pubkey, signature)
 }
+
+// RSA version of chain_apply_block_linked. The caller must bind the
+// modulus to the sender and enforce exponent 65537 in its account registry.
+// The candidate header's declared parent must equal the trusted head.
+pub fn chain_apply_block_rsa_linked(balances: &mut Vec<u64>, nonces: &mut Vec<u64>,
+    chain_id: u64, previous_height: u64, previous_timestamp: u64, trusted_head: &[u32; 8],
+    height: u64, timestamp: u64, candidate_parent: &[u32; 8], root: &[u32; 8],
+    nonce: u64, target: &[u32; 8], sender: usize, recipient: usize,
+    transfer_nonce: u64, amount: u64, modulus: &Vec<u8>, signature: &Vec<u8>) -> Option<[u32; 8]> {
+    if !native_ledger::ledger_equal(trusted_head, candidate_parent) { return None; }
+    chain_apply_block_rsa(balances, nonces, chain_id, previous_height, previous_timestamp,
+        trusted_head, height, timestamp, root, nonce, target, sender, recipient,
+        transfer_nonce, amount, modulus, signature)
+}
