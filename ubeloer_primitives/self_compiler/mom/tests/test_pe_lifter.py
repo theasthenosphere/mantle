@@ -2170,13 +2170,6 @@ __declspec(dllexport) int64_t __cdecl os_dispatch(int64_t op, int64_t x) {
             ("movd_7e_32bit_no_rexw", "66 0f 7e c0"),
             ("movq_6e_dup_66", "66 66 48 0f 6e c0"),
             ("movq_7e_wrong_f2", "f2 48 0f 7e c0"),
-            ("xorps_non_self", "0f 57 c1"),
-            ("xorps_non_self_rex_r", "44 0f 57 c0"),
-            ("xorps_non_self_rex_b", "41 0f 57 c0"),
-            ("xorpd_non_self", "66 0f 57 c1"),
-            ("xorpd_non_self_rex", "66 44 0f 57 c0"),
-            ("xorps_mem_rax", "0f 57 00"),
-            ("xorpd_mem_rax", "66 0f 57 00"),
             ("xorps_wrong_f2", "f2 0f 57 c0"),
             ("xorps_wrong_f3", "f3 0f 57 c0"),
             ("xorpd_dup_66", "66 66 0f 57 c0"),
@@ -3146,6 +3139,213 @@ __declspec(dllexport) int64_t __cdecl relu_clamp4_l2_i64(int64_t a, int64_t b, i
             with self.subTest(lift_bad_a6=label):
                 pe_bad = build_minimal_pe32plus(bytes.fromhex(hex_bytes), exports={"bad_a6": 0})
                 with self.assertRaises(PeLiftError, msg=f"{label} must fail closed in lift_pe32plus_to_mom"):
+                    lift_pe32plus_to_mom(pe_bad, module_name=label)
+
+    def test_pe_a7_bitwise_f64_walker_and_reloc_fail_closed(self) -> None:
+        """A7-PE staged walker/RIP-reloc coverage for scalar-f64 bitwise ops:
+        ANDPS/ANDPD (0F 54 / 66 0F 54), ORPS/ORPD (0F 56 / 66 0F 56),
+        XORPS/XORPD (0F 57 / 66 0F 57), reg-direct and memory (SIB w/ REX.X + RIP-relative).
+        High-level lift_pe32plus_to_mom remains fail-closed for non-self/memory bitwise forms
+        pending A7-ELF integration.
+        """
+        from ubeloer_primitives.self_compiler.mom.pe_lifter import (
+            _synthesize_pe_rip_relocs,
+            _walk_pe_x86_64,
+        )
+
+        # 1. Synthetic walker positive matrix: reg-direct (incl. non-self & REX.R/B),
+        #    memory [rax], [rbx+disp8], SIB with REX.X, and RIP-relative [rip+disp32].
+        pos_cases = [
+            # Reg-direct (0 prefix and single 66, incl. non-self and high XMM8..15)
+            ("andps_reg", "0f 54 c1", False),
+            ("andpd_reg", "66 0f 54 c1", False),
+            ("andps_reg_rex_rb", "45 0f 54 c1", False),
+            ("andpd_reg_rex_r", "66 44 0f 54 c1", False),
+            ("orps_reg", "0f 56 c1", False),
+            ("orpd_reg", "66 0f 56 c1", False),
+            ("orps_reg_rex_b", "41 0f 56 c1", False),
+            ("orpd_reg_rex_rb", "66 45 0f 56 ff", False),
+            ("xorps_self", "0f 57 c0", False),
+            ("xorps_non_self", "0f 57 c1", False),
+            ("xorps_non_self_rex_r", "44 0f 57 c0", False),
+            ("xorps_non_self_rex_b", "41 0f 57 c0", False),
+            ("xorpd_non_self", "66 0f 57 c1", False),
+            ("xorpd_non_self_rex", "66 44 0f 57 c0", False),
+            # Memory operands: [rax], [rbx+0x10], SIB with REX.X (r9 index)
+            ("andps_mem_rax", "0f 54 00", False),
+            ("andpd_mem_disp8", "66 0f 54 43 10", False),
+            ("andps_sib_rex_x", "42 0f 54 04 c8", False),
+            ("orps_mem_rax", "0f 56 00", False),
+            ("orpd_sib_rex_x", "66 42 0f 56 04 c8", False),
+            ("xorps_mem_rax", "0f 57 00", False),
+            ("xorpd_mem_rax", "66 0f 57 00", False),
+            ("xorpd_sib_rex_rx", "66 46 0f 57 04 c8", False),
+            # RIP-relative [rip+0x100]
+            ("andps_rip", "0f 54 05 00 01 00 00", True),
+            ("andpd_rip", "66 0f 54 05 00 01 00 00", True),
+            ("orps_rip", "0f 56 05 00 01 00 00", True),
+            ("orpd_rip", "66 0f 56 05 00 01 00 00", True),
+            ("xorps_rip", "0f 57 05 00 01 00 00", True),
+            ("xorpd_rip", "66 0f 57 05 00 01 00 00", True),
+        ]
+        for label, hex_bytes, expect_rip in pos_cases:
+            with self.subTest(a7_pos=label):
+                raw = bytes.fromhex(hex_bytes) + b"\xc3"
+                evs = list(_walk_pe_x86_64(raw))
+                stops = [ev for ev in evs if ev[0] == "decode_stop"]
+                self.assertEqual(stops, [], f"{label} hit unexpected decode_stop: {evs}")
+                insns = [ev for ev in evs if ev[0] == "insn"]
+                self.assertEqual(len(insns), 2, f"{label} expected 2 insns (op + ret), got {insns}")
+                self.assertEqual((insns[0][1], insns[0][2]), (0, len(raw) - 1))
+                self.assertEqual((insns[1][1], insns[1][2], insns[1][3]), (len(raw) - 1, len(raw), "term"))
+                rip_evs = [ev for ev in evs if ev[0] == "rip_disp"]
+                if expect_rip:
+                    self.assertEqual(len(rip_evs), 1, f"{label} expected 1 rip_disp event, got {rip_evs}")
+                    _, disp_pos, disp32, imm_len = rip_evs[0]
+                    self.assertEqual(disp_pos, len(raw) - 5)
+                    self.assertEqual(disp32, 0x100)
+                    self.assertEqual(imm_len, 0)
+                else:
+                    self.assertEqual(rip_evs, [], f"{label} unexpected rip_disp: {rip_evs}")
+
+        # 2. Synthetic walker negative (fail-closed) matrix: ANDNPS/ANDNPD (0x55),
+        #    F2/F3/LOCK(F0)/duplicate-66 prefixes, REX.W, reg-direct REX.X, VEX/EVEX, truncation.
+        neg_cases = [
+            ("andnps_reg", "0f 55 c1"),
+            ("andnpd_reg", "66 0f 55 c1"),
+            ("andnps_mem", "0f 55 00"),
+            ("andnpd_mem", "66 0f 55 00"),
+            ("andps_f2", "f2 0f 54 c1"),
+            ("andps_f3", "f3 0f 54 c1"),
+            ("andps_lock_f0", "f0 0f 54 c1"),
+            ("andpd_dup_66", "66 66 0f 54 c1"),
+            ("andpd_lock_66", "f0 66 0f 54 00"),
+            ("orps_f2", "f2 0f 56 c1"),
+            ("orps_f3", "f3 0f 56 c1"),
+            ("orps_lock_f0", "f0 0f 56 00"),
+            ("orpd_dup_66", "66 66 0f 56 c1"),
+            ("xorps_f2", "f2 0f 57 c1"),
+            ("xorps_f3", "f3 0f 57 c1"),
+            ("xorps_lock_f0", "f0 0f 57 c1"),
+            ("xorpd_dup_66", "66 66 0f 57 00"),
+            ("andps_rex_w_reg", "48 0f 54 c1"),
+            ("andpd_rex_w_mem", "66 48 0f 54 00"),
+            ("orps_rex_w_reg", "48 0f 56 c1"),
+            ("orpd_rex_w_mem", "66 48 0f 56 00"),
+            ("xorps_rex_w_reg", "48 0f 57 c1"),
+            ("xorpd_rex_w_mem", "66 48 0f 57 00"),
+            ("andps_reg_rex_x", "42 0f 54 c1"),
+            ("andpd_reg_rex_x", "66 42 0f 54 c1"),
+            ("orps_reg_rex_x", "42 0f 56 c1"),
+            ("orpd_reg_rex_x", "66 42 0f 56 c1"),
+            ("xorps_reg_rex_x", "42 0f 57 c1"),
+            ("xorpd_reg_rex_x", "66 42 0f 57 c1"),
+            ("vex2_vxorps", "c5 f8 57 c1"),
+            ("vex2_vandpd", "c5 f9 54 c1"),
+            ("vex3_vorpd", "c4 e1 79 56 c1"),
+            ("evex_vxorps", "62 f1 7c 48 57 c1"),
+            ("andps_trunc_op", "0f 54"),
+            ("orpd_trunc_op", "66 0f 56"),
+            ("xorpd_trunc_rip", "66 0f 57 05 00 10"),
+            ("andps_trunc_sib", "42 0f 54 04"),
+        ]
+        for label, hex_bytes in neg_cases:
+            with self.subTest(a7_neg=label):
+                evs = list(_walk_pe_x86_64(bytes.fromhex(hex_bytes)))
+                self.assertEqual(evs, [("decode_stop", 0)], f"{label} must stop fail-closed at 0, got {evs}")
+
+        # 3. Real Clang + lld-link Win64 PE32+ fixture emitting ANDPD/XORPD with RIP-relative .rdata masks:
+        #    verify walker decode + RIP-reloc scanning cleanly (high-level lift remains fail-closed pending A7-ELF).
+        clang = shutil.which("clang")
+        lld_link = shutil.which("lld-link")
+        if clang and lld_link:
+            with tempfile.TemporaryDirectory(prefix="pe-a7-clang-") as td:
+                td_path = Path(td)
+                src = td_path / "fabs_neg.c"
+                obj = td_path / "fabs_neg.obj"
+                dll = td_path / "fabs_neg.dll"
+                src.write_text(
+                    "int _fltused = 0;\n"
+                    "__declspec(dllexport) long long fabs_neg_l1_i64(long long a, long long b, long long flip) {\n"
+                    "    double da = __builtin_fabs((double)a);\n"
+                    "    double res = da + (double)b;\n"
+                    "    if (flip) res = -res;\n"
+                    "    return (long long)res;\n"
+                    "}\n",
+                    encoding="utf-8",
+                )
+                r1 = subprocess.run(
+                    [clang, "--target=x86_64-pc-windows-msvc", "-O2", "-mno-avx", "-c", str(src), "-o", str(obj)],
+                    capture_output=True, text=True, timeout=30,
+                )
+                self.assertEqual(r1.returncode, 0, r1.stderr)
+                r2 = subprocess.run(
+                    [lld_link, "/dll", "/noentry", f"/out:{dll}", str(obj)],
+                    capture_output=True, text=True, timeout=30,
+                )
+                self.assertEqual(r2.returncode, 0, r2.stderr)
+                dll_bytes = dll.read_bytes()
+                img = parse_pe32plus(dll_bytes)
+                self.assertIn("fabs_neg_l1_i64", img.exports_by_name)
+                text_sec = next(s for s in img.sections if s.is_executable)
+                rdata_sec = next(s for s in img.sections if s.name == ".rdata")
+                exp = img.exports_by_name["fabs_neg_l1_i64"]
+                fn_off = exp.rva - text_sec.virtual_address
+                if img.pdata_bounds and exp.rva in img.pdata_bounds:
+                    p_end = img.pdata_bounds[exp.rva] - text_sec.virtual_address
+                else:
+                    p_end = min(len(text_sec.data), text_sec.virtual_size)
+                fn_bytes = text_sec.data[fn_off:p_end]
+
+                # Confirm Clang actually emitted ANDP{S,D} (0F 54) and XORP{S,D} (0F 57) in the real PE function
+                self.assertTrue(
+                    b"\x0f\x54" in fn_bytes and b"\x0f\x57" in fn_bytes,
+                    f"expected real Clang Win64 fabs+neg to emit 0F 54 and 0F 57, got {fn_bytes.hex()}",
+                )
+                evs = list(_walk_pe_x86_64(fn_bytes))
+                stops = [ev for ev in evs if ev[0] == "decode_stop"]
+                self.assertEqual(stops, [], f"real Win64 fabs_neg_l1_i64 hit decode_stop: {evs}")
+                rip_evs = [ev for ev in evs if ev[0] == "rip_disp"]
+                self.assertGreaterEqual(
+                    len(rip_evs), 2, f"expected >=2 RIP-relative .rdata mask loads in fabs_neg_l1_i64, got {rip_evs}"
+                )
+                # Confirm PE RIP-reloc synthesizer resolves the .rdata mask targets
+                r_map: Dict[int, object] = {}
+                d_syms: Dict[int, int] = {}
+                rd_lo = rdata_sec.virtual_address
+                rd_hi = rd_lo + max(rdata_sec.virtual_size, rdata_sec.raw_size)
+                _synthesize_pe_rip_relocs(
+                    code=fn_bytes,
+                    text_rva=text_sec.virtual_address,
+                    fn_off=fn_off,
+                    map_rva_to_data_addr=lambda rva: 0x04100000 + (rva - rd_lo) if rd_lo <= rva < rd_hi else None,
+                    relocs_by_sec_off=r_map,
+                    data_sym_addrs=d_syms,
+                    next_sym_id=1,
+                )
+                self.assertGreaterEqual(len(r_map), 2, f"expected >=2 resolved PE .rdata RIP relocs, got {r_map}")
+                # High-level lift must remain fail-closed pending A7-ELF integration
+                with self.assertRaises(PeLiftError, msg="real Win64 fabs_neg_l1_i64 must stay fail-closed until A7-ELF"):
+                    lift_pe32plus_to_mom(dll_bytes, module_name="fabs_neg_staged")
+
+        # 4. Synthetic high-level lift_pe32plus_to_mom fail-closed checks (pending A7-ELF integration)
+        high_level_bad_a7 = [
+            ("lift_andps_reg", "0f 54 c1 c3"),
+            ("lift_andpd_reg", "66 0f 54 c1 c3"),
+            ("lift_andpd_mem", "66 0f 54 00 c3"),
+            ("lift_orps_reg", "0f 56 c1 c3"),
+            ("lift_orpd_reg", "66 0f 56 c1 c3"),
+            ("lift_orpd_mem", "66 0f 56 00 c3"),
+            ("lift_xorps_non_self", "0f 57 c1 c3"),
+            ("lift_xorpd_non_self", "66 0f 57 c1 c3"),
+            ("lift_xorpd_mem", "66 0f 57 00 c3"),
+            ("lift_andnps_reg", "0f 55 c1 c3"),
+            ("lift_andnpd_reg", "66 0f 55 c1 c3"),
+        ]
+        for label, hex_bytes in high_level_bad_a7:
+            with self.subTest(lift_bad_a7=label):
+                pe_bad = build_minimal_pe32plus(bytes.fromhex(hex_bytes), exports={"bad_a7": 0})
+                with self.assertRaises(PeLiftError, msg=f"{label} must stay fail-closed in lift_pe32plus_to_mom"):
                     lift_pe32plus_to_mom(pe_bad, module_name=label)
 
 

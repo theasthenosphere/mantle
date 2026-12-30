@@ -709,7 +709,6 @@ def _walk_pe_x86_64(code: bytes):
         has_modrm = False
         require_reg_modrm = False
         require_mem_modrm = False
-        require_self_reg_modrm = False
         reject_reg_rex_x = False
         imm_len = 0
         is_group3 = False
@@ -768,15 +767,19 @@ def _walk_pe_x86_64(code: bytes):
                 has_modrm = True
                 require_reg_modrm = True
             elif (
-                op2 == 0x57
+                op2 in (0x54, 0x56, 0x57)
                 and (prefix_count == 0 or (prefix_count == 1 and has_66))
                 and not rex_w
-                and not rex_x
             ):
-                # Self-zeroing XORPS xmm, xmm (0F 57) / XORPD xmm, xmm (66 0F 57) only; reject REX.W/REX.X
+                # Scalar-subset bitwise ops: ANDPS/ANDPD (0F 54 / 66 0F 54),
+                # ORPS/ORPD (0F 56 / 66 0F 56), XORPS/XORPD (0F 57 / 66 0F 57),
+                # reg-direct and memory (including SIB w/ REX.X and RIP-relative masks).
+                # Strictly 0 prefix or single 66, REX.W==0; REX.X rejected on mod==3.
+                # Closed-subset soundness invariant: low-64 semantics are valid ONLY while
+                # bits [127:64] remain unreadable/unstored across the supported MOM subset
+                # and self-contained harness boundary.
                 has_modrm = True
-                require_reg_modrm = True
-                require_self_reg_modrm = True
+                reject_reg_rex_x = True
             elif op2 in _OP2_MODRM_IMM1:
                 has_modrm = True
                 imm_len = 1
@@ -902,9 +905,6 @@ def _walk_pe_x86_64(code: bytes):
             yield ("decode_stop", start_pos)
             break
         if require_mem_modrm and mod == 3:
-            yield ("decode_stop", start_pos)
-            break
-        if require_self_reg_modrm and ((rex_r << 3) | reg) != ((rex_b << 3) | rm):
             yield ("decode_stop", start_pos)
             break
         if reject_reg_rex_x and mod == 3 and rex_x:
