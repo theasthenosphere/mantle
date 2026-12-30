@@ -246,11 +246,8 @@ pub fn infer_llama2_load_weights(blob: &Vec<u8>, cfg: &Vec<usize>) -> Option<Vec
     Some(weights)
 }
 
-// Single-token Llama-2 forward pass with RMSNorm, RoPE, GQA KV-cache, and SwiGLU.
-// key_cache and val_cache must be pre-allocated to n_layers * seq_len * kv_dim.
-pub fn infer_llama2_forward(token: usize, pos: usize, cfg: &Vec<usize>, weights: &Vec<f64>,
-                            key_cache: &mut Vec<f64>, val_cache: &mut Vec<f64>) -> Option<Vec<f64>> {
-    if cfg.len() != 8 { return None; }
+fn llama2_decoder_layout_valid(cfg: &Vec<usize>, weights: &Vec<f64>) -> bool {
+    if cfg.len() != 8 { return false; }
     let dim: usize = cfg[0];
     let hidden: usize = cfg[1];
     let layers: usize = cfg[2];
@@ -259,13 +256,32 @@ pub fn infer_llama2_forward(token: usize, pos: usize, cfg: &Vec<usize>, weights:
     let vocab: usize = cfg[5];
     let seq_len: usize = cfg[6];
     let shared: usize = cfg[7];
-    // Match the model parser limits before any divisions or size products.
     if dim == 0 || dim > 8192 || hidden == 0 || hidden > 32768 ||
        layers == 0 || layers > 128 || heads == 0 || heads > dim ||
        kv_heads == 0 || kv_heads > heads || vocab == 0 || vocab > 131072 ||
-       seq_len == 0 || seq_len > 8192 || shared > 1 { return None; }
-    if dim % heads != 0 || heads % kv_heads != 0 || (dim / heads) % 2 != 0 ||
-       token >= vocab || pos >= seq_len { return None; }
+       seq_len == 0 || seq_len > 8192 || shared > 1 { return false; }
+    if dim % heads != 0 || heads % kv_heads != 0 || (dim / heads) % 2 != 0 { return false; }
+    let kv_dim: usize = (dim / heads) * kv_heads;
+    let mut count: usize = vocab * dim + 2 * layers * dim + 2 * layers * dim * dim +
+        2 * layers * dim * kv_dim + 3 * layers * dim * hidden + dim;
+    if shared == 0 { count = count + vocab * dim; }
+    weights.len() == count
+}
+
+// Single-token Llama-2 forward pass with RMSNorm, RoPE, GQA KV-cache, and SwiGLU.
+// key_cache and val_cache must be pre-allocated to n_layers * seq_len * kv_dim.
+pub fn infer_llama2_forward(token: usize, pos: usize, cfg: &Vec<usize>, weights: &Vec<f64>,
+                            key_cache: &mut Vec<f64>, val_cache: &mut Vec<f64>) -> Option<Vec<f64>> {
+    if !llama2_decoder_layout_valid(cfg, weights) { return None; }
+    let dim: usize = cfg[0];
+    let hidden: usize = cfg[1];
+    let layers: usize = cfg[2];
+    let heads: usize = cfg[3];
+    let kv_heads: usize = cfg[4];
+    let vocab: usize = cfg[5];
+    let seq_len: usize = cfg[6];
+    let shared: usize = cfg[7];
+    if token >= vocab || pos >= seq_len { return None; }
 
     let head_size: usize = dim / heads;
     let kv_dim: usize = (dim * kv_heads) / heads;
@@ -285,10 +301,6 @@ pub fn infer_llama2_forward(token: usize, pos: usize, cfg: &Vec<usize>, weights:
     let off_w2: usize = off_w1 + layers * dim * hidden;
     let off_w3: usize = off_w2 + layers * hidden * dim;
     let off_rms_final: usize = off_w3 + layers * dim * hidden;
-    let weight_count: usize = off_rms_final + dim;
-    if shared == 0 {
-        if weights.len() != weight_count + vocab * dim { return None; }
-    } else if weights.len() != weight_count { return None; }
     let mut off_wcls: usize = off_tok;
     if shared == 0 {
         off_wcls = off_rms_final + dim;
@@ -426,6 +438,62 @@ pub fn infer_llama2_forward(token: usize, pos: usize, cfg: &Vec<usize>, weights:
         layer = layer + 1;
     }
     Some(logits)
+}
+
+// Log probability of a target under the full vocabulary softmax. Centering
+// avoids overflow in exp. Reject nonfinite logits and unrepresentable results.
+pub fn infer_log_probability(logits: &Vec<f64>, target: usize) -> Option<f64> {
+    if logits.len() == 0 || logits.len() > 131072 || target >= logits.len() { return None; }
+    let mut peak: f64 = logits[0];
+    let mut i: usize = 0;
+    while i < logits.len() {
+        let value: f64 = logits[i];
+        if value != value || value - value != 0.0 { return None; }
+        if value > peak { peak = value; }
+        i = i + 1;
+    }
+    let delta: f64 = logits[target] - peak;
+    if delta - delta != 0.0 { return None; }
+    let mut total: f64 = 0.0;
+    i = 0;
+    while i < logits.len() {
+        total = total + infer_exp_negative(logits[i] - peak);
+        i = i + 1;
+    }
+    Some(delta - total.ln())
+}
+
+// Score each next token given its preceding tokens. The first ID supplies
+// context and has no score. Cache allocation is capped at 16 Mi elements.
+pub fn infer_llama2_score_tokens(ids: &Vec<usize>, cfg: &Vec<usize>,
+                                weights: &Vec<f64>) -> Option<Vec<f64>> {
+    if !llama2_decoder_layout_valid(cfg, weights) { return None; }
+    let dim: usize = cfg[0];
+    let layers: usize = cfg[2];
+    let vocab: usize = cfg[5];
+    let seq_len: usize = cfg[6];
+    if ids.len() < 2 || ids.len() > seq_len + 1 { return None; }
+    let mut i: usize = 0;
+    while i < ids.len() { if ids[i] >= vocab { return None; } i = i + 1; }
+    let kv_dim: usize = (dim / cfg[3]) * cfg[4];
+    let cache_len: usize = layers * seq_len * kv_dim;
+    if cache_len > 16777216 { return None; }
+    let mut keys: Vec<f64> = Vec::new();
+    let mut values: Vec<f64> = Vec::new();
+    i = 0;
+    while i < cache_len { keys.push(0.0); values.push(0.0); i = i + 1; }
+    let mut scores: Vec<f64> = Vec::new();
+    let mut pos: usize = 0;
+    while pos + 1 < ids.len() {
+        let logits = match infer_llama2_forward(ids[pos], pos, cfg, weights, &mut keys, &mut values) {
+            Some(v) => v, None => { return None; },
+        };
+        match infer_log_probability(&logits, ids[pos + 1]) {
+            Some(v) => { scores.push(v); }, None => { return None; },
+        }
+        pos = pos + 1;
+    }
+    Some(scores)
 }
 
 fn llama2_push_utf8_bytes(out: &mut String, blob: &Vec<u8>, off: usize, len: usize) {
