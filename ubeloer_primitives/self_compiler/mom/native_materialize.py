@@ -933,7 +933,14 @@ def _encode_function(
             _finish_regs(buf, rplan)
             continue
 
-        if k is MicroopKind.MOV_R:
+        # Opcode lowering keeps scalar float bits in GPRs. A GPR-to-GPR
+        # FMOV is a bitwise move, so use the same encoding as MOV_R.
+        if k is MicroopKind.FMOV and len(ops) != 2:
+            raise MaterializeError(f"{fn.name}@{mop_idx}: FMOV expects 2 operands, got {len(ops)}")
+        gpr_fmov = (k is MicroopKind.FMOV and ops[0].tag == "reg"
+                    and isinstance(ops[0].value, PhysReg)
+                    and ops[0].value.cls is RegClass.GPR)
+        if k is MicroopKind.MOV_R or gpr_fmov:
             dst = _check_gpr(ops[0])
             src = _check_gpr(ops[1])
             if dst == src:
@@ -1763,6 +1770,19 @@ def _encode_function(
                 raise MaterializeError(
                     f"{fn.name}@{mop_idx}: FNEG expects 1 operand, got {len(ops)}"
                 )
+            if (ops[0].tag == "reg" and isinstance(ops[0].value, PhysReg)
+                    and ops[0].value.cls is RegClass.GPR):
+                dst = _check_gpr(ops[0])
+                if flags_live_after[mop_idx]:
+                    _emit_save_flags_redzone_safe(buf)
+                vmap, rplan = _resolve_regs(buf, [dst], [dst])
+                hd = vmap.get(dst, dst)
+                # BTC changes only the binary64 sign bit, including for NaNs.
+                buf.extend((_rex(w=1, b=(hd >> 3)), 0x0F, 0xBA, _modrm(3, 7, hd & 7), 63))
+                _finish_regs(buf, rplan)
+                if flags_live_after[mop_idx]:
+                    _emit_restore_flags_redzone_safe(buf)
+                continue
             dst_x = _check_xmm(ops[0])
             # Flip only the binary64 sign bit, preserving NaN payloads and signed
             # zero. RAX is saved even when it is live in the surrounding MOM.
