@@ -31,6 +31,7 @@ from ubeloer_primitives.self_compiler.mom.interpreter import (
 from ubeloer_primitives.self_compiler.mom.microop import (
     Microop, MicroopKind, MicroopFn, MicroopModule, MicroopCrate,
     Operand, Target, DataSegment,
+    CC_P, CC_NP,
     RAX, RCX, RDX, RDI, RSI, RBP, RSP,
 )
 
@@ -155,6 +156,71 @@ class TestMicroopInterpreterDirect:
         ])
         interp = MicroopInterpreter()
         assert interp.run(crate, "main") == 42
+
+    def test_integer_parity_conditions_use_low_result_byte(self):
+        """What: CC_P/CC_NP follow x86 even parity after integer flag setters."""
+        def condition_result(producer, lhs, rhs, cc):
+            crate = self._make_simple_fn([
+                Microop(MicroopKind.LOAD_IMM, (Operand.reg(RAX), Operand.imm(lhs))),
+                Microop(MicroopKind.LOAD_IMM, (Operand.reg(RCX), Operand.imm(rhs))),
+                producer,
+                Microop(MicroopKind.BR_IF, (Operand.label(6), Operand.cond(cc))),
+                Microop(MicroopKind.LOAD_IMM, (Operand.reg(RAX), Operand.imm(0))),
+                Microop(MicroopKind.RET, ()),
+                Microop(MicroopKind.LOAD_IMM, (Operand.reg(RAX), Operand.imm(1))),
+                Microop(MicroopKind.RET, ()),
+            ])
+            return MicroopInterpreter().run(crate, "main")
+
+        cases = (
+            (Microop(MicroopKind.CMP_R, (Operand.reg(RAX), Operand.reg(RCX), Operand.imm(64))), 0, 0, True),
+            (Microop(MicroopKind.CMP_R, (Operand.reg(RAX), Operand.reg(RCX), Operand.imm(32))), 0x101, 0, False),
+            (Microop(MicroopKind.TEST_R, (Operand.reg(RAX), Operand.reg(RCX), Operand.imm(64))), 0, 0, True),
+            (Microop(MicroopKind.TEST_R, (Operand.reg(RAX), Operand.reg(RCX), Operand.imm(32))), 1, 1, False),
+        )
+        for producer, lhs, rhs, even_parity in cases:
+            assert condition_result(producer, lhs, rhs, CC_P) == int(even_parity), producer
+            assert condition_result(producer, lhs, rhs, CC_NP) == int(not even_parity), producer
+
+    def test_integer_parity_conditions_match_native_cmp_and_test(self):
+        """What: CC_P/CC_NP after CMP_R and TEST_R match native x86 PF."""
+        import struct
+        import subprocess
+        import tempfile
+        from pathlib import Path
+        from ubeloer_primitives.self_compiler.mom.native_materialize import materialize_crate_to_elf64
+
+        cases = (
+            (MicroopKind.CMP_R, 64, 0, 0, True),
+            (MicroopKind.CMP_R, 32, 0x101, 0, False),
+            (MicroopKind.TEST_R, 64, 0, 0, True),
+            (MicroopKind.TEST_R, 32, 1, 1, False),
+        )
+        for kind, width, lhs, rhs, even_parity in cases:
+            for cc, expected in ((CC_P, even_parity), (CC_NP, not even_parity)):
+                name = f"{kind.name.lower()}_{width}_{'p' if cc == CC_P else 'np'}"
+                mops = [
+                    Microop(MicroopKind.LOAD_IMM, (Operand.reg(RAX), Operand.imm(lhs))),
+                    Microop(MicroopKind.LOAD_IMM, (Operand.reg(RCX), Operand.imm(rhs))),
+                    Microop(kind, (Operand.reg(RAX), Operand.reg(RCX), Operand.imm(width))),
+                    Microop(MicroopKind.BR_IF, (Operand.label(6), Operand.cond(cc))),
+                    Microop(MicroopKind.LOAD_IMM, (Operand.reg(RAX), Operand.imm(0))),
+                    Microop(MicroopKind.RET, ()),
+                    Microop(MicroopKind.LOAD_IMM, (Operand.reg(RAX), Operand.imm(1))),
+                    Microop(MicroopKind.RET, ()),
+                ]
+                crate = self._make_simple_fn(mops)
+                interp_value = MicroopInterpreter().run(crate, "main")
+                elf = materialize_crate_to_elf64(crate, "main", [])
+                with tempfile.TemporaryDirectory(prefix="mom-parity-pf-") as td:
+                    exe = Path(td) / name
+                    exe.write_bytes(elf)
+                    exe.chmod(0o755)
+                    proc = subprocess.run([str(exe)], capture_output=True, timeout=10)
+                assert proc.returncode == 0, (name, proc.stderr)
+                native_value = struct.unpack("<q", proc.stdout)[0]
+                assert interp_value == int(expected), (name, interp_value, expected)
+                assert native_value == interp_value, (name, native_value, interp_value)
 
     def test_nop(self):
         """What: NOP does nothing."""

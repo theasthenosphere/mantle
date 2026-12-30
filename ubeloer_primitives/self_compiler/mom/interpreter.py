@@ -98,9 +98,9 @@ class MicroopInterpreter:
         self._flags_sign: bool = False
         self._flags_less: bool = False   # What: Signed less-than (SF != OF).
         self._flags_below: bool = False  # What: Unsigned below / carry (CF).
-        # What: Parity/unordered flag (UCOMISD PF). True when a float compare had
-        #       a NaN operand. NaN bug -- needed for CC_P/CC_NP and the PF-aware
-        #       float-compare lowering.
+        # What: x86 parity flag (PF). Integer flag setters derive it from even
+        #       parity of the low result byte; UCOMISD sets it for unordered NaN.
+        #       This is needed by CC_P/CC_NP and PF-aware float lowering.
         self._flags_unord: bool = False
         # What: Stack memory.
         self._stack: bytearray = bytearray(self.STACK_SIZE)
@@ -383,6 +383,7 @@ class MicroopInterpreter:
                 self._flags_sign = sign
                 self._flags_less = sign != overflow
                 self._flags_below = full > mask
+                self._set_parity_flag(result)
             return None
 
         # What: Atomic compare-exchange (`cmpxchg [mem], src`), expected value in RAX.
@@ -419,6 +420,7 @@ class MicroopInterpreter:
                     self._flags_sign = (((expected - old) & mask) & sign_bit) != 0
                     self._flags_less = (ea < eb)
                     self._flags_below = (expected < old)
+                self._set_parity_flag((expected - old) & mask)
             return None
 
         # What: LEA (load effective address).
@@ -1098,12 +1100,14 @@ class MicroopInterpreter:
                 self._flags_sign = (((ua - ub) & sign_bit) != 0)
                 self._flags_less = (sa < sb)
                 self._flags_below = (ua < ub)
+                self._set_parity_flag((ua - ub) & mask)
                 return None
             diff = a - b
             self._flags_zero = (diff == 0)
             self._flags_sign = (diff < 0)
             self._flags_less = (a < b)
             self._flags_below = ((a & 0xFFFFFFFFFFFFFFFF) < (b & 0xFFFFFFFFFFFFFFFF))
+            self._set_parity_flag(diff)
             return None
 
         # What: Test (bitwise AND, set flags).
@@ -1124,12 +1128,14 @@ class MicroopInterpreter:
                 self._flags_sign = ((result & sign_bit) != 0)
                 self._flags_less = self._flags_sign
                 self._flags_below = False
+                self._set_parity_flag(result)
                 return None
             result = a & b
             self._flags_zero = (result == 0)
             self._flags_sign = (result < 0)
             self._flags_less = (result < 0)
             self._flags_below = False
+            self._set_parity_flag(result)
             return None
 
         # What: Unconditional branch.
@@ -1330,6 +1336,15 @@ class MicroopInterpreter:
         self._flags_sign = (((ua - ub) & mask) & sign_bit) != 0
         self._flags_less = (sa < sb)
         self._flags_below = (ua < ub)
+        self._set_parity_flag((ua - ub) & mask)
+
+    def _set_parity_flag(self, result: int) -> None:
+        """Set x86 PF: even parity of the low byte of an integer result.
+
+        `_flags_unord` also represents PF from UCOMISD, where unordered NaN
+        operands set it. Integer flag producers set PF from the result byte.
+        """
+        self._flags_unord = ((int(result) & 0xFF).bit_count() & 1) == 0
 
     def _dispatch_runtime_shim(self, symbol: str) -> None:
         """What: Handle compiler runtime symbols kept symbolic by the ELF lifter.
