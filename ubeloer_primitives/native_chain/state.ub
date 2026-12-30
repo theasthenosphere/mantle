@@ -721,3 +721,30 @@ pub fn chain_replay_ed25519_time_policy(balances: &mut Vec<u64>, nonces: &mut Ve
     chain_replay_ed25519(balances, nonces, head, chain_id, previous_height,
         previous_timestamp, target, registry, records)
 }
+
+// Verify a snapshot range with explicit timestamp policy. The caller
+// authenticates both snapshot digests, chain ID, fixed target, inclusive
+// timestamp ceiling and maximum increment. Registry changes are unsupported.
+// The legacy range verifier retains its original timestamp semantics.
+pub fn chain_verify_snapshot_range_time_policy_ed25519(start: &Vec<u8>, start_digest: &[u32; 8],
+    end_digest: &[u32; 8], chain_id: u64, target: &[u32; 8], records: &Vec<u8>,
+    max_timestamp: u64, max_step: u64) -> bool {
+    let mut head: [u32; 8] = [0u32; 8];
+    let mut balances: Vec<u64> = Vec::new();
+    let mut nonces: Vec<u64> = Vec::new();
+    let mut registry: Vec<u8> = Vec::new();
+    let base = match chain_snapshot_load(start, chain_id, start_digest, &mut head,
+        &mut balances, &mut nonces, &mut registry) {
+        Some(m) => m, None => { return false; },
+    };
+    let result = match chain_replay_ed25519_time_policy(&mut balances, &mut nonces, &mut head,
+        chain_id, base[0], base[1], target, &registry, records, max_timestamp, max_step) {
+        Some(m) => m, None => { return false; },
+    };
+    let end = match chain_snapshot_encode(chain_id, result[0], result[1], &head,
+        &balances, &nonces, &registry) {
+        Some(s) => s, None => { return false; },
+    };
+    let actual = native_ledger::sha256(&end);
+    native_ledger::ledger_equal(&actual, end_digest)
+}
