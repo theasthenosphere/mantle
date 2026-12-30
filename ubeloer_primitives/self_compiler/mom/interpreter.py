@@ -269,7 +269,12 @@ class MicroopInterpreter:
                     ret_rsp = self._gprs[RSP.idx] - 8
                     self._gprs[RSP.idx] = ret_rsp
                     self._write_stack(ret_rsp, 0)
-                    ret_val = self._execute_fn(callee_fn, callee_mod)
+                    caller_locals = self._locals
+                    self._locals = {}
+                    try:
+                        ret_val = self._execute_fn(callee_fn, callee_mod)
+                    finally:
+                        self._locals = caller_locals
                     self._gprs[RSP.idx] += 8
                     self._gprs[RAX.idx] = ret_val
                     frame = self._call_stack.pop()
@@ -492,15 +497,25 @@ class MicroopInterpreter:
 
         # What: Store local.
         if k == MicroopKind.STORE_LOCAL:
-            slot = ops[0].value if ops[0].tag == "imm" else 0
+            if (len(ops) != 2 or ops[0].tag != "imm" or type(ops[0].value) is not int or
+                    ops[0].value < 0 or ops[1].tag != "reg"):
+                raise MicroopRuntimeError("STORE_LOCAL requires a nonnegative slot and GPR")
+            slot = ops[0].value
             src = self._resolve_reg(ops[1])
+            if src.cls != RegClass.GPR or not 0 <= src.idx < len(self._gprs):
+                raise MicroopRuntimeError("STORE_LOCAL requires a valid GPR")
             self._locals[slot] = self._read_gpr(src)
             return None
 
         # What: Load local.
         if k == MicroopKind.LOAD_LOCAL:
+            if (len(ops) != 2 or ops[0].tag != "reg" or ops[1].tag != "imm" or
+                    type(ops[1].value) is not int or ops[1].value < 0):
+                raise MicroopRuntimeError("LOAD_LOCAL requires a GPR and nonnegative slot")
             dst = self._resolve_reg(ops[0])
-            slot = ops[1].value if len(ops) > 1 and ops[1].tag == "imm" else 0
+            if dst.cls != RegClass.GPR or not 0 <= dst.idx < len(self._gprs):
+                raise MicroopRuntimeError("LOAD_LOCAL requires a valid GPR")
+            slot = ops[1].value
             self._write_gpr(dst, self._locals.get(slot, 0))
             return None
 

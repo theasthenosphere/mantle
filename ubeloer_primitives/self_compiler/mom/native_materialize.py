@@ -75,6 +75,7 @@ CODE_VADDR = 0x10000000
 #   [128..135] _FLAGS_CF_SLOT_ADDR (post-op RFLAGS slot for CF-only merge; _FLAGS_CF_STACK_TOP = +136)
 #   [144..151] FNEG temporary RAX save (disjoint from virtual GPRs and flags)
 #   [160..175], [176..191] full XMM0/XMM1 saves for GPR float arithmetic
+#   [256..4095] bounded local slots for leaf functions
 SCRATCH_BASE = 0x21000000
 _SAVE_VREG0_ADDR = SCRATCH_BASE + 32
 _SAVE_VREG1_ADDR = SCRATCH_BASE + 40
@@ -874,6 +875,23 @@ def _encode_function(
     _SAVE_RCX_ADDR = layout.save_rcx_addr
 
     buf = bytearray()
+    # Local slots use the existing private scratch page. A function with
+    # locals cannot call another function, so its slots cannot be reused by
+    # a nested invocation. Initialize each referenced slot on every entry.
+    local_slots: set[int] = set()
+    for i, mop in enumerate(fn.microops):
+        if mop.kind not in (MicroopKind.LOAD_LOCAL, MicroopKind.STORE_LOCAL):
+            continue
+        ops = mop.operands
+        slot_op = ops[1] if mop.kind is MicroopKind.LOAD_LOCAL and len(ops) == 2 else (ops[0] if len(ops) == 2 else None)
+        if slot_op is None or slot_op.tag != "imm" or type(slot_op.value) is not int or not 0 <= slot_op.value < 480:
+            raise MaterializeError(f"{fn.name}@{i}: {mop.kind.name} requires a local slot in 0..479")
+        local_slots.add(slot_op.value)
+    if local_slots:
+        if any(m.kind is MicroopKind.CALL_DIRECT for m in fn.microops):
+            raise MaterializeError(f"{fn.name}: local slots require a leaf function")
+        for slot in sorted(local_slots):
+            _emit_mov_abs32_imm32_signext(buf, layout.scratch_base + 256 + slot * 8, 0)
     mop_offsets: List[int] = []
     # (rel32_pos_in_buf, target_mop_idx)
     branch_fixups: List[Tuple[int, int]] = []
@@ -927,6 +945,20 @@ def _encode_function(
 
         if k is MicroopKind.RET:
             buf.append(0xC3)
+            continue
+
+        if k in (MicroopKind.LOAD_LOCAL, MicroopKind.STORE_LOCAL):
+            if k is MicroopKind.LOAD_LOCAL:
+                dst = _check_gpr(ops[0])
+                addr = layout.scratch_base + 256 + ops[1].value * 8
+                vmap, rplan = _resolve_regs(buf, [], [dst])
+                _emit_mov_abs32_load(buf, vmap.get(dst, dst), addr)
+            else:
+                src = _check_gpr(ops[1])
+                addr = layout.scratch_base + 256 + ops[0].value * 8
+                vmap, rplan = _resolve_regs(buf, [src], [])
+                _emit_mov_abs32_store(buf, addr, vmap.get(src, src))
+            _finish_regs(buf, rplan)
             continue
 
         if k is MicroopKind.LOAD_IMM:
