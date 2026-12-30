@@ -9,6 +9,7 @@ case "${1:-}" in
     python3 tools/check_release_contract.py
     ;;
   proof)
+    python3 tools/test_native_numeric.py --compiler ubeloer_primitives/self_compiler/bootstrap/seeds/rc2.seed
     python3 tools/test_ubeloer_antt.py
     python3 tools/test_annotated_verifier.py
     python3 tools/test_ubeloer_compile.py
