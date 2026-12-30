@@ -779,6 +779,30 @@ The fixture uses one relative data relocation and the materializer's
 function harness. Shared library imports, a dynamic linker and process
 startup remain outside this probe.
 
+### Guest execution with calls in a static PIE
+
+The opt-in probe compiles a static PIE whose entry calls the same helper
+twice. The helper updates shared data through a pointer with an
+R_X86_64_RELATIVE relocation. The entry combines both return values.
+The probe checks the relocation, pointer bytes, direct call targets and
+materialized guest data before comparing results with the arithmetic oracle.
+
+```bash
+python3 tools/probe_mantleos_pie_calls_guest.py \
+  --os-root /path/to/os --kernel /path/to/kernel.elf --out /path/to/new-run
+```
+
+On 2026-12-30 four QEMU/KVM boots passed with zero faults and successful
+shell challenges. Inputs 0, 25, -20 and 100 returned 69, 194, -31 and 569.
+The kernel SHA-256 was
+`d27d205f964f9c8c66f5802186c04ecf9cb6110baeddf3fb06d9b86c467ab80b`.
+The static PIE SHA-256 was
+`f7840bb6a053212cd0318bf055e5472241e3c015360a7ed50b774c3ab9c8e456`.
+Reports, source, disassembly and serial logs are in
+`~/Workspace/scratch/2026-12-30_codex_os-pie-calls-guest/`.
+The probe covers two direct calls within one invocation. Indirect calls,
+shared library imports and process startup remain outside its scope.
+
 ### 2.2 Recorded Linux-compat admission experiment (local untracked, 2026-12-18)
 
 The local Mantle checkout also contains an untracked
