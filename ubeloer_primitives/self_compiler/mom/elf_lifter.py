@@ -3569,7 +3569,7 @@ def lift_function_bytes(
         # is handled in the 0x66 block above. With REX.W, 0xA9 consumes a
         # sign-extended imm32 (never an imm64) and tests the 64-bit RAX value.
         if op == 0xA8:
-            if target is not Target.X86_64Linux:
+            if target not in (Target.X86_64Linux, Target.X86_64Windows):
                 raise ElfLiftError(
                     f"{fn_name}+0x{insn_off:x}: 0xA8 TEST AL,imm8 unsupported "
                     f"target {target!r} fail-closed"
