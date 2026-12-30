@@ -8,7 +8,6 @@
 //   node_cli serve <port> <ckpt_file>
 //   node_cli sync  <port> <ckpt_file>
 use std::alloc;
-use std::fs;
 
 fn parse_usize(s: &str) -> usize {
     let bytes = s.as_bytes();
@@ -292,14 +291,50 @@ fn parse_digest(text: &str) -> Option<[u32; 8]> {
     Some(result)
 }
 
-// Read the exact three-account demo checkpoint in its lowercase hex format.
+// Read the exact three-account demo checkpoint from a regular file. Open
+// nonblocking so a FIFO cannot stall recovery. Validate the descriptor itself
+// before reading, and cap the read at one byte beyond the expected length.
 fn read_checkpoint(path: &str) -> Option<Vec<u8>> {
-    let hex = match fs::read_bounded(path, 250) { Ok(v) => v, Err(_) => { return None; }, };
-    if hex.len() != 250 { return None; }
-    let mut bytes: Vec<u8> = Vec::new();
+    if path.len() == 0 || path.len() > 4090 { return None; }
+    let cpath: *mut u8 = alloc::alloc(path.len() + 1);
+    let p: usize = cpath as usize;
+    let name = path.as_bytes();
     let mut i: usize = 0;
+    while i < path.len() {
+        if name[i] == 0u8 { return None; }
+        *((p + i) as *mut u8) = name[i];
+        i = i + 1;
+    }
+    *((p + i) as *mut u8) = 0u8;
+    // O_RDONLY | O_NONBLOCK | O_CLOEXEC on Linux x86-64.
+    let fd: i64 = __ubeloer_syscall3(2, p, 526336, 0) as i64;
+    if fd < 0 { return None; }
+    // Linux x86-64 struct stat is 144 bytes and st_mode is at offset 24.
+    let stat: *mut u8 = alloc::alloc(144);
+    let stat_addr: usize = stat as usize;
+    if (__ubeloer_syscall3(5, fd as usize, stat_addr, 0) as i64) < 0 {
+        __ubeloer_syscall3(3, fd as usize, 0, 0); return None;
+    }
+    let mode = *((stat_addr + 24) as *const u32);
+    if (mode & 61440u32) != 32768u32 {
+        __ubeloer_syscall3(3, fd as usize, 0, 0); return None;
+    }
+    let buffer: *mut u8 = alloc::alloc(251);
+    let addr: usize = buffer as usize;
+    let mut total: usize = 0;
+    while total < 251 {
+        let got: i64 = __ubeloer_syscall3(0, fd as usize, addr + total, 251 - total) as i64;
+        if got < 0 { __ubeloer_syscall3(3, fd as usize, 0, 0); return None; }
+        if got == 0 { break; }
+        total = total + (got as usize);
+    }
+    __ubeloer_syscall3(3, fd as usize, 0, 0);
+    if total != 250 { return None; }
+    let mut bytes: Vec<u8> = Vec::new();
+    i = 0;
     while i < 250 {
-        let hi = hex_digit(hex[i]); let lo = hex_digit(hex[i + 1]);
+        let hi = hex_digit(*((addr + i) as *const u8));
+        let lo = hex_digit(*((addr + i + 1) as *const u8));
         if hi > 15u8 || lo > 15u8 { return None; }
         bytes.push((hi << 4) | lo); i = i + 2;
     }

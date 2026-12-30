@@ -2,6 +2,7 @@
 """Exercise the native chain demo over loopback with valid and hostile peers."""
 import argparse
 import hashlib
+import os
 from pathlib import Path
 import socket
 import struct
@@ -180,6 +181,15 @@ def main():
                                     capture_output=True, timeout=60)
             if result.returncode not in (51, 52, 53) or destination.read_text() != contents:
                 raise RuntimeError(f"{name} local checkpoint was not rejected safely")
+
+        # A FIFO without a writer must be rejected without blocking in open.
+        fifo = folder / "checkpoint.fifo"
+        os.mkfifo(fifo)
+        result = subprocess.run([str(node), "resume", "0", str(fifo),
+                                 hashlib.sha256(height1).hexdigest()],
+                                capture_output=True, timeout=3)
+        if result.returncode != 52 or not fifo.is_fifo():
+            raise RuntimeError("FIFO checkpoint was not rejected safely")
 
         destination = folder / "resume-hostile.ckpt"
         destination.write_text(height1.hex())
