@@ -1658,3 +1658,98 @@ Reports and serial logs are in
 
 The gate matches a serial substring. This probe covers accepted lengths
 within the mapped user window and does not exercise an oversized write.
+
+### Reproducing the public-seed kernel build with two scratch corrections
+
+The pinned local kernel generator emits two expressions rejected by the
+public seed. The integer condition at generated line 13291
+`!cond : (bitand pP 1)` needs an explicit comparison
+`!cond : (ne (bitand pP 1) 0)`. In `ms_packet`, the declaration
+`@ok :: usize : (eq (bitand b0 192) 0)` assigns a boolean to an integer.
+Use `@ok :: usize : (cast (eq (bitand b0 192) 0) usize)`.
+Each original minimal example exits 67 with E0308 and each corrected example
+compiles with exit 0. The first diagnostic names the boolean condition and
+the second reports a type mismatch. These are generated-source corrections.
+The external kernel tree and public seed remain unchanged.
+
+The following Bash commands reproduce the scratch build. Set `OS` to the
+local OS directory containing `kernel/inputs.sha256.json`. The example
+requires the exact manifest and seed hashes shown. `WORK` must be a new
+directory under Workspace scratch. Run from the repository root. The script copies and verifies the pinned
+inputs, generates the source, applies exactly one instance of each correction,
+and builds the kernel. Build output is retained in `$WORK/build.log`.
+
+```bash
+set -euo pipefail
+OS=/home/eta235/Workspace/projects/ubeloer/os
+SEED="$PWD/ubeloer_primitives/self_compiler/bootstrap/seeds/rc2.seed"
+WORK=/home/eta235/Workspace/scratch/2026-12-30_codex_os_seed_repro
+python3 - "$OS/kernel" "$SEED" "$WORK" <<'PY'
+import hashlib
+import json
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+
+root, seed, work = map(lambda x: Path(x).resolve(), sys.argv[1:])
+def sha(path):
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+manifest_path = root / "inputs.sha256.json"
+if sha(manifest_path) != "3344a2094c8f4bad3ac75b1bec185114a872e602a8b37004ce0fc919368de957":
+    raise SystemExit("unexpected kernel input manifest")
+if sha(seed) != "8496df30c6aee917f71a17cd4ddb761a73620c23d771c4fb118b001c862b0299":
+    raise SystemExit("unexpected public seed")
+manifest = json.loads(manifest_path.read_text())
+for name, expected in manifest.items():
+    if sha(root / name) != expected:
+        raise SystemExit("input hash mismatch: " + name)
+work.mkdir(parents=True, exist_ok=False)
+for name in manifest:
+    dest = work / name
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(root / name, dest)
+kernel = work / "kern_v22k"
+shutil.copy2(kernel / "testapp/app_ub.fixture", kernel / "testapp/app_ub.elf")
+with (work / "build.log").open("wb") as log:
+    def run(*cmd):
+        subprocess.run(cmd, cwd=kernel, stdout=log, stderr=subprocess.STDOUT, check=True)
+    run("python3", "make_v22k.py", "--d13")
+    source = kernel / "kernel_sigil_v22k_d13.ub"
+    text = source.read_text()
+    edits = [
+        ("!cond : (bitand pP 1)", "!cond : (ne (bitand pP 1) 0)"),
+        ("@ok :: usize : (eq (bitand b0 192) 0)",
+         "@ok :: usize : (cast (eq (bitand b0 192) 0) usize)"),
+    ]
+    for old, new in edits:
+        if text.count(old) != 1:
+            raise SystemExit("unexpected generated source: " + old)
+        text = text.replace(old, new)
+    source.write_text(text)
+    run(str(seed), source.name, "kernel.o")
+    run("as", "--64", "ring0_v22k13.s", "-o", "ring0.o")
+    run("ld", "-T", "build_inputs/link64_v3.ld", "-o", "kernel.full.elf",
+        "ring0.o", "kernel.o", "build_inputs/krt_v3.obj")
+    run("objcopy", "-O", "elf32-i386", "kernel.full.elf", "kernel.elf")
+print("generated source:", sha(source))
+print("kernel:", sha(kernel / "kernel.elf"))
+PY
+PYTHONDONTWRITEBYTECODE=1 python3 tools/probe_mantleos_write_bound_guest.py \
+  --os-root "$OS" --kernel "$WORK/kern_v22k/kernel.elf" --out "$WORK/guest"
+```
+
+On 2026-12-30 the scratch-corrected source SHA-256 was
+`a5a905d141359a61eda048a75bf1ce86b7a34b230e409a3695364571a204b3ac`
+and kernel SHA-256 was
+`c52fbda1bab8003bcf389c41bc85ca051fff732f8a205a4beef6fa51959ab713`.
+The compiler, assembler, linker and objcopy exited 0. The two QEMU/KVM
+write-boundary boots passed with exit 42, zero faults, successful shell
+challenges and kernel resumption. The linker warned of an RWX LOAD segment.
+The original unmodified generated source failed compilation with exit 67.
+Logs and guest reports are under
+`~/Workspace/scratch/2026-12-30_codex_os_r14/`, including
+`repro-two-fixes.log` and `public-seed-guest/`.
+This establishes a scratch build and the bounded guest probe only. It does
+not update the kernel generator or its pinned input manifest.
