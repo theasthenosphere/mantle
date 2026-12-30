@@ -28,7 +28,7 @@ def reference(q, k, v, dim, heads):
 def source():
     rng = random.Random(418)
     checks = []
-    for tokens, dim, heads in [(1, 2, 1), (4, 4, 1), (5, 6, 3), (3, 8, 2), (6, 12, 3)]:
+    for tokens, dim, heads in [(1, 2, 1), (4, 4, 1), (7, 13, 1), (5, 6, 3), (3, 8, 2), (6, 12, 3)]:
         q, k, v = [[rng.randrange(-16, 17) / 8 for _ in range(tokens * dim)] for _ in range(3)]
         expected = reference(q, k, v, dim, heads)
         body = ["{", vec("q", list(map(repr, q))), vec("k", list(map(repr, k))),
@@ -74,6 +74,7 @@ q[1] = 2.0; k[1] = 1.0 / zero;
 if native_inference::infer_causal_attention(&q, &k, &v, 1).is_some() { return false; }
 k[1] = 2.0; v[1] = -1.0 / zero;
 if native_inference::infer_causal_attention(&q, &k, &v, 1).is_some() ||
+   native_inference::infer_multihead_causal_attention(&q, &k, &v, 1, 1).is_some() ||
    native_inference::infer_multihead_causal_attention(&q, &k, &v, 2, 2).is_some() { return false; }
 v[1] = 2.0; q[1] = 1.0;
 let mut huge: f64 = 1.0; let mut i: usize = 0;

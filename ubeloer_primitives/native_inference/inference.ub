@@ -462,6 +462,9 @@ pub fn infer_multihead_causal_attention(q: &Vec<f64>, k: &Vec<f64>, v: &Vec<f64>
     if q.len() == 0 || q.len() % dim != 0 || k.len() != q.len() || v.len() != q.len() {
         return None;
     }
+    // A single head already has the required contiguous layout. Delegate
+    // directly rather than copying Q/K/V and then copying the result back.
+    if heads == 1 { return infer_causal_attention(q, k, v, dim); }
     let tokens: usize = q.len() / dim;
     let width: usize = dim / heads;
     let mut out: Vec<f64> = Vec::new();
