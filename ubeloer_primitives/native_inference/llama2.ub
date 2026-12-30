@@ -75,8 +75,8 @@ pub fn infer_rmsnorm(x: &Vec<f64>, weight: &Vec<f64>, w_off: usize, eps: f64) ->
     let mut i: usize = 0;
     while i < n {
         let v: f64 = x[i];
-        let w: f64 = weight[w_off + i];
-        if v - v != 0.0 || w - w != 0.0 { return None; }
+        // Nonfinite weights are rejected by the weighted output pass.
+        if v - v != 0.0 { return None; }
         let magnitude: f64 = if v < 0.0 { -v } else { v };
         if magnitude > scale { scale = magnitude; }
         i = i + 1;
@@ -88,17 +88,30 @@ pub fn infer_rmsnorm(x: &Vec<f64>, weight: &Vec<f64>, w_off: usize, eps: f64) ->
     if fast_scale { inv_scale = 1.0 / scale; }
     let mut ss: f64 = 0.0;
     let mut ss_correction: f64 = 0.0;
-    i = 0;
-    while i < n {
-        let mut scaled: f64 = 0.0;
-        if fast_scale { scaled = x[i] * inv_scale; }
-        else { scaled = x[i] / scale; }
-        let term: f64 = scaled * scaled;
-        let next: f64 = ss + term;
-        if ss >= term { ss_correction = ss_correction + ((ss - next) + term); }
-        else { ss_correction = ss_correction + ((term - next) + ss); }
-        ss = next;
-        i = i + 1;
+    // Keep the common reciprocal path free of a scale-mode branch per element.
+    // The extreme-scale path retains division and the same summation order.
+    if fast_scale {
+        i = 0;
+        while i < n {
+            let scaled: f64 = x[i] * inv_scale;
+            let term: f64 = scaled * scaled;
+            let next: f64 = ss + term;
+            if ss >= term { ss_correction = ss_correction + ((ss - next) + term); }
+            else { ss_correction = ss_correction + ((term - next) + ss); }
+            ss = next;
+            i = i + 1;
+        }
+    } else {
+        i = 0;
+        while i < n {
+            let scaled: f64 = x[i] / scale;
+            let term: f64 = scaled * scaled;
+            let next: f64 = ss + term;
+            if ss >= term { ss_correction = ss_correction + ((ss - next) + term); }
+            else { ss_correction = ss_correction + ((term - next) + ss); }
+            ss = next;
+            i = i + 1;
+        }
     }
     let eps_scaled: f64 = root_eps / scale;
     ss = (ss + ss_correction) / (n as f64) + eps_scaled * eps_scaled;

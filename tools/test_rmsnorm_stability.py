@@ -61,6 +61,12 @@ x[0] = 1.0 / zero;
 if native_inference::infer_rmsnorm(&x, &w, 0, 0.1).is_some() { return false; }
 x[0] = 1.0; w[0] = zero / zero;
 if native_inference::infer_rmsnorm(&x, &w, 0, 0.1).is_some() { return false; }
+// Nonfinite weights must reject even when multiplied by zero or a tiny
+// scaled input, and on the extreme-scale division path.
+x[0] = 0.0; w[0] = 1.0 / zero;
+if native_inference::infer_rmsnorm(&x, &w, 0, 0.1).is_some() { return false; }
+x[0] = pow2(-1000); w[0] = -1.0 / zero;
+if native_inference::infer_rmsnorm(&x, &w, 0, pow2(-1000)).is_some() { return false; }
 let mut four: Vec<f64> = Vec::new(); four.push(1.0); four.push(0.0); four.push(0.0); four.push(0.0);
 let mut huge_w: Vec<f64> = Vec::new(); huge_w.push(pow2(1023) * 1.5); huge_w.push(1.0); huge_w.push(1.0); huge_w.push(1.0);
 if native_inference::infer_rmsnorm(&four, &huge_w, 0, 0.00001).is_some() { return false; }
