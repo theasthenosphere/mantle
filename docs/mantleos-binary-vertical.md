@@ -876,6 +876,32 @@ Reports, both images, source, disassembly and serial logs are in
 The entry uses the materializer's function harness. General stripped
 program startup, indirect calls and dynamic imports remain outside this probe.
 
+### Guest execution with a stripped PIE data pointer
+
+The opt-in probe strips a static PIE containing a relative data pointer
+relocation and a helper called twice. It checks that code, data and relocation
+bytes survive stripping, then verifies the original and rewritten pointers.
+The guest discovers the entry and helper, updates the pointed value twice
+and returns the combined results.
+
+```bash
+python3 tools/probe_mantleos_stripped_ptr_guest.py \
+  --os-root /path/to/os --kernel /path/to/kernel.elf --out /path/to/new-run
+```
+
+On 2026-12-30 four QEMU/KVM boots passed with zero faults and successful
+shell challenges. Inputs 0, 25, -20 and 100 returned 35, 110, -25 and 335.
+The kernel SHA-256 was
+`d27d205f964f9c8c66f5802186c04ecf9cb6110baeddf3fb06d9b86c467ab80b`.
+The stripped ELF SHA-256 was
+`6609df053bfa52c88338d041c2a0773fe77bf355aea8e82e89d46189611592b4`.
+The original ELF SHA-256 was
+`2bf126f3f8260501e5517a70b5b7f40677d3f0df9ffecce48832e1b1a2390ca2`.
+Reports, both images, source, disassembly and serial logs are in
+`~/Workspace/scratch/2026-12-30_codex_os-stripped-ptr-guest/`.
+The fixture has one relative data relocation and uses the materializer's
+function harness. Dynamic imports and process startup remain outside this probe.
+
 ### 2.2 Recorded Linux-compat admission experiment (local untracked, 2026-12-18)
 
 The local Mantle checkout also contains an untracked
