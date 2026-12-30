@@ -1576,3 +1576,29 @@ Reports and serial logs are in
 
 This checks the generated static startup frame. The random bytes are public
 fixture input and do not establish a kernel entropy service.
+
+### Maximum process argument and environment bounds
+
+Run `tools/probe_mantleos_process_bounds_guest.py --os-root <os> --kernel
+<kernel.elf> --out <new-dir>` with clang and objdump installed. The probe
+compiles a static ELF and passes eight 64-byte arguments and eight 64-byte
+environment strings through the direct drop-in gate. The guest checks the
+first and last four bytes of each string, the pointer-list terminators and
+auxiliary-vector layout, then writes four bytes from the last environment
+entry. A second case adds one byte to that entry and requires a materializer
+length error before any guest launch.
+
+On 2026-12-30 the QEMU/KVM boot returned 42 with zero faults, successful
+shell challenge and kernel resumption. The oversized case failed as expected
+before launch. Input SHA-256 was
+`d3f548e6719b9af1636cd8662079c2f74f0deccf06c83b517455fcd38f76d1e7`.
+The generated ELF SHA-256 was
+`b3d825d81298777da0a7b187c483f4633ae99e4b1dff1982a3d0052eb3ec98d9`.
+The kernel SHA-256 was
+`d27d205f964f9c8c66f5802186c04ecf9cb6110baeddf3fb06d9b86c467ab80b`,
+built from pinned local inputs with compiler
+`0dfb371b64ad1d0cf1fc03c94fb417f0f821db15951b869c9a65d1bee4e16a92`.
+The public seed `8496df30c6aee917f71a17cd4ddb761a73620c23d771c4fb118b001c862b0299`
+failed this kernel build with E0308 (integer condition, compiler exit 67).
+Reports and serial logs are in
+`~/Workspace/scratch/2026-12-30_codex_os_r12/guest-verified/`.
