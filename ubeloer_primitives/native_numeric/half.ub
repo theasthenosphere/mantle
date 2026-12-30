@@ -1,0 +1,45 @@
+// IEEE 754 binary16 and binary32 encodings. All inputs and outputs are raw
+// bit patterns. NaNs retain their sign and high payload bits and are quieted.
+
+pub fn binary16_bits_to_binary32(bits: u16) -> u32 {
+    let x = bits as u32;
+    let sign = (x & 0x8000u32) << 16u32;
+    let exponent = (x >> 10u32) & 31u32;
+    let mut fraction = x & 1023u32;
+    if exponent == 31u32 {
+        if fraction == 0u32 { return sign | 0x7f800000u32; }
+        return sign | 0x7f800000u32 | (fraction << 13u32) | 0x00400000u32;
+    }
+    if exponent == 0u32 {
+        if fraction == 0u32 { return sign; }
+        let mut e: u32 = 113u32;
+        while (fraction & 1024u32) == 0u32 {
+            fraction = fraction << 1u32;
+            e = e - 1u32;
+        }
+        return sign | (e << 23u32) | ((fraction & 1023u32) << 13u32);
+    }
+    sign | ((exponent + 112u32) << 23u32) | (fraction << 13u32)
+}
+
+// Round to nearest, ties to even. Overflow rounds to signed infinity.
+pub fn binary32_bits_to_binary16(bits: u32) -> u16 {
+    let sign = (bits >> 16u32) & 0x8000u32;
+    let exponent = (bits >> 23u32) & 255u32;
+    let fraction = bits & 0x007fffffu32;
+    if exponent == 255u32 {
+        if fraction == 0u32 { return (sign | 0x7c00u32) as u16; }
+        return (sign | 0x7c00u32 | (fraction >> 13u32) | 0x0200u32) as u16;
+    }
+    if exponent > 142u32 { return (sign | 0x7c00u32) as u16; }
+    if exponent >= 113u32 {
+        let rounded = (fraction + 0x0fffu32 + ((fraction >> 13u32) & 1u32)) >> 13u32;
+        return (sign | (((exponent - 112u32) << 10u32) + rounded)) as u16;
+    }
+    if exponent < 102u32 { return sign as u16; }
+    let shift = 126u32 - exponent;
+    let significand = 0x00800000u32 | fraction;
+    let rounded = (significand + ((1u32 << (shift - 1u32)) - 1u32)
+                   + ((significand >> shift) & 1u32)) >> shift;
+    (sign | rounded) as u16
+}
