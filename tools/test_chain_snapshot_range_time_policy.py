@@ -35,6 +35,28 @@ fn main() -> i32 {{
     let jump_hash: [u32; 8] = {words(digest(end_jump))};
     let wrong: [u32; 8] = [0u32; 8];
     let target: [u32; 8] = [4294967295u32; 8];
+    if !native_chain::chain_verify_snapshot_range_supply_policy_ed25519(&start, &start_hash,
+        &end_hash, 77, &target, &records, 100, 102, 1) {{ return 9; }}
+    if native_chain::chain_verify_snapshot_range_supply_policy_ed25519(&start, &start_hash,
+        &end_hash, 77, &target, &records, 99, 102, 1) ||
+       native_chain::chain_verify_snapshot_range_supply_policy_ed25519(&start, &start_hash,
+        &end_hash, 77, &target, &records, 101, 102, 1) ||
+       native_chain::chain_verify_snapshot_range_supply_policy_ed25519(&start, &wrong,
+        &end_hash, 77, &target, &records, 100, 102, 1) ||
+       native_chain::chain_verify_snapshot_range_supply_policy_ed25519(&start, &start_hash,
+        &wrong, 77, &target, &records, 100, 102, 1) ||
+       native_chain::chain_verify_snapshot_range_supply_policy_ed25519(&start, &start_hash,
+        &end_hash, 78, &target, &records, 100, 102, 1) ||
+       native_chain::chain_verify_snapshot_range_supply_policy_ed25519(&start, &start_hash,
+        &end_hash, 77, &wrong, &records, 100, 102, 1) ||
+       native_chain::chain_verify_snapshot_range_supply_policy_ed25519(&start, &start_hash,
+        &end_hash, 77, &target, &records, 100, 101, 1) ||
+       native_chain::chain_verify_snapshot_range_supply_policy_ed25519(&start, &start_hash,
+        &end_hash, 77, &target, &records, 100, 102, 0) {{ return 10; }}
+    if native_chain::chain_verify_snapshot_range_supply_policy_ed25519(&start, &start_hash,
+        &jump_hash, 77, &target, &jump, 100, 103, 1) ||
+       !native_chain::chain_verify_snapshot_range_supply_policy_ed25519(&start, &start_hash,
+        &jump_hash, 77, &target, &jump, 100, 103, 2) {{ return 11; }}
     if !native_chain::chain_verify_snapshot_range_time_policy_ed25519(&start, &start_hash,
         &end_hash, 77, &target, &records, 102, 1) {{ return 1; }}
     if native_chain::chain_verify_snapshot_range_time_policy_ed25519(&start, &start_hash,
@@ -56,6 +78,8 @@ fn main() -> i32 {{
         &end_hash, 78, &target, &records, 102, 1) {{ return 7; }}
     let saved = records[368];
     records[368] = saved ^ 1u8;
+    if native_chain::chain_verify_snapshot_range_supply_policy_ed25519(&start, &start_hash,
+        &end_hash, 77, &target, &records, 100, 102, 1) {{ return 12; }}
     if native_chain::chain_verify_snapshot_range_time_policy_ed25519(&start, &start_hash,
         &end_hash, 77, &target, &records, 102, 1) {{ return 8; }}
     0

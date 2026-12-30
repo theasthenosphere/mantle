@@ -872,6 +872,29 @@ pub fn chain_snapshot_replay_ed25519_supply_policy(snapshot: &Vec<u8>, digest: &
     Some(result)
 }
 
+// Verify a range against authenticated snapshots under fixed issuance and
+// time policies. Replay checks the starting and resulting supply. The caller
+// authenticates both digests, chain ID, target, issuance and time bounds.
+pub fn chain_verify_snapshot_range_supply_policy_ed25519(start: &Vec<u8>,
+    start_digest: &[u32; 8], end_digest: &[u32; 8], chain_id: u64, target: &[u32; 8],
+    records: &Vec<u8>, expected_supply: u64, max_timestamp: u64, max_step: u64) -> bool {
+    let mut head: [u32; 8] = [0u32; 8];
+    let mut balances: Vec<u64> = Vec::new();
+    let mut nonces: Vec<u64> = Vec::new();
+    let mut registry: Vec<u8> = Vec::new();
+    let result = match chain_snapshot_replay_ed25519_supply_policy(start, start_digest,
+        chain_id, target, records, expected_supply, max_timestamp, max_step,
+        &mut head, &mut balances, &mut nonces, &mut registry) {
+        Some(m) => m, None => { return false; },
+    };
+    let end = match chain_snapshot_encode(chain_id, result[0], result[1], &head,
+        &balances, &nonces, &registry) {
+        Some(s) => s, None => { return false; },
+    };
+    let actual = native_ledger::sha256(&end);
+    native_ledger::ledger_equal(&actual, end_digest)
+}
+
 // Adopt a preferred snapshot fork under the fixed-supply and time policies.
 // The caller authenticates the common ancestor, current tip/state/registry,
 // issuance, target and time bounds. Registry changes are unsupported. Every
