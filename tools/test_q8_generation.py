@@ -41,11 +41,11 @@ def source():
     Some(out)
 }
 fn compare(prompt: &Vec<usize>, cfg: &Vec<usize>, weights: &Vec<f64>, q8: &Vec<u8>,
-           temperature: f64, topp: f64, seed: u64) -> bool {
-    let a = match native_inference::infer_llama2_generate_q8_0(prompt, cfg, weights, q8, 3, temperature, topp, seed) {
+           steps: usize, temperature: f64, topp: f64, seed: u64) -> bool {
+    let a = match native_inference::infer_llama2_generate_q8_0(prompt, cfg, weights, q8, steps, temperature, topp, seed) {
         Some(x) => x, None => { return false; },
     };
-    let b = match reference(prompt, cfg, weights, q8, 3, temperature, topp, seed) {
+    let b = match reference(prompt, cfg, weights, q8, steps, temperature, topp, seed) {
         Some(x) => x, None => { return false; },
     };
     if a.len() != b.len() { return false; }
@@ -67,13 +67,17 @@ fn check() -> bool {
         i = i + 1;
     }
     weights[7392] = -1.0; weights[7392+2*32] = 1.0; weights[7392+3*32] = 0.5;
-    let eos_q8 = match native_inference::infer_llama2_quantize_q8_0(&cfg, &weights) {
+    let mut eos_q8 = match native_inference::infer_llama2_quantize_q8_0(&cfg, &weights) {
         Some(x) => x, None => { return false; },
     };
     let eos = match native_inference::infer_llama2_generate_q8_0(&prompt, &cfg, &weights, &eos_q8, 3, 0.0, 1.0, 42u64) {
         Some(x) => x, None => { return false; },
     };
     if eos.len() != 0 { return false; }
+    // The classifier must still be checked on the final prompt token.
+    let last: usize = eos_q8.len() - 34;
+    eos_q8[last] = 0u8; eos_q8[last + 1] = 124u8;
+    if native_inference::infer_llama2_generate_q8_0(&prompt, &cfg, &weights, &eos_q8, 3, 0.0, 1.0, 42u64).is_some() { return false; }
     weights[7392+2*32] = 0.0; weights[7392+3*32] = 1.0;
     let mut q8 = match native_inference::infer_llama2_quantize_q8_0(&cfg, &weights) {
         Some(x) => x, None => { return false; },
@@ -82,9 +86,13 @@ fn check() -> bool {
         Some(x) => x, None => { return false; },
     };
     if greedy.len() != 3 || greedy[0] != 3 || greedy[1] != 3 || greedy[2] != 3 { return false; }
-    if !compare(&prompt, &cfg, &weights, &q8, 0.0, 1.0, 42u64) ||
-       !compare(&prompt, &cfg, &weights, &q8, 0.8, 0.9, 42u64) ||
-       !compare(&prompt, &cfg, &weights, &q8, 0.8, 1.0, 123u64) { return false; }
+    if !compare(&prompt, &cfg, &weights, &q8, 3, 0.0, 1.0, 42u64) ||
+       !compare(&prompt, &cfg, &weights, &q8, 3, 0.8, 0.9, 42u64) ||
+       !compare(&prompt, &cfg, &weights, &q8, 3, 0.8, 1.0, 123u64) { return false; }
+    let mut long_prompt: Vec<usize> = Vec::new();
+    long_prompt.push(1); long_prompt.push(3); long_prompt.push(0);
+    if !compare(&long_prompt, &cfg, &weights, &q8, 2, 0.0, 1.0, 42u64) ||
+       !compare(&long_prompt, &cfg, &weights, &q8, 2, 0.8, 0.9, 77u64) { return false; }
     let mut empty: Vec<usize> = Vec::new();
     if native_inference::infer_llama2_generate_q8_0(&empty, &cfg, &weights, &q8, 1, 0.0, 1.0, 1u64).is_some() { return false; }
     empty.push(4);

@@ -471,12 +471,11 @@ fn q8_0_decoder_layout_valid(cfg: &Vec<usize>, weights: &Vec<f64>, q8: &Vec<u8>)
     q8.len() == bytes
 }
 
-// Single-token Llama-2 forward pass using Q8_0 integer-inner-loop matmul for all linear layers.
-// RMSNorm scales and token embedding lookup use `weights` (f64), while all 8 matmul projections
-// per layer + output head run on `q8_weights` (GGUF Q8_0).
-pub fn infer_llama2_forward_q8_0(token: usize, pos: usize, cfg: &Vec<usize>,
-                                 weights: &Vec<f64>, q8_weights: &Vec<u8>,
-                                 key_cache: &mut Vec<f64>, val_cache: &mut Vec<f64>) -> Option<Vec<f64>> {
+// The prompt prefix needs KV entries only. Skip the final norm and vocabulary
+// projection when its logits would be discarded.
+fn q8_0_forward_impl(token: usize, pos: usize, cfg: &Vec<usize>,
+    weights: &Vec<f64>, q8_weights: &Vec<u8>, key_cache: &mut Vec<f64>,
+    val_cache: &mut Vec<f64>, project_logits: bool) -> Option<Vec<f64>> {
     if !q8_0_decoder_layout_valid(cfg, weights, q8_weights) { return None; }
     let dim: usize = cfg[0];
     let hidden: usize = cfg[1];
@@ -645,13 +644,15 @@ pub fn infer_llama2_forward_q8_0(token: usize, pos: usize, cfg: &Vec<usize>,
         l = l + 1;
     }
 
-    let x_final = match infer_rmsnorm(&x, weights, off_rms_final, eps) {
-        Some(v) => v,
-        None => { return None; },
-    };
-    let logits = match infer_q8_0_matmul_slice(&x_final, q8_weights, q_wcls, dim, vocab) {
-        Some(v) => v, None => { return None; },
-    };
+    let mut logits: Vec<f64> = Vec::new();
+    if project_logits {
+        let x_final = match infer_rmsnorm(&x, weights, off_rms_final, eps) {
+            Some(v) => v, None => { return None; },
+        };
+        logits = match infer_q8_0_matmul_slice(&x_final, q8_weights, q_wcls, dim, vocab) {
+            Some(v) => v, None => { return None; },
+        };
+    }
     let mut layer: usize = 0;
     while layer < layers {
         let mut c: usize = 0;
@@ -664,6 +665,13 @@ pub fn infer_llama2_forward_q8_0(token: usize, pos: usize, cfg: &Vec<usize>,
         layer = layer + 1;
     }
     Some(logits)
+}
+
+// Single-token Llama-2 forward pass using Q8_0 matmul for all linear layers.
+pub fn infer_llama2_forward_q8_0(token: usize, pos: usize, cfg: &Vec<usize>,
+    weights: &Vec<f64>, q8_weights: &Vec<u8>, key_cache: &mut Vec<f64>,
+    val_cache: &mut Vec<f64>) -> Option<Vec<f64>> {
+    q8_0_forward_impl(token, pos, cfg, weights, q8_weights, key_cache, val_cache, true)
 }
 
 // Generate up to `steps` new token IDs from preloaded Q8 weights. EOS (2)
@@ -698,7 +706,8 @@ pub fn infer_llama2_generate_q8_0(prompt: &Vec<usize>, cfg: &Vec<usize>,
     let mut token: usize = prompt[0];
     let mut pos: usize = 0;
     while generated.len() < steps {
-        let logits = match infer_llama2_forward_q8_0(token, pos, cfg, weights, q8, &mut keys, &mut values) {
+        let project_logits: bool = pos + 1 >= prompt.len();
+        let logits = match q8_0_forward_impl(token, pos, cfg, weights, q8, &mut keys, &mut values, project_logits) {
             Some(v) => v, None => { return None; },
         };
         if pos + 1 < prompt.len() {
