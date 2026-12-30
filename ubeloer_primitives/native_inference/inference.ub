@@ -333,12 +333,14 @@ fn infer_linear_rows(x: &Vec<f64>, weights: &Vec<f64>, input_dim: usize,
     let tokens: usize = x.len() / input_dim;
     let mut t: usize = 0;
     while t < tokens {
+        let input_row: usize = t * input_dim;
         let mut r: usize = 0;
         while r < output_dim {
+            let weight_row: usize = offset + r * input_dim;
             let mut sum: f64 = 0.0;
             let mut c: usize = 0;
             while c < input_dim {
-                sum = sum + x[t * input_dim + c] * weights[offset + r * input_dim + c];
+                sum = sum + x[input_row + c] * weights[weight_row + c];
                 c = c + 1;
             }
             out.push(sum);
