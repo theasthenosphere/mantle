@@ -27,6 +27,7 @@ Scope & boundaries:
 from __future__ import annotations
 
 from dataclasses import dataclass
+from bisect import bisect_right
 import struct
 from typing import Dict, List, Optional, Tuple
 
@@ -626,6 +627,79 @@ def _emit_rotate_cl(buf: bytearray, ext: int, hd: int, width: int) -> None:
         buf.extend((0xD2, _modrm(3, ext, hd & 7)))
     else:
         raise MaterializeError(f"Unsupported rotate width: {width}")
+
+
+def _relax_local_branches(
+    name: str,
+    buf: bytearray,
+    mop_offsets: List[int],
+    branch_fixups: List[Tuple[int, int]],
+    call_fixups: List[Tuple[int, str]],
+) -> Tuple[bytes, List[Tuple[int, str]]]:
+    """Shorten local x86 branches and relocate calls after the final layout.
+
+    All positions initially refer to the unrelaxed buffer. A branch can only
+    become shorter, so repeated passes reach a fixed point even for cascades.
+    """
+    # (start, end, target, short opcode), in emission order.
+    branches = []
+    for rel_pos, target_idx in branch_fixups:
+        if not 0 <= target_idx < len(mop_offsets):
+            raise MaterializeError(f"{name}: branch target @{target_idx} out of range")
+        if buf[rel_pos - 1] == 0xE9:
+            start, short_op = rel_pos - 1, 0xEB
+        else:
+            start, short_op = rel_pos - 2, buf[rel_pos - 1] - 0x10
+        branches.append((start, rel_pos + 4, mop_offsets[target_idx], short_op))
+
+    shortened: set[int] = set()
+
+    def layout() -> tuple[list[int], list[int]]:
+        ends, removed = [], [0]
+        for i, (start, end, _, _) in enumerate(branches):
+            if i in shortened:
+                ends.append(end)
+                removed.append(removed[-1] + end - start - 2)
+        return ends, removed
+
+    def mapped(pos: int, ends: list[int], removed: list[int]) -> int:
+        return pos - removed[bisect_right(ends, pos)]
+
+    while True:
+        ends, removed = layout()
+        newly_short = set()
+        for i, (start, end, target, _) in enumerate(branches):
+            if i in shortened:
+                continue
+            # Account for this branch's own reduction on a forward jump.
+            dest = mapped(target, ends, removed) - (end - start - 2 if target >= end else 0)
+            disp = dest - (mapped(start, ends, removed) + 2)
+            if _fits_i8(disp):
+                newly_short.add(i)
+        if not newly_short:
+            break
+        shortened.update(newly_short)
+
+    ends, removed = layout()
+    out = bytearray()
+    cursor = 0
+    for i, (start, end, target, short_op) in enumerate(branches):
+        out.extend(buf[cursor:start])
+        dest = mapped(target, ends, removed)
+        if i in shortened:
+            disp = dest - (len(out) + 2)
+            if not _fits_i8(disp):
+                raise MaterializeError(f"{name}: short branch displacement {disp} out of range")
+            out.extend((short_op, disp & 0xFF))
+        else:
+            disp = dest - (len(out) + end - start)
+            if not _fits_i32(disp):
+                raise MaterializeError(f"{name}: branch displacement {disp} out of 32-bit range")
+            out.extend(buf[start:end - 4])
+            out.extend(struct.pack("<i", disp))
+        cursor = end
+    out.extend(buf[cursor:])
+    return bytes(out), [(mapped(pos, ends, removed), callee) for pos, callee in call_fixups]
 
 
 def _encode_function(
@@ -1714,17 +1788,9 @@ def _encode_function(
 
         raise MaterializeError(f"{fn.name}@{mop_idx}: unsupported MicroopKind {k.name}")
 
-    # Patch intra-function branch targets
+    # Local branches may shrink before call relocations are applied by the caller.
     mop_offsets.append(len(buf))  # sentinel for jump to end
-    for rel_pos, target_idx in branch_fixups:
-        if not (0 <= target_idx < len(mop_offsets)):
-            raise MaterializeError(f"{fn.name}: branch target @{target_idx} out of range")
-        rel = mop_offsets[target_idx] - (rel_pos + 4)
-        if not _fits_i32(rel):
-            raise MaterializeError(f"{fn.name}: branch displacement {rel} out of 32-bit range")
-        struct.pack_into("<i", buf, rel_pos, rel)
-
-    return bytes(buf), call_fixups
+    return _relax_local_branches(fn.name, buf, mop_offsets, branch_fixups, call_fixups)
 
 
 def _emit_start_harness(

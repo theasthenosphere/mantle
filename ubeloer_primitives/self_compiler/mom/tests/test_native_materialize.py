@@ -85,6 +85,75 @@ def _run_materialized_native(crate: MicroopCrate, entry: str, args: list[int]) -
 
 
 class NativeMaterializeTests(unittest.TestCase):
+    def test_local_branch_relaxation_boundaries_and_cascade(self) -> None:
+        from ubeloer_primitives.self_compiler.mom import native_materialize as native
+
+        nop = Microop(MicroopKind.NOP, [])
+        for conditional in (False, True):
+            for count, short in ((127, True), (128, False)):
+                branch = Microop(MicroopKind.BR_IF, [Operand.label(count + 1), Operand.cond(CC_EQ)]) if conditional else Microop(MicroopKind.BR, [Operand.label(count + 1)])
+                fn = MicroopFn(name="forward", microops=[branch] + [nop] * count)
+                code, _ = native._encode_function(fn, {})
+                self.assertEqual(code[0], (0x74 if conditional else 0xEB) if short else (0x0F if conditional else 0xE9))
+                self.assertEqual(len(code), count + (2 if short else (6 if conditional else 5)))
+            for count, short in ((126, True), (127, False)):
+                branch = Microop(MicroopKind.BR_IF, [Operand.label(0), Operand.cond(CC_EQ)]) if conditional else Microop(MicroopKind.BR, [Operand.label(0)])
+                fn = MicroopFn(name="backward", microops=[nop] * count + [branch])
+                code, _ = native._encode_function(fn, {})
+                self.assertEqual(code[count], (0x74 if conditional else 0xEB) if short else (0x0F if conditional else 0xE9))
+                if short:
+                    self.assertEqual(code[-1], 0x80)
+
+        # The first branch only fits after the second one shrinks.
+        fn = MicroopFn(name="cascade", microops=[
+            Microop(MicroopKind.BR, [Operand.label(127)]),
+            Microop(MicroopKind.BR, [Operand.label(127)]),
+        ] + [nop] * 125)
+        code, _ = native._encode_function(fn, {})
+        self.assertEqual(code[:4], bytes((0xEB, 127, 0xEB, 125)))
+        with self.assertRaises(MaterializeError):
+            native._encode_function(MicroopFn(name="bad", microops=[
+                Microop(MicroopKind.BR, [Operand.label(2)])]), {})
+
+    def test_relaxed_branches_relocate_calls_and_execute(self) -> None:
+        reg = lambda i: Operand.reg(PhysReg(RegClass.GPR, i))
+        main = MicroopFn(name="main", microops=[
+            Microop(MicroopKind.CMP_R, [reg(7), Operand.imm(0), Operand.imm(64)]),
+            Microop(MicroopKind.BR_IF, [Operand.label(4), Operand.cond(CC_EQ)]),
+            Microop(MicroopKind.CALL_DIRECT, [Operand.fn_ref(1)]),
+            Microop(MicroopKind.RET, []),
+            Microop(MicroopKind.LOAD_IMM, [reg(0), Operand.imm(7)]),
+            Microop(MicroopKind.RET, []),
+        ])
+        callee = MicroopFn(name="callee", microops=[
+            Microop(MicroopKind.LOAD_IMM, [reg(0), Operand.imm(42)]),
+            Microop(MicroopKind.RET, []),
+        ])
+        crate = MicroopCrate(name="c", target=Target.X86_64Linux, modules=[
+            MicroopModule(name="m", functions=[main, callee], data_segment=DataSegment(data=b""))
+        ])
+        for arg, expected in ((0, 7), (1, 42), (-1, 42)):
+            self.assertEqual(_run_materialized_native(crate, "main", [arg]), expected)
+            self.assertEqual(run_dropin_crate(crate, "main", [arg]), expected)
+
+    def test_relaxed_backward_loop_matches_oracle(self) -> None:
+        reg = lambda i: Operand.reg(PhysReg(RegClass.GPR, i))
+        fn = MicroopFn(name="sum", microops=[
+            Microop(MicroopKind.LOAD_IMM, [reg(0), Operand.imm(0)]),
+            Microop(MicroopKind.CMP_R, [reg(7), Operand.imm(0), Operand.imm(64)]),
+            Microop(MicroopKind.BR_IF, [Operand.label(6), Operand.cond(CC_EQ)]),
+            Microop(MicroopKind.ADD_R, [reg(0), reg(7)]),
+            Microop(MicroopKind.SUB_R, [reg(7), Operand.imm(1)]),
+            Microop(MicroopKind.BR, [Operand.label(1)]),
+            Microop(MicroopKind.RET, []),
+        ])
+        crate = MicroopCrate(name="c", target=Target.X86_64Linux, modules=[
+            MicroopModule(name="m", functions=[fn], data_segment=DataSegment(data=b""))
+        ])
+        for arg in (0, 1, 5, 31):
+            self.assertEqual(_run_materialized_native(crate, "sum", [arg]),
+                             run_dropin_crate(crate, "sum", [arg]))
+
     def test_grouped_alu_flag_guards(self) -> None:
         from ubeloer_primitives.self_compiler.mom import native_materialize as native
 
