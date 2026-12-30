@@ -1,0 +1,45 @@
+// Mantle port of the positional rendering block in fmt_f64_bits.
+// Source: emit/runtime/fmt_f64_shortest.c
+// SHA-256 d33b588fb7b1c437f77ccc38ff4c94bd57c6943a45d2c8078f93005a0c2ec9e1.
+// Digits are least-significant-first. The output includes a NUL terminator;
+// bytes after it are unchanged. This helper is not wired into the runtime.
+// Return 0 without mutation for invalid digits, length or exponent.
+pub fn format_decimal_digits(digits: &[u8; 1100], n: usize, exp10: i32,
+                             negative: bool, out: &mut [u8; 1410]) -> usize {
+    if n == 0 || n > 1100 || exp10 < -1074 || exp10 > 308 { return 0; }
+    let mut i: usize = 0;
+    while i < n {
+        if digits[i] > 9 { return 0; }
+        i = i + 1;
+    }
+    let mut p: usize = 0;
+    if negative { out[p] = 45; p = p + 1; }
+    if exp10 >= 0 {
+        i = n;
+        while i > 0 {
+            i = i - 1; out[p] = 48 + digits[i]; p = p + 1;
+        }
+        let mut zeros: usize = exp10 as usize;
+        while zeros > 0 { out[p] = 48; p = p + 1; zeros = zeros - 1; }
+    } else {
+        let fractional = (0 - exp10) as usize;
+        if n > fractional {
+            i = n;
+            while i > fractional {
+                i = i - 1; out[p] = 48 + digits[i]; p = p + 1;
+            }
+            out[p] = 46; p = p + 1;
+            i = fractional;
+        } else {
+            out[p] = 48; out[p + 1] = 46; p = p + 2;
+            let mut zeros = fractional - n;
+            while zeros > 0 { out[p] = 48; p = p + 1; zeros = zeros - 1; }
+            i = n;
+        }
+        while i > 0 {
+            i = i - 1; out[p] = 48 + digits[i]; p = p + 1;
+        }
+    }
+    out[p] = 0;
+    p
+}
