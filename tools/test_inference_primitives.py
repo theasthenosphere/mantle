@@ -3,6 +3,7 @@
 import argparse
 import math
 from pathlib import Path
+import struct
 import subprocess
 import tempfile
 
@@ -32,6 +33,42 @@ if native_inference::infer_exp_negative(0.0) != 1.0 { return false; }
 {vec("x", ["-3.0", "0.0", "2.5"])}
 let out = native_inference::infer_relu(&x);
 out.len() == 3 && out[0] == 0.0 && out[1] == 0.0 && out[2] == 2.5
+""")
+    # The quantized dense projection includes the bias in its sum. The first
+    # row loses its unit term with sequential addition. The second exercises
+    # signed byte decoding and a nonunit divisor.
+    qx, qb, codes, divisor = [2.0, -2e16], [1e16, 0.5], [1, 1, -3, 2], 2
+    blob = b"UBELQ8\0\1" + struct.pack(">III", 2, 2, divisor) + bytes(c % 256 for c in codes)
+    qexpected = [math.fsum([qb[r]] + [codes[2*r+c] * qx[c] / divisor for c in range(2)])
+                 for r in range(2)]
+    bytevec = "let mut blob: Vec<u8> = Vec::new();\n" + "\n".join(
+        f"blob.push({b}u8);" for b in blob)
+    add("q8_dense_cancellation", f"""
+{vec("x", [repr(v) for v in qx])}
+{vec("bias", [repr(v) for v in qb])}
+{bytevec}
+match native_inference::infer_q8_dense(&x, &blob, &bias) {{
+    Some(out) => {{ if out.len() != 2 {{ return false; }}
+{close_vector(qexpected)}
+true }},
+    None => false,
+}}
+""")
+    add("q8_dense_nonfinite", f"""
+{vec("x", ["1.0", "2.0"])}
+{vec("bias", ["0.0", "0.0"])}
+{bytevec}
+let zero: f64 = 0.0;
+x[1] = 1.0 / zero;
+if native_inference::infer_q8_dense(&x, &blob, &bias).is_some() {{ return false; }}
+x[1] = 2.0; bias[0] = zero / zero;
+if native_inference::infer_q8_dense(&x, &blob, &bias).is_some() {{ return false; }}
+// A finite input can overflow while multiplying a signed code.
+bias[0] = 0.0;
+let mut huge: f64 = 1.0; let mut i: usize = 0;
+while i < 1023 {{ huge = huge * 2.0; i = i + 1; }}
+x[0] = huge; blob[20] = 127u8;
+native_inference::infer_q8_dense(&x, &blob, &bias).is_none()
 """)
     x, epsilon = [1.0, 2.0, 5.0], 0.00001
     mean = sum(x) / len(x)

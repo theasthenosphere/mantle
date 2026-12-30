@@ -577,13 +577,23 @@ pub fn infer_q8_dense(x: &Vec<f64>, blob: &Vec<u8>, bias: &Vec<f64>) -> Option<V
     let mut r: usize = 0;
     while r < rows {
         let mut sum: f64 = bias[r];
+        let mut correction: f64 = 0.0;
+        if sum - sum != 0.0 { return None; }
         let mut c: usize = 0;
         while c < cols {
+            if x[c] - x[c] != 0.0 { return None; }
             let mut code: i32 = blob[20 + r * cols + c] as i32;
             if code >= 128 { code = code - 256; }
-            sum = sum + (code as f64) * x[c] / (divisor as f64);
+            let term: f64 = (code as f64) * x[c] / (divisor as f64);
+            let next: f64 = sum + term;
+            if term - term != 0.0 || next - next != 0.0 { return None; }
+            correction = correction + infer_sum_residual(sum, term, next);
+            if correction - correction != 0.0 { return None; }
+            sum = next;
             c = c + 1;
         }
+        sum = sum + correction;
+        if sum - sum != 0.0 { return None; }
         out.push(sum);
         r = r + 1;
     }
