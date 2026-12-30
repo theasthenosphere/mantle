@@ -302,6 +302,46 @@ pub fn infer_q8_0_matmul_f64(x: &Vec<f64>, w_q8: &Vec<u8>, n: usize, d: usize) -
     Some(out)
 }
 
+// Mixed-precision matrix-vector multiply from a packed Q8_0 buffer. The offset
+// is in bytes and may point into a larger model. No weight slice is copied.
+pub fn infer_q8_0_matmul_f64_slice(x: &Vec<f64>, w_q8: &Vec<u8>, w_byte_off: usize,
+                                    n: usize, d: usize) -> Option<Vec<f64>> {
+    if n == 0 || n % 32 != 0 || n > (16777216 / 34) * 32 || d == 0 || x.len() != n {
+        return None;
+    }
+    let nb: usize = n / 32;
+    let row_bytes: usize = nb * 34;
+    if d > 16777216 / row_bytes || w_byte_off > w_q8.len() {
+        return None;
+    }
+    if d * row_bytes > w_q8.len() - w_byte_off { return None; }
+    let mut out: Vec<f64> = Vec::new();
+    let mut r: usize = 0;
+    while r < d {
+        let row_off: usize = w_byte_off + r * row_bytes;
+        let mut sum: f64 = 0.0;
+        let mut blk: usize = 0;
+        while blk < nb {
+            let bo: usize = row_off + blk * 34;
+            let dw: f64 = match infer_f16_bits_to_f64(q8_0_u16_le(w_q8, bo)) {
+                Some(v) => v,
+                None => { return None; },
+            };
+            let mut bsum: f64 = 0.0;
+            let mut c: usize = 0;
+            while c < 32 {
+                bsum = bsum + (q8_0_i8(w_q8[bo + 2 + c]) as f64) * x[blk * 32 + c];
+                c = c + 1;
+            }
+            sum = sum + dw * bsum;
+            blk = blk + 1;
+        }
+        out.push(sum);
+        r = r + 1;
+    }
+    Some(out)
+}
+
 // Quantized matrix-vector multiply from a byte offset inside a packed Q8_0 weight buffer.
 pub fn infer_q8_0_matmul_slice(x: &Vec<f64>, w_q8: &Vec<u8>, w_byte_off: usize,
                                n: usize, d: usize) -> Option<Vec<f64>> {
