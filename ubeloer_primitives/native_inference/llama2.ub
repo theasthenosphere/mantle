@@ -118,24 +118,29 @@ pub fn infer_rope_apply(q: &mut Vec<f64>, k: &mut Vec<f64>, dim: usize, kv_dim: 
        q.len() != dim || k.len() != kv_dim {
         return false;
     }
-    let mut i: usize = 0;
-    while i < dim {
-        let head_dim: usize = i % head_size;
+    let mut head_dim: usize = 0;
+    while head_dim < head_size {
+        // Every head uses the same angle for this channel pair.
         let freq: f64 = 1.0 / (10000.0).powf((head_dim as f64) / (head_size as f64));
         let val: f64 = (pos as f64) * freq;
         let fcr: f64 = val.cos();
         let fci: f64 = val.sin();
-        let q0: f64 = q[i];
-        let q1: f64 = q[i + 1];
-        q[i] = q0 * fcr - q1 * fci;
-        q[i + 1] = q0 * fci + q1 * fcr;
-        if i < kv_dim {
-            let k0: f64 = k[i];
-            let k1: f64 = k[i + 1];
-            k[i] = k0 * fcr - k1 * fci;
-            k[i + 1] = k0 * fci + k1 * fcr;
+        let mut base: usize = 0;
+        while base < dim {
+            let i: usize = base + head_dim;
+            let q0: f64 = q[i];
+            let q1: f64 = q[i + 1];
+            q[i] = q0 * fcr - q1 * fci;
+            q[i + 1] = q0 * fci + q1 * fcr;
+            if i < kv_dim {
+                let k0: f64 = k[i];
+                let k1: f64 = k[i + 1];
+                k[i] = k0 * fcr - k1 * fci;
+                k[i + 1] = k0 * fci + k1 * fcr;
+            }
+            base = base + head_size;
         }
-        i = i + 2;
+        head_dim = head_dim + 2;
     }
     true
 }
