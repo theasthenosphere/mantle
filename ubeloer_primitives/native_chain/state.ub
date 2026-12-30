@@ -400,6 +400,18 @@ pub fn chain_adopt_fork_ed25519(checkpoint: &Vec<u8>, trusted_digest: &[u32; 8],
         Some(m) => m, None => { return None; },
     };
     if base[0] > current_height || staged_b.len() != balances.len() { return None; }
+    // At equal height the checkpoint must describe the current tip and accounts.
+    // Lower checkpoints still require caller-authenticated ancestry.
+    if base[0] == current_height {
+        if !native_ledger::ledger_equal(&staged_head, head) { return None; }
+        let mut account: usize = 0;
+        while account < balances.len() {
+            if staged_b[account] != balances[account] || staged_n[account] != nonces[account] {
+                return None;
+            }
+            account = account + 1;
+        }
+    }
     let candidate = match chain_replay_ed25519(&mut staged_b, &mut staged_n, &mut staged_head,
         chain_id, base[0], base[1], target, registry, records) {
         Some(m) => m, None => { return None; },
@@ -526,6 +538,18 @@ pub fn chain_snapshot_adopt_fork_ed25519(snapshot: &Vec<u8>, trusted_digest: &[u
     };
     if base[0] > current_height || staged_b.len() != balances.len() ||
        staged_registry.len() != registry.len() { return None; }
+    // At equal height the checkpoint must describe the current tip and accounts.
+    // Lower checkpoints still require caller-authenticated ancestry.
+    if base[0] == current_height {
+        if !native_ledger::ledger_equal(&staged_head, head) { return None; }
+        let mut account: usize = 0;
+        while account < balances.len() {
+            if staged_b[account] != balances[account] || staged_n[account] != nonces[account] {
+                return None;
+            }
+            account = account + 1;
+        }
+    }
     let mut i: usize = 0;
     while i < registry.len() {
         if staged_registry[i] != registry[i] { return None; }
@@ -796,6 +820,18 @@ pub fn chain_snapshot_adopt_fork_time_policy_ed25519(snapshot: &Vec<u8>,
     };
     if base[0] > current_height || staged_b.len() != balances.len() ||
        staged_registry.len() != registry.len() { return None; }
+    // At equal height the checkpoint must describe the current tip and accounts.
+    // Lower checkpoints still require caller-authenticated ancestry.
+    if base[0] == current_height {
+        if !native_ledger::ledger_equal(&staged_head, head) { return None; }
+        let mut account: usize = 0;
+        while account < balances.len() {
+            if staged_b[account] != balances[account] || staged_n[account] != nonces[account] {
+                return None;
+            }
+            account = account + 1;
+        }
+    }
     let mut i: usize = 0;
     while i < registry.len() {
         if staged_registry[i] != registry[i] { return None; }
