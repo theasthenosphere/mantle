@@ -200,3 +200,10 @@ pub fn decimal_inc(digits: &mut [u8; 1100], n: usize) -> usize {
     while i < 1100 { digits[i] = 0; i = i + 1; }
     len
 }
+
+// Mantle port of big_is_zero in the same pinned C formatter source.
+// Match the representation predicate exactly: only a single zero digit
+// counts as zero. This does not normalize leading zeroes or wire the runtime.
+pub fn decimal_is_zero(digits: &[u8; 1100], n: usize) -> bool {
+    n == 1 && digits[0] == 0
+}
