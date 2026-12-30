@@ -54,7 +54,7 @@ class NativeFnegTests(unittest.TestCase):
 
     def test_operand_validation_and_both_layouts(self):
         for layout in (_LINUX_LAYOUT, _MANTLEOS_LAYOUT):
-            for ops in ([], [g(0)], [x(0), x(1)]):
+            for ops in ([], [g(21)], [x(0), x(1)]):
                 fn = MicroopFn(name="bad", microops=[Microop(K.FNEG, ops)])
                 with self.assertRaises(MaterializeError):
                     _encode_function(fn, {}, layout)
