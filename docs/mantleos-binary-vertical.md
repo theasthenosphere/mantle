@@ -548,6 +548,31 @@ Reports, disassemblies and serial logs are in
 The probe excludes NaNs, infinities, out-of-range conversions and nondefault
 rounding modes. It does not exercise floating-point argument registers.
 
+### Guest execution with scalar binary64 comparisons
+
+The opt-in probe compares two finite binary64 values supplied as integer bit
+patterns. It checks disassembly for `UCOMISD`, `SETA` and `SETB`, then
+compares the signed three-way result against an independent Python oracle.
+The fixture uses explicit scalar assembly to exercise the modeled comparison.
+
+```bash
+python3 tools/probe_mantleos_fcmp_guest.py \
+  --os-root /path/to/os --kernel /path/to/kernel.elf --out /path/to/new-run
+```
+
+On 2026-12-30 twelve QEMU/KVM boots passed across ELF64 and PE32+ with zero
+faults and successful shell challenges. Cases cover less, greater, equality,
+negative ordering and signed-zero equality. The kernel SHA-256 was
+`d27d205f964f9c8c66f5802186c04ecf9cb6110baeddf3fb06d9b86c467ab80b`.
+The ELF input SHA-256 was
+`952abf1c8bcda0625bed8164d7a74ea379d0d6d6c689846f762d060f6bb5f933`
+and the PE input SHA-256 was
+`633c0f8bb50e57da71b40e3a11f94e133e91fcc520546fecbc73526c505b592b`.
+Reports, disassemblies and serial logs are in
+`~/Workspace/scratch/2026-12-30_codex_os-fcmp-guest/`.
+Unordered NaN comparisons and floating-point argument registers remain outside
+the probe.
+
 ### 2.2 Recorded Linux-compat admission experiment (local untracked, 2026-12-18)
 
 The local Mantle checkout also contains an untracked
