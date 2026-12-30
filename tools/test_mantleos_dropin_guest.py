@@ -103,6 +103,11 @@ else:
              "requires --input-process-arg"),
             (["--input-binary", "a", "--input-entry", "_start", "--input-process-arg=app", "--input-arg=1"],
              "cannot be combined"),
+            (["--artifact", "a", "--input-process-auxv"], "require --input-binary"),
+            (["--input-binary", "a", "--input-entry", "_start", "--input-process-auxv"],
+             "requires --input-process-arg"),
+            (["--input-binary", "a", "--input-entry", "_start", "--input-process-arg=app",
+              "--input-process-image-auxv"], "requires --input-process-auxv"),
         ]
         for args, message in cases:
             with self.subTest(args=args):

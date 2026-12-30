@@ -1456,6 +1456,12 @@ header, entry and auxiliary entries in QEMU. The second boot checks the
 disabled option. This supplies generated-image metadata only and does not
 implement a dynamic linker or a general Linux process ABI.
 
+The drop-in guest gate accepts `--input-process-auxv` with
+`--input-process-arg=VALUE` and optionally `--input-process-image-auxv`.
+The standalone `mantle_dropin.py materialize` command uses `--process-auxv`
+and `--process-image-auxv` with `--process-arg=VALUE` and
+`--os-profile mantleos`. Image entries describe the generated ELF.
+
 ### Bounded static process AT_EXECFN
 
 With `process_argv` and `process_auxv=True`, pass `process_execfn` to

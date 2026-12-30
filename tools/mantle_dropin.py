@@ -346,6 +346,8 @@ def _cmd_materialize(args: argparse.Namespace) -> int:
         data_base=data_base,
         process_argv=args.process_arg,
         process_env=args.process_env,
+        process_auxv=args.process_auxv,
+        process_image_auxv=args.process_image_auxv,
     )
 
     tmp_path: Optional[Path] = None
@@ -386,6 +388,8 @@ def _cmd_materialize(args: argparse.Namespace) -> int:
     if args.process_arg is not None:
         payload["process_argv"] = args.process_arg
         payload["process_env"] = args.process_env or []
+        payload["process_auxv"] = args.process_auxv
+        payload["process_image_auxv"] = args.process_image_auxv
     if data_base is not None:
         payload["data_base"] = data_base
     validation_note = (
@@ -785,6 +789,10 @@ def _build_parser() -> argparse.ArgumentParser:
                        help="MantleOS process argv string, including argv[0] (repeatable).")
     p_mat.add_argument("--process-env", action="append", default=None,
                        help="MantleOS process environment NAME=VALUE (repeatable).")
+    p_mat.add_argument("--process-auxv", action="store_true",
+                       help="Include the bounded process auxiliary vector.")
+    p_mat.add_argument("--process-image-auxv", action="store_true",
+                       help="Include generated ELF image entries in the auxiliary vector.")
     p_mat.add_argument("--force", action="store_true", help="Overwrite existing destination file.")
     p_mat.add_argument("--json", action="store_true", help="Emit JSON output.")
     p_mat.set_defaults(func=_cmd_materialize)

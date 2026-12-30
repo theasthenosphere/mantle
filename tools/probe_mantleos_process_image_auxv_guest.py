@@ -15,7 +15,6 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from ubeloer_primitives.self_compiler.mom.elf_lifter import parse_elf64
-from ubeloer_primitives.self_compiler.mom.native_dropin import materialize_dropin_binary
 
 SOURCE = """.global _start
 .type _start,@function
@@ -120,29 +119,27 @@ def main() -> int:
         for i, enabled in enumerate((True, False)):
             expected_exit = 42 if enabled else 9
             expected_output = bytes.fromhex("0100000005000000") if enabled else b""
-            artifact = out / f"guest-{i}.elf"
-            artifact.write_bytes(materialize_dropin_binary(
-                binary.read_bytes(), "_start", fn_filter=["_start"],
-                os_profile="mantleos", process_argv=["fixture"],
-                process_auxv=True, process_image_auxv=enabled))
             run = out / f"boot-{i}"
             cmd = [sys.executable, str(ROOT / "tools/test_mantleos_binary_vertical.py"),
                    "--os-root", str(args.os_root.resolve()), "--kernel", str(args.kernel.resolve()),
-                   "--artifact", str(artifact), "--expect-exit", str(expected_exit),
+                   "--input-binary", str(binary), "--input-entry", "_start",
+                   "--input-process-arg=fixture", "--input-process-auxv", "--expect-exit", str(expected_exit),
                    "--expect-output-hex", expected_output.hex(), "--out", str(run)]
+            if enabled:
+                cmd.append("--input-process-image-auxv")
             proc = subprocess.run(cmd, capture_output=True, text=True, timeout=240)
             case = {"image_auxv": enabled, "expected_exit": expected_exit,
                     "expected_output_hex": expected_output.hex(),
-                    "artifact_sha256": digest(artifact), "command": cmd,
-                    "gate_exit": proc.returncode}
+                    "command": cmd, "gate_exit": proc.returncode}
             report["cases"].append(case)
             if proc.returncode:
                 raise ValueError(f"guest gate failed: {proc.stdout[-1200:]} {proc.stderr[-1200:]}")
             guest = json.loads((run / "report.json").read_text())
+            case["artifact_sha256"] = digest(run / "dropped-in.elf")
             if not (guest["passed"] and guest["shell_challenge_ok"] and guest["kernel_resumed"]
                     and guest["entry_ok"] and guest["faults"] == 0
                     and guest["kernel_sha256"] == report["kernel_sha256"]
-                    and guest["artifact_sha256"] == digest(artifact)
+                    and guest["artifact_sha256"] == case["artifact_sha256"]
                     and guest["sidecar_sha256"] == digest(run / "guest.side")
                     and guest["observed_exit"] == expected_exit
                     and guest["output_observed"]):
