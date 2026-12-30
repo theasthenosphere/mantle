@@ -1069,3 +1069,29 @@ pub fn chain_snapshot_adopt_fork_anchored_supply_policy_ed25519(
     };
     chain_snapshot_encode(chain_id, candidate[0], candidate[1], &head, &balances, &nonces, &registry)
 }
+
+// Adopt a preferred fork after proving the authenticated current snapshot
+// descends from the authenticated ancestor. For distinct snapshots the
+// current branch must contain 1..64 signed records and replay to the exact
+// current digest. For identical digests the current branch must be empty.
+// The caller authenticates both digests, chain ID, target, issuance and time
+// bounds. Candidate records are validated independently under the same policy.
+// This does not establish finality or authenticate the supplied digests.
+pub fn chain_snapshot_adopt_fork_proven_supply_policy_ed25519(
+    ancestor: &Vec<u8>, ancestor_digest: &[u32; 8],
+    current: &Vec<u8>, current_digest: &[u32; 8], chain_id: u64,
+    target: &[u32; 8], current_records: &Vec<u8>, candidate_records: &Vec<u8>,
+    expected_supply: u64, max_timestamp: u64, max_step: u64) -> Option<Vec<u8>> {
+    if max_step == 0 || candidate_records.len() < 216 || candidate_records.len() > 216 * 64 ||
+       candidate_records.len() % 216 != 0 { return None; }
+    if native_ledger::ledger_equal(ancestor_digest, current_digest) {
+        if current_records.len() != 0 { return None; }
+    } else {
+        if !chain_verify_snapshot_range_supply_policy_ed25519(ancestor, ancestor_digest,
+            current_digest, chain_id, target, current_records, expected_supply,
+            max_timestamp, max_step) { return None; }
+    }
+    chain_snapshot_adopt_fork_anchored_supply_policy_ed25519(ancestor, ancestor_digest,
+        current, current_digest, chain_id, target, candidate_records, expected_supply,
+        max_timestamp, max_step)
+}
