@@ -274,6 +274,32 @@ kernel SHA-256 `d27d205f964f9c8c66f5802186c04ecf9cb6110baeddf3fb06d9b86c467ab80b
 The corresponding reports and serial logs are in
 `~/Workspace/scratch/2026-12-30_codex_os-dropin-guest-{elf,pe}/`.
 
+### 2.1e Guest execution with relocated writable data
+
+The opt-in probe builds a GCC System V ELF object and a GCC Microsoft x64
+object packaged as PE32+. Each fixture updates an initialized volatile global
+and reads a constant lookup table. Each case boots a fresh guest, so the
+global starts at 10. The probe checks the independent arithmetic result, the
+guest report, and an initialized writable load at `0x04100000`.
+
+```bash
+python3 tools/probe_mantleos_global_data_guest.py \
+  --os-root /path/to/os --kernel /path/to/kernel.elf --out /path/to/new-run
+```
+
+On 2026-12-30, all six QEMU/KVM runs passed with zero faults and a successful
+shell challenge. Both formats returned 42, 13, and 17 for arguments `(2, 25)`,
+`(0, 0)`, and `(-1, -4)` respectively. The kernel SHA-256 was
+`d27d205f964f9c8c66f5802186c04ecf9cb6110baeddf3fb06d9b86c467ab80b`.
+The ELF input SHA-256 was
+`2d8a89b7238661331d727fc9d1eb9bbbf11bf543d09c00ac38a5ce1615b8af18`
+and the PE input SHA-256 was
+`c0e8f4331c9e7239f51a262086f47945ba1bc6a7a98794820f35a0026fc98401`.
+Reports, input snapshots, guest ELFs and serial logs are in
+`~/Workspace/scratch/2026-12-30_codex_os-global-data-guest-v2/`.
+This covers the selected function and fresh-boot cases. It does not establish
+persistent process state across separate guest launches or general PE loading.
+
 ### 2.2 Recorded Linux-compat admission experiment (local untracked, 2026-12-18)
 
 The local Mantle checkout also contains an untracked
