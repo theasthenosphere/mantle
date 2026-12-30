@@ -2503,6 +2503,14 @@ def lift_function_bytes(
                     _emit_cvttsd2si_r32_post(mops, dst_gpr)
                 continue
 
+        # The word decoder precedes the general prefix checks. Keep the
+        # newly supported Win64 TEST AX form restricted to its 66 A9 encoding.
+        if (target is Target.X86_64Windows and has_66 and op == 0xA9
+                and (n_66 != 1 or has_rex or has_f2 or has_f3 or has_lock or has_fs or has_gs)):
+            raise ElfLiftError(
+                f"{fn_name}+0x{insn_off:x}: unsupported prefix on Win64 66 0xA9 TEST AX fail-closed"
+            )
+
         if has_66 and op not in _STRING_OPCODES:
             _WORD_ALU_RM_R = {
                 0x01: MicroopKind.ADD_R,
@@ -2541,7 +2549,8 @@ def lift_function_bytes(
                 _emit_mov_word_imm_reg(mops, reg, imm16)
                 continue
             if op in _WORD_ALU_ACC_IMM:
-                if _WORD_ALU_ACC_IMM[op] is MicroopKind.TEST_R and target is not Target.X86_64Linux:
+                if (_WORD_ALU_ACC_IMM[op] is MicroopKind.TEST_R
+                        and target not in (Target.X86_64Linux, Target.X86_64Windows)):
                     raise ElfLiftError(
                         f"{fn_name}+0x{insn_off:x}: 66 0xA9 TEST AX,imm16 unsupported "
                         f"target {target!r} fail-closed"

@@ -257,11 +257,80 @@ class PeLifterTests(unittest.TestCase):
 
         from ubeloer_primitives.self_compiler.mom.elf_lifter import ElfLiftError, lift_function_bytes
         for raw in (b"\xa9", b"\xa9\x11\x22\x33", b"\x48\xa9\x11\x22\x33",
-                    b"\x66\xa9\x01\x00\xc3", b"\x66\x48\xa9\x01\x00\x00\x00\xc3",
+                    b"\x66\x48\xa9\x01\x00\x00\x00\xc3",
                     b"\xf3\xa9\x01\x00\x00\x00\xc3", b"\xf2\xa9\x01\x00\x00\x00\xc3",
                     b"\xf0\xa9\x01\x00\x00\x00\xc3"):
             with self.subTest(raw=raw.hex()), self.assertRaises(ElfLiftError):
                 lift_function_bytes("bad", raw, 0, {}, {}, {}, target=Target.X86_64Windows)
+
+    def test_test_ax_imm16_flags_and_rax_parity(self) -> None:
+        """Compare PE TEST AX against CPU flags and native materialization."""
+        import ctypes
+        import platform
+        from ubeloer_primitives.self_compiler.mom.native_materialize import materialize_crate_to_elf64
+
+        if platform.machine().lower() not in ("x86_64", "amd64") or not shutil.which("gcc"):
+            self.skipTest("x86-64 and gcc required for hardware parity")
+        values = (0, 1, 0x80, 0x8000, 0x10000, 0x1122334455668001,
+                  0xFFFFFFFFFFFF0000, 0xFFFFFFFFFFFFFFFF)
+        immediates = (0, 1, 0x8000, 0xFFFF, 0x1234)
+        flags_code = bytes.fromhex(
+            "0f 94 c0 0f 9a c1 0f 98 c2 0f b6 c0 0f b6 c9 0f b6 d2 "
+            "d1 e1 c1 e2 02 09 c8 09 d0 c3"
+        )
+        mask64 = (1 << 64) - 1
+        with tempfile.TemporaryDirectory(prefix="pe-test-ax-") as td:
+            root = Path(td)
+            asm = [".text"]
+            for imm in immediates:
+                instruction = bytes.fromhex("66 a9") + struct.pack("<H", imm)
+                for suffix, tail in (("val", bytes.fromhex("c3")), ("flags", flags_code)):
+                    name = f"test_ax_{imm:04x}_{suffix}"
+                    raw = bytes.fromhex("48 89 f8") + instruction + tail
+                    asm.extend((f".globl {name}", f".type {name},@function", f"{name}:",
+                                ".byte " + ",".join(hex(b) for b in raw), f".size {name},.-{name}"))
+            asm.append('.section .note.GNU-stack,"",@progbits')
+            (root / "hardware.S").write_text("\n".join(asm) + "\n")
+            subprocess.run(["gcc", "-shared", "-fPIC", str(root / "hardware.S"),
+                            "-o", str(root / "hardware.so")], check=True, capture_output=True)
+            hardware = ctypes.CDLL(str(root / "hardware.so"))
+            for imm in immediates:
+                instruction = bytes.fromhex("66 a9") + struct.pack("<H", imm)
+                val_code = bytes.fromhex("48 89 c8") + instruction + bytes.fromhex("c3")
+                flag_code = bytes.fromhex("48 89 c8") + instruction + flags_code
+                pe = build_minimal_pe32plus(val_code + flag_code,
+                                            exports={"value": 0, "flags": len(val_code)})
+                crate = lift_pe32plus_to_mom(pe, module_name=f"test_ax_{imm:04x}")
+                for suffix, entry in (("val", "value"), ("flags", "flags")):
+                    native = getattr(hardware, f"test_ax_{imm:04x}_{suffix}")
+                    native.argtypes = [ctypes.c_uint64]
+                    native.restype = ctypes.c_uint64
+                    fn = next(f for m in crate.modules for f in m.functions if f.name == entry)
+                    tests = [m for m in fn.microops if m.kind.name == "TEST_R"]
+                    self.assertEqual(len(tests), 1)
+                    self.assertEqual(tests[0].operands[2].value, 16)
+                    for value in values:
+                        result = value & imm & 0xFFFF
+                        flags = ((result == 0) | (((result & 255).bit_count() % 2 == 0) << 1)
+                                 | (bool(result & 0x8000) << 2))
+                        expected = (value & mask64) if entry == "value" else flags
+                        with self.subTest(imm=hex(imm), entry=entry, value=hex(value)):
+                            self.assertEqual(native(value), expected)
+                            self.assertEqual(run_lifted_pe_function(crate, entry, [value]) & mask64, expected)
+                    for value in (0, 0x8000, 0x1122334455668001):
+                        expected = int(native(value))
+                        exe = root / "materialized"
+                        exe.write_bytes(materialize_crate_to_elf64(crate, entry, [value]))
+                        exe.chmod(0o755)
+                        proc = subprocess.run([str(exe)], capture_output=True, timeout=10, check=True)
+                        self.assertEqual(proc.stdout, expected.to_bytes(8, "little"))
+
+        from ubeloer_primitives.self_compiler.mom.elf_lifter import ElfLiftError, lift_function_bytes
+        for raw in ("66 a9", "66 a9 01", "66 48 a9 01 00 00 00 c3",
+                    "f3 66 a9 01 00 c3", "f2 66 a9 01 00 c3", "f0 66 a9 01 00 c3",
+                    "66 66 a9 01 00 c3", "64 66 a9 01 00 c3", "65 66 a9 01 00 c3"):
+            with self.subTest(raw=raw), self.assertRaises(ElfLiftError):
+                lift_function_bytes("bad", bytes.fromhex(raw), 0, {}, {}, {}, target=Target.X86_64Windows)
 
     @unittest.skipUnless(shutil.which("gcc"), "gcc required for Windows x64 ABI differential tests")
     def test_win64_abi_six_args_shadow_space_and_internal_calls(self) -> None:

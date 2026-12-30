@@ -10107,8 +10107,7 @@ def test_test_accumulator_imm_and_byte_alu_al_imm8_parity() -> None:
         else:
             raise AssertionError(f"{label}: expected ElfLiftError")
 
-    # Target staging: A8 and unprefixed A9 also support Win64.
-    # The word form and other targets remain fail-closed.
+    # All accumulator TEST widths support Win64; other targets remain fail-closed.
     for target in (Target.X86_64Windows, Target.ARM64Linux, Target.RiscV64Linux):
         for label, hx in (
             ("target_a8", "a8 01 c3"),
@@ -10116,7 +10115,7 @@ def test_test_accumulator_imm_and_byte_alu_al_imm8_parity() -> None:
             ("target_a9_64", "48 a9 00 00 00 80 c3"),
             ("target_66_a9", "66 a9 34 12 c3"),
         ):
-            if target is Target.X86_64Windows and label in ("target_a8", "target_a9_32", "target_a9_64"):
+            if target is Target.X86_64Windows and label in ("target_a8", "target_a9_32", "target_a9_64", "target_66_a9"):
                 continue
             try:
                 _lift_raw(hx, f"{label}_{target.name}", target=target)
