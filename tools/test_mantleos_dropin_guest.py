@@ -128,6 +128,27 @@ else:
             self.assertNotEqual(result["materialize_exit"], 0)
             self.assertFalse((out / "dropped-in.elf").exists())
 
+    @unittest.skipUnless(shutil.which("clang"), "clang required for static ELF fixture")
+    def test_random_forwarded_and_recorded(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            source = self.process_fixture(root)
+            out = root / "out"
+            out.mkdir()
+            value = "00112233445566778899AABBCCDDEEFF"
+            artifact, provenance = gate.materialize_guest_input(
+                source, "_start", [], None, out, ["fixture"], None, True, False, None, value)
+            self.assertIsNotNone(artifact, provenance)
+            self.assertEqual(provenance["process_random_hex"], value.lower())
+            materialized = json.loads((out / "dropin-materialize.log").read_text())
+            self.assertEqual(materialized["process_random_hex"], value.lower())
+
+    def test_random_hex_is_exact(self):
+        for value in ("", "0" * 31, "0" * 33, "g" * 32, "00 " * 16):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                gate._parse_process_random_hex(value)
+        self.assertEqual(gate._parse_process_random_hex("00" * 16), bytes(16))
+
     def test_cli_rejects_conflicting_inputs(self):
         proc = subprocess.run([sys.executable, str(gate.ROOT / "tools/test_mantleos_binary_vertical.py"),
                                "--artifact", "a", "--input-binary", "b", "--input-entry", "main"],
@@ -145,6 +166,11 @@ else:
              "cannot be combined"),
             (["--artifact", "a", "--input-process-auxv"], "require --input-binary"),
             (["--artifact", "a", "--input-process-execfn=/bin/app"], "require --input-binary"),
+            (["--artifact", "a", "--input-process-random-hex=" + "00" * 16], "require --input-binary"),
+            (["--input-binary", "a", "--input-entry", "_start", "--input-process-arg=app",
+              "--input-process-random-hex=" + "00" * 16], "requires --input-process-auxv"),
+            (["--input-binary", "a", "--input-entry", "_start", "--input-process-arg=app",
+              "--input-process-auxv", "--input-process-random-hex=xyz"], "exactly 32 hexadecimal digits"),
             (["--input-binary", "a", "--input-entry", "_start", "--input-process-arg=app",
               "--input-process-execfn=/bin/app"], "requires --input-process-auxv"),
             (["--input-binary", "a", "--input-entry", "_start", "--input-process-auxv"],

@@ -75,6 +75,13 @@ def _to_i64(u: int) -> int:
     return u - (1 << 64) if (u & (1 << 63)) else u
 
 
+def _parse_process_random_hex(raw: str) -> bytes:
+    """Parse exactly 16 public startup bytes without accepting separators."""
+    if len(raw) != 32 or any(c not in "0123456789abcdefABCDEF" for c in raw):
+        raise ValueError("process random must be exactly 32 hexadecimal digits")
+    return bytes.fromhex(raw)
+
+
 def _parse_int_arg(raw: str) -> int:
     try:
         return int(raw.strip(), 0)
@@ -307,6 +314,8 @@ def _cmd_materialize(args: argparse.Namespace) -> int:
     raw_data_base = getattr(args, "data_base", None)
     data_base = _parse_int_arg(raw_data_base) if raw_data_base is not None else None
     int_args = [_parse_int_arg(a) for a in (args.arg or [])]
+    process_random = (_parse_process_random_hex(args.process_random_hex)
+                      if args.process_random_hex is not None else None)
     data = _read_binary(args.binary)
     fmt = detect_binary_format(data)
     if fmt is None:
@@ -349,6 +358,7 @@ def _cmd_materialize(args: argparse.Namespace) -> int:
         process_auxv=args.process_auxv,
         process_image_auxv=args.process_image_auxv,
         process_execfn=args.process_execfn,
+        process_random=process_random,
     )
 
     tmp_path: Optional[Path] = None
@@ -392,6 +402,7 @@ def _cmd_materialize(args: argparse.Namespace) -> int:
         payload["process_auxv"] = args.process_auxv
         payload["process_image_auxv"] = args.process_image_auxv
         payload["process_execfn"] = args.process_execfn
+        payload["process_random_hex"] = process_random.hex() if process_random is not None else None
     if data_base is not None:
         payload["data_base"] = data_base
     validation_note = (
@@ -797,6 +808,8 @@ def _build_parser() -> argparse.ArgumentParser:
                        help="Include generated ELF image entries in the auxiliary vector.")
     p_mat.add_argument("--process-execfn", default=None,
                        help="Set AT_EXECFN to a nonempty ASCII name (up to 64 bytes).")
+    p_mat.add_argument("--process-random-hex", default=None,
+                       help="Set AT_RANDOM to 16 caller-supplied public bytes (32 hex digits).")
     p_mat.add_argument("--force", action="store_true", help="Overwrite existing destination file.")
     p_mat.add_argument("--json", action="store_true", help="Emit JSON output.")
     p_mat.set_defaults(func=_cmd_materialize)

@@ -1511,3 +1511,37 @@ It selects each entry through the drop-in gate and checks the full eight output
 bytes, guest exit status, kernel resumption, fault count and artifact hashes.
 The missing ordinal must fail materialization before the guest launches. The
 fixture has no imports and does not exercise Windows runtime services.
+
+### Direct drop-in AT_RANDOM
+
+The standalone materializer accepts `--process-random-hex` with exactly
+32 hexadecimal digits. Use it with `--process-arg=fixture --process-auxv
+--os-profile=mantleos`. The guest gate accepts
+`--input-process-random-hex` with `--input-binary`, `--input-entry`,
+`--input-process-arg` and `--input-process-auxv`. The gate records the
+normalized bytes in its drop-in provenance. Omitting the option preserves
+the missing-entry behavior.
+
+These bytes are public caller input embedded in the generated ELF. No kernel
+entropy source or cryptographic guarantee is provided.
+
+Run `tools/probe_mantleos_process_random_guest.py --os-root <os> --kernel
+<kernel.elf> --out <new-dir>` to compile a static ELF and exercise both paths
+through the direct drop-in gate. On 2026-12-30 both QEMU/KVM boots passed,
+with zero faults, successful shell challenges and kernel resumption. The
+supplied bytes `000102030405060708090a0b0c0d0e0f` were observed on stdout
+with exit 42. Omitting the entry gave exit 9 and empty output.
+
+The input SHA-256 was
+`2163e158564fb9b5bdae7a5964aed092366acd6ac779de4c79444f9920b5500b`.
+The generated ELF hashes were
+`b3b97dc675f6b15c17db859b03e9457af285a195f90b965d110d22a2017d8f4a`
+and `d20519aaa2bfacfb291370eebf98e432ec60d73420e0ad92d206013f1d920c27`.
+The kernel SHA-256 was
+`d27d205f964f9c8c66f5802186c04ecf9cb6110baeddf3fb06d9b86c467ab80b`,
+built from pinned local inputs with compiler
+`0dfb371b64ad1d0cf1fc03c94fb417f0f821db15951b869c9a65d1bee4e16a92`.
+The public seed `8496df30c6aee917f71a17cd4ddb761a73620c23d771c4fb118b001c862b0299`
+failed the kernel build with E0308 (integer condition, compiler exit 67).
+Reports and serial logs are in
+`~/Workspace/scratch/2026-12-30_codex_os_r10/guest-final/`.

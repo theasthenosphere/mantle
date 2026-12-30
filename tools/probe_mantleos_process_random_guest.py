@@ -14,8 +14,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from ubeloer_primitives.self_compiler.mom.elf_lifter import lift_elf64_to_mom, parse_elf64
-from ubeloer_primitives.self_compiler.mom.native_materialize import materialize_crate_to_elf64
+from ubeloer_primitives.self_compiler.mom.elf_lifter import parse_elf64
 
 SOURCE = """.global _start
 .type _start,@function
@@ -92,38 +91,41 @@ def main() -> int:
         subprocess.run(["clang", "-nostdlib", "-static", "-Wl,-e,_start",
                         str(source), "-o", str(binary)], check=True, timeout=30)
         validate_input(binary.read_bytes())
+        report["input_sha256"] = digest(binary)
         dis = subprocess.run(["objdump", "-d", str(binary)], check=True,
                              capture_output=True, text=True, timeout=30).stdout
         (out / "input.disassembly.txt").write_text(dis)
         if dis.count("syscall") != 3:
             raise ValueError("expected three source syscall sites")
-        crate = lift_elf64_to_mom(binary.read_bytes(), fn_filter=["_start"])
         for i, (random_value, expected_exit, expected_output) in enumerate([
             (bytes(range(16)), 42, bytes(range(16))),
             (None, 9, b""),
         ]):
             argv, env, auxv = ["fixture", "arg"], [], True
-            artifact = out / f"guest-{i}.elf"
-            artifact.write_bytes(materialize_crate_to_elf64(
-                crate, "_start", os_profile="mantleos", process_argv=argv,
-                process_env=env, process_auxv=auxv, process_random=random_value))
             run = out / f"boot-{i}"
             cmd = [sys.executable, str(ROOT / "tools/test_mantleos_binary_vertical.py"),
                    "--os-root", str(args.os_root.resolve()), "--kernel", str(args.kernel.resolve()),
-                   "--artifact", str(artifact), "--expect-exit", str(expected_exit),
+                   "--input-binary", str(binary), "--input-entry", "_start",
+                   "--input-process-arg=fixture", "--input-process-arg=arg",
+                   "--input-process-auxv", "--expect-exit", str(expected_exit),
                    "--expect-output-hex", expected_output.hex(), "--out", str(run)]
+            if random_value is not None:
+                cmd.append(f"--input-process-random-hex={random_value.hex()}")
             proc = subprocess.run(cmd, capture_output=True, text=True, timeout=240)
             case = {"argv": argv, "env": env, "auxv": auxv, "random_hex": random_value.hex() if random_value is not None else None, "expected_exit": expected_exit,
                     "expected_output_hex": expected_output.hex(),
-                    "artifact_sha256": digest(artifact), "command": cmd,
-                    "gate_exit": proc.returncode}
+                    "command": cmd, "gate_exit": proc.returncode}
             report["cases"].append(case)
             if proc.returncode:
                 raise ValueError(f"guest gate failed: {proc.stdout[-1200:]} {proc.stderr[-1200:]}")
             guest = json.loads((run / "report.json").read_text())
+            artifact = run / "dropped-in.elf"
+            case["artifact_sha256"] = digest(artifact)
             if not (guest["passed"] and guest["shell_challenge_ok"] and guest["kernel_resumed"]
                     and guest["entry_ok"] and guest["faults"] == 0
                     and guest["kernel_sha256"] == report["kernel_sha256"]
+                    and guest["dropin"]["input_sha256"] == report["input_sha256"]
+                    and guest["dropin"]["process_random_hex"] == case["random_hex"]
                     and guest["artifact_sha256"] == digest(artifact)
                     and guest["sidecar_sha256"] == digest(run / "guest.side")
                     and guest["observed_exit"] == expected_exit

@@ -30,9 +30,9 @@ from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
 if __package__:
-    from .mantle_dropin import _read_binary
+    from .mantle_dropin import _read_binary, _parse_process_random_hex
 else:
-    from mantle_dropin import _read_binary
+    from mantle_dropin import _read_binary, _parse_process_random_hex
 
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_COMPILER = ROOT / "ubeloer_primitives/self_compiler/bootstrap/seeds/rc2.seed"
@@ -174,7 +174,8 @@ def materialize_guest_input(binary: Path, entry: str, entry_args: List[str],
                             process_env: Optional[List[str]] = None,
                             process_auxv: bool = False,
                             process_image_auxv: bool = False,
-                            process_execfn: Optional[str] = None) -> Tuple[Optional[Path], Dict[str, object]]:
+                            process_execfn: Optional[str] = None,
+                            process_random_hex: Optional[str] = None) -> Tuple[Optional[Path], Dict[str, object]]:
     """Snapshot the input and materialize that snapshot into a new guest ELF."""
     source = binary.resolve(strict=True)
     snapshot = out / "dropped-in.bin"
@@ -194,6 +195,8 @@ def materialize_guest_input(binary: Path, entry: str, entry_args: List[str],
         command.append("--process-image-auxv")
     if process_execfn is not None:
         command.append(f"--process-execfn={process_execfn}")
+    if process_random_hex is not None:
+        command.append(f"--process-random-hex={process_random_hex}")
     if data_base is not None:
         command.append(f"--data-base={data_base}")
     log = out / "dropin-materialize.log"
@@ -206,6 +209,8 @@ def materialize_guest_input(binary: Path, entry: str, entry_args: List[str],
         provenance.update({"process_argv": process_argv, "process_env": process_env or []})
         provenance.update({"process_auxv": process_auxv, "process_image_auxv": process_image_auxv})
         provenance["process_execfn"] = process_execfn
+        provenance["process_random_hex"] = (_parse_process_random_hex(process_random_hex).hex()
+                                            if process_random_hex is not None else None)
     with log.open("xb") as f:
         try:
             proc = subprocess.run(command, stdout=f, stderr=subprocess.STDOUT, timeout=120)
@@ -478,6 +483,8 @@ def main() -> int:
                         help="include generated ELF image auxiliary entries")
     parser.add_argument("--input-process-execfn", default=None,
                         help="set bounded ASCII AT_EXECFN for the dropped-in process")
+    parser.add_argument("--input-process-random-hex", default=None,
+                        help="set AT_RANDOM to 16 public bytes encoded as 32 hex digits")
     parser.add_argument("--input-data-base", default=None,
                         help="explicit data segment base for --input-binary")
     parser.add_argument("--out", type=Path, default=None,
@@ -500,7 +507,8 @@ def main() -> int:
     if args.input_binary is None and (args.input_entry is not None or args.input_arg or
                                       args.input_data_base is not None or args.input_process_arg is not None or
                                       args.input_process_env is not None or args.input_process_auxv or
-                                      args.input_process_image_auxv or args.input_process_execfn is not None):
+                                      args.input_process_image_auxv or args.input_process_execfn is not None or
+                                      args.input_process_random_hex is not None):
         parser.error("input options require --input-binary")
     if args.input_process_env is not None and args.input_process_arg is None:
         parser.error("--input-process-env requires --input-process-arg")
@@ -510,6 +518,13 @@ def main() -> int:
         parser.error("--input-process-image-auxv requires --input-process-auxv")
     if args.input_process_execfn is not None and not args.input_process_auxv:
         parser.error("--input-process-execfn requires --input-process-auxv")
+    if args.input_process_random_hex is not None:
+        if not args.input_process_auxv:
+            parser.error("--input-process-random-hex requires --input-process-auxv")
+        try:
+            _parse_process_random_hex(args.input_process_random_hex)
+        except ValueError as exc:
+            parser.error(str(exc))
     if args.input_process_arg is not None and args.input_arg:
         parser.error("--input-process-arg cannot be combined with --input-arg")
     if args.self_test and (args.artifact is not None or args.input_binary is not None):
@@ -588,7 +603,7 @@ def main() -> int:
             artifact, input_provenance = materialize_guest_input(
                 args.input_binary, args.input_entry, args.input_arg, args.input_data_base, out,
                 args.input_process_arg, args.input_process_env, args.input_process_auxv,
-                args.input_process_image_auxv, args.input_process_execfn
+                args.input_process_image_auxv, args.input_process_execfn, args.input_process_random_hex
             )
         except (OSError, ValueError) as exc:
             return report_failure(out, f"cannot materialize drop-in: {exc}",
