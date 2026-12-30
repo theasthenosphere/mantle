@@ -43,3 +43,24 @@ pub fn binary32_bits_to_binary16(bits: u32) -> u16 {
                    + ((significand >> shift) & 1u32)) >> shift;
     (sign | rounded) as u16
 }
+
+// BF16 uses the high 16 bits of binary32's encoding. NaNs are quieted.
+pub fn bfloat16_bits_to_binary32(bits: u16) -> u32 {
+    let x = (bits as u32) << 16u32;
+    if (x & 0x7f800000u32) == 0x7f800000u32 && (x & 0x007fffffu32) != 0u32 {
+        return x | 0x00400000u32;
+    }
+    x
+}
+
+// Round to nearest, ties to even. Preserve the sign and high NaN payload.
+pub fn binary32_bits_to_bfloat16(bits: u32) -> u16 {
+    if (bits & 0x7f800000u32) == 0x7f800000u32 {
+        if (bits & 0x007fffffu32) != 0u32 {
+            return ((bits >> 16u32) | 0x0040u32) as u16;
+        }
+        return (bits >> 16u32) as u16;
+    }
+    let increment = 0x7fffu32 + ((bits >> 16u32) & 1u32);
+    ((bits + increment) >> 16u32) as u16
+}
