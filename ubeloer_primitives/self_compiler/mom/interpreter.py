@@ -765,6 +765,16 @@ class MicroopInterpreter:
                 raise MicroopRuntimeError(f"{k.name} requires register operands, got {ops!r}")
             dst = self._resolve_reg(ops[0])
             src = self._resolve_reg(ops[1])
+            if dst.cls == RegClass.GPR or src.cls == RegClass.GPR:
+                self._check_float_gprs(ops, dst, src)
+                a_bits = self._read_gpr(dst) & _MASK64
+                b_bits = self._read_gpr(src) & _MASK64
+                a = struct.unpack("<d", struct.pack("<Q", a_bits))[0]
+                b = struct.unpack("<d", struct.pack("<Q", b_bits))[0]
+                # SSE chooses the second operand on equality or unordered.
+                first = (a > b) if k == MicroopKind.FMAX else (a < b)
+                self._write_gpr(dst, a_bits if first else b_bits)
+                return None
             if dst.cls != RegClass.XMM or not (0 <= dst.idx < len(self._xmms)):
                 raise MicroopRuntimeError(f"{k.name} destination must be XMM0..XMM15, got {dst!r}")
             if src.cls != RegClass.XMM or not (0 <= src.idx < len(self._xmms)):

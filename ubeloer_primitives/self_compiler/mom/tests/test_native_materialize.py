@@ -4846,7 +4846,7 @@ int64_t qdot_table(uint64_t x_pack, int64_t bias) {
                 (f"{kind.name}_arity0", [Microop(kind, []), Microop(MicroopKind.RET, [])], "expects 2 operands"),
                 (f"{kind.name}_arity1", [Microop(kind, [xmm0]), Microop(MicroopKind.RET, [])], "expects 2 operands"),
                 (f"{kind.name}_arity3", [Microop(kind, [xmm0, xmm8, xmm15]), Microop(MicroopKind.RET, [])], "expects 2 operands"),
-                (f"{kind.name}_dst_gpr", [Microop(kind, [rax, xmm0]), Microop(MicroopKind.RET, [])], "Expected XMM operand"),
+                (f"{kind.name}_dst_gpr", [Microop(kind, [rax, xmm0]), Microop(MicroopKind.RET, [])], "Expected GPR operand"),
                 (f"{kind.name}_src_gpr", [Microop(kind, [xmm0, rax]), Microop(MicroopKind.RET, [])], "Expected XMM operand"),
                 (f"{kind.name}_dst_stk", [Microop(kind, [stk0, xmm0]), Microop(MicroopKind.RET, [])], "Expected XMM operand"),
                 (f"{kind.name}_src_imm", [Microop(kind, [xmm0, Operand.imm(4)]), Microop(MicroopKind.RET, [])], "Expected XMM operand"),

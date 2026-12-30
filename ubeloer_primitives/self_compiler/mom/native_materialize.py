@@ -1841,7 +1841,8 @@ def _encode_function(
                 raise MaterializeError(
                     f"{fn.name}@{mop_idx}: {k.name} expects 2 operands, got {len(ops)}"
                 )
-            if (k in (MicroopKind.FADD, MicroopKind.FSUB, MicroopKind.FMUL, MicroopKind.FDIV)
+            if (k in (MicroopKind.FADD, MicroopKind.FSUB, MicroopKind.FMUL, MicroopKind.FDIV,
+                      MicroopKind.FMAX, MicroopKind.FMIN)
                     and ops[0].tag == "reg" and isinstance(ops[0].value, PhysReg)
                     and ops[0].value.cls is RegClass.GPR):
                 dst_g = _check_gpr(ops[0])
@@ -1853,7 +1854,8 @@ def _encode_function(
                 _emit_sse2_rr(buf, 0x66, 0x6E, 0, hd, w=1)  # MOVQ xmm0, dst
                 _emit_sse2_rr(buf, 0x66, 0x6E, 1, hs, w=1)  # MOVQ xmm1, src
                 op2 = {MicroopKind.FADD: 0x58, MicroopKind.FSUB: 0x5C,
-                       MicroopKind.FMUL: 0x59, MicroopKind.FDIV: 0x5E}[k]
+                       MicroopKind.FMUL: 0x59, MicroopKind.FDIV: 0x5E,
+                       MicroopKind.FMAX: 0x5F, MicroopKind.FMIN: 0x5D}[k]
                 _emit_sse2_rr(buf, 0xF2, op2, 0, 1)
                 _emit_sse2_rr(buf, 0x66, 0x7E, 0, hd, w=1)  # MOVQ dst, xmm0
                 _emit_float_temp_xmms(buf, layout, restore=True)
