@@ -1609,9 +1609,10 @@ Run `tools/probe_mantleos_write_sequence_guest.py --os-root <os> --kernel
 <kernel.elf> --out <new-dir>` with clang and objdump installed. The static
 ELF performs two four-byte writes from successive parts of an argument,
 checks both return counts, then checks that a zero-length write returns
-zero. Two boots use different argument bytes. The gate checks the captured
-serial stream, which contains a kernel period marker between writes. The
-probe also checks artifact and sidecar hashes, kernel resumption and faults.
+zero. Two boots use different argument bytes. The probe checks both chunks
+between the spawn echo and exit marker, allowing incidental kernel debug
+periods between or after the chunks. It also checks artifact and sidecar
+hashes, kernel resumption and faults.
 
 On 2026-12-30 both QEMU/KVM boots passed with exit 42, zero faults and
 successful shell challenges. Input SHA-256 was

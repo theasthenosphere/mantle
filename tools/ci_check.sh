@@ -56,6 +56,7 @@ case "${1:-}" in
     python3 tools/test_mom_native_alloca.py
     python3 tools/test_mantleos_dropin_guest.py
     python3 tools/test_mantleos_exit_group.py
+    python3 tools/test_mantleos_write_sequence.py
     python3 tools/test_chain_linked_block.py --compiler ubeloer_primitives/self_compiler/bootstrap/seeds/rc2.seed
     python3 tools/test_chain_linked_ed25519.py --compiler ubeloer_primitives/self_compiler/bootstrap/seeds/rc2.seed
     python3 tools/test_chain_linked_rsa.py --compiler ubeloer_primitives/self_compiler/bootstrap/seeds/rc2.seed

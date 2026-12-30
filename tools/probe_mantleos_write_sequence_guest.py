@@ -6,6 +6,7 @@ import argparse
 import hashlib
 import json
 from pathlib import Path
+import re
 import struct
 import subprocess
 import sys
@@ -60,6 +61,18 @@ def digest(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+def observed_write_sequence(tail: bytes, value: bytes) -> bool:
+    """Match both writes between the spawn echo and the kernel exit marker."""
+    if len(value) != 8:
+        return False
+    _, launch, after = tail.rpartition(b"\n> spawn\n!")
+    if not launch:
+        return False
+    output, marker, _ = after.partition(b"SP E=")
+    pattern = re.escape(value[:4]) + rb"\.*" + re.escape(value[4:]) + rb"\.*"
+    return bool(marker and re.fullmatch(pattern, output))
+
+
 def validate_input(data: bytes) -> None:
     image = parse_elf64(data)
     if image.e_type != 2:
@@ -100,8 +113,9 @@ def main() -> int:
             raise ValueError("expected five source syscall sites")
         for i, value in enumerate(("ABCDEFGH", "01234567")):
             expected_exit = 42
-            # The kernel emits a period after each captured write.
-            expected_output = value[:4].encode() + b"." + value[4:8].encode()
+            # The gate checks the first chunk. The probe checks both chunks
+            # with optional incidental kernel debug periods below.
+            expected_output = value[:4].encode()
             run = out / f"boot-{i}"
             cmd = [sys.executable, str(ROOT / "tools/test_mantleos_binary_vertical.py"),
                    "--os-root", str(args.os_root.resolve()), "--kernel", str(args.kernel.resolve()),
@@ -118,7 +132,10 @@ def main() -> int:
                 raise ValueError(f"guest gate failed: {proc.stdout[-1200:]} {proc.stderr[-1200:]}")
             guest = json.loads((run / "report.json").read_text())
             artifact = run / "dropped-in.elf"
+            tail = (run / "serial.log").read_bytes()[guest["serial_before_offset"]:]
+            sequence_ok = observed_write_sequence(tail, value.encode())
             case["artifact_sha256"] = digest(artifact)
+            case["write_sequence_observed"] = sequence_ok
             if not (guest["passed"] and guest["shell_challenge_ok"] and guest["kernel_resumed"]
                     and guest["entry_ok"] and guest["faults"] == 0
                     and guest["kernel_sha256"] == report["kernel_sha256"]
@@ -127,7 +144,7 @@ def main() -> int:
                     and guest["artifact_sha256"] == digest(artifact)
                     and guest["sidecar_sha256"] == digest(run / "guest.side")
                     and guest["observed_exit"] == expected_exit
-                    and guest["output_observed"]):
+                    and guest["output_observed"] and sequence_ok):
                 raise ValueError("guest evidence mismatch")
         report["passed"] = True
     except (OSError, ValueError, KeyError, subprocess.SubprocessError, struct.error) as exc:
