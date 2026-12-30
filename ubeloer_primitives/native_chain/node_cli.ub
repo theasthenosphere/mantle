@@ -111,30 +111,24 @@ fn tcp_write_all(fd: usize, data: &Vec<u8>) -> bool {
     true
 }
 
-// Linux CLOCK_MONOTONIC, expressed in milliseconds for frame deadlines.
-fn monotonic_ms() -> Option<u64> {
-    let ts: *mut u8 = alloc::alloc(16);
-    let addr: usize = ts as usize;
+// Linux CLOCK_MONOTONIC, using the caller's timespec storage.
+fn monotonic_ms(addr: usize) -> Option<u64> {
     if (__ubeloer_syscall3(228, 1, addr, 0) as i64) < 0 { return None; }
     let seconds = *(addr as *const u64);
     let nanos = *((addr + 8) as *const u64);
     Some(seconds * 1000 + nanos / 1000000)
 }
 
-// Bound the entire frame, including a peer that sends small fragments.
-// poll and MSG_DONTWAIT keep a stalled connection from blocking the node.
-fn tcp_read_exact(fd: usize, n: usize) -> Option<Vec<u8>> {
-    if n > 464 { return None; }
-    let start = match monotonic_ms() { Some(t) => t, None => { return None; }, };
-    let buf: *mut u8 = alloc::alloc(n + 1);
-    let base: usize = buf as usize;
-    let pollfd: *mut u8 = alloc::alloc(8);
-    let poll_addr: usize = pollfd as usize;
+// Workspace contains a timespec, pollfd and frame buffer, in that order.
+fn tcp_read_frame(fd: usize, n: usize, workspace: usize) -> Option<Vec<u8>> {
+    let start = match monotonic_ms(workspace) { Some(t) => t, None => { return None; }, };
+    let poll_addr: usize = workspace + 16;
+    let base: usize = workspace + 24;
     *((poll_addr + 0) as *mut u32) = fd as u32;
     *((poll_addr + 4) as *mut u16) = 1u16; // POLLIN
     let mut got: usize = 0;
     while got < n {
-        let now = match monotonic_ms() { Some(t) => t, None => { return None; }, };
+        let now = match monotonic_ms(workspace) { Some(t) => t, None => { return None; }, };
         if now < start || now - start >= 3000 { return None; }
         let remaining = 3000 - (now - start);
         let ready = __ubeloer_syscall3(7, poll_addr, 1, remaining as usize) as i64;
@@ -152,6 +146,16 @@ fn tcp_read_exact(fd: usize, n: usize) -> Option<Vec<u8>> {
         i = i + 1;
     }
     Some(out)
+}
+
+// Bound the entire frame, including small fragments. Release the workspace
+// after every outcome, including clock, poll and receive failures.
+fn tcp_read_exact(fd: usize, n: usize) -> Option<Vec<u8>> {
+    if n > 464 { return None; }
+    let workspace: *mut u8 = alloc::alloc(24 + n + 1);
+    let result = tcp_read_frame(fd, n, workspace as usize);
+    alloc::free(workspace);
+    result
 }
 
 // The demo uses a fixed registry and genesis on both nodes.
