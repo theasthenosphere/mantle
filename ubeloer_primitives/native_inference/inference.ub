@@ -84,6 +84,36 @@ pub fn infer_argmax(x: &Vec<f64>) -> Option<usize> {
     Some(best)
 }
 
+// Return the IDs of the k largest finite logits, in descending score order.
+// Equal scores (including signed zero) retain the lower ID first. Reject the
+// entire input on NaN or infinity, even when that value would not be selected.
+// Bounds match the decoder vocabulary limit and cap insertion work per logit.
+pub fn infer_top_k(x: &Vec<f64>, k: usize) -> Option<Vec<usize>> {
+    if k == 0 || k > 256 || x.len() > 65536 || k > x.len() { return None; }
+    let mut best: Vec<usize> = Vec::new();
+    let mut i: usize = 0;
+    while i < x.len() {
+        let value: f64 = x[i];
+        if value != value || value - value != 0.0 { return None; }
+        if best.len() < k {
+            best.push(i);
+        } else if value > x[best[k - 1]] {
+            best[k - 1] = i;
+        } else {
+            i = i + 1;
+            continue;
+        }
+        let mut pos: usize = best.len() - 1;
+        while pos > 0 && value > x[best[pos - 1]] {
+            best[pos] = best[pos - 1];
+            pos = pos - 1;
+        }
+        best[pos] = i;
+        i = i + 1;
+    }
+    Some(best)
+}
+
 // Two dense layers with a ReLU between them and softmax at the output.
 pub fn infer_mlp(x: &Vec<f64>, w1: &Vec<f64>, b1: &Vec<f64>,
                  w2: &Vec<f64>, b2: &Vec<f64>) -> Option<Vec<f64>> {

@@ -1,0 +1,80 @@
+#!/usr/bin/env python3
+"""Check native Mantle top-k selection against Python's stable ordering."""
+import argparse
+from pathlib import Path
+import random
+import subprocess
+import tempfile
+
+from build_native_modules import bundle
+from test_native_modules import vec
+
+
+def source():
+    rng = random.Random(714)
+    cases = [([0.0, -0.0, 3.0, 3.0, -1.0], k) for k in range(1, 6)]
+    cases += [([float(rng.randrange(-12, 13)) for _ in range(37)], k)
+              for k in (1, 2, 7, 36, 37)]
+    checks = []
+    for values, k in cases:
+        literals = [repr(v) for v in values]
+        expected = sorted(range(len(values)), key=lambda i: -values[i])[:k]
+        checks.append("{\n" + vec("x", literals) + f"""
+match native_inference::infer_top_k(&x, {k}) {{
+    Some(ids) => {{
+        if ids.len() != {k} {{ return false; }}
+""" + "\n".join(f"        if ids[{i}] != {v} {{ return false; }}"
+                    for i, v in enumerate(expected)) + "\n    },\n    None => { return false; },\n}\n" +
+                      "\n".join(f"if x[{i}] != {v} {{ return false; }}"
+                                for i, v in enumerate(literals)) + "\n}")
+    return "fn check() -> bool {\n" + "\n".join(checks) + """
+let mut x: Vec<f64> = Vec::new();
+if native_inference::infer_top_k(&x, 1).is_some() { return false; }
+x.push(1.0);
+if native_inference::infer_top_k(&x, 0).is_some() ||
+   native_inference::infer_top_k(&x, 2).is_some() ||
+   native_inference::infer_top_k(&x, 257).is_some() { return false; }
+// A nonfinite score must reject the whole input, including a trailing score.
+let z: f64 = x[0] - x[0];
+x.push(1.0 / z);
+if native_inference::infer_top_k(&x, 1).is_some() { return false; }
+let mut nan: Vec<f64> = Vec::new();
+nan.push(1.0); nan.push(z / z);
+if native_inference::infer_top_k(&nan, 1).is_some() { return false; }
+let mut neg_inf: Vec<f64> = Vec::new();
+neg_inf.push(-1.0 / z);
+if native_inference::infer_top_k(&neg_inf, 1).is_some() { return false; }
+let mut many: Vec<f64> = Vec::new();
+let mut i: usize = 0;
+while i < 257 { many.push(0.0); i = i + 1; }
+match native_inference::infer_top_k(&many, 256) {
+    Some(ids) => { if ids.len() != 256 || ids[0] != 0 || ids[255] != 255 { return false; } },
+    None => { return false; },
+}
+if native_inference::infer_top_k(&many, 257).is_some() { return false; }
+while i < 65537 { many.push(0.0); i = i + 1; }
+if native_inference::infer_top_k(&many, 1).is_some() { return false; }
+true
+}
+fn main() -> i32 { if check() { 0 } else { 1 } }
+"""
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--compiler", type=Path, required=True)
+    args = parser.parse_args()
+    with tempfile.TemporaryDirectory(prefix="mantle-topk-") as tmp:
+        root = Path(tmp)
+        entry, unit, binary = root / "entry.ub", root / "unit.ub", root / "probe"
+        entry.write_text(source())
+        unit.write_text(bundle(entry))
+        subprocess.run([str(args.compiler.resolve()), str(unit), str(binary)],
+                       check=True, timeout=120)
+        binary.chmod(0o700)
+        subprocess.run([str(binary)], check=True, timeout=120)
+    print("Top-k: 10 ordering cases, input preservation, boundaries and nonfinite rejection passed")
+
+
+if __name__ == "__main__":
+    main()
