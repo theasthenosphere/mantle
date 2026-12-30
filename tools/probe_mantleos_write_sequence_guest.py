@@ -69,7 +69,7 @@ def observed_write_sequence(tail: bytes, value: bytes) -> bool:
     if not launch:
         return False
     output, marker, _ = after.partition(b"SP E=")
-    pattern = re.escape(value[:4]) + rb"\.*" + re.escape(value[4:]) + rb"\.*"
+    pattern = rb"\.*" + re.escape(value[:4]) + rb"\.*" + re.escape(value[4:]) + rb"\.*"
     return bool(marker and re.fullmatch(pattern, output))
 
 

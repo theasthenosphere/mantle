@@ -47,9 +47,9 @@ class WritevTests(unittest.TestCase):
 
     def test_output_requires_both_chunks(self):
         prefix, suffix = b"\n> spawn\n!", b"SP E=04000000"
-        for output in (b"ABCDEFGH", b"ABCD.EFGH."):
+        for output in (b"ABCDEFGH", b"ABCD.EFGH.", b"..ABCD.EFGH."):
             self.assertTrue(observed_output(prefix + output + suffix, b"ABCDEFGH"))
-        for output in (b"ABCD", b"ABCDXEFGH", b"ABCD.EFGX", b"ABCDEFGHX"):
+        for output in (b"ABCD", b"ABCDXEFGH", b"ABCD.EFGX", b"ABCDEFGHX", b".XABCDEFGH", b"..ABCD.EFGH.X"):
             self.assertFalse(observed_output(prefix + output + suffix, b"ABCDEFGH"))
 
 

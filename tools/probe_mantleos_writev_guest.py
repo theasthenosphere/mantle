@@ -79,7 +79,7 @@ def observed_output(tail: bytes, value: bytes) -> bool:
     _, launch, rest = tail.rpartition(b"\n> spawn\n!")
     output, marker, _ = rest.partition(b"SP E=")
     return bool(launch and marker and len(value) == 8 and re.fullmatch(
-        re.escape(value[:4]) + rb"\.*" + re.escape(value[4:]) + rb"\.*", output))
+        rb"\.*" + re.escape(value[:4]) + rb"\.*" + re.escape(value[4:]) + rb"\.*", output))
 
 
 def main() -> int:
