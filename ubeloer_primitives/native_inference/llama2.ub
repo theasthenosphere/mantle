@@ -268,10 +268,9 @@ fn llama2_decoder_layout_valid(cfg: &Vec<usize>, weights: &Vec<f64>) -> bool {
     weights.len() == count
 }
 
-// Single-token Llama-2 forward pass with RMSNorm, RoPE, GQA KV-cache, and SwiGLU.
-// key_cache and val_cache must be pre-allocated to n_layers * seq_len * kv_dim.
-pub fn infer_llama2_forward(token: usize, pos: usize, cfg: &Vec<usize>, weights: &Vec<f64>,
-                            key_cache: &mut Vec<f64>, val_cache: &mut Vec<f64>) -> Option<Vec<f64>> {
+// Context-only tokens update the cache without projecting vocabulary logits.
+fn llama2_forward_impl(token: usize, pos: usize, cfg: &Vec<usize>, weights: &Vec<f64>,
+    key_cache: &mut Vec<f64>, val_cache: &mut Vec<f64>, project_logits: bool) -> Option<Vec<f64>> {
     if !llama2_decoder_layout_valid(cfg, weights) { return None; }
     let dim: usize = cfg[0];
     let hidden: usize = cfg[1];
@@ -420,12 +419,13 @@ pub fn infer_llama2_forward(token: usize, pos: usize, cfg: &Vec<usize>, weights:
         l = l + 1;
     }
 
-    // Final RMSNorm + classifier logits
-    let x_final = match infer_rmsnorm(&x, weights, off_rms_final, eps) {
-        Some(v) => v,
-        None => { return None; },
-    };
-    let logits = llama2_matmul(&x_final, weights, off_wcls, dim, vocab);
+    let mut logits: Vec<f64> = Vec::new();
+    if project_logits {
+        let x_final = match infer_rmsnorm(&x, weights, off_rms_final, eps) {
+            Some(v) => v, None => { return None; },
+        };
+        logits = llama2_matmul(&x_final, weights, off_wcls, dim, vocab);
+    }
     let mut layer: usize = 0;
     while layer < layers {
         let mut c: usize = 0;
@@ -438,6 +438,13 @@ pub fn infer_llama2_forward(token: usize, pos: usize, cfg: &Vec<usize>, weights:
         layer = layer + 1;
     }
     Some(logits)
+}
+
+// Single-token Llama-2 forward pass with RMSNorm, RoPE, GQA KV-cache, and SwiGLU.
+// key_cache and val_cache must be pre-allocated to n_layers * seq_len * kv_dim.
+pub fn infer_llama2_forward(token: usize, pos: usize, cfg: &Vec<usize>, weights: &Vec<f64>,
+                            key_cache: &mut Vec<f64>, val_cache: &mut Vec<f64>) -> Option<Vec<f64>> {
+    llama2_forward_impl(token, pos, cfg, weights, key_cache, val_cache, true)
 }
 
 // Log probability of a target under the full vocabulary softmax. Centering
@@ -467,12 +474,21 @@ pub fn infer_log_probability(logits: &Vec<f64>, target: usize) -> Option<f64> {
 // context and has no score. Cache allocation is capped at 16 Mi elements.
 pub fn infer_llama2_score_tokens(ids: &Vec<usize>, cfg: &Vec<usize>,
                                 weights: &Vec<f64>) -> Option<Vec<f64>> {
+    infer_llama2_score_continuation(ids, 1, cfg, weights)
+}
+
+// Score targets starting at first_target. At least one context token must
+// precede the first target. Context-only steps skip the vocabulary projection.
+pub fn infer_llama2_score_continuation(ids: &Vec<usize>, first_target: usize,
+    cfg: &Vec<usize>, weights: &Vec<f64>) -> Option<Vec<f64>> {
     if !llama2_decoder_layout_valid(cfg, weights) { return None; }
     let dim: usize = cfg[0];
     let layers: usize = cfg[2];
     let vocab: usize = cfg[5];
     let seq_len: usize = cfg[6];
-    if ids.len() < 2 || ids.len() > seq_len + 1 { return None; }
+    if ids.len() < 2 || ids.len() > seq_len + 1 || first_target == 0 || first_target >= ids.len() {
+        return None;
+    }
     let mut i: usize = 0;
     while i < ids.len() { if ids[i] >= vocab { return None; } i = i + 1; }
     let kv_dim: usize = (dim / cfg[3]) * cfg[4];
@@ -485,11 +501,14 @@ pub fn infer_llama2_score_tokens(ids: &Vec<usize>, cfg: &Vec<usize>,
     let mut scores: Vec<f64> = Vec::new();
     let mut pos: usize = 0;
     while pos + 1 < ids.len() {
-        let logits = match infer_llama2_forward(ids[pos], pos, cfg, weights, &mut keys, &mut values) {
+        let project_logits: bool = pos + 1 >= first_target;
+        let logits = match llama2_forward_impl(ids[pos], pos, cfg, weights, &mut keys, &mut values, project_logits) {
             Some(v) => v, None => { return None; },
         };
-        match infer_log_probability(&logits, ids[pos + 1]) {
-            Some(v) => { scores.push(v); }, None => { return None; },
+        if project_logits {
+            match infer_log_probability(&logits, ids[pos + 1]) {
+                Some(v) => { scores.push(v); }, None => { return None; },
+            }
         }
         pos = pos + 1;
     }
