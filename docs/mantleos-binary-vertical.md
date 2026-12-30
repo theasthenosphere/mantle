@@ -384,6 +384,33 @@ rejected. The passing probe uses the wider mask shown above. It covers the
 selected bounded integer loop and does not establish support for every branch
 encoding or arbitrary loops.
 
+### Guest execution of TEST AX and a live zero flag
+
+The opt-in probe compiles a small ELF64 and PE32+ function with an explicit
+16-bit accumulator test followed by a conditional jump. It checks the
+disassembly for the `66 A9` encoding and the adjacent ZF branch. Each input
+runs in a fresh guest through the existing binary vertical gate. The probe
+checks the independent expected result, kernel and artifact hashes, shell
+challenge, kernel resumption and fault count.
+
+```bash
+python3 tools/probe_mantleos_test_ax_guest.py \
+  --os-root /path/to/os --kernel /path/to/kernel.elf --out /path/to/new-run
+```
+
+On 2026-12-30 eight QEMU/KVM boots passed across both formats with zero
+faults. Inputs `0x10000`, `0x8000`, `1` and `0` returned 42, 17, 17 and 42
+respectively. The kernel SHA-256 was
+`d27d205f964f9c8c66f5802186c04ecf9cb6110baeddf3fb06d9b86c467ab80b`.
+The ELF input SHA-256 was
+`af4046bf0bfabbc3a1a73f9de8c44d7f0930ecc29cd999c80cdf3a786f4667b5`
+and the PE input SHA-256 was
+`524aaebcd82720f8eaed680da2b60a1a11b314aea6df1615a604154d375bf4e6`.
+Reports, disassemblies and serial logs are in
+`~/Workspace/scratch/2026-12-30_codex_os-test-ax-guest/`.
+This probe covers the selected AX immediate and ZF branch, including a
+nonzero upper bit outside AX. It does not cover arbitrary instruction forms.
+
 ### 2.2 Recorded Linux-compat admission experiment (local untracked, 2026-12-18)
 
 The local Mantle checkout also contains an untracked
