@@ -30,6 +30,13 @@ def generate():
     for value in (0, 1, MAX_WORD):
         a = [value] * 8
         pairs.append((a, a[:]))
+    # Exercise duplicate tips and single-word differences in otherwise
+    # identical digests, including the common first-word fast path.
+    for pos in range(8):
+        a = [0x80000000] * 8
+        b = a[:]
+        b[pos] += 1
+        pairs.append((a, b))
     for _ in range(12):
         pairs.append(([rng.randrange(MAX_WORD+1) for _ in range(8)],
                       [rng.randrange(MAX_WORD+1) for _ in range(8)]))

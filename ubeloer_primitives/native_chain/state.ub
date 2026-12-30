@@ -105,12 +105,16 @@ pub fn chain_apply_block_rsa(balances: &mut Vec<u64>, nonces: &mut Vec<u64>,
 pub fn chain_prefer_tip(candidate_height: u64, candidate_hash: &[u32; 8],
                         current_height: u64, current_hash: &[u32; 8]) -> bool {
     if candidate_height != current_height { return candidate_height > current_height; }
-    let mut i: usize = 0;
-    while i < 8 {
-        if candidate_hash[i] < current_hash[i] { return true; }
-        if candidate_hash[i] > current_hash[i] { return false; }
-        i = i + 1;
-    }
+    // Fixed-size digest comparison. Each word is in big-endian order.
+    if candidate_hash[0] < current_hash[0] { return true; }
+    if candidate_hash[0] > current_hash[0] { return false; }
+    if candidate_hash[1] != current_hash[1] { return candidate_hash[1] < current_hash[1]; }
+    if candidate_hash[2] != current_hash[2] { return candidate_hash[2] < current_hash[2]; }
+    if candidate_hash[3] != current_hash[3] { return candidate_hash[3] < current_hash[3]; }
+    if candidate_hash[4] != current_hash[4] { return candidate_hash[4] < current_hash[4]; }
+    if candidate_hash[5] != current_hash[5] { return candidate_hash[5] < current_hash[5]; }
+    if candidate_hash[6] != current_hash[6] { return candidate_hash[6] < current_hash[6]; }
+    if candidate_hash[7] != current_hash[7] { return candidate_hash[7] < current_hash[7]; }
     false
 }
 
