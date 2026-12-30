@@ -826,6 +826,37 @@ fn chain_supply_matches(balances: &Vec<u64>, expected_supply: u64) -> bool {
     remaining == 0
 }
 
+// Replay a signed batch into live state under fixed issuance and time bounds.
+// The caller authenticates the initial state, registry, target and policy.
+// Stage all changes and check supply before and after replay. Any failure
+// leaves balances, nonces and head unchanged.
+pub fn chain_replay_ed25519_supply_policy(balances: &mut Vec<u64>, nonces: &mut Vec<u64>,
+    head: &mut [u32; 8], chain_id: u64, previous_height: u64, previous_timestamp: u64,
+    target: &[u32; 8], registry: &Vec<u8>, records: &Vec<u8>, expected_supply: u64,
+    max_timestamp: u64, max_step: u64) -> Option<[u64; 2]> {
+    if balances.len() != nonces.len() || !chain_supply_matches(balances, expected_supply) {
+        return None;
+    }
+    let mut staged_b: Vec<u64> = Vec::new();
+    let mut staged_n: Vec<u64> = Vec::new();
+    let mut staged_head: [u32; 8] = [0u32; 8];
+    let mut i: usize = 0;
+    while i < balances.len() { staged_b.push(balances[i]); staged_n.push(nonces[i]); i = i + 1; }
+    i = 0;
+    while i < 8 { staged_head[i] = head[i]; i = i + 1; }
+    let result = match chain_replay_ed25519_time_policy(&mut staged_b, &mut staged_n,
+        &mut staged_head, chain_id, previous_height, previous_timestamp, target, registry,
+        records, max_timestamp, max_step) {
+        Some(m) => m, None => { return None; },
+    };
+    if !chain_supply_matches(&staged_b, expected_supply) { return None; }
+    i = 0;
+    while i < balances.len() { balances[i] = staged_b[i]; nonces[i] = staged_n[i]; i = i + 1; }
+    i = 0;
+    while i < 8 { head[i] = staged_head[i]; i = i + 1; }
+    Some(result)
+}
+
 // Construct a batch under the same fixed issuance and time policy used by
 // snapshot replay. The caller authenticates the initial state and policy.
 // Check supply by subtraction so a sum exceeding u64 cannot wrap. Transfers
