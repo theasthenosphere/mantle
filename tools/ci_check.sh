@@ -74,6 +74,7 @@ case "${1:-}" in
     python3 tools/test_argmax_finite.py --compiler ubeloer_primitives/self_compiler/bootstrap/seeds/rc2.seed
     python3 tools/test_chain_proposal.py --compiler ubeloer_primitives/self_compiler/bootstrap/seeds/rc2.seed
     python3 tools/test_rmsnorm_stability.py --compiler ubeloer_primitives/self_compiler/bootstrap/seeds/rc2.seed
+    python3 tools/test_rmsnorm_weighted_tails.py --compiler ubeloer_primitives/self_compiler/bootstrap/seeds/rc2.seed
     python3 tools/test_chain_header_work.py --compiler ubeloer_primitives/self_compiler/bootstrap/seeds/rc2.seed
     python3 tools/test_q8_slice_bounds.py --compiler ubeloer_primitives/self_compiler/bootstrap/seeds/rc2.seed
     python3 tools/test_chain_snapshot_fork.py --compiler ubeloer_primitives/self_compiler/bootstrap/seeds/rc2.seed
