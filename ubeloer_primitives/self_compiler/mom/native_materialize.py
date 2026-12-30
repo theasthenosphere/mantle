@@ -459,6 +459,12 @@ def _encode_alu_abs32_imm(buf: bytearray, ext: int, addr: int, imm: int) -> None
     buf.extend(struct.pack("<b" if short else "<i", imm))
 
 
+def _encode_alu_abs32_reg(buf: bytearray, opcode: int, reg: int, addr: int) -> None:
+    """Encode an ALU operation between a hardware register and scratch memory."""
+    buf.extend((_rex(w=1, r=(reg >> 3)), opcode, _modrm(0, reg & 7, 4), 0x25))
+    buf.extend(struct.pack("<I", addr))
+
+
 def _encode_alu_ri_with_layout(
     buf: bytearray,
     ext: int,
@@ -893,9 +899,14 @@ def _encode_function(
             dst = _check_gpr(ops[0])
             if ops[1].tag == "reg":
                 src = _check_gpr(ops[1])
-                vmap, rplan = _resolve_regs(buf, [dst, src], [dst])
-                _encode_alu_rr(buf, rr_op, vmap.get(dst, dst), vmap.get(src, src))
-                _finish_regs(buf, rplan)
+                if dst >= 16 and src < 16:
+                    _encode_alu_abs32_reg(buf, rr_op, src, layout.scratch_addr(dst))
+                elif dst < 16 and src >= 16:
+                    _encode_alu_abs32_reg(buf, rr_op + 2, dst, layout.scratch_addr(src))
+                else:
+                    vmap, rplan = _resolve_regs(buf, [dst, src], [dst])
+                    _encode_alu_rr(buf, rr_op, vmap.get(dst, dst), vmap.get(src, src))
+                    _finish_regs(buf, rplan)
             elif ops[1].tag == "imm":
                 imm = int(ops[1].value)
                 if dst >= 16 and _fits_i32(imm):

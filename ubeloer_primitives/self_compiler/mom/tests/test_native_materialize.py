@@ -85,6 +85,69 @@ def _run_materialized_native(crate: MicroopCrate, entry: str, args: list[int]) -
 
 
 class NativeMaterializeTests(unittest.TestCase):
+    def test_mixed_alu_direct_encoding_layout_and_size(self) -> None:
+        from ubeloer_primitives.self_compiler.mom import native_materialize as native
+
+        reg = lambda i: Operand.reg(PhysReg(RegClass.GPR, i))
+        for layout in (native._LINUX_LAYOUT, native._MANTLEOS_LAYOUT):
+            for kind in (MicroopKind.ADD_R, MicroopKind.SUB_R, MicroopKind.AND_R,
+                         MicroopKind.OR_R, MicroopKind.XOR_R):
+                for dst, src in ((16, 11), (11, 20)):
+                    fn = MicroopFn(name="alu", microops=[
+                        Microop(kind, [reg(dst), reg(src)]), Microop(MicroopKind.RET, [])])
+                    with patch.object(native, "_encode_alu_abs32_reg", wraps=native._encode_alu_abs32_reg) as emit:
+                        code, _ = native._encode_function(fn, {}, layout)
+                        self.assertEqual(emit.call_count, 1)
+                        _, _, hw, addr = emit.call_args.args
+                        self.assertEqual(hw, 11)
+                        self.assertEqual(addr, layout.scratch_addr(dst if dst >= 16 else src))
+                    baseline = bytearray()
+                    mapping, plan = native._resolve_regs_with_layout(baseline, [dst, src], [dst], layout)
+                    native._encode_alu_rr(baseline, 0x01, mapping.get(dst, dst), mapping.get(src, src))
+                    native._finish_regs_with_layout(baseline, plan, layout)
+                    self.assertLess(8, len(baseline))
+
+    def test_mixed_alu_native_parity_and_live_flags(self) -> None:
+        reg = lambda i: Operand.reg(PhysReg(RegClass.GPR, i))
+        for kind in (MicroopKind.ADD_R, MicroopKind.SUB_R, MicroopKind.AND_R,
+                     MicroopKind.OR_R, MicroopKind.XOR_R):
+            for dst, src in ((20, 11), (11, 20)):
+                fn = MicroopFn(name="alu", microops=[
+                    Microop(MicroopKind.LOAD_IMM, [reg(20), Operand.imm(0x123456789)]),
+                    Microop(MicroopKind.LOAD_IMM, [reg(11), Operand.imm(0x55)]),
+                    Microop(MicroopKind.CMP_R, [reg(7), Operand.imm(0), Operand.imm(64)]),
+                    Microop(kind, [reg(dst), reg(src)]),
+                    Microop(MicroopKind.BR_IF, [Operand.label(7), Operand.cond(CC_EQ)]),
+                    Microop(MicroopKind.LOAD_IMM, [reg(0), Operand.imm(37)]),
+                    Microop(MicroopKind.RET, []),
+                    Microop(MicroopKind.MOV_R, [reg(0), reg(dst)]),
+                    Microop(MicroopKind.RET, []),
+                ])
+                crate = MicroopCrate(name="c", target=Target.X86_64Linux, modules=[
+                    MicroopModule(name="m", functions=[fn], data_segment=DataSegment(data=b""))
+                ])
+                for arg in (0, 1):
+                    with self.subTest(kind=kind, dst=dst, src=src, arg=arg):
+                        self.assertEqual(_run_materialized_native(crate, "alu", [arg]),
+                                         run_dropin_crate(crate, "alu", [arg]))
+
+    def test_mixed_alu_rsp_source_and_zero_update(self) -> None:
+        reg = lambda i: Operand.reg(PhysReg(RegClass.GPR, i))
+        fn = MicroopFn(name="rsp", microops=[
+            Microop(MicroopKind.LOAD_IMM, [reg(16), Operand.imm(0)]),
+            Microop(MicroopKind.ADD_R, [reg(4), reg(16)]),
+            Microop(MicroopKind.MOV_R, [reg(17), reg(4)]),
+            Microop(MicroopKind.SUB_R, [reg(17), reg(4)]),
+            Microop(MicroopKind.MOV_R, [reg(0), reg(17)]),
+            Microop(MicroopKind.CMP_R, [reg(0), Operand.imm(0), Operand.imm(64)]),
+            Microop(MicroopKind.RET, []),
+        ])
+        crate = MicroopCrate(name="c", target=Target.X86_64Linux, modules=[
+            MicroopModule(name="m", functions=[fn], data_segment=DataSegment(data=b""))
+        ])
+        self.assertEqual(_run_materialized_native(crate, "rsp", []), 0)
+        self.assertEqual(run_dropin_crate(crate, "rsp", []), 0)
+
     def test_virtual_alu_immediate_encoding_and_layout(self) -> None:
         from ubeloer_primitives.self_compiler.mom import native_materialize as native
 
