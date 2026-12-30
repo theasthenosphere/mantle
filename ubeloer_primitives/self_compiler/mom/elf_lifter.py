@@ -809,6 +809,41 @@ _SCRATCH_TMP2 = PhysReg(RegClass.GPR, 19)
 # the spilled tmp_x is a Win64-volatile XMM0..5 (never nonvolatile XMM6..15).
 _SCRATCH_SPILL = PhysReg(RegClass.GPR, 20)
 
+
+def _emit_cvttsd2si_r32_post(mops: List[Microop], dst: PhysReg) -> None:
+    """Emulate CVTTSD2SI r32 result bits from the r64 FCVT_F2I result in `dst`.
+
+    Hardware 64-bit CVTTSD2SI yields the exact truncated integer for values in
+    int64 range and the indefinite sentinel 0x8000000000000000 otherwise.
+    A 64-bit v64 fits int32 iff v64 == sign_extend32(low32(v64)); for valid
+    int32 values output low32 zero-extended, otherwise output the 32-bit
+    indefinite value 0x0000000080000000. Integer-result bits are exact;
+    MXCSR sticky exception status is outside MOM semantics (using the r64
+    intermediate may set different sticky invalid status for values beyond
+    int32 but within int64). GPR18/GPR19 only scratch; all inserted ops are
+    flag-inert in MOM and materializer preserves live RFLAGS around them.
+    """
+    t1, t2 = _SCRATCH_TMP1, _SCRATCH_TMP2
+    # diff = v64 ^ sign_extend32(low32(v64))
+    mops.append(Microop(MicroopKind.MOV_R, [Operand.reg(t1), Operand.reg(dst)]))
+    _emit_sext32(mops, t1)
+    mops.append(Microop(MicroopKind.XOR_R, [Operand.reg(t1), Operand.reg(dst)]))
+    # mismatch bit = (diff | -diff) >> 63; mask = 0 - mismatch_bit
+    mops.append(Microop(MicroopKind.LOAD_IMM, [Operand.reg(t2), Operand.imm(0)]))
+    mops.append(Microop(MicroopKind.SUB_R, [Operand.reg(t2), Operand.reg(t1)]))
+    mops.append(Microop(MicroopKind.OR_R, [Operand.reg(t2), Operand.reg(t1)]))
+    mops.append(Microop(MicroopKind.SHR_R, [Operand.reg(t2), Operand.imm(63)]))
+    mops.append(Microop(MicroopKind.LOAD_IMM, [Operand.reg(t1), Operand.imm(0)]))
+    mops.append(Microop(MicroopKind.SUB_R, [Operand.reg(t1), Operand.reg(t2)]))
+    # L = zero_extend32(low32(v64)); dst = L ^ ((L ^ 0x80000000) & mask)
+    mops.append(Microop(MicroopKind.MOV_R, [Operand.reg(t2), Operand.reg(dst)]))
+    mops.append(Microop(MicroopKind.AND_R, [Operand.reg(t2), Operand.imm(0xFFFFFFFF)]))
+    mops.append(Microop(MicroopKind.MOV_R, [Operand.reg(dst), Operand.reg(t2)]))
+    mops.append(Microop(MicroopKind.XOR_R, [Operand.reg(t2), Operand.imm(0x80000000)]))
+    mops.append(Microop(MicroopKind.AND_R, [Operand.reg(t2), Operand.reg(t1)]))
+    mops.append(Microop(MicroopKind.XOR_R, [Operand.reg(dst), Operand.reg(t2)]))
+
+
 # Marker comment on synthetic CMP_R microops that only model architectural
 # condition flags after a non-CMP ALU instruction. The MicroopInterpreter
 # updates its flag state only in CMP_R/TEST_R/FCMP, so the lifter inserts one
@@ -2105,7 +2140,7 @@ def lift_function_bytes(
                 # Remaining forms are F2-prefixed scalar f64.
                 if _f64_op2 in (0x2A, 0x2C):
                     if not rex_w and not (
-                        _f64_op2 == 0x2A and target is Target.X86_64Linux
+                        _f64_op2 in (0x2A, 0x2C) and target is Target.X86_64Linux
                     ):
                         raise ElfLiftError(
                             f"{fn_name}+0x{insn_off:x}: F2 0F {_f64_op2:02x} scalar f64 conversion "
@@ -2292,10 +2327,12 @@ def lift_function_bytes(
                         ]))
                     continue
 
-                # _f64_op2 == 0x2C: CVTTSD2SI r64, xmm/m64.
+                # _f64_op2 == 0x2C: CVTTSD2SI r64 (REX.W) or signed r32
+                # (SysV/ELF target only; Win64 remains fail-closed above).
+                dst_gpr = _GPRS[xmm_reg]
                 if mod == 3:
                     mops.append(Microop(MicroopKind.FCVT_F2I, [
-                        Operand.reg(_GPRS[xmm_reg]),
+                        Operand.reg(dst_gpr),
                         Operand.reg(_XMMS[xmm_rm]),
                     ]))
                 else:
@@ -2315,9 +2352,11 @@ def lift_function_bytes(
                         Operand.reg(_SCRATCH_TMP1),
                     ]))
                     mops.append(Microop(MicroopKind.FCVT_F2I, [
-                        Operand.reg(_GPRS[xmm_reg]),
+                        Operand.reg(dst_gpr),
                         Operand.reg(_XMM_TEMP_PLACEHOLDER),
                     ]))
+                if not rex_w:
+                    _emit_cvttsd2si_r32_post(mops, dst_gpr)
                 continue
 
         if has_66 and op not in _STRING_OPCODES:
