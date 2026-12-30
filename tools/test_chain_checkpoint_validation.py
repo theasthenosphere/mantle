@@ -24,6 +24,26 @@ def generate():
     empty = checkpoint(42, 0, maximum, head, [])
     digest = words(hashlib.sha256(fixture).digest())
     empty_digest = words(hashlib.sha256(empty).digest())
+    # Distinct bytes in every word expose wrong endianness or shift widths.
+    accounts = [(int.from_bytes(bytes((i * 29 + j * 17) % 256 for j in range(8)), "big"),
+                 int.from_bytes(bytes((255 - i * 13 - j * 19) % 256 for j in range(8)), "big"))
+                for i in range(12)]
+    patterned = checkpoint(42, 0x0123456789abcdef, 0xfedcba9876543210, head, accounts)
+    patterned_hash = words(hashlib.sha256(patterned).digest())
+    patterned_checks = " || ".join(
+        f"pb[{i}] != {b}u64 || pn[{i}] != {n}u64" for i, (b, n) in enumerate(accounts))
+    extra = f"""
+    {vec("pattern", list(patterned), "u8")}
+    let pattern_digest: [u32; 8] = {patterned_hash};
+    let mut ph: [u32; 8] = [0u32; 8];
+    let mut pb: Vec<u64> = Vec::new();
+    let mut pn: Vec<u64> = Vec::new();
+    match native_chain::chain_checkpoint_load(&pattern, 42, &pattern_digest, &mut ph, &mut pb, &mut pn) {{
+        Some(meta) => {{ if meta[0] != 81985529216486895u64 || meta[1] != 18364758544493064720u64 {{ return 17; }} }},
+        None => {{ return 18; }},
+    }}
+    if pb.len() != 12 || pn.len() != 12 || {patterned_checks} {{ return 19; }}
+"""
     return f"""
 fn rejected(data: &Vec<u8>, chain: u64, digest: &[u32; 8]) -> bool {{
     let mut head: [u32; 8] = [123u32; 8];
@@ -103,6 +123,7 @@ fn main() -> i32 {{
     }}
     if !native_ledger::ledger_equal(&head, &sentinel) || balances.len() != 2 || nonces.len() != 2 ||
        balances[0] != {maximum}u64 || nonces[1] != {maximum}u64 {{ return 16; }}
+    {extra}
     0
 }}
 """

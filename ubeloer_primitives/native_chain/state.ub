@@ -141,10 +141,15 @@ pub fn chain_checkpoint_encode(chain_id: u64, height: u64, timestamp: u64,
 }
 
 fn chain_read_u64(data: &Vec<u8>, offset: usize) -> u64 {
-    let mut value: u64 = 0;
-    let mut i: usize = 0;
-    while i < 8 { value = (value << 8) | (data[offset + i] as u64); i = i + 1; }
-    value
+    // Callers validate the fixed-width field bounds before decoding.
+    ((data[offset + 0] as u64) << 56) |
+    ((data[offset + 1] as u64) << 48) |
+    ((data[offset + 2] as u64) << 40) |
+    ((data[offset + 3] as u64) << 32) |
+    ((data[offset + 4] as u64) << 24) |
+    ((data[offset + 5] as u64) << 16) |
+    ((data[offset + 6] as u64) << 8) |
+    (data[offset + 7] as u64)
 }
 
 // Output vectors must be empty. On rejection all outputs remain unchanged.
