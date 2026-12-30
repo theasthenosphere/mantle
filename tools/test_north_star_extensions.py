@@ -283,6 +283,7 @@ output_n.len() == 3 && output_b[0] == 38 && output_b[1] == 14 && output_n[0] == 
     rms_inv = 1.0 / math.sqrt(sum(v*v for v in rms_x)/len(rms_x) + 1e-5)
     rms_exp = [rms_w[i] * rms_inv * rms_x[i] for i in range(4)]
     silu_exp = 0.5 / (1.0 + math.exp(-0.5))
+    silu_tail = -81.0 / (1.0 + math.exp(81.0))
     q_in = [1.0, 2.0, 3.0, 4.0]
     k_in = [0.5, -0.5]
     fcr0, fci0 = math.cos(2.0), math.sin(2.0)
@@ -297,7 +298,8 @@ let fsub: f64 = native_inference::infer_f32_bits_to_f64(1u32);
 if f1 != 1.0 || fn05 != -0.5 || fsub <= 0.0 || fsub > 1e-44 {{ return false; }}
 let s0: f64 = native_inference::infer_silu(0.5);
 if s0 < {silu_exp-1e-9:.12f} || s0 > {silu_exp+1e-9:.12f} {{ return false; }}
-if native_inference::infer_silu(-81.0) != 0.0 {{ return false; }}
+let tail_ratio: f64 = native_inference::infer_silu(-81.0) / {silu_tail:.50f};
+if tail_ratio != tail_ratio || tail_ratio < 0.999999999995 || tail_ratio > 1.000000000005 {{ return false; }}
 {vec("rx", ["1.0", "-2.0", "3.0", "0.5"])}
 {vec("rw", ["1.0", "0.5", "1.5", "2.0"])}
 match native_inference::infer_rmsnorm(&rx, &rw, 0, 0.00001) {{
