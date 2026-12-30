@@ -58,7 +58,7 @@ class NativeFstoreTests(unittest.TestCase):
 
     def test_invalid_operands(self):
         mem = O.mem(PhysReg(RegClass.GPR, 4), 0)
-        invalid = ([], [mem], [g(0), x(0)], [mem, g(0)],
+        invalid = ([], [mem], [g(0), x(0)], [mem, g(21)], [mem, O.imm(0)],
                    [mem, x(0), x(1)], [O.mem(PhysReg(RegClass.GPR, 20), 0), x(0)],
                    [O.mem(PhysReg(RegClass.GPR, 4), 1 << 31), x(0)])
         for layout in (_LINUX_LAYOUT, _MANTLEOS_LAYOUT):
