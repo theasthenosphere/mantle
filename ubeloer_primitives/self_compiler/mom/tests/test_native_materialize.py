@@ -4442,7 +4442,7 @@ int64_t qdot_table(uint64_t x_pack, int64_t bias) {
         bad_float_cases = [
             ("fadd_arity1", [Microop(MicroopKind.FADD, [xmm0]), Microop(MicroopKind.RET, [])], "expects 2 operands"),
             ("fsub_arity3", [Microop(MicroopKind.FSUB, [xmm0, xmm1, xmm2]), Microop(MicroopKind.RET, [])], "expects 2 operands"),
-            ("fmul_gpr", [Microop(MicroopKind.FMUL, [rax, xmm1]), Microop(MicroopKind.RET, [])], "Expected XMM operand"),
+            ("fmul_mixed", [Microop(MicroopKind.FMUL, [rax, xmm1]), Microop(MicroopKind.RET, [])], "Expected GPR operand"),
             ("fdiv_imm", [Microop(MicroopKind.FDIV, [xmm0, Operand.imm(1)]), Microop(MicroopKind.RET, [])], "Expected XMM operand"),
             ("fmov_xmm16", [Microop(MicroopKind.FMOV, [xmm16, xmm0]), Microop(MicroopKind.RET, [])], "XMM index out of range"),
             ("fcmp_gpr", [Microop(MicroopKind.FCMP, [xmm0, rax]), Microop(MicroopKind.RET, [])], "Expected XMM operand"),
