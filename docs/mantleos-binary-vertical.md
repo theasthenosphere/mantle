@@ -1895,3 +1895,18 @@ On 2026-12-30 the scratch-corrected public-seed kernel
 passed all three QEMU/KVM boots with exit 42 and zero faults. The probe
 exited 0. Logs are in
 `~/Workspace/scratch/2026-12-30_codex_os_r22/probe/`.
+
+### Empty stdin reads
+
+The process adapter supports Linux read(0, buffer, 0) by returning zero
+without accessing the buffer or entering the kernel. Other descriptors and
+nonzero reads trap. This does not provide stdin data or general read support.
+The path uses the shared syscall resume sequence to restore flags.
+
+Run `tools/probe_mantleos_read_empty_guest.py --os-root <os> --kernel
+<kernel.elf> --out <new-dir>` with clang. The probe checks zero-length reads
+with null, out-of-window and ordinary pointers, and rejects a nonzero read
+and an invalid descriptor at the decoded adapter trap. The 2026-12-30
+QEMU/KVM replay on the same scratch-corrected kernel passed three positive
+boots and two expected fault boots. The probe exited 0. Logs are in
+`~/Workspace/scratch/2026-12-30_codex_os_r22/read/`.

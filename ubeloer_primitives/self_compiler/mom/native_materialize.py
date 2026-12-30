@@ -2341,6 +2341,10 @@ def _emit_linux_process_syscall(buf: bytearray, layout: _MaterializeLayout) -> N
     buf.extend((0x48, 0x83, 0xF8, 0x14, 0x0F, 0x84))
     writev_fix = len(buf)
     buf.extend(b"\x00" * 4)
+    # Linux read (0) is supported only for an empty stdin request.
+    buf.extend((0x48, 0x85, 0xC0, 0x0F, 0x84))  # test rax,rax; je read_empty
+    read_fix = len(buf)
+    buf.extend(b"\x00" * 4)
     # cmp rax,1; je write; cmp rax,60; je exit; otherwise trap
     buf.extend((0x48, 0x83, 0xF8, 0x01, 0x0F, 0x84))
     write_fix = len(buf)
@@ -2395,8 +2399,17 @@ def _emit_linux_process_syscall(buf: bytearray, layout: _MaterializeLayout) -> N
     buf.append(0xE9)
     writev_resume_fix = len(buf)
     buf.extend(b"\x00" * 4)
+    read_empty_at = len(buf)
+    buf.extend((0x48, 0x85, 0xFF))  # test rdi,rdi: stdin only
+    reject_if(0x85)
+    buf.extend((0x48, 0x85, 0xD2))  # test rdx,rdx: zero length only
+    reject_if(0x85)
+    buf.extend((0x31, 0xC0, 0xE9))  # xor eax,eax; jmp shared resume
+    read_resume_fix = len(buf)
+    buf.extend(b"\x00" * 4)
     done_at = len(buf)
-    for pos, target in [(group_exit_fix, exit_at), (writev_fix, writev_at),
+    for pos, target in [(read_fix, read_empty_at), (read_resume_fix, write_resume_at),
+                        (group_exit_fix, exit_at), (writev_fix, writev_at),
                         (writev_resume_fix, write_resume_at), (empty_write_fix, write_resume_at),
                         (write_fix, write_at), (exit_fix, exit_at),
                         (resume_fix, done_at), (done_fix, done_at)] + [
