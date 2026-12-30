@@ -24,3 +24,33 @@ pub fn format_f64_special(bits: u64, out: &mut [u8; 5]) -> usize {
     }
     0
 }
+
+// Decode the binary64 inputs used by fmt_f64_bits in the pinned C source.
+// Source: emit/runtime/fmt_f64_shortest.c, SHA-256
+// d33b588fb7b1c437f77ccc38ff4c94bd57c6943a45d2c8078f93005a0c2ec9e1.
+// Return 0 for zero, 1 for finite nonzero, 2 for infinity, 3 for NaN.
+// Output fields are sign, significand, exponent biased by 1074, and the
+// asymmetric lower-bound flag. The unsigned exponent is meaningful for
+// finite nonzero values only. Signed zeros and NaNs retain their sign.
+pub fn binary64_format_parts(bits: u64, fields: &mut [u64; 4]) -> u32 {
+    let sign = bits >> 63u64;
+    let be = (bits >> 52u64) & 2047u64;
+    let frac = bits & 0x000fffffffffffffu64;
+    fields[0] = sign;
+    fields[1] = 0u64;
+    fields[2] = 0u64;
+    fields[3] = 0u64;
+    if be == 2047u64 {
+        if frac == 0u64 { return 2u32; }
+        return 3u32;
+    }
+    if be == 0u64 {
+        if frac == 0u64 { return 0u32; }
+        fields[1] = frac;
+        return 1u32;
+    }
+    fields[1] = frac | (1u64 << 52u64);
+    fields[2] = be - 1u64;
+    if frac == 0u64 && be > 1u64 { fields[3] = 1u64; }
+    1u32
+}
