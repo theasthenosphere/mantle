@@ -265,40 +265,14 @@ pub fn infer_q8_0_matmul(x: &Vec<f64>, w_q8: &Vec<u8>, n: usize, d: usize) -> Op
 // Mixed-precision Q8_0 matrix-vector multiply: y[0..d] = dequant(W_q8[d, n]) * x_f64[n].
 // Useful for high-precision activation dot products and differential verification.
 pub fn infer_q8_0_matmul_f64(x: &Vec<f64>, w_q8: &Vec<u8>, n: usize, d: usize) -> Option<Vec<f64>> {
-    if n == 0 || n % 32 != 0 || n > (16777216 / 34) * 32 || d == 0 || x.len() != n {
+    if n == 0 || n % 32 != 0 || n > (16777216 / 34) * 32 || d == 0 {
         return None;
     }
-    let nb: usize = n / 32;
-    let row_bytes: usize = nb * 34;
+    let row_bytes: usize = (n / 32) * 34;
     if d > 16777216 / row_bytes || w_q8.len() != d * row_bytes {
         return None;
     }
-    let mut out: Vec<f64> = Vec::new();
-    let mut r: usize = 0;
-    while r < d {
-        let row_off: usize = r * row_bytes;
-        let mut sum: f64 = 0.0;
-        let mut blk: usize = 0;
-        while blk < nb {
-            let bo: usize = row_off + blk * 34;
-            let dw: f64 = match infer_f16_bits_to_f64(q8_0_u16_le(w_q8, bo)) {
-                Some(v) => v,
-                None => { return None; },
-            };
-            let xb: usize = blk * 32;
-            let mut bsum: f64 = 0.0;
-            let mut k: usize = 0;
-            while k < 32 {
-                bsum = bsum + (q8_0_i8(w_q8[bo + 2 + k]) as f64) * x[xb + k];
-                k = k + 1;
-            }
-            sum = sum + dw * bsum;
-            blk = blk + 1;
-        }
-        out.push(sum);
-        r = r + 1;
-    }
-    Some(out)
+    infer_q8_0_matmul_f64_slice(x, w_q8, 0, n, d)
 }
 
 // Mixed-precision matrix-vector multiply from a packed Q8_0 buffer. The offset
@@ -314,6 +288,11 @@ pub fn infer_q8_0_matmul_f64_slice(x: &Vec<f64>, w_q8: &Vec<u8>, w_byte_off: usi
         return None;
     }
     if d * row_bytes > w_q8.len() - w_byte_off { return None; }
+    let mut i: usize = 0;
+    while i < n {
+        if x[i] - x[i] != 0.0 { return None; }
+        i = i + 1;
+    }
     let mut out: Vec<f64> = Vec::new();
     let mut r: usize = 0;
     while r < d {
@@ -335,6 +314,7 @@ pub fn infer_q8_0_matmul_f64_slice(x: &Vec<f64>, w_q8: &Vec<u8>, w_byte_off: usi
             sum = sum + dw * bsum;
             blk = blk + 1;
         }
+        if sum - sum != 0.0 { return None; }
         out.push(sum);
         r = r + 1;
     }
