@@ -1732,9 +1732,21 @@ def _encode_function(
                 raise MaterializeError(f"{fn.name}@{mop_idx}: FSTORE expects memory and XMM operands")
             base, disp = ops[0].value
             base_idx = _check_mem_base(base, f"{fn.name}@{mop_idx} FSTORE")
-            src_x = _check_xmm(ops[1])
             if not isinstance(disp, int) or not -(1 << 31) <= disp < (1 << 31):
                 raise MaterializeError(f"{fn.name}@{mop_idx}: FSTORE displacement out of range")
+            # Bytecode lowering keeps f64 bits in GPRs. Store those bits
+            # directly, including when either operand is a virtual GPR.
+            if (ops[1].tag == "reg" and isinstance(ops[1].value, PhysReg)
+                    and ops[1].value.cls is RegClass.GPR):
+                src = _check_gpr(ops[1])
+                vmap, rplan = _resolve_regs(buf, [base_idx, src], [])
+                hb, hs = vmap.get(base_idx, base_idx), vmap.get(src, src)
+                buf.append(_rex(w=1, r=(hs >> 3), b=(hb >> 3)))
+                buf.append(0x89)
+                _emit_mem_modrm(buf, hs, hb, disp)
+                _finish_regs(buf, rplan)
+                continue
+            src_x = _check_xmm(ops[1])
             vmap, rplan = _resolve_regs(buf, [base_idx], [])
             hb = vmap.get(base_idx, base_idx)
             # MOVSD m64, xmm preserves flags and writes exactly eight bytes.
