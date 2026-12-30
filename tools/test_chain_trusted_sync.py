@@ -140,7 +140,7 @@ def main():
         for local, terminal, expected in (("x" * 64, trusted, 51),
                                           (local_digest, "x" * 64, 51),
                                           ("0" * 64, trusted, 53)):
-            result = subprocess.run([str(node), "resume-trusted", "0", str(resumed), local, terminal],
+            result = subprocess.run([str(node), "resume-trusted", "12345", str(resumed), local, terminal],
                                     capture_output=True, timeout=10)
             if result.returncode != expected or resumed.read_text() != local_checkpoint.hex():
                 raise RuntimeError("Invalid resume anchors changed the checkpoint")
@@ -150,7 +150,7 @@ def main():
         result = sync_from_peer(node, corrupt, destination, trusted)
         if result.returncode == 0 or destination.read_bytes() != b"existing checkpoint":
             raise RuntimeError("Corrupt signature changed the checkpoint")
-        result = subprocess.run([str(node), "sync-trusted", "0", str(destination), "x" * 64],
+        result = subprocess.run([str(node), "sync-trusted", "12345", str(destination), "x" * 64],
                                 capture_output=True, timeout=10)
         if result.returncode != 51 or destination.read_bytes() != b"existing checkpoint":
             raise RuntimeError("Malformed trusted digest was not rejected")
