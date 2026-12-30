@@ -39,6 +39,30 @@ def source():
             body.append(f"if out[{i}] != out[{i}] || out[{i}] < {value-1e-10:.12f} || out[{i}] > {value+1e-10:.12f} {{ return false; }}")
         body += ["}, None => { return false; }, }", "}"]
         checks.append("\n".join(body))
+    # Cancellation in a score and in the weighted value sum are independent
+    # cases. Use fsum to retain the low-order term in the reference.
+    for q, k, v, dim in [
+        ([0., 0., 0., 1., 1., 1.], [1e16, 1., -1e16, 0., 0., 0.],
+         [1., 1., 1., 0., 0., 0.], 3),
+        ([0., 0., 0.], [0., 0., 0.], [1e16, 3., -1e16], 1),
+    ]:
+        expected = []
+        for t in range(len(q) // dim):
+            scores = [math.fsum(q[t * dim + c] * k[j * dim + c]
+                                for c in range(dim)) / math.sqrt(dim)
+                      for j in range(t + 1)]
+            exps = [math.exp(s - max(scores)) for s in scores]
+            probs = [e / math.fsum(exps) for e in exps]
+            expected.extend(math.fsum(probs[j] * v[j * dim + c] for j in range(t + 1))
+                            for c in range(dim))
+        body = ["{", vec("q", list(map(repr, q))), vec("k", list(map(repr, k))),
+                vec("v", list(map(repr, v))),
+                f"match native_inference::infer_causal_attention(&q, &k, &v, {dim}) {{",
+                f"Some(out) => {{ if out.len() != {len(expected)} {{ return false; }}"]
+        for i, value in enumerate(expected):
+            body.append(f"if out[{i}] != out[{i}] || out[{i}] < {value-1e-10:.12f} || out[{i}] > {value+1e-10:.12f} {{ return false; }}")
+        body += ["}, None => { return false; }, }", "}"]
+        checks.append("\n".join(body))
     return "fn check() -> bool {\n" + "\n".join(checks) + """
 let zero: f64 = 0.0;
 let mut q: Vec<f64> = Vec::new(); q.push(1.0); q.push(2.0);

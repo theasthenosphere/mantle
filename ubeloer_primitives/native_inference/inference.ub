@@ -179,6 +179,14 @@ pub fn infer_mlp(x: &Vec<f64>, w1: &Vec<f64>, b1: &Vec<f64>,
     }
 }
 
+// Neumaier residual for an addition. A nonfinite intermediate propagates
+// through the correction and is rejected when the result is consumed.
+fn infer_sum_residual(sum: f64, term: f64, next: f64) -> f64 {
+    let abs_sum: f64 = if sum < 0.0 { -sum } else { sum };
+    let abs_term: f64 = if term < 0.0 { -term } else { term };
+    if abs_sum >= abs_term { (sum - next) + term } else { (term - next) + sum }
+}
+
 // Single-head causal scaled dot-product attention. Q, K and V are
 // row-major [tokens, dim]. Returns None for invalid shapes or nonfinite inputs
 // and results. All entries are checked, including causally masked entries.
@@ -204,12 +212,16 @@ pub fn infer_causal_attention(q: &Vec<f64>, k: &Vec<f64>, v: &Vec<f64>,
         let mut j: usize = 0;
         while j <= t {
             let mut dot: f64 = 0.0;
+            let mut correction: f64 = 0.0;
             let mut c: usize = 0;
             while c < dim {
-                dot = dot + q[t * dim + c] * k[j * dim + c];
+                let term: f64 = q[t * dim + c] * k[j * dim + c];
+                let next: f64 = dot + term;
+                correction = correction + infer_sum_residual(dot, term, next);
+                dot = next;
                 c = c + 1;
             }
-            scores.push(dot / scale);
+            scores.push((dot + correction) / scale);
             j = j + 1;
         }
         match infer_softmax(&scores) {
@@ -217,11 +229,16 @@ pub fn infer_causal_attention(q: &Vec<f64>, k: &Vec<f64>, v: &Vec<f64>,
                 let mut c: usize = 0;
                 while c < dim {
                     let mut sum: f64 = 0.0;
+                    let mut correction: f64 = 0.0;
                     let mut n: usize = 0;
                     while n <= t {
-                        sum = sum + probs[n] * v[n * dim + c];
+                        let term: f64 = probs[n] * v[n * dim + c];
+                        let next: f64 = sum + term;
+                        correction = correction + infer_sum_residual(sum, term, next);
+                        sum = next;
                         n = n + 1;
                     }
+                    sum = sum + correction;
                     if sum - sum != 0.0 { return None; }
                     output.push(sum);
                     c = c + 1;
@@ -665,15 +682,19 @@ pub fn infer_cached_stack_step(x: &Vec<f64>, weights: &Vec<f64>,
                     // Scaling uses the same approximation as the full attention path.
                     while t <= past {
                         let mut dot: f64 = 0.0;
+                        let mut correction: f64 = 0.0;
                         let mut c: usize = 0;
                         while c < width {
                             let channel: usize = h * width + c;
                             let mut key: f64 = k[channel];
                             if t < past { key = cache_k[t * stride + layer * dim + channel]; }
-                            dot = dot + q[channel] * key;
+                            let term: f64 = q[channel] * key;
+                            let next: f64 = dot + term;
+                            correction = correction + infer_sum_residual(dot, term, next);
+                            dot = next;
                             c = c + 1;
                         }
-                        scores.push(dot / (width as f64).sqrt());
+                        scores.push((dot + correction) / (width as f64).sqrt());
                         t = t + 1;
                     }
                     match infer_softmax(&scores) {
@@ -682,14 +703,18 @@ pub fn infer_cached_stack_step(x: &Vec<f64>, weights: &Vec<f64>,
                             while j < width {
                                 let channel: usize = h * width + j;
                                 let mut value: f64 = 0.0;
+                                let mut correction: f64 = 0.0;
                                 let mut p: usize = 0;
                                 while p <= past {
                                     let mut element: f64 = v[channel];
                                     if p < past { element = cache_v[p * stride + layer * dim + channel]; }
-                                    value = value + prob[p] * element;
+                                    let term: f64 = prob[p] * element;
+                                    let next: f64 = value + term;
+                                    correction = correction + infer_sum_residual(value, term, next);
+                                    value = next;
                                     p = p + 1;
                                 }
-                                attention.push(value);
+                                attention.push(value + correction);
                                 j = j + 1;
                             }
                         },
