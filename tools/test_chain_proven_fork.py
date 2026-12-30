@@ -7,7 +7,7 @@ import tempfile
 
 from build_native_modules import bundle
 from test_native_modules import vec, words
-from test_chain_replay_ed25519 import block_hash, root
+from test_chain_replay_ed25519 import block_hash, record, root
 from test_chain_snapshot_range import digest, snapshot
 from test_chain_snapshot_supply import fixture
 from test_chain_replay_ed25519 import KEYS
@@ -23,6 +23,17 @@ def generate():
     # Only the work nonce differs. The transfer signature is unchanged.
     current_record = candidate[:16] + (124).to_bytes(8, "big") + candidate[24:216]
     final = snapshot(2, 102, final_head, final_balances, [1, 1, 0], registry)
+    # Two independently hashed, signed branches at equal height. Work nonces
+    # are outside the transfer signatures. Lexicographic digest order decides.
+    r2 = root([75, 15, 10], [1, 1, 0])
+    branches = []
+    for nonce in (123, 124):
+        h1 = block_hash(1, 101, nonce, parent, r1)
+        h2 = block_hash(2, 102, 456, h1, r2)
+        wire = (record(1, 101, nonce, parent, r1, 0, 1, 0, 25)
+                + record(2, 102, 456, h1, r2, 1, 2, 0, 10))
+        branches.append((h2, wire, snapshot(2, 102, h2, [75, 15, 10], [1, 1, 0], registry)))
+    winner, loser = sorted(branches, key=lambda branch: branch[0])
     return f"""
 fn run(a: &Vec<u8>, ad: &[u32; 8], c: &Vec<u8>, cd: &[u32; 8],
     cr: &Vec<u8>, fr: &Vec<u8>, supply: u64, ceiling: u64, step: u64,
@@ -48,6 +59,12 @@ fn main() -> i32 {{
     {vec("cr", [str(v)+"u8" for v in current_record], "u8")}
     {vec("fr", [str(v)+"u8" for v in candidate], "u8")}
     {vec("expected", [str(v)+"u8" for v in final], "u8")}
+    {vec("winning", [str(v)+"u8" for v in winner[1]], "u8")}
+    {vec("winning_tip", [str(v)+"u8" for v in winner[2]], "u8")}
+    {vec("losing", [str(v)+"u8" for v in loser[1]], "u8")}
+    {vec("losing_tip", [str(v)+"u8" for v in loser[2]], "u8")}
+    let winning_digest: [u32; 8] = {words(digest(winner[2]))};
+    let losing_digest: [u32; 8] = {words(digest(loser[2]))};
     let ad: [u32; 8] = {words(digest(ancestor))};
     let cd: [u32; 8] = {words(digest(current))};
     let wrong: [u32; 8] = [0u32; 8];
@@ -57,6 +74,25 @@ fn main() -> i32 {{
     if !run(&a, &ad, &c, &cd, &cr, &fr, 100, 102, 1, &target, &expected, true) {{ return 1; }}
     // The identical ancestor/current case needs no current-branch proof.
     if !run(&a, &ad, &a, &ad, &empty, &fr, 100, 102, 1, &target, &expected, true) {{ return 2; }}
+    if !run(&a, &ad, &losing_tip, &losing_digest, &losing, &winning, 100, 102, 1,
+            &target, &winning_tip, true) ||
+       !run(&a, &ad, &winning_tip, &winning_digest, &winning, &losing, 100, 102, 1,
+            &target, &losing_tip, false) {{ return 8; }}
+    // A truncated proof and an overlong proof must reject before replay.
+    let mut short: Vec<u8> = Vec::new();
+    let mut p: usize = 0;
+    while p < 431 {{ short.push(losing[p]); p = p + 1; }}
+    let mut long: Vec<u8> = Vec::new();
+    let mut b: usize = 0;
+    while b < 65 {{
+        p = 0;
+        while p < 216 {{ long.push(losing[p]); p = p + 1; }}
+        b = b + 1;
+    }}
+    if !run(&a, &ad, &losing_tip, &losing_digest, &short, &winning, 100, 102, 1,
+            &target, &winning_tip, false) ||
+       !run(&a, &ad, &losing_tip, &losing_digest, &long, &winning, 100, 102, 1,
+            &target, &winning_tip, false) {{ return 9; }}
     if !run(&a, &ad, &c, &cd, &empty, &fr, 100, 102, 1, &target, &expected, false) ||
        !run(&a, &ad, &a, &ad, &cr, &fr, 100, 102, 1, &target, &expected, false) ||
        !run(&a, &wrong, &c, &cd, &cr, &fr, 100, 102, 1, &target, &expected, false) ||

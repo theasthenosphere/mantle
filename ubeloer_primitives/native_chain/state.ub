@@ -1087,6 +1087,9 @@ pub fn chain_snapshot_adopt_fork_proven_supply_policy_ed25519(
     if native_ledger::ledger_equal(ancestor_digest, current_digest) {
         if current_records.len() != 0 { return None; }
     } else {
+        // Reject malformed proof lengths before hashing or loading a snapshot.
+        if current_records.len() < 216 || current_records.len() > 216 * 64 ||
+           current_records.len() % 216 != 0 { return None; }
         if !chain_verify_snapshot_range_supply_policy_ed25519(ancestor, ancestor_digest,
             current_digest, chain_id, target, current_records, expected_supply,
             max_timestamp, max_step) { return None; }
