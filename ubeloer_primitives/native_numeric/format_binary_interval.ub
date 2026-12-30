@@ -1,0 +1,89 @@
+// Construct the exact decimal rounding interval for a finite nonzero binary64.
+// The scale S means that each integer represents its value times 10^-S.
+// lo, center, hi are canonical least-significant-first decimal integers.
+// metadata contains their lengths, S, and the inclusive-bound flag.
+// Nonfinite values and zeros return 0 without modifying any output.
+// Port of the interval construction in the pinned fmt_f64_shortest.c.
+pub fn binary64_decimal_interval(bits: u64, center: &mut [u8; 1100],
+                                lo: &mut [u8; 1100], hi: &mut [u8; 1100],
+                                metadata: &mut [usize; 5]) -> u32 {
+    let mut parts: [u64; 4] = [0u64; 4];
+    if binary64_format_parts(bits, &mut parts) != 1u32 { return 0u32; }
+    let m = parts[1];
+    let biased = parts[2] as usize;
+    let mut n: [u8; 1100] = [0; 1100];
+    let mut h: [u8; 1100] = [0; 1100];
+    let mut nn = decimal_set_u64(&mut n, m);
+    let mut hn: usize = 1;
+    let mut scale: usize = 0;
+    if biased >= 1074 {
+        scale = 1;
+        hn = decimal_set_u64(&mut h, 5u64);
+        let mut i: usize = 1074;
+        while i < biased {
+            nn = decimal_mul_small(&mut n, nn, 2);
+            hn = decimal_mul_small(&mut h, hn, 2);
+            i = i + 1;
+        }
+        nn = decimal_mul_small(&mut n, nn, 10);
+    } else {
+        scale = 1075 - biased;
+        nn = decimal_mul_small(&mut n, nn, 2);
+        hn = decimal_set_u64(&mut h, 1u64);
+        let mut i: usize = 0;
+        while i < scale {
+            nn = decimal_mul_small(&mut n, nn, 5);
+            hn = decimal_mul_small(&mut h, hn, 5);
+            i = i + 1;
+        }
+    }
+    let mut hl: [u8; 1100] = [0; 1100];
+    let mut hh: [u8; 1100] = [0; 1100];
+    let mut ln = hn;
+    let mut hh_n = hn;
+    let mut i: usize = 0;
+    while i < hn { hl[i] = h[i]; hh[i] = h[i]; i = i + 1; }
+    if parts[3] != 0u64 {
+        nn = decimal_mul_small(&mut n, nn, 10);
+        ln = decimal_mul_small(&mut hl, ln, 5);
+        hh_n = decimal_mul_small(&mut hh, hh_n, 10);
+        scale = scale + 1;
+    }
+    let low_n = decimal_sub(lo, &n, nn, &hl, ln);
+    let high_n = decimal_add(hi, &n, nn, &hh, hh_n);
+    i = 0;
+    while i < 1100 { center[i] = n[i]; i = i + 1; }
+    metadata[0] = nn;
+    metadata[1] = low_n;
+    metadata[2] = high_n;
+    metadata[3] = scale;
+    metadata[4] = (1u64 - (m & 1u64)) as usize;
+    1u32
+}
+
+// Bounded native composition of the special, interval, selection and layout
+// stages. Output is NUL terminated; bytes after the terminator are preserved.
+// This helper is not connected to the compiler runtime or string allocation ABI.
+pub fn format_binary64_decimal(bits: u64, out: &mut [u8; 1410]) -> usize {
+    let mut special: [u8; 5] = [0; 5];
+    let sn = format_f64_special(bits, &mut special);
+    if sn != 0 {
+        let mut i: usize = 0;
+        while i <= sn { out[i] = special[i]; i = i + 1; }
+        return sn;
+    }
+    let mut center: [u8; 1100] = [0; 1100];
+    let mut lo: [u8; 1100] = [0; 1100];
+    let mut hi: [u8; 1100] = [0; 1100];
+    let mut meta: [usize; 5] = [0; 5];
+    if binary64_decimal_interval(bits, &mut center, &mut lo, &mut hi, &mut meta) != 1u32 {
+        return 0;
+    }
+    let mut digits: [u8; 1100] = [0; 1100];
+    let mut shift: [usize; 1] = [0; 1];
+    let n = decimal_shortest_interval(&mut digits, &mut shift, &center, meta[0],
+                                      &lo, meta[1], &hi, meta[2], meta[4] != 0);
+    if n == 0 { return 0; }
+    let exp = (shift[0] as i32) - (meta[3] as i32);
+    format_decimal_digits(&digits, n, exp, (bits >> 63u64) != 0u64, out)
+}
