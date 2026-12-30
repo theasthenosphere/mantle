@@ -8,6 +8,7 @@ import unittest
 
 from ubeloer_primitives.self_compiler.codegen.bytecode import Instruction, Opcode
 from ubeloer_primitives.self_compiler.mom.interpreter import MicroopInterpreter, MicroopRuntimeError
+from ubeloer_primitives.self_compiler.mom.indirect_targets import address_taken_functions
 from ubeloer_primitives.self_compiler.mom.microop import (
     CC_EQ, DataSegment, Microop, MicroopCrate, MicroopFn, MicroopKind as K,
     MicroopModule, Operand as O, PhysReg, RegClass, Target,
@@ -29,6 +30,44 @@ def crate(main, *others):
 
 
 class NativeIndirectTests(unittest.TestCase):
+    @unittest.skipUnless(platform.machine() == "x86_64", "requires x86-64")
+    def test_many_untaken_functions_do_not_expand_dispatch(self):
+        main = MicroopFn(name="main", microops=[
+            Microop(K.LEA_SYM, [g(16), O.sym_ref("leaf")]),
+            Microop(K.CALL_INDIRECT, [g(16)]), Microop(K.RET, []),
+        ])
+        leaf = MicroopFn(name="leaf", microops=[
+            Microop(K.LOAD_IMM, [g(0), O.imm(42)]), Microop(K.RET, []),
+        ])
+        unused = [MicroopFn(name=f"unused{i}", microops=[Microop(K.RET, [])]) for i in range(40)]
+        c = crate(main, leaf, *unused)
+        self.assertEqual(address_taken_functions(c.modules[0].functions, {}), ("leaf",))
+        self.assertEqual(MicroopInterpreter().run(c, "main", []), 42)
+        self.assertEqual(_run_materialized_native(c, "main", []), 42)
+
+    def test_address_taken_limit_and_shadowing(self):
+        leaves = [MicroopFn(name=f"f{i}", microops=[Microop(K.RET, [])]) for i in range(33)]
+        main = MicroopFn(name="main", microops=[
+            *(Microop(K.LEA_SYM, [g(16), O.sym_ref(fn.name)]) for fn in leaves),
+            Microop(K.CALL_INDIRECT, [g(16)]), Microop(K.RET, []),
+        ])
+        self.assertEqual(len(address_taken_functions([main, *leaves], {})), 33)
+        self.assertEqual(len(address_taken_functions([main, *leaves], {"f0"})), 32)
+        c = crate(main, *leaves)
+        with self.assertRaisesRegex(MaterializeError, "bounded"):
+            materialize_crate_to_elf64(c, "main", [])
+        with self.assertRaisesRegex(MicroopRuntimeError, "bounded"):
+            MicroopInterpreter().run(c, "main", [])
+
+    def test_oracle_rejects_untaken_function_address(self):
+        main = MicroopFn(name="main", microops=[
+            Microop(K.CALL_INDIRECT, [g(7)]), Microop(K.RET, []),
+        ])
+        # The oracle's first synthetic function address is not callable unless
+        # some LEA_SYM in the crate materializes it.
+        with self.assertRaisesRegex(MicroopRuntimeError, "address-taken"):
+            MicroopInterpreter().run(crate(main), "main", [0x700000000000])
+
     def test_rejects_invalid_targets_and_operands(self):
         for operands in ([], [g(4)], [g(21)], [O.imm(0)], [g(0), g(1)]):
             fn = MicroopFn(name="f", microops=[Microop(K.CALL_INDIRECT, operands), Microop(K.RET, [])])

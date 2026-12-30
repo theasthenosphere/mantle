@@ -32,6 +32,7 @@ import struct
 from typing import Dict, List, Optional, Tuple
 
 from ubeloer_primitives.self_compiler.mom.alloca_contract import allocation_contract
+from ubeloer_primitives.self_compiler.mom.indirect_targets import address_taken_functions
 from ubeloer_primitives.self_compiler.mom.static_symbols import static_initializers
 from ubeloer_primitives.self_compiler.mom.linux_writev import WRITEV_BODY
 from ubeloer_primitives.self_compiler.mom import microop as _microop_mod
@@ -828,6 +829,7 @@ def _encode_function(
     data_base: Optional[int] = None,
     data_size: int = 0,
     extern_addrs: Optional[Dict[str, int]] = None,
+    indirect_targets: Optional[Tuple[str, ...]] = None,
 ) -> Tuple[bytes, List[Tuple[int, str]]]:
     """Encode one MOM MicroopFn to native x86-64 bytes.
 
@@ -2313,10 +2315,14 @@ def _encode_function(
             src = _check_gpr(ops[0])
             if src == 4:
                 raise MaterializeError(f"{fn.name}@{mop_idx}: CALL_INDIRECT cannot use RSP")
-            targets = list(fn_ids_to_name.values())
-            if not 1 <= len(targets) <= 32 or sum(
-                    m.kind is MicroopKind.CALL_INDIRECT for m in fn.microops) > 64:
+            targets = tuple(fn_ids_to_name.values()) if indirect_targets is None else indirect_targets
+            if (len(targets) > 32 or len(set(targets)) != len(targets)
+                    or not set(targets).issubset(fn_ids_to_name.values()) or sum(
+                    m.kind is MicroopKind.CALL_INDIRECT for m in fn.microops) > 64):
                 raise MaterializeError(f"{fn.name}@{mop_idx}: indirect dispatch exceeds bounded function/site limit")
+            if not targets:
+                buf.extend((0x0F, 0x0B))  # No address-taken functions can be called.
+                continue
             # Validate the opaque target against this module's function entries.
             # Restore registers and incoming flags before the selected call,
             # so the callee observes the same state as CALL_DIRECT.
@@ -2776,6 +2782,7 @@ def materialize_crate_to_elf64(
             data_bytes.extend(struct.pack("<Q", value & 0xFFFFFFFFFFFFFFFF))
         data_bytes = bytes(data_bytes)
     code_blob = bytearray(start_stub)
+    indirect_targets = address_taken_functions(mod.functions, statics)
     fn_offsets: Dict[str, int] = {}
     all_call_fixups: List[Tuple[int, str]] = [(start_call_pos, entry)]
 
@@ -2786,7 +2793,8 @@ def materialize_crate_to_elf64(
         fn_off = len(code_blob)
         fn_offsets[fn.name] = fn_off
         fn_bytes, fn_calls = _encode_function(fn, fn_ids_to_name, layout=layout,
-                                              data_base=data_base, data_size=original_data_size, extern_addrs=extern_addrs)
+                                              data_base=data_base, data_size=original_data_size, extern_addrs=extern_addrs,
+                                              indirect_targets=indirect_targets)
         for rel_off, callee in fn_calls:
             all_call_fixups.append((fn_off + rel_off, callee))
         code_blob.extend(fn_bytes)

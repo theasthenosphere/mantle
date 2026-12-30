@@ -37,6 +37,7 @@ if _DIRECTIVES_DIR not in sys.path:
     sys.path.insert(0, _DIRECTIVES_DIR)
 
 from ubeloer_primitives.self_compiler.mom.alloca_contract import allocation_contract
+from ubeloer_primitives.self_compiler.mom.indirect_targets import address_taken_functions
 from ubeloer_primitives.self_compiler.mom.static_symbols import static_initializers
 from ubeloer_primitives.self_compiler.mom.microop import (
     FS_TLS_BASE, GS_TLS_BASE, TLS_REGION_SIZE,
@@ -154,6 +155,7 @@ class MicroopInterpreter:
         self._fn_table: Dict[str, Tuple[MicroopFn, str]] = {}
         self._fn_addrs: Dict[str, int] = {}
         self._fn_by_addr: Dict[int, Tuple[MicroopFn, str]] = {}
+        self._indirect_addrs: set[int] = set()
         # What: Function table by index within module.
         self._fn_by_idx: Dict[int, Tuple[MicroopFn, str]] = {}
         # What: Call stack.
@@ -223,6 +225,7 @@ class MicroopInterpreter:
         self._fn_table.clear()
         self._fn_addrs.clear()
         self._fn_by_addr.clear()
+        self._indirect_addrs.clear()
         self._fn_by_idx.clear()
         self._call_stack.clear()
         self._locals.clear()
@@ -279,6 +282,10 @@ class MicroopInterpreter:
             addr = 0x700000000000 + i * 16
             self._fn_addrs[name] = addr
             self._fn_by_addr[addr] = target
+        functions = [fn for mod in crate.modules for fn in mod.functions]
+        self._indirect_addrs = {
+            self._fn_addrs[name] for name in address_taken_functions(functions, self._externs)
+        }
 
     def _execute_fn(self, fn: MicroopFn, mod_name: str) -> int:
         """Execute with bounded, frame-scoped allocations."""
@@ -1401,6 +1408,11 @@ class MicroopInterpreter:
                     or not 0 <= ops[0].value.idx <= 20 or ops[0].value.idx == 4):
                 raise MicroopRuntimeError("CALL_INDIRECT requires a non-RSP GPR")
             address = self._read_gpr(ops[0].value)
+            if len(self._indirect_addrs) > 32 or sum(
+                    m.kind is MicroopKind.CALL_INDIRECT for m in fn.microops) > 64:
+                raise MicroopRuntimeError("indirect dispatch exceeds bounded function/site limit")
+            if address not in self._indirect_addrs:
+                raise MicroopRuntimeError("CALL_INDIRECT target is not an address-taken function")
             target = self._fn_by_addr.get(address)
             if target is None:
                 raise MicroopRuntimeError("CALL_INDIRECT target is not a declared function")
