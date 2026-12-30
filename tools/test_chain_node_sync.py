@@ -131,6 +131,21 @@ def main():
         subprocess.run([str(args.compiler.resolve()), str(source), str(node)],
                        check=True, timeout=120)
         node.chmod(0o700)
+        # Invalid endpoints must be rejected before opening sockets or writing files.
+        port_checkpoint = folder / "port.ckpt"
+        port_checkpoint.write_bytes(b"existing checkpoint")
+        for port in ("", "0", "65536", "999999999999999999999999", "-1", "+1", "12x", " 80", "80 "):
+            for mode in ("serve", "sync", "sync-trusted", "resume", "resume-trusted"):
+                result = subprocess.run([str(node), mode, port, str(port_checkpoint), "invalid", "invalid"],
+                                        capture_output=True, timeout=5)
+                if result.returncode != 3 or port_checkpoint.read_bytes() != b"existing checkpoint":
+                    raise RuntimeError(f"Invalid port {port!r} reached {mode}")
+        for port in ("1", "65535"):
+            # A bad digest stops execution before any connection attempt.
+            result = subprocess.run([str(node), "sync-trusted", port, str(port_checkpoint), "invalid"],
+                                    capture_output=True, timeout=5)
+            if result.returncode != 51 or port_checkpoint.read_bytes() != b"existing checkpoint":
+                raise RuntimeError(f"Valid boundary port {port} was rejected")
         served, synced = folder / "served.ckpt", folder / "synced.ckpt"
         port = free_port()
         proc = run_server(node, port, served)
@@ -218,7 +233,7 @@ def main():
         ):
             destination = folder / f"{name}.ckpt"
             destination.write_text(contents)
-            result = subprocess.run([str(node), "resume", "0", str(destination), trusted],
+            result = subprocess.run([str(node), "resume", "1", str(destination), trusted],
                                     capture_output=True, timeout=60)
             if result.returncode not in (51, 52, 53) or destination.read_text() != contents:
                 raise RuntimeError(f"{name} local checkpoint was not rejected safely")
@@ -226,7 +241,7 @@ def main():
         # A FIFO without a writer must be rejected without blocking in open.
         fifo = folder / "checkpoint.fifo"
         os.mkfifo(fifo)
-        result = subprocess.run([str(node), "resume", "0", str(fifo),
+        result = subprocess.run([str(node), "resume", "1", str(fifo),
                                  hashlib.sha256(height1).hexdigest()],
                                 capture_output=True, timeout=3)
         if result.returncode != 52 or not fifo.is_fifo():

@@ -9,18 +9,19 @@
 //   node_cli sync  <port> <ckpt_file>
 use std::alloc;
 
-fn parse_usize(s: &str) -> usize {
+fn parse_port(s: &str) -> Option<usize> {
+    if s.len() == 0 || s.len() > 5 { return None; }
     let bytes = s.as_bytes();
     let mut val: usize = 0;
     let mut i: usize = 0;
     while i < s.len() {
         let b: u8 = bytes[i];
-        if b >= 48u8 && b <= 57u8 {
-            val = val * 10 + ((b - 48u8) as usize);
-        }
+        if b < 48u8 || b > 57u8 { return None; }
+        val = val * 10 + ((b - 48u8) as usize);
         i = i + 1;
     }
-    val
+    if val == 0 || val > 65535 { return None; }
+    Some(val)
 }
 
 fn push_u64_be(out: &mut Vec<u8>, v: u64) {
@@ -453,7 +454,7 @@ fn main() -> i32 {
         return 1;
     }
     let mode = args[1].as_str();
-    let port: usize = parse_usize(args[2].as_str());
+    let port: usize = match parse_port(args[2].as_str()) { Some(p) => p, None => { return 3; }, };
     let ckpt = args[3].as_str();
     if mode == "serve" { return run_serve(port, ckpt); }
     if mode == "sync" {
