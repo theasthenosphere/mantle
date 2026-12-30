@@ -1,3 +1,35 @@
+// Multiply an interval-construction integer by 2^exponent or 5^exponent.
+// The caller supplies canonical digits and a bound proven by the binary64
+// interval construction. Each chunk is at most 5^10, so digit * factor +
+// carry is at most 10 * 5^10 - 1 and fits in u32. Intermediate magnitudes
+// grow monotonically and fit in the same buffer as the final result.
+fn interval_mul_power(digits: &mut [u8; 1100], len: usize, base: u32,
+                      exponent: usize) -> usize {
+    let mut n = len;
+    let mut remaining = exponent;
+    while remaining > 0 {
+        let count = if remaining > 10 { 10 } else { remaining };
+        let mut factor: u32 = 1;
+        let mut j: usize = 0;
+        while j < count { factor = factor * base; j = j + 1; }
+        let mut carry: u32 = 0;
+        let mut i: usize = 0;
+        while i < n {
+            let v = (digits[i] as u32) * factor + carry;
+            digits[i] = (v % 10) as u8;
+            carry = v / 10;
+            i = i + 1;
+        }
+        while carry != 0 {
+            digits[n] = (carry % 10) as u8;
+            n = n + 1;
+            carry = carry / 10;
+        }
+        remaining = remaining - count;
+    }
+    n
+}
+
 // Construct the exact decimal rounding interval for a finite nonzero binary64.
 // The scale S means that each integer represents its value times 10^-S.
 // lo, center, hi are canonical least-significant-first decimal integers.
@@ -19,23 +51,15 @@ pub fn binary64_decimal_interval(bits: u64, center: &mut [u8; 1100],
     if biased >= 1074 {
         scale = 1;
         hn = decimal_set_u64(&mut h, 5u64);
-        let mut i: usize = 1074;
-        while i < biased {
-            nn = decimal_mul_small(&mut n, nn, 2);
-            hn = decimal_mul_small(&mut h, hn, 2);
-            i = i + 1;
-        }
+        nn = interval_mul_power(&mut n, nn, 2, biased - 1074);
+        hn = interval_mul_power(&mut h, hn, 2, biased - 1074);
         nn = decimal_mul_small(&mut n, nn, 10);
     } else {
         scale = 1075 - biased;
         nn = decimal_mul_small(&mut n, nn, 2);
         hn = decimal_set_u64(&mut h, 1u64);
-        let mut i: usize = 0;
-        while i < scale {
-            nn = decimal_mul_small(&mut n, nn, 5);
-            hn = decimal_mul_small(&mut h, hn, 5);
-            i = i + 1;
-        }
+        nn = interval_mul_power(&mut n, nn, 5, scale);
+        hn = interval_mul_power(&mut h, hn, 5, scale);
     }
     let mut hl: [u8; 1100] = [0; 1100];
     let mut hh: [u8; 1100] = [0; 1100];

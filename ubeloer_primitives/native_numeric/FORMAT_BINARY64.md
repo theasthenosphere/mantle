@@ -20,7 +20,20 @@ adjacent IEEE encodings, and compares the complete output buffer and length
 to the compiled C formatter. It includes deterministic random bit patterns,
 subnormals, exponent boundaries, signed zeros and nonfinite values.
 
+Interval construction scales decimal integers in chunks of up to ten powers
+of 2 or 5. The largest per-digit intermediate is (10 × 5^{10} - 1), which
+fits in a u32. Low-exponent values are bounded by
+(2^{54} × 5^{1075} × 10), at most 769 decimal digits. High-exponent values
+are bounded by (2^{1024} × 100), at most 311 digits. Both fit the 1,100-digit
+buffers, and intermediate magnitudes grow monotonically.
+
 Run `python3 tools/test_native_format_binary_interval.py --compiler PATH`
 with the native compiler seed and a C compiler available. This is a bounded
 native helper test. The compiler's runtime formatter, string allocation ABI,
 performance and exhaustive binary64 coverage remain unverified by this test.
+
+For a local interval-only timing comparison, run
+`python3 tools/bench_native_format_interval.py --compiler PATH --baseline REV`.
+The benchmark alternates five runs of each version using the same compiler and
+inputs. It checks a small checksum and includes process startup in the timings.
+The C and Fraction oracle tests provide the correctness checks.

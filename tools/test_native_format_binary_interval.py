@@ -30,6 +30,14 @@ CASES = [
 # Deterministic sample of exponent, mantissa and sign combinations.
 _rng = random.Random(0xdec1a1)
 CASES.extend(_rng.getrandbits(64) for _ in range(64))
+# Exercise both sides of the 10-power chunk boundaries in interval scaling.
+# Include exact powers of two (asymmetric bounds), odd significands, and both
+# signs. The Fraction oracle derives bounds from adjacent encodings.
+for power in (0, 1, 9, 10, 11, 19, 20, 21, 100, 1022):
+    for be in (1075 + power, 1076 - power):
+        if 1 <= be <= 2046:
+            CASES.extend((be << 52, (1 << 63) | (be << 52) | 1))
+CASES.extend((0x0000000000000003, 0x800fffffffffffff))
 
 
 def value(bits):
