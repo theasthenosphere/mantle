@@ -85,6 +85,45 @@ def _run_materialized_native(crate: MicroopCrate, entry: str, args: list[int]) -
 
 
 class NativeMaterializeTests(unittest.TestCase):
+    def test_direct_virtual_mov_layout_and_size(self) -> None:
+        from ubeloer_primitives.self_compiler.mom import native_materialize as native
+
+        reg = lambda i: Operand.reg(PhysReg(RegClass.GPR, i))
+        fn = MicroopFn(name="moves", microops=[
+            Microop(MicroopKind.MOV_R, [reg(20), reg(11)]),
+            Microop(MicroopKind.MOV_R, [reg(10), reg(20)]),
+            Microop(MicroopKind.MOV_R, [reg(20), reg(20)]),
+            Microop(MicroopKind.RET, []),
+        ])
+        for layout in (native._LINUX_LAYOUT, native._MANTLEOS_LAYOUT):
+            code, _ = native._encode_function(fn, {}, layout)
+            self.assertEqual(len(code), 17)  # two 8-byte transfers and RET
+            address = layout.scratch_addr(20)
+            self.assertEqual(struct.unpack_from("<I", code, 4)[0], address)
+            self.assertEqual(struct.unpack_from("<I", code, 12)[0], address)
+
+    def test_direct_virtual_mov_rsp_and_flags_parity(self) -> None:
+        reg = lambda i: Operand.reg(PhysReg(RegClass.GPR, i))
+        fn = MicroopFn(name="moves", microops=[
+            Microop(MicroopKind.CMP_R, [reg(7), Operand.imm(0), Operand.imm(64)]),
+            Microop(MicroopKind.MOV_R, [reg(20), reg(4)]),
+            Microop(MicroopKind.MOV_R, [reg(4), reg(20)]),
+            Microop(MicroopKind.MOV_R, [reg(16), reg(11)]),
+            Microop(MicroopKind.MOV_R, [reg(10), reg(16)]),
+            Microop(MicroopKind.MOV_R, [reg(17), reg(16)]),
+            Microop(MicroopKind.BR_IF, [Operand.label(9), Operand.cond(CC_EQ)]),
+            Microop(MicroopKind.LOAD_IMM, [reg(0), Operand.imm(1)]),
+            Microop(MicroopKind.RET, []),
+            Microop(MicroopKind.LOAD_IMM, [reg(0), Operand.imm(2)]),
+            Microop(MicroopKind.RET, []),
+        ])
+        crate = MicroopCrate(name="c", target=Target.X86_64Linux, modules=[
+            MicroopModule(name="m", functions=[fn], data_segment=DataSegment(data=b""))
+        ])
+        for arg, expected in ((0, 2), (1, 1)):
+            self.assertEqual(_run_materialized_native(crate, "moves", [arg]), expected)
+            self.assertEqual(run_dropin_crate(crate, "moves", [arg]), expected)
+
     def test_compact_mov_immediate_boundaries(self) -> None:
         from ubeloer_primitives.self_compiler.mom import native_materialize as native
 

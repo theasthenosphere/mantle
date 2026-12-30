@@ -841,6 +841,16 @@ def _encode_function(
         if k is MicroopKind.MOV_R:
             dst = _check_gpr(ops[0])
             src = _check_gpr(ops[1])
+            if dst == src:
+                continue
+            # A virtual GPR lives in the scratch bank. Direct transfers avoid
+            # saving a temporary hardware register around a simple MOV.
+            if dst >= 16 and src < 16:
+                _emit_mov_abs32_store(buf, layout.scratch_addr(dst), src)
+                continue
+            if src >= 16 and dst < 16:
+                _emit_mov_abs32_load(buf, dst, layout.scratch_addr(src))
+                continue
             vmap, rplan = _resolve_regs(buf, [src], [dst])
             _emit_mov_r64_r64(buf, vmap.get(dst, dst), vmap.get(src, src))
             _finish_regs(buf, rplan)
