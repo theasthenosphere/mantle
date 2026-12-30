@@ -12,7 +12,7 @@ def main():
     baseline = json.loads((ROOT/"ubeloer_primitives/native_surface_baseline.json").read_text())
     tests = "\n".join(p.read_text() for p in (
         ROOT/"tools/test_native_modules.py", ROOT/"tools/test_north_star_modules.py",
-        ROOT/"tools/test_north_star_extensions.py",
+        ROOT/"tools/test_north_star_extensions.py", ROOT/"tools/test_inference_topk.py",
     ))
     errors = []
     for name, files in modules.items():
