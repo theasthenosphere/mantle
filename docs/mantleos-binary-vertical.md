@@ -702,6 +702,31 @@ The pointer at `0x04100000` referred to the second array element at
 This covers a fixed address pointer in one static executable. Dynamic
 relocations and process startup remain outside the probe.
 
+### Guest execution with a relocated PE32+ pointer
+
+The opt-in probe builds a minimal PE32+ image with a DIR64 relocation for
+a pointer to an initialized data value. It checks the preferred-base pointer
+in the input and the rewritten pointer in the materialized writable load.
+The guest dereferences the pointer, updates the value and reads it back.
+
+```bash
+python3 tools/probe_mantleos_pe_reloc_guest.py \
+  --os-root /path/to/os --kernel /path/to/kernel.elf --out /path/to/new-run
+```
+
+On 2026-12-30 four QEMU/KVM boots passed with zero faults and successful
+shell challenges. Inputs 0, 25, -20 and 100 returned 17, 42, -3 and 117.
+The input pointer `0x140003008` was rewritten to `0x04100008`.
+The kernel SHA-256 was
+`d27d205f964f9c8c66f5802186c04ecf9cb6110baeddf3fb06d9b86c467ab80b`.
+The PE input SHA-256 was
+`0b3821a142c89a7e66ed196ae7c3d6f8a7772603d2750a21e9925e60eafc7710`.
+Reports and serial logs are in
+`~/Workspace/scratch/2026-12-30_codex_os-pe-reloc-guest/`.
+The fixture covers a single data pointer relocation and uses the materializer
+function harness. Imported functions and a Windows process startup are outside
+the probe.
+
 ### 2.2 Recorded Linux-compat admission experiment (local untracked, 2026-12-18)
 
 The local Mantle checkout also contains an untracked
