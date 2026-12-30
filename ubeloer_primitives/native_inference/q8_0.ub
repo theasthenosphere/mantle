@@ -449,7 +449,14 @@ pub fn infer_llama2_forward_q8_0(token: usize, pos: usize, cfg: &Vec<usize>,
     let kv_heads: usize = cfg[4];
     let vocab: usize = cfg[5];
     let seq_len: usize = cfg[6];
-    if token >= vocab || pos >= seq_len || dim % 32 != 0 || hidden % 32 != 0 {
+    let shared: usize = cfg[7];
+    // Match the parsed model limits before computing any products or divisions.
+    if dim == 0 || dim > 8192 || hidden == 0 || hidden > 32768 ||
+       layers == 0 || layers > 128 || heads == 0 || heads > dim ||
+       kv_heads == 0 || kv_heads > heads || vocab == 0 || vocab > 131072 ||
+       seq_len == 0 || seq_len > 8192 || shared > 1 { return None; }
+    if dim % heads != 0 || heads % kv_heads != 0 || (dim / heads) % 2 != 0 ||
+       token >= vocab || pos >= seq_len || dim % 32 != 0 || hidden % 32 != 0 {
         return None;
     }
 
@@ -471,6 +478,10 @@ pub fn infer_llama2_forward_q8_0(token: usize, pos: usize, cfg: &Vec<usize>,
     let off_w2_f: usize = off_w1_f + layers * dim * hidden;
     let off_w3_f: usize = off_w2_f + layers * hidden * dim;
     let off_rms_final: usize = off_w3_f + layers * dim * hidden;
+    let weight_count: usize = off_rms_final + dim;
+    if shared == 0 {
+        if weights.len() != weight_count + vocab * dim { return None; }
+    } else if weights.len() != weight_count { return None; }
 
     // Q8_0 byte offsets for linear projection matrices
     let dim_row_b: usize = (dim / 32) * 34;
@@ -498,6 +509,9 @@ pub fn infer_llama2_forward_q8_0(token: usize, pos: usize, cfg: &Vec<usize>,
     let eps: f64 = 0.00001;
     let inv_sqrt_hs: f64 = 1.0 / (head_size as f64).sqrt();
 
+    // Commit cache rows only after all projections and the output head succeed.
+    let mut pending_k: Vec<f64> = Vec::new();
+    let mut pending_v: Vec<f64> = Vec::new();
     let mut l: usize = 0;
     while l < layers {
         let xb = match infer_rmsnorm(&x, weights, off_rms_att + l * dim, eps) {
@@ -522,11 +536,10 @@ pub fn infer_llama2_forward_q8_0(token: usize, pos: usize, cfg: &Vec<usize>,
         }
 
         let loff: usize = l * seq_len * kv_dim;
-        let pos_off: usize = loff + pos * kv_dim;
         let mut kvi: usize = 0;
         while kvi < kv_dim {
-            key_cache[pos_off + kvi] = k[kvi];
-            val_cache[pos_off + kvi] = v[kvi];
+            pending_k.push(k[kvi]);
+            pending_v.push(v[kvi]);
             kvi = kvi + 1;
         }
 
@@ -543,7 +556,9 @@ pub fn infer_llama2_forward_q8_0(token: usize, pos: usize, cfg: &Vec<usize>,
                 let mut dot: f64 = 0.0;
                 let mut d: usize = 0;
                 while d < head_size {
-                    dot = dot + q[q_off + d] * key_cache[k_base + d];
+                    let mut key: f64 = k[kv_h_off + d];
+                    if t < pos { key = key_cache[k_base + d]; }
+                    dot = dot + q[q_off + d] * key;
                     d = d + 1;
                 }
                 scores.push(dot * inv_sqrt_hs);
@@ -559,7 +574,9 @@ pub fn infer_llama2_forward_q8_0(token: usize, pos: usize, cfg: &Vec<usize>,
                 let mut t2: usize = 0;
                 while t2 <= pos {
                     let v_base: usize = loff + t2 * kv_dim + kv_h_off;
-                    acc = acc + probs[t2] * val_cache[v_base + d2];
+                    let mut value: f64 = v[kv_h_off + d2];
+                    if t2 < pos { value = val_cache[v_base + d2]; }
+                    acc = acc + probs[t2] * value;
                     t2 = t2 + 1;
                 }
                 att_out.push(acc);
@@ -611,6 +628,20 @@ pub fn infer_llama2_forward_q8_0(token: usize, pos: usize, cfg: &Vec<usize>,
         Some(v) => v,
         None => { return None; },
     };
-    infer_q8_0_matmul_slice(&x_final, q8_weights, q_wcls, dim, vocab)
+    let logits = match infer_q8_0_matmul_slice(&x_final, q8_weights, q_wcls, dim, vocab) {
+        Some(v) => v, None => { return None; },
+    };
+    let mut layer: usize = 0;
+    while layer < layers {
+        let mut c: usize = 0;
+        while c < kv_dim {
+            let at: usize = layer * seq_len * kv_dim + pos * kv_dim + c;
+            key_cache[at] = pending_k[layer * kv_dim + c];
+            val_cache[at] = pending_v[layer * kv_dim + c];
+            c = c + 1;
+        }
+        layer = layer + 1;
+    }
+    Some(logits)
 }
 
