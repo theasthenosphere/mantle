@@ -8765,6 +8765,421 @@ __attribute__((visibility("default"))) uint64_t i8_to_d_bits(uint64_t x) { U r; 
     print("cvtsi2sd_r32_signed_lift_and_parity: PASS (F2 [REX] 0F 2A r/m32 reg/mem/SIB/RIP, sign-ext + FCVT_I2F, RFLAGS preserved + real Clang i32/i16/i8 differential parity; Win64/0x2C fail-closed)")
 
 
+def test_movd_r32_raw_bit_transfer_lift_and_parity() -> None:
+    """A10-ELF 32-bit MOVD raw-bit transfers (66 [REX] 0F 6E/7E, REX.W=0).
+
+    Accepted for Target.X86_64Linux only; Win64/ARM64/RISC-V stay fail-closed
+    with the existing REX.W-required diagnostic. Lowering uses existing
+    microops only: reg/mem MOVD-to-XMM uses MOV_R/LOAD_R(width=4) ->
+    zext32 (flag-inert in MOM, materializer preserves live RFLAGS) ->
+    MOVQ_TO_XMM; reg/mem MOVD-from-XMM uses MOVQ_FROM_XMM -> zext32 or
+    STORE_R(width=4). GPR18 only scratch; GPR20 remains A6b Win64
+    spill-reserved. Closed scalar-harness boundary models only low32/low64
+    bits; no scalar-f32 arithmetic is added. REX.W=1 reg-direct MOVQ behavior
+    and 64-bit memory MOVQ reject remain unchanged.
+    """
+    import ctypes
+    import shutil
+    from ubeloer_primitives.self_compiler.mom.microop import MicroopKind, RegClass, Target
+    from ubeloer_primitives.self_compiler.mom.native_materialize import (
+        materialize_crate_to_elf64,
+    )
+
+    def _norm(op):
+        if op.tag == "reg":
+            return ("reg", op.value.cls, op.value.idx)
+        if op.tag == "mem":
+            return ("mem", op.value[0].cls, op.value[0].idx, op.value[1])
+        return (op.tag, op.value)
+
+    GPR = RegClass.GPR
+    XMM = RegClass.XMM
+    RET = (MicroopKind.RET, ())
+
+    def _lift(hx: str, name: str, target=Target.X86_64Linux):
+        return lift_function_bytes(
+            name, bytes.fromhex(hx), 0, {}, {}, {}, target=target,
+        )
+
+    def _shape(hx: str, name: str, target=Target.X86_64Linux):
+        fn = _lift(hx, name, target)
+        for mop in fn.microops:
+            for op in mop.operands:
+                if op.tag == "reg" and op.value.cls is XMM:
+                    assert op.value.idx != 16, (name, mop)
+                if op.tag == "reg" and op.value.cls is GPR:
+                    assert op.value.idx != 20, (name, mop)
+        return [(m.kind, tuple(_norm(op) for op in m.operands)) for m in fn.microops]
+
+    # 1. Exact accepted 32-bit MOVD shapes (Linux target).
+    assert _shape("66 0f 6e c1 c3", "movd_to_reg") == [
+        (MicroopKind.MOV_R, (("reg", GPR, 18), ("reg", GPR, 1))),
+        (MicroopKind.AND_R, (("reg", GPR, 18), ("imm", 0xFFFFFFFF))),
+        (MicroopKind.MOVQ_TO_XMM, (("reg", XMM, 0), ("reg", GPR, 18))),
+        RET,
+    ]
+    assert _shape("66 45 0f 6e c1 c3", "movd_to_reg_hi") == [
+        (MicroopKind.MOV_R, (("reg", GPR, 18), ("reg", GPR, 9))),
+        (MicroopKind.AND_R, (("reg", GPR, 18), ("imm", 0xFFFFFFFF))),
+        (MicroopKind.MOVQ_TO_XMM, (("reg", XMM, 8), ("reg", GPR, 18))),
+        RET,
+    ]
+    assert _shape("66 40 0f 6e c7 c3", "movd_to_reg_empty_rex") == [
+        (MicroopKind.MOV_R, (("reg", GPR, 18), ("reg", GPR, 7))),
+        (MicroopKind.AND_R, (("reg", GPR, 18), ("imm", 0xFFFFFFFF))),
+        (MicroopKind.MOVQ_TO_XMM, (("reg", XMM, 0), ("reg", GPR, 18))),
+        RET,
+    ]
+    assert _shape("66 0f 6e c4 c3", "movd_to_reg_rm4") == [
+        (MicroopKind.MOV_R, (("reg", GPR, 18), ("reg", GPR, 4))),
+        (MicroopKind.AND_R, (("reg", GPR, 18), ("imm", 0xFFFFFFFF))),
+        (MicroopKind.MOVQ_TO_XMM, (("reg", XMM, 0), ("reg", GPR, 18))),
+        RET,
+    ]
+    assert _shape("66 0f 6e 47 08 c3", "movd_to_mem_base") == [
+        (MicroopKind.LOAD_R, (
+            ("reg", GPR, 18), ("mem", GPR, 7, 8), ("imm", 4),
+        )),
+        (MicroopKind.MOVQ_TO_XMM, (("reg", XMM, 0), ("reg", GPR, 18))),
+        RET,
+    ]
+    assert _shape("66 42 0f 6e 44 c7 10 c3", "movd_to_mem_sib_rexx") == [
+        (MicroopKind.MOV_R, (("reg", GPR, 16), ("reg", GPR, 8))),
+        (MicroopKind.SHL_R, (("reg", GPR, 16), ("imm", 3))),
+        (MicroopKind.ADD_R, (("reg", GPR, 16), ("reg", GPR, 7))),
+        (MicroopKind.ADD_R, (("reg", GPR, 16), ("imm", 16))),
+        (MicroopKind.LOAD_R, (
+            ("reg", GPR, 18), ("mem", GPR, 16, 0), ("imm", 4),
+        )),
+        (MicroopKind.MOVQ_TO_XMM, (("reg", XMM, 0), ("reg", GPR, 18))),
+        RET,
+    ]
+    assert _shape("66 0f 7e c1 c3", "movd_from_reg") == [
+        (MicroopKind.MOVQ_FROM_XMM, (("reg", GPR, 1), ("reg", XMM, 0))),
+        (MicroopKind.AND_R, (("reg", GPR, 1), ("imm", 0xFFFFFFFF))),
+        RET,
+    ]
+    assert _shape("66 45 0f 7e c1 c3", "movd_from_reg_hi") == [
+        (MicroopKind.MOVQ_FROM_XMM, (("reg", GPR, 9), ("reg", XMM, 8))),
+        (MicroopKind.AND_R, (("reg", GPR, 9), ("imm", 0xFFFFFFFF))),
+        RET,
+    ]
+    assert _shape("66 0f 7e 4f 08 c3", "movd_from_mem_base") == [
+        (MicroopKind.MOVQ_FROM_XMM, (("reg", GPR, 18), ("reg", XMM, 1))),
+        (MicroopKind.STORE_R, (
+            ("mem", GPR, 7, 8), ("reg", GPR, 18), ("imm", 4),
+        )),
+        RET,
+    ]
+    assert _shape("66 42 0f 7e 4c c7 10 c3", "movd_from_mem_sib_rexx") == [
+        (MicroopKind.MOV_R, (("reg", GPR, 16), ("reg", GPR, 8))),
+        (MicroopKind.SHL_R, (("reg", GPR, 16), ("imm", 3))),
+        (MicroopKind.ADD_R, (("reg", GPR, 16), ("reg", GPR, 7))),
+        (MicroopKind.ADD_R, (("reg", GPR, 16), ("imm", 16))),
+        (MicroopKind.MOVQ_FROM_XMM, (("reg", GPR, 18), ("reg", XMM, 1))),
+        (MicroopKind.STORE_R, (
+            ("mem", GPR, 16, 0), ("reg", GPR, 18), ("imm", 4),
+        )),
+        RET,
+    ]
+    for target in (Target.X86_64Linux, Target.X86_64Windows):
+        assert _shape("66 48 0f 6e c1 c3", "movq_to_reg", target) == [
+            (MicroopKind.MOVQ_TO_XMM, (("reg", XMM, 0), ("reg", GPR, 1))),
+            RET,
+        ]
+        assert _shape("66 48 0f 7e c1 c3", "movq_from_reg", target) == [
+            (MicroopKind.MOVQ_FROM_XMM, (("reg", GPR, 1), ("reg", XMM, 0))),
+            RET,
+        ]
+
+    # 2. Fail-closed matrix: malformed prefixes/REX/truncation/unrelocated RIP,
+    #    64-bit memory MOVQ reject unchanged; Windows/other targets reject
+    #    well-formed 32-bit MOVD forms.
+    rejected_linux = (
+        ("movq_to_mem", "66 48 0f 6e 07 c3", "memory operand"),
+        ("movq_from_mem", "66 48 0f 7e 07 c3", "memory operand"),
+        ("movd_dup_66", "66 66 0f 6e c1 c3", "duplicate mandatory 66"),
+        ("movd_from_dup_66", "66 66 0f 7e c1 c3", "duplicate mandatory 66"),
+        ("movd_conflict_66_f2", "66 f2 0f 6e c1 c3", "unsupported"),
+        ("movd_conflict_f2_66", "f2 66 0f 6e c1 c3", "unsupported"),
+        ("movd_f3", "f3 66 0f 6e c1 c3", "unsupported"),
+        ("movd_lock", "66 f0 0f 6e c1 c3", "unsupported"),
+        ("movd_fs", "64 66 0f 6e c1 c3", "unsupported"),
+        ("movd_addr", "67 66 0f 6e c1 c3", "unsupported"),
+        ("movd_rex_before_66", "48 66 0f 6e c1 c3", "unsupported"),
+        ("movd_dup_rex", "66 40 40 0f 6e c1 c3", "unsupported"),
+        ("movd_reg_rexx", "66 42 0f 6e c1 c3", "REX.X"),
+        ("movd_from_reg_rexx", "66 42 0f 7e c1 c3", "REX.X"),
+        ("movd_trunc_modrm", "66 0f 6e", "truncated"),
+        ("movd_from_trunc_modrm", "66 0f 7e", "truncated"),
+        ("movd_trunc_disp8", "66 0f 6e 47", "truncated"),
+        ("movd_trunc_sib", "66 0f 6e 04", "truncated"),
+        ("movd_trunc_riprel", "66 0f 6e 05 00", "truncated"),
+        ("movd_unreloc_riprel", "66 0f 6e 05 00 00 00 00 c3", "no data relocation"),
+    )
+    for name, hx, needle in rejected_linux:
+        try:
+            _lift(hx, name, Target.X86_64Linux)
+        except ElfLiftError as exc:
+            assert needle in str(exc), (name, str(exc))
+        else:
+            raise AssertionError(f"{name}: expected ElfLiftError")
+    for target in (Target.X86_64Windows, Target.ARM64Linux, Target.RiscV64Linux):
+        for name, hx in (
+            ("movd_to_reg", "66 0f 6e c1 c3"),
+            ("movd_to_mem", "66 0f 6e 07 c3"),
+            ("movd_from_reg", "66 0f 7e c1 c3"),
+            ("movd_from_mem", "66 0f 7e 07 c3"),
+        ):
+            try:
+                _lift(hx, name, target)
+            except ElfLiftError as exc:
+                assert "REX.W" in str(exc), (target, name, str(exc))
+            else:
+                raise AssertionError(f"{target.name} {name}: expected ElfLiftError")
+
+    # 3. Differential execution fixture: reg/stack/SIB/REX.X/RIP roundtrips,
+    #    high XMM/GPR forms and RFLAGS preservation; interpreter/materialized/native.
+    if not (shutil.which("gcc") and shutil.which("clang")):
+        raise unittest.SkipTest("gcc and clang required for A10 MOVD r32 tests")
+    mask = (1 << 64) - 1
+
+    def _s64(v: int) -> int:
+        v &= mask
+        return v - (1 << 64) if v >= (1 << 63) else v
+
+    asm_src = r"""
+.intel_syntax noprefix
+.section .rodata
+.align 4
+movd_const:
+  .long 0xDEADBEEF
+.text
+.globl movd_reg_roundtrip_bits
+.type movd_reg_roundtrip_bits,@function
+movd_reg_roundtrip_bits:
+  movd xmm0, edi
+  movd eax, xmm0
+  ret
+.size movd_reg_roundtrip_bits,.-movd_reg_roundtrip_bits
+.globl movd_hi_xmm_bits
+.type movd_hi_xmm_bits,@function
+movd_hi_xmm_bits:
+  movd xmm9, edi
+  movd eax, xmm9
+  ret
+.size movd_hi_xmm_bits,.-movd_hi_xmm_bits
+.globl movd_hi_gpr_bits
+.type movd_hi_gpr_bits,@function
+movd_hi_gpr_bits:
+  mov r9, rdi
+  movd xmm0, r9d
+  movd r9d, xmm0
+  mov rax, r9
+  ret
+.size movd_hi_gpr_bits,.-movd_hi_gpr_bits
+.globl movd_stack_load_bits
+.type movd_stack_load_bits,@function
+movd_stack_load_bits:
+  push rdi
+  movd xmm0, DWORD PTR [rsp]
+  movd eax, xmm0
+  pop rcx
+  ret
+.size movd_stack_load_bits,.-movd_stack_load_bits
+.globl movd_stack_store_bits
+.type movd_stack_store_bits,@function
+movd_stack_store_bits:
+  push rax
+  movd xmm0, edi
+  movd DWORD PTR [rsp], xmm0
+  mov eax, DWORD PTR [rsp]
+  pop rcx
+  ret
+.size movd_stack_store_bits,.-movd_stack_store_bits
+.globl movd_sib_rexx_bits
+.type movd_sib_rexx_bits,@function
+movd_sib_rexx_bits:
+  push rdi
+  mov r8, 0
+  movd xmm0, DWORD PTR [rsp + r8*4]
+  movd eax, xmm0
+  pop rcx
+  ret
+.size movd_sib_rexx_bits,.-movd_sib_rexx_bits
+.globl movd_riprel_bits
+.type movd_riprel_bits,@function
+movd_riprel_bits:
+  movd xmm0, DWORD PTR [rip + movd_const]
+  movd eax, xmm0
+  ret
+.size movd_riprel_bits,.-movd_riprel_bits
+.globl movd_flags_bits
+.type movd_flags_bits,@function
+movd_flags_bits:
+  xor eax, eax
+  xor ecx, ecx
+  movd xmm0, esi
+  cmp rdi, 5
+  movd edx, xmm0
+  sete al
+  setb cl
+  movzx eax, al
+  movzx ecx, cl
+  shl ecx, 1
+  or eax, ecx
+  ret
+.size movd_flags_bits,.-movd_flags_bits
+.section .note.GNU-stack,"",@progbits
+"""
+    with tempfile.TemporaryDirectory(prefix="mom_movd_r32_") as td:
+        root = pathlib.Path(td)
+        asm_s = root / "movd.s"
+        asm_o = root / "movd.o"
+        asm_so = root / "movd.so"
+        asm_s.write_text(asm_src)
+        subprocess.run(["gcc", "-c", str(asm_s), "-o", str(asm_o)], check=True, capture_output=True)
+        subprocess.run(["gcc", "-shared", str(asm_o), "-o", str(asm_so)], check=True, capture_output=True)
+        crate = lift_elf64_to_mom(asm_o.read_bytes(), module_name="movd_r32_fixture")
+        funcs = {fn.name: fn for fn in crate.modules[0].functions}
+        expected_funcs = (
+            "movd_reg_roundtrip_bits", "movd_hi_xmm_bits", "movd_hi_gpr_bits",
+            "movd_stack_load_bits", "movd_stack_store_bits",
+            "movd_sib_rexx_bits", "movd_riprel_bits", "movd_flags_bits",
+        )
+        assert set(expected_funcs).issubset(funcs), sorted(set(expected_funcs) - set(funcs))
+        lib = ctypes.CDLL(str(asm_so))
+        mat_counter = [0]
+
+        def _mat(f: str, args):
+            mat_counter[0] += 1
+            elf = materialize_crate_to_elf64(crate, f, args)
+            exe = root / f"mat_{mat_counter[0]}"
+            exe.write_bytes(elf)
+            exe.chmod(0o755)
+            proc = subprocess.run([str(exe)], capture_output=True, timeout=10)
+            assert proc.returncode == 0, (f, args, proc.stderr)
+            return struct.unpack("<Q", proc.stdout)[0]
+
+        inputs = (
+            0x0000000000000000,
+            0x0000000000000001,
+            0x00000000FFFFFFFF,
+            0x0000000080000000,
+            0x000000003F800000,
+            0x000000007FC00001,
+            0x000000007F800001,
+            0xDEADBEEF12345678,
+            0xFFFFFFFF80000000,
+            0x1122334455667788,
+        )
+        for fname in (
+            "movd_reg_roundtrip_bits", "movd_hi_xmm_bits", "movd_hi_gpr_bits",
+            "movd_stack_load_bits", "movd_stack_store_bits", "movd_sib_rexx_bits",
+        ):
+            nfn = getattr(lib, fname)
+            nfn.argtypes = [ctypes.c_uint64]
+            nfn.restype = ctypes.c_uint64
+            for idx, x in enumerate(inputs):
+                exp = x & 0xFFFFFFFF
+                args = [_s64(x)]
+                nat = int(nfn(x)) & mask
+                mom = MicroopInterpreter().run(crate, fname, args) & mask
+                assert nat == exp, (fname, hex(x), hex(nat), hex(exp))
+                assert mom == exp, (fname, hex(x), hex(mom), hex(exp))
+                if idx in (0, 4, 5, 7, 9):
+                    assert _mat(fname, args) == exp, (fname, hex(x))
+
+        rip_nfn = lib.movd_riprel_bits
+        rip_nfn.argtypes = []
+        rip_nfn.restype = ctypes.c_uint64
+        assert int(rip_nfn()) == 0xDEADBEEF
+        assert MicroopInterpreter().run(crate, "movd_riprel_bits", []) == 0xDEADBEEF
+        assert _mat("movd_riprel_bits", []) == 0xDEADBEEF
+        rip_fn = funcs["movd_riprel_bits"]
+        rip_load = next(m for m in rip_fn.microops if m.kind is MicroopKind.LOAD_R)
+        assert rip_load.operands[2].value == 4, rip_load
+
+        flags_nfn = lib.movd_flags_bits
+        flags_nfn.argtypes = [ctypes.c_int64, ctypes.c_uint64]
+        flags_nfn.restype = ctypes.c_int64
+        for cmpv in (3, 4, 5, 6):
+            exp = (1 if cmpv == 5 else 0) | ((1 if cmpv < 5 else 0) << 1)
+            args = [cmpv, _s64(0xDEADBEEF)]
+            nat = int(flags_nfn(*args))
+            mom = MicroopInterpreter().run(crate, "movd_flags_bits", args)
+            assert nat == exp, (cmpv, nat, exp)
+            assert mom == exp, (cmpv, mom, exp)
+            if cmpv in (4, 5):
+                assert _mat("movd_flags_bits", args) == exp, cmpv
+
+        # 4. Real Clang -O2 -fPIC ELF64 fixture: float bitcast helpers + roundtrip.
+        clang_c = root / "movd_clang.c"
+        clang_o = root / "movd_clang.o"
+        clang_so = root / "movd_clang.so"
+        clang_c.write_text(r"""
+#include <stdint.h>
+__attribute__((noinline, visibility("default"))) uint32_t f32_to_bits(float x) { return __builtin_bit_cast(uint32_t, x); }
+__attribute__((noinline, visibility("default"))) float bits_to_f32(uint32_t u) { return __builtin_bit_cast(float, u); }
+__attribute__((visibility("default"))) uint32_t f32_roundtrip(uint32_t u) { return f32_to_bits(bits_to_f32(u)); }
+""")
+        subprocess.run(
+            ["clang", "-O2", "-fPIC", "-fno-asynchronous-unwind-tables",
+             "-c", str(clang_c), "-o", str(clang_o)],
+            check=True, capture_output=True,
+        )
+        subprocess.run(
+            ["clang", "-O2", "-fPIC", "-shared", str(clang_c), "-o", str(clang_so)],
+            check=True, capture_output=True,
+        )
+        ccrate = lift_elf64_to_mom(clang_o.read_bytes(), module_name="movd_r32_clang")
+        cfuncs = {fn.name: fn for fn in ccrate.modules[0].functions}
+        for fname in ("f32_to_bits", "bits_to_f32", "f32_roundtrip"):
+            assert fname in cfuncs, fname
+        assert [m.kind for m in cfuncs["f32_to_bits"].microops] == [
+            MicroopKind.MOVQ_FROM_XMM, MicroopKind.AND_R, MicroopKind.RET,
+        ]
+        assert [m.kind for m in cfuncs["bits_to_f32"].microops] == [
+            MicroopKind.MOV_R, MicroopKind.AND_R, MicroopKind.MOVQ_TO_XMM,
+            MicroopKind.RET,
+        ]
+        assert any(
+            m.kind is MicroopKind.CALL_DIRECT for m in cfuncs["f32_roundtrip"].microops
+        ), cfuncs["f32_roundtrip"].microops
+
+        libc = ctypes.CDLL(str(clang_so))
+        rt = libc.f32_roundtrip
+        rt.argtypes = [ctypes.c_uint32]
+        rt.restype = ctypes.c_uint32
+        c_counter = [0]
+
+        def _mat_c(fname: str, args):
+            c_counter[0] += 1
+            elf = materialize_crate_to_elf64(ccrate, fname, args)
+            exe = root / f"matc_{c_counter[0]}"
+            exe.write_bytes(elf)
+            exe.chmod(0o755)
+            proc = subprocess.run([str(exe)], capture_output=True, timeout=10)
+            assert proc.returncode == 0, (fname, args, proc.stderr)
+            return struct.unpack("<Q", proc.stdout)[0]
+
+        for idx, x in enumerate((
+            0x00000000, 0x00000001, 0xFFFFFFFF, 0x80000000,
+            0x3F800000, 0x7FC00001, 0x7F800001, 0x00000001,
+            0xDEADBEEF, 0x12345678,
+        )):
+            exp = x
+            args = [x]
+            nat = int(rt(x)) & 0xFFFFFFFF
+            mom = MicroopInterpreter().run(ccrate, "f32_roundtrip", args) & 0xFFFFFFFF
+            assert nat == exp, (hex(x), hex(nat), hex(exp))
+            assert mom == exp, (hex(x), hex(mom), hex(exp))
+            if idx in (0, 3, 5, 7, 8):
+                assert _mat_c("f32_roundtrip", args) == exp, hex(x)
+
+    print("movd_r32_raw_bit_transfer_lift_and_parity: PASS (66 [REX] 0F 6E/7E REX.W=0 reg/mem/SIB/RIP MOVD, zero-extend semantics, RFLAGS preserved + real Clang float bitcast roundtrip differential parity; Win64/64-bit-mem fail-closed)")
+
+
 def test_switch_jump_table_dispatch_parity() -> None:
     """Canonical RIP-relative int32[] switch tables lower to a verified CMP/BR_IF ladder."""
     import shutil

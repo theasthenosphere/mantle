@@ -1844,32 +1844,86 @@ def lift_function_bytes(
                     continue
 
                 if _f64_66 and _f64_op2 in (0x6E, 0x7E):
-                    # Register-direct 66 REX.W 0F 6E/7E MOVQ raw-bit transfer.
-                    if not rex_w:
+                    # 66 REX.W 0F 6E/7E register-direct MOVQ raw-bit transfer.
+                    # 66 [REX] 0F 6E/7E REX.W=0 MOVD r/m32 <-> XMM low32 is a
+                    # SysV/ELF-only A10 form; Win64/other targets stay
+                    # fail-closed with the existing REX.W diagnostic.
+                    if not rex_w and target is not Target.X86_64Linux:
                         raise ElfLiftError(
                             f"{fn_name}+0x{insn_off:x}: 66 0F {_f64_op2:02x} MOVQ requires "
                             f"REX.W 64-bit width (MOVD/32-bit unsupported fail-closed)"
                         )
-                    if mod != 3:
+                    if rex_w and mod != 3:
                         raise ElfLiftError(
                             f"{fn_name}+0x{insn_off:x}: memory operand in MOVQ "
                             f"66 0F {_f64_op2:02x} unsupported (register-direct only)"
                         )
-                    if rex_x:
+                    if mod == 3 and rex_x:
                         raise ElfLiftError(
                             f"{fn_name}+0x{insn_off:x}: unsupported REX.X prefix on "
                             f"register-direct MOVQ 66 0F {_f64_op2:02x}"
                         )
                     if _f64_op2 == 0x6E:
-                        mops.append(Microop(MicroopKind.MOVQ_TO_XMM, [
-                            Operand.reg(_XMMS[xmm_reg]),
-                            Operand.reg(_GPRS[rm | (rex_b << 3)]),
-                        ]))
+                        if rex_w:
+                            mops.append(Microop(MicroopKind.MOVQ_TO_XMM, [
+                                Operand.reg(_XMMS[xmm_reg]),
+                                Operand.reg(_GPRS[rm | (rex_b << 3)]),
+                            ]))
+                        elif mod == 3:
+                            mops.append(Microop(MicroopKind.MOV_R, [
+                                Operand.reg(_SCRATCH_TMP1),
+                                Operand.reg(_GPRS[rm | (rex_b << 3)]),
+                            ]))
+                            _emit_zext32(mops, _SCRATCH_TMP1)
+                            mops.append(Microop(MicroopKind.MOVQ_TO_XMM, [
+                                Operand.reg(_XMMS[xmm_reg]),
+                                Operand.reg(_SCRATCH_TMP1),
+                            ]))
+                        else:
+                            base, index, scale, disp, pos = _decode_mem(
+                                pos, mod, rm, rex_b, rex_x, insn_off,
+                            )
+                            eff_base, eff_disp = _emit_mem_addr_begin(
+                                mops, base, index, scale, disp,
+                            )
+                            mops.append(Microop(MicroopKind.LOAD_R, [
+                                Operand.reg(_SCRATCH_TMP1),
+                                Operand.mem(eff_base, eff_disp),
+                                Operand.imm(4),
+                            ]))
+                            mops.append(Microop(MicroopKind.MOVQ_TO_XMM, [
+                                Operand.reg(_XMMS[xmm_reg]),
+                                Operand.reg(_SCRATCH_TMP1),
+                            ]))
                     else:
-                        mops.append(Microop(MicroopKind.MOVQ_FROM_XMM, [
-                            Operand.reg(_GPRS[rm | (rex_b << 3)]),
-                            Operand.reg(_XMMS[xmm_reg]),
-                        ]))
+                        if rex_w:
+                            mops.append(Microop(MicroopKind.MOVQ_FROM_XMM, [
+                                Operand.reg(_GPRS[rm | (rex_b << 3)]),
+                                Operand.reg(_XMMS[xmm_reg]),
+                            ]))
+                        elif mod == 3:
+                            dst_gpr = _GPRS[rm | (rex_b << 3)]
+                            mops.append(Microop(MicroopKind.MOVQ_FROM_XMM, [
+                                Operand.reg(dst_gpr),
+                                Operand.reg(_XMMS[xmm_reg]),
+                            ]))
+                            _emit_zext32(mops, dst_gpr)
+                        else:
+                            base, index, scale, disp, pos = _decode_mem(
+                                pos, mod, rm, rex_b, rex_x, insn_off,
+                            )
+                            eff_base, eff_disp = _emit_mem_addr_begin(
+                                mops, base, index, scale, disp,
+                            )
+                            mops.append(Microop(MicroopKind.MOVQ_FROM_XMM, [
+                                Operand.reg(_SCRATCH_TMP1),
+                                Operand.reg(_XMMS[xmm_reg]),
+                            ]))
+                            mops.append(Microop(MicroopKind.STORE_R, [
+                                Operand.mem(eff_base, eff_disp),
+                                Operand.reg(_SCRATCH_TMP1),
+                                Operand.imm(4),
+                            ]))
                     continue
 
                 if _f64_op2 in (0x54, 0x56, 0x57):
