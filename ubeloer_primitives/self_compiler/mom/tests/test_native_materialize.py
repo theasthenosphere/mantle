@@ -1459,7 +1459,6 @@ uint64_t rotate_mix(uint64_t x, uint64_t k) {
 
         # Other unsupported MOM ops must remain explicitly fail-closed
         for unsupported_kind in (
-            MicroopKind.FSTORE,
             MicroopKind.FLOAD,
         ):
             with self.subTest(kind=unsupported_kind.name):

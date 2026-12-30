@@ -1727,6 +1727,25 @@ def _encode_function(
                 raise MaterializeError(f"{fn.name}@{mop_idx}: unsupported CMP_R rhs {ops[1]!r}")
             continue
 
+        if k is MicroopKind.FSTORE:
+            if len(ops) != 2 or ops[0].tag != "mem":
+                raise MaterializeError(f"{fn.name}@{mop_idx}: FSTORE expects memory and XMM operands")
+            base, disp = ops[0].value
+            base_idx = _check_mem_base(base, f"{fn.name}@{mop_idx} FSTORE")
+            src_x = _check_xmm(ops[1])
+            if not isinstance(disp, int) or not -(1 << 31) <= disp < (1 << 31):
+                raise MaterializeError(f"{fn.name}@{mop_idx}: FSTORE displacement out of range")
+            vmap, rplan = _resolve_regs(buf, [base_idx], [])
+            hb = vmap.get(base_idx, base_idx)
+            # MOVSD m64, xmm preserves flags and writes exactly eight bytes.
+            buf.append(0xF2)
+            if src_x >= 8 or hb >= 8:
+                buf.append(_rex(w=0, r=(src_x >> 3), b=(hb >> 3)))
+            buf.extend((0x0F, 0x11))
+            _emit_mem_modrm(buf, src_x, hb, disp)
+            _finish_regs(buf, rplan)
+            continue
+
         if k is MicroopKind.FNEG:
             if len(ops) != 1:
                 raise MaterializeError(
