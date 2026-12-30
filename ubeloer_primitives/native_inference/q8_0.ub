@@ -725,3 +725,42 @@ pub fn infer_llama2_generate_q8_0(prompt: &Vec<usize>, cfg: &Vec<usize>,
     Some(generated)
 }
 
+// Score a continuation using the packed Q8 decoder. first_target is the
+// index of the first token to score and must have preceding context. Cache
+// allocation is capped at 16 Mi elements per cache, as in Q8 generation.
+pub fn infer_llama2_score_q8_0(ids: &Vec<usize>, first_target: usize,
+    cfg: &Vec<usize>, weights: &Vec<f64>, q8: &Vec<u8>) -> Option<Vec<f64>> {
+    if !q8_0_decoder_layout_valid(cfg, weights, q8) { return None; }
+    let dim: usize = cfg[0];
+    let layers: usize = cfg[2];
+    let vocab: usize = cfg[5];
+    let seq_len: usize = cfg[6];
+    if ids.len() < 2 || ids.len() > seq_len + 1 || first_target == 0 || first_target >= ids.len() {
+        return None;
+    }
+    let mut i: usize = 0;
+    while i < ids.len() { if ids[i] >= vocab { return None; } i = i + 1; }
+    let kv_dim: usize = (dim / cfg[3]) * cfg[4];
+    let cache_len: usize = layers * seq_len * kv_dim;
+    if cache_len > 16777216 { return None; }
+    let mut keys: Vec<f64> = Vec::new();
+    let mut values: Vec<f64> = Vec::new();
+    i = 0;
+    while i < cache_len { keys.push(0.0); values.push(0.0); i = i + 1; }
+    let mut scores: Vec<f64> = Vec::new();
+    let mut pos: usize = 0;
+    while pos + 1 < ids.len() {
+        let project_logits: bool = pos + 1 >= first_target;
+        let logits = match q8_0_forward_impl(ids[pos], pos, cfg, weights, q8, &mut keys, &mut values, project_logits) {
+            Some(v) => v, None => { return None; },
+        };
+        if project_logits {
+            match infer_log_probability(&logits, ids[pos + 1]) {
+                Some(v) => { scores.push(v); }, None => { return None; },
+            }
+        }
+        pos = pos + 1;
+    }
+    Some(scores)
+}
+
