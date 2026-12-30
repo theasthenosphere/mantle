@@ -176,7 +176,7 @@ pub fn infer_llama2_parse_config(blob: &Vec<u8>) -> Option<Vec<usize>> {
     let vocab_raw: i32 = llama2_i32_le(blob, 20);
     let seq_i: i32 = llama2_i32_le(blob, 24);
     if dim_i <= 0 || hidden_i <= 0 || layers_i <= 0 || heads_i <= 0 ||
-       kv_heads_i <= 0 || vocab_raw == 0 || seq_i <= 0 {
+       kv_heads_i <= 0 || vocab_raw == 0 || vocab_raw < -131072 || vocab_raw > 131072 || seq_i <= 0 {
         return None;
     }
     let mut shared: usize = 1;
@@ -192,11 +192,6 @@ pub fn infer_llama2_parse_config(blob: &Vec<u8>) -> Option<Vec<usize>> {
     let kv_heads: usize = kv_heads_i as usize;
     let vocab: usize = vocab_i as usize;
     let seq_len: usize = seq_i as usize;
-    if dim > 8192 || hidden > 32768 || layers > 128 || heads > dim ||
-       dim % heads != 0 || kv_heads > heads || heads % kv_heads != 0 ||
-       (dim / heads) % 2 != 0 || vocab > 131072 || seq_len > 8192 {
-        return None;
-    }
     let mut cfg: Vec<usize> = Vec::new();
     cfg.push(dim);
     cfg.push(hidden);
@@ -206,13 +201,14 @@ pub fn infer_llama2_parse_config(blob: &Vec<u8>) -> Option<Vec<usize>> {
     cfg.push(vocab);
     cfg.push(seq_len);
     cfg.push(shared);
+    if !llama2_decoder_config_valid(&cfg) { return None; }
     Some(cfg)
 }
 
 // Decode llama2.c float32 weights into contiguous f64 array:
 // [tok_emb, rms_att, wq, wk, wv, wo, rms_ffn, w1, w2, w3, rms_final, (optional wcls)]
 pub fn infer_llama2_load_weights(blob: &Vec<u8>, cfg: &Vec<usize>) -> Option<Vec<f64>> {
-    if cfg.len() != 8 { return None; }
+    if !llama2_decoder_config_valid(cfg) { return None; }
     let dim: usize = cfg[0];
     let hidden: usize = cfg[1];
     let layers: usize = cfg[2];
@@ -267,7 +263,7 @@ pub fn infer_llama2_load_weights(blob: &Vec<u8>, cfg: &Vec<usize>) -> Option<Vec
     Some(weights)
 }
 
-fn llama2_decoder_layout_valid(cfg: &Vec<usize>, weights: &Vec<f64>) -> bool {
+fn llama2_decoder_config_valid(cfg: &Vec<usize>) -> bool {
     if cfg.len() != 8 { return false; }
     let dim: usize = cfg[0];
     let hidden: usize = cfg[1];
@@ -281,7 +277,18 @@ fn llama2_decoder_layout_valid(cfg: &Vec<usize>, weights: &Vec<f64>) -> bool {
        layers == 0 || layers > 128 || heads == 0 || heads > dim ||
        kv_heads == 0 || kv_heads > heads || vocab == 0 || vocab > 131072 ||
        seq_len == 0 || seq_len > 8192 || shared > 1 { return false; }
-    if dim % heads != 0 || heads % kv_heads != 0 || (dim / heads) % 2 != 0 { return false; }
+    dim % heads == 0 && heads % kv_heads == 0 && (dim / heads) % 2 == 0
+}
+
+fn llama2_decoder_layout_valid(cfg: &Vec<usize>, weights: &Vec<f64>) -> bool {
+    if !llama2_decoder_config_valid(cfg) { return false; }
+    let dim: usize = cfg[0];
+    let hidden: usize = cfg[1];
+    let layers: usize = cfg[2];
+    let heads: usize = cfg[3];
+    let kv_heads: usize = cfg[4];
+    let vocab: usize = cfg[5];
+    let shared: usize = cfg[7];
     let kv_dim: usize = (dim / heads) * kv_heads;
     let mut count: usize = vocab * dim + 2 * layers * dim + 2 * layers * dim * dim +
         2 * layers * dim * kv_dim + 3 * layers * dim * hidden + dim;
