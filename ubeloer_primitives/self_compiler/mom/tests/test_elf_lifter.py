@@ -5044,8 +5044,8 @@ def test_scalar_f64_memory_movq_xor_parity() -> None:
     else:
         raise AssertionError("all-16-XMM-referenced SysV function must fail closed")
 
-    # 3. Fail-closed matrix for new A3b forms (prefix/width/duplicate/memory/
-    #    non-self/malformed/truncated).
+    # 3. Fail-closed matrix for new A3b forms (prefix/width/duplicate/malformed/
+    #    truncated; non-self XORPS/XORPD and memory bitwise forms are covered by A7).
     rejected = (
         ("movsd_load_rexw", "f2 48 0f 10 07 c3", "REX.W"),
         ("movsd_store_rexw", "f2 48 0f 11 07 c3", "REX.W"),
@@ -5087,10 +5087,6 @@ def test_scalar_f64_memory_movq_xor_parity() -> None:
         ("movq_to_f3", "f3 66 48 0f 6e c1 c3", "unsupported"),
         ("movq_to_rexx", "66 4a 0f 6e c1 c3", "REX.X"),
         ("movq_from_rexx", "66 4a 0f 7e c1 c3", "REX.X"),
-        ("xorps_nonself", "0f 57 c1 c3", "non-self XORPS"),
-        ("xorpd_nonself", "66 0f 57 c1 c3", "non-self XORPD"),
-        ("xorps_mem", "0f 57 07 c3", "memory operand"),
-        ("xorpd_mem", "66 0f 57 07 c3", "memory operand"),
         ("xorps_f3", "f3 0f 57 c0 c3", "unsupported"),
         ("xorpd_dup_66", "66 66 0f 57 c0 c3", "duplicate mandatory 66"),
         ("xorpd_triple_66", "66 66 66 0f 57 c0 c3", "duplicate mandatory 66"),
@@ -5098,7 +5094,6 @@ def test_scalar_f64_memory_movq_xor_parity() -> None:
         ("xorpd_rexw", "66 48 0f 57 c0 c3", "REX.W"),
         ("xorps_rexx", "42 0f 57 c0 c3", "REX.X"),
         ("xorpd_rexx", "66 42 0f 57 c0 c3", "REX.X"),
-        ("xorps_high_mismatch", "45 0f 57 c1 c3", "non-self XORPS"),
         ("movsd_trunc_modrm", "f2 0f 10", "truncated"),
         ("ucomisd_trunc_modrm", "66 0f 2e", "truncated"),
         ("xorps_trunc_modrm", "0f 57", "truncated"),
@@ -6902,6 +6897,685 @@ def test_win64_gpr20_xmm_spill_fallback_and_branches() -> None:
     assert new_mops[16].kind is MicroopKind.RET
 
     print("win64_gpr20_xmm_spill_fallback_and_branches: PASS (all memory-temp forms + GPR20 spill + branch/remap + FCMP flags + live GPR16..19/XMM6 safety + SysV fail-closed)")
+
+
+def test_scalar_f64_bitwise_vector_lift_matrix_and_parity() -> None:
+    """A7 scalar f64 bitwise vector ops: XORPS/XORPD, ANDPS/ANDPD, ORPS/ORPD.
+
+    Closed scalar-harness soundness boundary: these are 128-bit bitwise vector
+    instructions, but under the supported scalar-f64 MOM subset only XMM
+    low-64 bits can be read, stored, or observed. The low-64 lane is lowered
+    exactly through MOVQ_FROM_XMM -> GPR AND_R/OR_R/XOR_R -> MOVQ_TO_XMM
+    (memory form loads low-64 with LOAD_R width=8); MOVQ_TO_XMM clears the
+    unobservable upper lane [127:64]. Memory operands are assumed 16-byte
+    aligned as required by hardware (alignment-fault delivery is outside this
+    closed scalar harness). Any full-vector/external ABI boundary requires
+    full-width XMM state. GPR18/19 are the only scratch temporaries; GPR20
+    stays reserved for the A6b Win64 XMM spill contract. New A7 forms are
+    SysV/ELF-target only; Win64 PE stays fail-closed until A7-PE parity.
+    """
+    import ctypes
+    import shutil
+    from ubeloer_primitives.self_compiler.mom.microop import MicroopKind, RegClass, Target
+    from ubeloer_primitives.self_compiler.mom.native_materialize import (
+        materialize_crate_to_elf64,
+    )
+
+    def _norm(op):
+        if op.tag == "reg":
+            return ("reg", op.value.cls, op.value.idx)
+        if op.tag == "mem":
+            return ("mem", op.value[0].cls, op.value[0].idx, op.value[1])
+        return (op.tag, op.value)
+
+    GPR = RegClass.GPR
+    XMM = RegClass.XMM
+    RET = (MicroopKind.RET, ())
+
+    def _shape(hex_code: str, name: str):
+        fn = lift_function_bytes(
+            name, bytes.fromhex(hex_code), 0, {}, {}, {}, target=Target.X86_64Linux,
+        )
+        for mop in fn.microops:
+            for op in mop.operands:
+                if op.tag == "reg" and op.value.cls is XMM:
+                    assert op.value.idx != 16, (name, mop)
+                if op.tag == "reg" and op.value.cls is GPR:
+                    assert op.value.idx != 20, (name, mop)
+        return [(m.kind, tuple(_norm(op) for op in m.operands)) for m in fn.microops]
+
+    def _exp_reg(kind, dst, src):
+        return [
+            (MicroopKind.MOVQ_FROM_XMM, (("reg", GPR, 18), ("reg", XMM, dst))),
+            (MicroopKind.MOVQ_FROM_XMM, (("reg", GPR, 19), ("reg", XMM, src))),
+            (kind, (("reg", GPR, 18), ("reg", GPR, 19))),
+            (MicroopKind.MOVQ_TO_XMM, (("reg", XMM, dst), ("reg", GPR, 18))),
+            RET,
+        ]
+
+    def _exp_mem(kind, dst, base_idx, disp):
+        return [
+            (MicroopKind.LOAD_R, (
+                ("reg", GPR, 18), ("mem", GPR, base_idx, disp), ("imm", 8),
+            )),
+            (MicroopKind.MOVQ_FROM_XMM, (("reg", GPR, 19), ("reg", XMM, dst))),
+            (kind, (("reg", GPR, 19), ("reg", GPR, 18))),
+            (MicroopKind.MOVQ_TO_XMM, (("reg", XMM, dst), ("reg", GPR, 19))),
+            RET,
+        ]
+
+    def _with_rex(prefix: str, rex: int, tail: str) -> str:
+        return prefix.replace("0f", f"{rex:02x} 0f", 1) + " " + tail
+
+    bit_ops = (
+        ("andps", "0f 54", MicroopKind.AND_R),
+        ("andpd", "66 0f 54", MicroopKind.AND_R),
+        ("orps", "0f 56", MicroopKind.OR_R),
+        ("orpd", "66 0f 56", MicroopKind.OR_R),
+        ("xorps", "0f 57", MicroopKind.XOR_R),
+        ("xorpd", "66 0f 57", MicroopKind.XOR_R),
+    )
+
+    # 1. Accepted exact microop shapes: reg-direct (low/high XMM via REX.R/B,
+    #    empty REX, mod=3 rm=4 not SIB), memory base+disp, REX.X SIB address
+    #    calc, and preserved self-zero XORPS/XORPD exact 2-mop shape.
+    for mnem, prefix, kind in bit_ops:
+        assert _shape(f"{prefix} c1 c3", f"{mnem}_reg_lo") == _exp_reg(kind, 0, 1)
+        assert _shape(
+            _with_rex(prefix, 0x45, "c1 c3"), f"{mnem}_reg_hi"
+        ) == _exp_reg(kind, 8, 9), mnem
+        assert _shape(
+            _with_rex(prefix, 0x40, "c1 c3"), f"{mnem}_empty_rex"
+        ) == _exp_reg(kind, 0, 1), mnem
+        assert _shape(f"{prefix} c4 c3", f"{mnem}_rm4") == _exp_reg(kind, 0, 4)
+        assert _shape(
+            f"{prefix} 47 08 c3", f"{mnem}_mem_base"
+        ) == _exp_mem(kind, 0, 7, 8), mnem
+        assert _shape(
+            _with_rex(prefix, 0x44, "47 08 c3"), f"{mnem}_mem_hi_dst"
+        ) == _exp_mem(kind, 8, 7, 8), mnem
+        sib_expected = [
+            (MicroopKind.MOV_R, (("reg", GPR, 16), ("reg", GPR, 8))),
+            (MicroopKind.SHL_R, (("reg", GPR, 16), ("imm", 3))),
+            (MicroopKind.ADD_R, (("reg", GPR, 16), ("reg", GPR, 7))),
+            (MicroopKind.ADD_R, (("reg", GPR, 16), ("imm", 16))),
+            (MicroopKind.LOAD_R, (
+                ("reg", GPR, 18), ("mem", GPR, 16, 0), ("imm", 8),
+            )),
+            (MicroopKind.MOVQ_FROM_XMM, (("reg", GPR, 19), ("reg", XMM, 0))),
+            (kind, (("reg", GPR, 19), ("reg", GPR, 18))),
+            (MicroopKind.MOVQ_TO_XMM, (("reg", XMM, 0), ("reg", GPR, 19))),
+            RET,
+        ]
+        assert _shape(
+            _with_rex(prefix, 0x42, "44 c7 10 c3"), f"{mnem}_mem_sib_rexx"
+        ) == sib_expected, mnem
+
+    # Existing self-zero XORPS/XORPD lowering must remain byte-for-byte shape.
+    for name, hex_code, dst in (
+        ("xorps_zero", "0f 57 c0 c3", 0),
+        ("xorpd_zero", "66 0f 57 c9 c3", 1),
+        ("xorps_zero_hi", "45 0f 57 c0 c3", 8),
+        ("xorpd_zero_hi", "66 45 0f 57 c0 c3", 8),
+    ):
+        expected_zero = [
+            (MicroopKind.LOAD_IMM, (("reg", GPR, 18), ("imm", 0))),
+            (MicroopKind.MOVQ_TO_XMM, (("reg", XMM, dst), ("reg", GPR, 18))),
+            RET,
+        ]
+        assert _shape(hex_code, name) == expected_zero, name
+
+    # 2. Fail-closed matrix: REX.W, register-direct REX.X, duplicate/conflicting
+    #    prefixes, lock/segment/address-size, truncation, unrelocated RIP,
+    #    unsupported stores/ANDNPS, VEX/EVEX.
+    rejected = (
+        ("andps_rexw_reg", "48 0f 54 c1 c3", "REX.W"),
+        ("andpd_rexw_reg", "66 48 0f 54 c1 c3", "REX.W"),
+        ("orps_rexw_reg", "48 0f 56 c1 c3", "REX.W"),
+        ("orpd_rexw_reg", "66 48 0f 56 c1 c3", "REX.W"),
+        ("xorps_rexw_reg", "48 0f 57 c1 c3", "REX.W"),
+        ("xorpd_rexw_reg", "66 48 0f 57 c1 c3", "REX.W"),
+        ("xorps_rexw_self", "48 0f 57 c0 c3", "REX.W"),
+        ("xorpd_rexw_self", "66 48 0f 57 c0 c3", "REX.W"),
+        ("andps_rexw_mem", "48 0f 54 07 c3", "REX.W"),
+        ("andpd_rexw_mem", "66 48 0f 54 07 c3", "REX.W"),
+        ("orps_rexw_mem", "48 0f 56 07 c3", "REX.W"),
+        ("orpd_rexw_mem", "66 48 0f 56 07 c3", "REX.W"),
+        ("xorps_rexw_mem", "48 0f 57 07 c3", "REX.W"),
+        ("xorpd_rexw_mem", "66 48 0f 57 07 c3", "REX.W"),
+        ("andps_rexx_reg", "42 0f 54 c1 c3", "REX.X"),
+        ("andpd_rexx_reg", "66 42 0f 54 c1 c3", "REX.X"),
+        ("orps_rexx_reg", "42 0f 56 c1 c3", "REX.X"),
+        ("orpd_rexx_reg", "66 42 0f 56 c1 c3", "REX.X"),
+        ("xorps_rexx_reg", "42 0f 57 c1 c3", "REX.X"),
+        ("xorpd_rexx_reg", "66 42 0f 57 c1 c3", "REX.X"),
+        ("xorps_rexx_self", "42 0f 57 c0 c3", "REX.X"),
+        ("xorpd_rexx_self", "66 42 0f 57 c0 c3", "REX.X"),
+        ("andpd_dup_66", "66 66 0f 54 c1 c3", "duplicate mandatory 66"),
+        ("orpd_dup_66", "66 66 0f 56 c1 c3", "duplicate mandatory 66"),
+        ("xorpd_dup_66", "66 66 0f 57 c1 c3", "duplicate mandatory 66"),
+        ("andps_dup_66", "66 66 0f 54 c1 c3", "duplicate mandatory 66"),
+        ("andps_conflict_66_f2", "66 f2 0f 54 c1 c3", "unsupported"),
+        ("andpd_conflict_f2_66", "f2 66 0f 54 c1 c3", "unsupported"),
+        ("andps_f2", "f2 0f 54 c1 c3", "unsupported"),
+        ("orps_f2", "f2 0f 56 c1 c3", "unsupported"),
+        ("andps_f3", "f3 0f 54 c1 c3", "unsupported"),
+        ("orps_f3", "f3 0f 56 c1 c3", "unsupported"),
+        ("xorps_f3_nonself", "f3 0f 57 c1 c3", "unsupported"),
+        ("andps_lock", "f0 0f 54 c1 c3", "unsupported"),
+        ("andps_fs", "64 0f 54 c1 c3", "unsupported"),
+        ("orpd_gs", "65 66 0f 56 c1 c3", "unsupported"),
+        ("andps_cs", "2e 0f 54 c1 c3", "unsupported"),
+        ("andps_ds", "26 0f 54 c1 c3", "unsupported"),
+        ("orps_es", "36 0f 56 c1 c3", "unsupported"),
+        ("xorpd_ss", "3e 66 0f 57 c1 c3", "unsupported"),
+        ("andps_addr_size", "67 0f 54 c1 c3", "unsupported"),
+        ("andpd_rex_before_66", "48 66 0f 54 c1 c3", "unsupported"),
+        ("xorpd_rex_before_66", "48 66 0f 57 c1 c3", "unsupported"),
+        ("andps_dup_rex", "40 40 0f 54 c1 c3", "unsupported"),
+        ("andps_trunc_opcode", "0f 54", "truncated"),
+        ("orpd_trunc_opcode", "66 0f 56", "truncated"),
+        ("andps_trunc_disp8", "0f 54 47", "truncated"),
+        ("andps_trunc_sib", "0f 54 04", "truncated"),
+        ("orps_trunc_riprel", "0f 56 05 00", "truncated"),
+        ("andps_unreloc_riprel", "0f 54 05 00 00 00 00 c3", "no data relocation"),
+        ("orpd_unreloc_riprel", "66 0f 56 05 00 00 00 00 c3", "no data relocation"),
+        ("movaps_store", "0f 29 c1 c3", "unsupported"),
+        ("movapd_store", "66 0f 29 c1 c3", "unsupported"),
+        ("andnps_reg", "0f 55 c1 c3", "unsupported"),
+        ("andnps_mem", "0f 55 07 c3", "unsupported"),
+        ("andnpd_reg", "66 0f 55 c1 c3", "unsupported"),
+        ("andps_vex", "c5 f8 54 c1 c3", "unsupported"),
+        ("andps_evex", "62 f1 7c 48 54 c1 c3", "unsupported"),
+    )
+    for name, hex_code, needle in rejected:
+        try:
+            lift_function_bytes(
+                name, bytes.fromhex(hex_code), 0, {}, {}, {},
+                target=Target.X86_64Linux,
+            )
+        except ElfLiftError as exc:
+            msg = str(exc)
+            assert needle in msg, (name, msg)
+        else:
+            raise AssertionError(f"{name}: expected fail-closed ElfLiftError")
+
+    # Win64 PE target remains fail-closed for new A7 non-self/memory bitwise
+    # forms until the separately owned A7-PE parity slice. Self-zero XORPS/XORPD
+    # remains accepted for Win64 (existing A3b PE/ELF behavior).
+    for name, hex_code in (
+        ("win_andps_reg", "0f 54 c1 c3"),
+        ("win_andpd_mem", "66 0f 54 07 c3"),
+        ("win_orps_reg", "0f 56 c1 c3"),
+        ("win_orpd_mem", "66 0f 56 07 c3"),
+        ("win_xorps_nonself", "0f 57 c1 c3"),
+        ("win_xorpd_mem", "66 0f 57 07 c3"),
+    ):
+        try:
+            lift_function_bytes(
+                name, bytes.fromhex(hex_code), 0, {}, {}, {},
+                target=Target.X86_64Windows,
+            )
+        except ElfLiftError as exc:
+            assert "non-SysV target fail-closed" in str(exc), (name, str(exc))
+        else:
+            raise AssertionError(f"{name}: Win64 A7 form must remain fail-closed")
+    win_self = lift_function_bytes(
+        "win_xorps_self", bytes.fromhex("0f 57 c0 c3"), 0, {}, {}, {},
+        target=Target.X86_64Windows,
+    )
+    assert [m.kind for m in win_self.microops] == [
+        MicroopKind.LOAD_IMM, MicroopKind.MOVQ_TO_XMM, MicroopKind.RET,
+    ]
+
+    # 3. Assembly differential fixture: exact 64-bit patterns (+0/-0/subnormal/
+    #    infinity/NaN payload/sign), REX.R/B high XMM, RIP reloc, base+disp,
+    #    REX.X SIB, ordered scratch reuse, GPR preservation, and RFLAGS consumers
+    #    across every lowered reg/memory bitwise form.
+    if not (shutil.which("gcc") and shutil.which("clang")):
+        raise unittest.SkipTest("gcc and clang required for A7 bitwise ELF parity tests")
+    mnemonics = tuple(m for m, _, _ in bit_ops)
+    asm_lines = [
+        ".intel_syntax noprefix",
+        ".section .rodata",
+        ".align 16",
+        "mask_a:",
+        "  .quad 0x0f0f0f0f0f0f0f0f",
+        "  .quad 0xf0f0f0f0f0f0f0f0",
+        "mask_b:",
+        "  .quad 0x7fffffffffffffff",
+        "  .quad 0x7fffffffffffffff",
+        "mask_arr:",
+        "  .quad 0x1111111111111111",
+        "  .quad 0x2222222222222222",
+        "  .quad 0x3333333333333333",
+        "  .quad 0x4444444444444444",
+        "  .quad 0x5555555555555555",
+        "  .quad 0x6666666666666666",
+        "  .quad 0x7777777777777777",
+        "  .quad 0x8888888888888888",
+        ".text",
+    ]
+    for mnem in mnemonics:
+        asm_lines += [
+            f".globl bits_{mnem}_reg",
+            f".type bits_{mnem}_reg,@function",
+            f"bits_{mnem}_reg:",
+            "  movq xmm0, rdi",
+            "  movq xmm9, rsi",
+            f"  {mnem} xmm0, xmm9",
+            "  movq rax, xmm0",
+            "  ret",
+            f".size bits_{mnem}_reg,.-bits_{mnem}_reg",
+            f".globl bits_{mnem}_reg_hi",
+            f".type bits_{mnem}_reg_hi,@function",
+            f"bits_{mnem}_reg_hi:",
+            "  movq xmm8, rdi",
+            "  movq xmm1, rsi",
+            f"  {mnem} xmm8, xmm1",
+            "  movq rax, xmm8",
+            "  ret",
+            f".size bits_{mnem}_reg_hi,.-bits_{mnem}_reg_hi",
+            f".globl bits_{mnem}_riprel",
+            f".type bits_{mnem}_riprel,@function",
+            f"bits_{mnem}_riprel:",
+            "  movq xmm0, rdi",
+            f"  {mnem} xmm0, XMMWORD PTR [rip + mask_a]",
+            "  movq rax, xmm0",
+            "  ret",
+            f".size bits_{mnem}_riprel,.-bits_{mnem}_riprel",
+            f".globl bits_{mnem}_base",
+            f".type bits_{mnem}_base,@function",
+            f"bits_{mnem}_base:",
+            "  movq xmm0, rdi",
+            "  lea rdx, [rip + mask_arr]",
+            f"  {mnem} xmm0, XMMWORD PTR [rdx + 16]",
+            "  movq rax, xmm0",
+            "  ret",
+            f".size bits_{mnem}_base,.-bits_{mnem}_base",
+            f".globl bits_{mnem}_sib",
+            f".type bits_{mnem}_sib,@function",
+            f"bits_{mnem}_sib:",
+            "  movq xmm0, rdi",
+            "  mov r8, 2",
+            "  lea rdx, [rip + mask_arr]",
+            f"  {mnem} xmm0, XMMWORD PTR [rdx + r8*8 + 16]",
+            "  movq rax, xmm0",
+            "  ret",
+            f".size bits_{mnem}_sib,.-bits_{mnem}_sib",
+            f".globl flags_{mnem}_reg",
+            f".type flags_{mnem}_reg,@function",
+            f"flags_{mnem}_reg:",
+            "  cmp rdi, 5",
+            "  movq xmm0, rsi",
+            "  movq xmm1, rdx",
+            f"  {mnem} xmm0, xmm1",
+            "  sete al",
+            "  setb cl",
+            "  movzx eax, al",
+            "  movzx ecx, cl",
+            "  shl ecx, 1",
+            "  or eax, ecx",
+            "  ret",
+            f".size flags_{mnem}_reg,.-flags_{mnem}_reg",
+            f".globl flags_{mnem}_mem",
+            f".type flags_{mnem}_mem,@function",
+            f"flags_{mnem}_mem:",
+            "  cmp rdi, 5",
+            "  movq xmm0, rsi",
+            f"  {mnem} xmm0, XMMWORD PTR [rip + mask_a]",
+            "  sete al",
+            "  setb cl",
+            "  movzx eax, al",
+            "  movzx ecx, cl",
+            "  shl ecx, 1",
+            "  or eax, ecx",
+            "  ret",
+            f".size flags_{mnem}_mem,.-flags_{mnem}_mem",
+        ]
+    asm_lines += [
+        ".globl ordered_bits",
+        ".type ordered_bits,@function",
+        "ordered_bits:",
+        "  movq xmm0, rdi",
+        "  movq xmm1, rsi",
+        "  andps xmm0, xmm1",
+        "  orps xmm1, xmm0",
+        "  xorps xmm0, xmm1",
+        "  andpd xmm1, XMMWORD PTR [rip + mask_b]",
+        "  orpd xmm0, xmm1",
+        "  movq rax, xmm0",
+        "  ret",
+        ".size ordered_bits,.-ordered_bits",
+        ".globl gpr_alias_bits",
+        ".type gpr_alias_bits,@function",
+        "gpr_alias_bits:",
+        "  movq xmm0, rdi",
+        "  movq xmm1, rsi",
+        "  andps xmm0, xmm1",
+        "  orps xmm0, XMMWORD PTR [rip + mask_a]",
+        "  xorps xmm0, XMMWORD PTR [rip + mask_b]",
+        "  movq rax, xmm0",
+        "  add rax, rdx",
+        "  xor rax, rcx",
+        "  add rax, r8",
+        "  xor rax, r9",
+        "  add rax, rsi",
+        "  add rax, rdi",
+        "  ret",
+        ".size gpr_alias_bits,.-gpr_alias_bits",
+        '.section .note.GNU-stack,"",@progbits',
+    ]
+    asm_src = "\n".join(asm_lines) + "\n"
+    mask = (1 << 64) - 1
+
+    def _s64(v: int) -> int:
+        v &= mask
+        return v - (1 << 64) if v >= (1 << 63) else v
+
+    with tempfile.TemporaryDirectory(prefix="mom_bitwise_f64_") as td:
+        root = pathlib.Path(td)
+        asm_s = root / "bitw.s"
+        asm_o = root / "bitw.o"
+        asm_so = root / "bitw.so"
+        asm_s.write_text(asm_src)
+        subprocess.run(["gcc", "-c", str(asm_s), "-o", str(asm_o)], check=True, capture_output=True)
+        subprocess.run(["gcc", "-shared", str(asm_o), "-o", str(asm_so)], check=True, capture_output=True)
+        crate = lift_elf64_to_mom(asm_o.read_bytes(), module_name="bitw_fixture")
+        funcs = {fn.name: fn for fn in crate.modules[0].functions}
+        expected_funcs = ["ordered_bits", "gpr_alias_bits"]
+        for mnem in mnemonics:
+            for suffix in ("reg", "reg_hi", "riprel", "base", "sib"):
+                expected_funcs.append(f"bits_{mnem}_{suffix}")
+            expected_funcs += [f"flags_{mnem}_reg", f"flags_{mnem}_mem"]
+        assert set(expected_funcs).issubset(funcs), (
+            sorted(set(expected_funcs) - set(funcs)),
+        )
+        for fn in crate.modules[0].functions:
+            kinds = [m.kind for m in fn.microops]
+            assert MicroopKind.PUSH_R not in kinds and MicroopKind.POP_R not in kinds, fn.name
+            assert MicroopKind.STORE_R not in kinds, fn.name
+            for mop in fn.microops:
+                for op in mop.operands:
+                    if op.tag == "reg" and op.value.cls is XMM:
+                        assert op.value.idx != 16, (fn.name, mop)
+                    if op.tag == "reg" and op.value.cls is GPR:
+                        assert op.value.idx != 20, (fn.name, mop)
+        for mnem, _, kind in bit_ops:
+            for suffix in ("reg", "reg_hi"):
+                kinds = [m.kind for m in funcs[f"bits_{mnem}_{suffix}"].microops]
+                assert kinds.count(kind) == 1, (mnem, suffix, kinds)
+            kinds = [m.kind for m in funcs[f"bits_{mnem}_riprel"].microops]
+            assert MicroopKind.LOAD_R in kinds and kind in kinds, (mnem, kinds)
+            load_mop = next(
+                m for m in funcs[f"bits_{mnem}_riprel"].microops
+                if m.kind is MicroopKind.LOAD_R
+            )
+            assert load_mop.operands[2].value == 8, (mnem, load_mop)
+
+        lib = ctypes.CDLL(str(asm_so))
+        mat_counter = [0]
+
+        def _mat(f: str, args):
+            mat_counter[0] += 1
+            elf = materialize_crate_to_elf64(crate, f, args)
+            exe = root / f"mat_{mat_counter[0]}"
+            exe.write_bytes(elf)
+            exe.chmod(0o755)
+            proc = subprocess.run([str(exe)], capture_output=True, timeout=10)
+            assert proc.returncode == 0, (f, args, proc.stderr)
+            return struct.unpack("<Q", proc.stdout)[0]
+
+        patterns = (
+            0x0000000000000000,  # +0.0
+            0x8000000000000000,  # -0.0
+            0x0000000000000001,  # smallest positive subnormal
+            0x8000000000000001,  # smallest negative subnormal
+            0x3ff0000000000000,  # +1.0
+            0xbff0000000000000,  # -1.0
+            0x7ff0000000000000,  # +inf
+            0xfff0000000000000,  # -inf
+            0x7ff8000000000001,  # qNaN payload
+            0xfff0000012345678,  # negative sNaN payload
+            0x123456789abcdef0,
+        )
+        sem = {
+            "andps": lambda a, b: a & b,
+            "andpd": lambda a, b: a & b,
+            "orps": lambda a, b: a | b,
+            "orpd": lambda a, b: a | b,
+            "xorps": lambda a, b: a ^ b,
+            "xorpd": lambda a, b: a ^ b,
+        }
+        pair_cases = [
+            (patterns[i], patterns[(i * 5 + 3) % len(patterns)])
+            for i in range(len(patterns))
+        ] + [
+            (0x7ff8000000000001, 0xfff0000012345678),
+            (0xfff0000012345678, 0x7ff8000000000001),
+            (0x8000000000000000, 0x7fffffffffffffff),
+        ]
+        for mnem in mnemonics:
+            op = sem[mnem]
+            for suffix in ("reg", "reg_hi"):
+                fname = f"bits_{mnem}_{suffix}"
+                nfn = getattr(lib, fname)
+                nfn.argtypes = [ctypes.c_uint64, ctypes.c_uint64]
+                nfn.restype = ctypes.c_uint64
+                for idx, (a, b) in enumerate(pair_cases):
+                    exp = op(a, b)
+                    nat = int(nfn(a, b)) & mask
+                    mom = MicroopInterpreter().run(
+                        crate, fname, [_s64(a), _s64(b)],
+                    ) & mask
+                    assert nat == exp, (fname, hex(a), hex(b), hex(nat), hex(exp))
+                    assert mom == exp, (fname, hex(a), hex(b), hex(mom), hex(exp))
+                    if idx in (0, 1, 3, 8, 9, 10):
+                        assert _mat(fname, [_s64(a), _s64(b)]) == exp, (
+                            fname, hex(a), hex(b),
+                        )
+            # RIP base+disp / SIB REX.X memory forms (mask_a low = 0x0f0f..,
+            # mask_arr[2] = 0x3333.. via [rdx+16], mask_arr[4] = 0x5555.. via
+            # [rdx+r8*8+16] with r8=2; aligned 16-byte SSE memory operands).
+            for suffix, mem_mask in (
+                ("riprel", 0x0f0f0f0f0f0f0f0f),
+                ("base", 0x3333333333333333),
+                ("sib", 0x5555555555555555),
+            ):
+                fname = f"bits_{mnem}_{suffix}"
+                nfn = getattr(lib, fname)
+                nfn.argtypes = [ctypes.c_uint64]
+                nfn.restype = ctypes.c_uint64
+                for idx, a in enumerate(patterns):
+                    exp = op(a, mem_mask)
+                    nat = int(nfn(a)) & mask
+                    mom = MicroopInterpreter().run(crate, fname, [_s64(a)]) & mask
+                    assert nat == exp, (fname, hex(a), hex(nat), hex(exp))
+                    assert mom == exp, (fname, hex(a), hex(mom), hex(exp))
+                    if idx in (0, 3, 8, 9):
+                        assert _mat(fname, [_s64(a)]) == exp, (fname, hex(a))
+
+        # RFLAGS consumers (sete/setb packing ZF | CF<<1) across each lowered
+        # reg/memory bitwise form; tests both MOM oracle and materialized code.
+        for mnem in mnemonics:
+            for suffix in ("reg", "mem"):
+                fname = f"flags_{mnem}_{suffix}"
+                nfn = getattr(lib, fname)
+                if suffix == "reg":
+                    nfn.argtypes = [ctypes.c_int64, ctypes.c_uint64, ctypes.c_uint64]
+                    nfn.restype = ctypes.c_int64
+                    for cmpv in (3, 4, 5, 6):
+                        exp = (1 if cmpv == 5 else 0) | ((1 if cmpv < 5 else 0) << 1)
+                        args = [
+                            cmpv,
+                            _s64(0xfff0000012345678 if cmpv & 1 else 0x7ff8000000000001),
+                            _s64(0x8000000000000000 if cmpv == 5 else 0x0f0f0f0f0f0f0f0f),
+                        ]
+                        nat = int(nfn(*args))
+                        mom = MicroopInterpreter().run(crate, fname, args)
+                        assert nat == exp, (fname, cmpv, nat, exp)
+                        assert mom == exp, (fname, cmpv, mom, exp)
+                        if cmpv in (4, 5):
+                            assert _mat(fname, args) == exp, (fname, cmpv)
+                else:
+                    nfn.argtypes = [ctypes.c_int64, ctypes.c_uint64]
+                    nfn.restype = ctypes.c_int64
+                    for cmpv in (3, 4, 5, 6):
+                        exp = (1 if cmpv == 5 else 0) | ((1 if cmpv < 5 else 0) << 1)
+                        args = [cmpv, _s64(0x7ff8000000000001)]
+                        nat = int(nfn(*args))
+                        mom = MicroopInterpreter().run(crate, fname, args)
+                        assert nat == exp, (fname, cmpv, nat, exp)
+                        assert mom == exp, (fname, cmpv, mom, exp)
+                        if cmpv in (4, 5):
+                            assert _mat(fname, args) == exp, (fname, cmpv)
+
+        # Ordered scratch reuse: repeated PS/PD reg/mem ops chained in sequence.
+        ordered = lib.ordered_bits
+        ordered.argtypes = [ctypes.c_uint64, ctypes.c_uint64]
+        ordered.restype = ctypes.c_uint64
+        for idx, (a0, b0) in enumerate((
+            (0x3ff0000000000000, 0x8000000000000000),
+            (0x7ff8000000000001, 0xfff0000012345678),
+            (0x0f0f0f0f0f0f0f0f, 0xf0f0f0f0f0f0f0f0),
+        )):
+            a, b = a0, b0
+            a &= b
+            b |= a
+            a ^= b
+            b &= 0x7fffffffffffffff
+            a |= b
+            args = [_s64(a0), _s64(b0)]
+            nat = int(ordered(*args)) & mask
+            mom = MicroopInterpreter().run(crate, "ordered_bits", args) & mask
+            assert nat == mom == a, (hex(a0), hex(b0), hex(nat), hex(mom), hex(a))
+            assert _mat("ordered_bits", args) == a, (hex(a0), hex(b0))
+
+        # GPR scratch aliasing: architectural args GPRs stay intact across
+        # lowered bitwise ops and are all consumed after them.
+        alias = lib.gpr_alias_bits
+        alias.argtypes = [ctypes.c_uint64] * 6
+        alias.restype = ctypes.c_uint64
+        for idx, args_u in enumerate((
+            (0x3ff0000000000000, 0x8000000000000000, 17, 23, 41, 59),
+            (0x7ff8000000000001, 0xfff0000012345678, 1, 2, 3, 4),
+            (0xffffffffffffffff, 0x0000000000000001, 0, 0, 0, 0),
+        )):
+            mix = ((args_u[0] & args_u[1]) | 0x0f0f0f0f0f0f0f0f) ^ 0x7fffffffffffffff
+            acc = mix & mask
+            acc = (acc + args_u[2]) & mask
+            acc ^= args_u[3]
+            acc = (acc + args_u[4]) & mask
+            acc ^= args_u[5]
+            acc = (acc + args_u[1]) & mask
+            acc = (acc + args_u[0]) & mask
+            args = [_s64(v) for v in args_u]
+            nat = int(alias(*args)) & mask
+            mom = MicroopInterpreter().run(crate, "gpr_alias_bits", args) & mask
+            assert nat == acc, (idx, hex(nat), hex(acc))
+            assert mom == acc, (idx, hex(mom), hex(acc))
+            assert _mat("gpr_alias_bits", args) == acc, idx
+
+        # 4. Real Clang -O2 ELF64 output: scalar neg/abs/copysign compile to
+        #    xorps/andps/orps memory/reg forms; integer-ABI wrappers exercise
+        #    CALL_DIRECT and exact bit patterns through interpreter and
+        #    materialized ELF64 against native Clang .so.
+        clang_c = root / "bitw_clang.c"
+        clang_o = root / "bitw_clang.o"
+        clang_so = root / "bitw_clang.so"
+        clang_c.write_text(r"""
+#include <stdint.h>
+typedef union { uint64_t u; double d; } U;
+__attribute__((noinline, visibility("default"))) double neg_d(double x) { return -x; }
+__attribute__((noinline, visibility("default"))) double abs_d(double x) { return __builtin_fabs(x); }
+__attribute__((noinline, visibility("default"))) double copysign_d(double x, double y) { return __builtin_copysign(x, y); }
+__attribute__((visibility("default"))) uint64_t neg_bits(uint64_t x) { U v, r; v.u = x; r.d = neg_d(v.d); return r.u; }
+__attribute__((visibility("default"))) uint64_t abs_bits(uint64_t x) { U v, r; v.u = x; r.d = abs_d(v.d); return r.u; }
+__attribute__((visibility("default"))) uint64_t copysign_bits(uint64_t x, uint64_t y) { U a, b, r; a.u = x; b.u = y; r.d = copysign_d(a.d, b.d); return r.u; }
+""")
+        subprocess.run(
+            ["clang", "-O2", "-fPIC", "-fno-asynchronous-unwind-tables",
+             "-c", str(clang_c), "-o", str(clang_o)],
+            check=True, capture_output=True,
+        )
+        subprocess.run(
+            ["clang", "-O2", "-fPIC", "-shared", str(clang_c), "-o", str(clang_so)],
+            check=True, capture_output=True,
+        )
+        ccrate = lift_elf64_to_mom(clang_o.read_bytes(), module_name="bitw_clang")
+        cfuncs = {fn.name: fn for fn in ccrate.modules[0].functions}
+        for fname in ("neg_d", "abs_d", "copysign_d", "neg_bits", "abs_bits", "copysign_bits"):
+            assert fname in cfuncs, fname
+        for fn in ccrate.modules[0].functions:
+            for mop in fn.microops:
+                for op in mop.operands:
+                    if op.tag == "reg" and op.value.cls is XMM:
+                        assert op.value.idx != 16, (fn.name, mop)
+                    if op.tag == "reg" and op.value.cls is GPR:
+                        assert op.value.idx != 20, (fn.name, mop)
+        assert [m.kind for m in cfuncs["neg_d"].microops] == [
+            MicroopKind.LOAD_IMM, MicroopKind.LOAD_R, MicroopKind.MOVQ_FROM_XMM,
+            MicroopKind.XOR_R, MicroopKind.MOVQ_TO_XMM, MicroopKind.RET,
+        ]
+        assert [m.kind for m in cfuncs["abs_d"].microops] == [
+            MicroopKind.LOAD_IMM, MicroopKind.LOAD_R, MicroopKind.MOVQ_FROM_XMM,
+            MicroopKind.AND_R, MicroopKind.MOVQ_TO_XMM, MicroopKind.RET,
+        ]
+        cs_kinds = [m.kind for m in cfuncs["copysign_d"].microops]
+        assert MicroopKind.AND_R in cs_kinds and MicroopKind.OR_R in cs_kinds, cs_kinds
+        assert cs_kinds.count(MicroopKind.AND_R) >= 2, cs_kinds
+        for fname in ("neg_d", "abs_d", "copysign_d"):
+            for mop in cfuncs[fname].microops:
+                if mop.kind is MicroopKind.LOAD_R:
+                    assert len(mop.operands) == 3 and mop.operands[2].value == 8, (fname, mop)
+
+        libc = ctypes.CDLL(str(clang_so))
+        c_counter = [0]
+
+        def _mat_c(fname, args):
+            c_counter[0] += 1
+            elf = materialize_crate_to_elf64(ccrate, fname, args)
+            exe = root / f"matc_{c_counter[0]}"
+            exe.write_bytes(elf)
+            exe.chmod(0o755)
+            proc = subprocess.run([str(exe)], capture_output=True, timeout=10)
+            assert proc.returncode == 0, (fname, args, proc.stderr)
+            return struct.unpack("<Q", proc.stdout)[0]
+
+        for fname, unary in (("neg_bits", lambda x: x ^ 0x8000000000000000),
+                             ("abs_bits", lambda x: x & 0x7fffffffffffffff)):
+            nfn = getattr(libc, fname)
+            nfn.argtypes = [ctypes.c_uint64]
+            nfn.restype = ctypes.c_uint64
+            for idx, x in enumerate(patterns):
+                exp = unary(x)
+                args = [_s64(x)]
+                nat = int(nfn(x)) & mask
+                mom = MicroopInterpreter().run(ccrate, fname, args) & mask
+                assert nat == exp, (fname, hex(x), hex(nat), hex(exp))
+                assert mom == exp, (fname, hex(x), hex(mom), hex(exp))
+                if idx in (0, 1, 2, 8, 9):
+                    assert _mat_c(fname, args) == exp, (fname, hex(x))
+
+        nfn = libc.copysign_bits
+        nfn.argtypes = [ctypes.c_uint64, ctypes.c_uint64]
+        nfn.restype = ctypes.c_uint64
+        cs_cases = [
+            (a, b) for a in patterns[:10] for b in (
+                patterns[0], patterns[1], patterns[3], patterns[8], patterns[9],
+            )
+        ]
+        for idx, (x, y) in enumerate(cs_cases):
+            exp = (x & 0x7fffffffffffffff) | (y & 0x8000000000000000)
+            args = [_s64(x), _s64(y)]
+            nat = int(nfn(x, y)) & mask
+            mom = MicroopInterpreter().run(ccrate, "copysign_bits", args) & mask
+            assert nat == exp, (hex(x), hex(y), hex(nat), hex(exp))
+            assert mom == exp, (hex(x), hex(y), hex(mom), hex(exp))
+            if idx in (0, 6, 12, 24, 39, 44):
+                assert _mat_c("copysign_bits", args) == exp, (hex(x), hex(y))
+
+    print("scalar_f64_bitwise_vector_lift_matrix_and_parity: PASS (XORPS/XORPD, ANDPS/ANDPD, ORPS/ORPD reg/mem/SIB/RIP + real Clang ET_REL differential parity; closed-subset low-64 boundary)")
 
 
 def test_switch_jump_table_dispatch_parity() -> None:
