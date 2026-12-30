@@ -1746,12 +1746,27 @@ def _encode_function(
 
         if k in (MicroopKind.FLOAD, MicroopKind.LOAD_CONST_REF):
             if len(ops) != 2 or ops[1].tag != "data":
-                raise MaterializeError(f"{fn.name}@{mop_idx}: {k.name} expects GPR and data reference")
-            dst = _check_gpr(ops[0])
+                raise MaterializeError(f"{fn.name}@{mop_idx}: {k.name} expects register and data reference")
             offset = ops[1].value
             if (data_base is None or type(offset) is not int or offset < 0 or
                     offset > data_size - 8):
                 raise MaterializeError(f"{fn.name}@{mop_idx}: {k.name} outside data segment")
+            if (k is MicroopKind.FLOAD and ops[0].tag == "reg" and isinstance(ops[0].value, PhysReg)
+                    and ops[0].value.cls is RegClass.XMM):
+                dst_x = _check_xmm(ops[0])
+                # RAX is live across FLOAD. Use the dedicated temporary slot
+                # and restore it after the full-width address load.
+                temp_addr = layout.scratch_base + 144
+                _emit_mov_abs32_store(buf, temp_addr, 0)
+                _emit_mov_r64_imm64(buf, 0, data_base + offset)
+                buf.append(0xF2)
+                if dst_x >= 8:
+                    buf.append(_rex(w=0, r=(dst_x >> 3)))
+                buf.extend((0x0F, 0x10))  # MOVSD xmm, m64
+                _emit_mem_modrm(buf, dst_x, 0, 0)
+                _emit_mov_abs32_load(buf, 0, temp_addr)
+                continue
+            dst = _check_gpr(ops[0])
             vmap, rplan = _resolve_regs(buf, [], [dst])
             hd = vmap.get(dst, dst)
             # Load the current data segment bits without changing flags.

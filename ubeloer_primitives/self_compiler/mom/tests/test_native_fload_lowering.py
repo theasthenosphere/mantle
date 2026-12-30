@@ -31,14 +31,13 @@ class NativeFloadLoweringTests(unittest.TestCase):
         data = b"\0" * 16
         for ops in ([], [g(0)], [g(0), O.imm(0)], [g(0), O.data_ref(-1)],
                     [g(0), O.data_ref(9)], [g(0), O.data_ref(True)],
-                    [g(21), O.data_ref(0)], [O.reg(PhysReg(RegClass.XMM, 0)), O.data_ref(0)]):
+                    [g(21), O.data_ref(0)], [O.reg(PhysReg(RegClass.XMM, 16)), O.data_ref(0)]):
             fn = MicroopFn(name="bad", microops=[Microop(K.FLOAD, ops), Microop(K.RET, [])])
             for layout in (_LINUX_LAYOUT, _MANTLEOS_LAYOUT):
                 with self.subTest(ops=ops, layout=layout), self.assertRaises(MaterializeError):
                     _encode_function(fn, {}, layout, data_base=0x20000000, data_size=len(data))
-            if not ops or ops[0].value.cls is not RegClass.XMM:
-                with self.subTest(ops=ops), self.assertRaises(MicroopRuntimeError):
-                    MicroopInterpreter().run(crate(fn.microops, data), entry="f", args=[])
+            with self.subTest(ops=ops), self.assertRaises(MicroopRuntimeError):
+                MicroopInterpreter().run(crate(fn.microops, data), entry="f", args=[])
         ctx = OpcodeMapContext(vreg_map={}, const_offsets={}, label_map={}, fn_names={})
         with self.assertRaisesRegex(ValueError, "unknown constant"):
             map_instruction(Instruction(Opcode.FLOAD, (1, 4)), ctx)
