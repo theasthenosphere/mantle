@@ -1364,3 +1364,24 @@ Acceptance tests:
    on legacy integer conditions in generated kernel source): use the older
    provenance compiler for guest tests while kernel-source migration is
    scheduled, or authorize a bounded kernel-source update separately.
+
+### Opt-in static Linux process entry
+
+`materialize_crate_to_elf64(..., os_profile="mantleos", process_argv=[...])`
+selects a separate Linux x86-64 process-entry harness. It jumps to the lifted
+entry with a 16-byte-aligned stack containing argc, argv pointers and strings,
+an empty envp and an AT_NULL auxv terminator. The harness supplies 1–8 ASCII
+arguments of at most 64 bytes each. The default function-call harness is unchanged.
+
+The opt-in path translates lifted Linux write and exit to MantleOS ABI v1
+`int 0x80`. Write is restricted to fd 1, at most 512 bytes, inside the guest
+window. Unsupported calls or arguments trap. This is a materializer-provided
+startup contract, not kernel Linux ABI support. It does not provide a dynamic
+linker, imports, a real environment, other auxv entries, TLS, or general Linux
+syscalls. Input provenance and static ET_EXEC checks are performed by the probe;
+the crate API itself does not establish the original ELF type.
+
+Run the opt-in guest probe with
+`python3 tools/probe_mantleos_process_start_guest.py --os-root <os> --kernel <kernel.elf> --out <new-dir>`.
+It builds a static assembly fixture and checks both argc paths in fresh boots,
+including stdout, exit status, kernel resumption and artifact hashes.

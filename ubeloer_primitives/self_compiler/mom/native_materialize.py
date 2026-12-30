@@ -26,7 +26,7 @@ Scope & boundaries:
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from bisect import bisect_right
 import struct
 from typing import Dict, List, Optional, Tuple
@@ -113,6 +113,7 @@ class _MaterializeLayout:
     fs_tls_base: Optional[int]
     gs_tls_base: Optional[int]
     load_limit: Optional[int]
+    process_start: bool = False
 
     def scratch_addr(self, idx: int) -> int:
         if 16 <= idx <= 19:
@@ -1872,6 +1873,12 @@ def _encode_function(
                 raise MaterializeError(f"{fn.name}@{mop_idx}: unsupported TEST_R rhs {ops[1]!r}")
             continue
 
+        if k is MicroopKind.SYSCALL and layout.process_start:
+            if ops:
+                raise MaterializeError(f"{fn.name}@{mop_idx}: SYSCALL takes no operands")
+            _emit_linux_process_syscall(buf, layout)
+            continue
+
         if k is MicroopKind.BR:
             if ops[0].tag != "label":
                 raise MaterializeError(f"{fn.name}@{mop_idx}: BR requires label operand")
@@ -1915,6 +1922,99 @@ def _encode_function(
     # Local branches may shrink before call relocations are applied by the caller.
     mop_offsets.append(len(buf))  # sentinel for jump to end
     return _relax_local_branches(fn.name, buf, mop_offsets, branch_fixups, call_fixups)
+
+
+def _emit_linux_process_syscall(buf: bytearray, layout: _MaterializeLayout) -> None:
+    """Translate the bounded Linux write/exit subset to MantleOS ABI v1.
+
+    Unsupported numbers, descriptors, lengths and pointers trap. The kernel
+    implements write on its user window and exit via int 0x80.
+    """
+    failures: List[int] = []
+    def reject_if(opcode: int) -> None:
+        buf.extend((0x0F, opcode))
+        failures.append(len(buf))
+        buf.extend(b"\x00\x00\x00\x00")
+    # Save incoming flags before checks. SYSCALL exposes them in R11.
+    _emit_save_flags_with_layout(buf, layout)
+    # cmp rax,1; je write; cmp rax,60; je exit; otherwise trap
+    buf.extend((0x48, 0x83, 0xF8, 0x01, 0x0F, 0x84))
+    write_fix = len(buf)
+    buf.extend(b"\x00" * 4)
+    buf.extend((0x48, 0x83, 0xF8, 0x3C, 0x0F, 0x84))
+    exit_fix = len(buf)
+    buf.extend(b"\x00" * 4)
+    buf.extend((0x0F, 0x0B))  # ud2
+    write_at = len(buf)
+    # Only stdout, at most 512 bytes, wholly inside the mapped user window.
+    buf.extend((0x48, 0x83, 0xFF, 0x01))  # cmp rdi,1
+    reject_if(0x85)  # jne
+    buf.extend((0x48, 0x81, 0xFA))
+    buf.extend(struct.pack("<I", 512))  # cmp rdx,512
+    reject_if(0x87)  # ja
+    buf.extend((0x48, 0x81, 0xFE))
+    buf.extend(struct.pack("<I", MANTLEOS_CODE_VADDR))  # cmp rsi,lower
+    reject_if(0x82)  # jb
+    # upper - count, without modifying argument registers
+    buf.extend((0x49, 0xBB))
+    buf.extend(struct.pack("<Q", MANTLEOS_STACK_TOP))
+    buf.extend((0x49, 0x29, 0xD3, 0x4C, 0x39, 0xDE))  # sub r11,rdx; cmp rsi,r11
+    reject_if(0x87)  # ja
+    buf.extend((0xB8, 0x01, 0x00, 0x00, 0x00, 0xCD, 0x80))
+    _emit_restore_flags_with_layout(buf, layout)
+    _emit_mov_abs32_load(buf, 11, layout.flags_slot_addr)  # R11 = incoming flags
+    buf.extend((0x48, 0x8D, 0x0D))  # lea rcx,[rip+resume]
+    resume_fix = len(buf)
+    buf.extend(b"\x00" * 4)
+    buf.extend((0xE9,))
+    done_fix = len(buf)
+    buf.extend(b"\x00" * 4)
+    exit_at = len(buf)
+    buf.extend((0x31, 0xC0, 0xCD, 0x80, 0x0F, 0x0B))
+    trap_at = len(buf)
+    buf.extend((0x0F, 0x0B))
+    done_at = len(buf)
+    for pos, target in [(write_fix, write_at), (exit_fix, exit_at), (resume_fix, done_at), (done_fix, done_at)] + [
+        (pos, trap_at) for pos in failures
+    ]:
+        struct.pack_into("<i", buf, pos, target - (pos + 4))
+
+
+def _emit_linux_process_start(argv: List[str]) -> Tuple[bytes, int]:
+    """Construct a bounded deterministic Linux-style initial stack, then jump."""
+    if not isinstance(argv, (list, tuple)) or not 1 <= len(argv) <= 8:
+        raise MaterializeError("process_argv must contain 1..8 strings")
+    encoded = []
+    for arg in argv:
+        if not isinstance(arg, str) or "\0" in arg:
+            raise MaterializeError("process_argv requires NUL-free ASCII strings")
+        try:
+            raw = arg.encode("ascii")
+        except UnicodeEncodeError as exc:
+            raise MaterializeError("process_argv requires ASCII strings") from exc
+        if len(raw) > 64:
+            raise MaterializeError("process_argv strings must be at most 64 bytes")
+        encoded.append(raw + b"\0")
+    # Reserve one page at the top of the kernel-provided stack. The frame has
+    # argc, argv pointers, NULL, empty envp NULL, and AT_NULL/0 auxv.
+    base = MANTLEOS_STACK_TOP - 4096
+    data = bytearray(4096)
+    cursor = 8 * (len(encoded) + 5)
+    struct.pack_into("<Q", data, 0, len(encoded))
+    for i, raw in enumerate(encoded):
+        struct.pack_into("<Q", data, 8 + i * 8, base + cursor)
+        data[cursor:cursor + len(raw)] = raw
+        cursor += len(raw)
+    buf = bytearray()
+    for offset in range(0, cursor, 8):
+        value = int.from_bytes(data[offset:offset + 8], "little")
+        _emit_mov_r64_imm64(buf, 0, value)
+        _emit_mov_abs32_store(buf, base + offset, 0)
+    _emit_mov_r64_imm64(buf, 4, base)  # RSP, 16-byte aligned
+    buf.append(0xE9)  # jump to original entry, without a return address
+    pos = len(buf)
+    buf.extend(b"\x00" * 4)
+    return bytes(buf), pos
 
 
 def _emit_start_harness(
@@ -2035,6 +2135,7 @@ def materialize_crate_to_elf64(
     args: Optional[List[int]] = None,
     *,
     os_profile: str = "linux",
+    process_argv: Optional[List[str]] = None,
 ) -> bytes:
     """Materialize a supported MOM MicroopCrate into a standalone x86-64 ELF64 binary.
 
@@ -2065,7 +2166,13 @@ def materialize_crate_to_elf64(
         raise MaterializeError(f"Entry function '{entry}' not found in crate")
 
     call_args = _validate_entry_args(args)
-    start_stub, start_call_pos = _emit_start_harness(crate.target, call_args, layout=layout)
+    if process_argv is not None:
+        if os_profile != "mantleos" or crate.target is not Target.X86_64Linux or call_args:
+            raise MaterializeError("process_argv requires MantleOS Linux x86-64 target and no function args")
+        layout = replace(layout, process_start=True)
+        start_stub, start_call_pos = _emit_linux_process_start(process_argv)
+    else:
+        start_stub, start_call_pos = _emit_start_harness(crate.target, call_args, layout=layout)
 
     code_blob = bytearray(start_stub)
     fn_offsets: Dict[str, int] = {}

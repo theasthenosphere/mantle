@@ -4971,3 +4971,20 @@ int64_t qdot_table(uint64_t x_pack, int64_t bias) {
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_process_start_rejects_invalid_argv():
+    from ubeloer_primitives.self_compiler.mom.native_materialize import (
+        MaterializeError, _emit_linux_process_start,
+    )
+    import pytest
+    for argv in ([], ["x"] * 9, ["a\0b"], ["é"], ["x" * 65], [1]):
+        with pytest.raises(MaterializeError):
+            _emit_linux_process_start(argv)
+
+
+def test_process_start_emits_jump_and_stack():
+    from ubeloer_primitives.self_compiler.mom.native_materialize import _emit_linux_process_start
+    stub, fix = _emit_linux_process_start(["fixture", "hello"])
+    assert stub[fix - 1] == 0xE9
+    assert fix + 4 == len(stub)
