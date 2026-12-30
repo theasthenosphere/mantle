@@ -803,6 +803,29 @@ Reports, source, disassembly and serial logs are in
 The probe covers two direct calls within one invocation. Indirect calls,
 shared library imports and process startup remain outside its scope.
 
+### Guest execution with bounded recursive calls
+
+The opt-in probe compiles a static PIE with a recursive integer helper.
+The helper retains each argument across a direct recursive call. The probe
+checks the ELF entry and disassembly for the call and saved stack register,
+then compares the guest result with the sum of integers through the input.
+
+```bash
+python3 tools/probe_mantleos_recursion_guest.py \
+  --os-root /path/to/os --kernel /path/to/kernel.elf --out /path/to/new-run
+```
+
+On 2026-12-30 four QEMU/KVM boots passed with zero faults and successful
+shell challenges. Inputs 0, 1, 5 and 12 returned 1, 2, 16 and 79.
+The kernel SHA-256 was
+`d27d205f964f9c8c66f5802186c04ecf9cb6110baeddf3fb06d9b86c467ab80b`.
+The static PIE SHA-256 was
+`b46c7ff5961c41b042d93dac0bf5e42408e654c9d48a5c8806447f0a25bc70d6`.
+Reports, source, disassembly and serial logs are in
+`~/Workspace/scratch/2026-12-30_codex_os-recursion-guest-v2/`.
+The probe covers one recursive helper to depth 12. Stack exhaustion,
+indirect calls and exception unwinding remain outside the probe.
+
 ### 2.2 Recorded Linux-compat admission experiment (local untracked, 2026-12-18)
 
 The local Mantle checkout also contains an untracked
