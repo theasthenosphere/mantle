@@ -439,6 +439,33 @@ Reports, disassemblies and serial logs are in
 The probe covers indexed mutation and subsequent reads within one invocation.
 It does not establish persistence across separate guest launches.
 
+### Guest execution with indexed stack-local arrays
+
+The opt-in probe initializes a four-element volatile local array from an
+argument, updates one indexed element and reads two indexed elements. The
+compiler disassembly must show an indexed 64-bit stack store and subsequent
+load. The independent oracle covers aliasing and distinct indices after masking.
+
+```bash
+python3 tools/probe_mantleos_stack_locals_guest.py \
+  --os-root /path/to/os --kernel /path/to/kernel.elf --out /path/to/new-run
+```
+
+On 2026-12-30 eight QEMU/KVM boots passed across ELF64 and PE32+ with zero
+faults and successful shell challenges. Inputs `(2,2,3,5)`, `(2,1,3,5)`,
+`(7,3,3,-4)`, and `(0,2,3,0)` returned 1212, 512, 707, and 703.
+The kernel SHA-256 was
+`d27d205f964f9c8c66f5802186c04ecf9cb6110baeddf3fb06d9b86c467ab80b`.
+The ELF input SHA-256 was
+`53c91290b6eec7e6d7f5263ba25e24388ecca4e233347fdefd6593818be497d8`
+and the PE input SHA-256 was
+`7268771c5763008a936d69e19f4226d467cd4601ed8e6ed81d75a4133e22cf0e`.
+Reports, disassemblies and serial logs are in
+`~/Workspace/scratch/2026-12-30_codex_os-stack-locals-guest/`.
+This covers a bounded initialized local array, including the System V red zone
+and Win64 stack frame emitted by the tested compiler. Dynamic stack allocation
+and arbitrary stack layouts remain outside this probe.
+
 ### 2.2 Recorded Linux-compat admission experiment (local untracked, 2026-12-18)
 
 The local Mantle checkout also contains an untracked
