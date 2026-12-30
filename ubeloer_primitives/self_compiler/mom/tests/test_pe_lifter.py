@@ -2998,26 +2998,37 @@ __declspec(dllexport) int64_t __cdecl relu_clamp4_l2_i64(int64_t a, int64_t b, i
                     dll_bytes, entry="relu_clamp4_l2_i64", args=[0, 0, 20, 0], module_name="mos_rc4", os_profile="mantleos"
                 )
                 self.assertTrue(elf_mos.startswith(b"\x7fELF"))
+                self.assertGreaterEqual(len(elf_mos), 64)
                 e_entry, e_phoff = struct.unpack_from("<QQ", elf_mos, 24)
                 e_phentsize, e_phnum = struct.unpack_from("<HH", elf_mos, 54)
+                self.assertEqual(e_phentsize, 56)
+                self.assertGreaterEqual(e_phnum, 1)
+                self.assertLessEqual(e_phoff + e_phentsize * e_phnum, len(elf_mos))
                 self.assertGreaterEqual(e_entry, MANTLEOS_CODE_VADDR)
                 self.assertLess(e_entry, MANTLEOS_LOAD_LIMIT)
                 load_count = 0
                 found_ubmeta = False
+                entry_in_exec_load = False
                 for ph_i in range(e_phnum):
                     ph_off = e_phoff + ph_i * e_phentsize
-                    p_type, _p_flags, p_offset, p_vaddr, _p_paddr, p_filesz, p_memsz, _p_align = struct.unpack_from(
+                    p_type, p_flags, p_offset, p_vaddr, _p_paddr, p_filesz, p_memsz, _p_align = struct.unpack_from(
                         "<IIQQQQQQ", elf_mos, ph_off
                     )
                     if p_type == 1:  # PT_LOAD
                         load_count += 1
+                        self.assertLessEqual(p_offset + p_filesz, len(elf_mos))
+                        self.assertLessEqual(p_filesz, p_memsz)
                         self.assertGreaterEqual(p_vaddr, MANTLEOS_CODE_VADDR)
                         self.assertLessEqual(p_vaddr + p_memsz, MANTLEOS_LOAD_LIMIT)
+                        if (p_flags & 1) and (p_vaddr <= e_entry < p_vaddr + p_memsz):
+                            entry_in_exec_load = True
                     elif p_type == 4:  # PT_NOTE
+                        self.assertLessEqual(p_offset + p_filesz, len(elf_mos))
                         note_raw = elf_mos[p_offset : p_offset + p_filesz]
                         if note_raw == MANTLEOS_UBMETA_NOTE:
                             found_ubmeta = True
                 self.assertGreaterEqual(load_count, 1, "expected >=1 PT_LOAD segment in MantleOS ELF")
+                self.assertTrue(entry_in_exec_load, "expected e_entry inside an executable PT_LOAD segment")
                 self.assertTrue(found_ubmeta, "expected MANTLEOS_UBMETA_NOTE PT_NOTE in MantleOS ELF")
 
         # 4. Synthetic Win64 PE32+ reg-direct MOVAPS/MOVAPD low-64 differential parity
