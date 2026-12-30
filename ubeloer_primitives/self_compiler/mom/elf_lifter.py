@@ -1646,6 +1646,7 @@ def lift_function_bytes(
         has_lock = False
         n_66 = 0
         n_f2 = 0
+        n_f3 = 0
         while pos < n and code[pos] in (0x66, 0x2E, 0x64, 0x65, 0xF2, 0xF3, 0xF0):
             if code[pos] == 0x66:
                 has_66 = True
@@ -1661,6 +1662,7 @@ def lift_function_bytes(
                 n_f2 += 1
             elif code[pos] == 0xF3:
                 has_f3 = True
+                n_f3 += 1
             else:
                 has_lock = True
             pos += 1
@@ -1706,6 +1708,81 @@ def lift_function_bytes(
 
         if has_2e:
             raise ElfLiftError(f"{fn_name}+0x{insn_off:x}: unsupported 0x2e prefix before opcode 0x{op:02x}")
+
+        # A11 scalar 32-bit MOVSS memory load/store raw-bit transfers:
+        #   F3 [REX] 0F 10 /r mod!=3 -> MOVSS xmm, m32 (zero-extended low32)
+        #   F3 [REX] 0F 11 /r mod!=3 -> MOVSS m32, xmm (stores low32)
+        # SysV/ELF target only; register-direct merge forms, REX.W, and Win64/
+        # other targets remain fail-closed. Closed scalar-harness boundary:
+        # only XMM low32/low64 bits modeled; no scalar-f32 arithmetic added.
+        if (
+            op == 0x0F
+            and pos < n
+            and has_f3
+            and not has_66
+            and not has_f2
+            and not has_lock
+            and not has_fs
+            and not has_gs
+            and code[pos] in (0x10, 0x11)
+        ):
+            _movss_op2 = code[pos]
+            if n_f3 != 1:
+                raise ElfLiftError(
+                    f"{fn_name}+0x{insn_off:x}: duplicate mandatory F3 prefix on scalar f32 "
+                    f"MOVSS 0F {_movss_op2:02x} unsupported fail-closed"
+                )
+            if target is not Target.X86_64Linux:
+                raise ElfLiftError(
+                    f"{fn_name}+0x{insn_off:x}: F3 0F {_movss_op2:02x} MOVSS memory form "
+                    f"unsupported target {target!r} fail-closed"
+                )
+            pos += 1
+            if pos >= n:
+                raise ElfLiftError(
+                    f"{fn_name}+0x{insn_off:x}: truncated scalar f32 MOVSS ModRM"
+                )
+            modrm = code[pos]
+            pos += 1
+            mod, reg_f, rm = (modrm >> 6) & 3, (modrm >> 3) & 7, modrm & 7
+            xmm_reg = reg_f | (rex_r << 3)
+            if rex_w:
+                raise ElfLiftError(
+                    f"{fn_name}+0x{insn_off:x}: unsupported REX.W width variant on "
+                    f"MOVSS 0F {_movss_op2:02x}"
+                )
+            if mod == 3:
+                raise ElfLiftError(
+                    f"{fn_name}+0x{insn_off:x}: register-direct MOVSS 0F {_movss_op2:02x} "
+                    f"unsupported (memory form only; scalar low32 merge outside closed subset)"
+                )
+            base, index, scale, disp, pos = _decode_mem(
+                pos, mod, rm, rex_b, rex_x, insn_off,
+            )
+            eff_base, eff_disp = _emit_mem_addr_begin(
+                mops, base, index, scale, disp,
+            )
+            if _movss_op2 == 0x10:
+                mops.append(Microop(MicroopKind.LOAD_R, [
+                    Operand.reg(_SCRATCH_TMP1),
+                    Operand.mem(eff_base, eff_disp),
+                    Operand.imm(4),
+                ]))
+                mops.append(Microop(MicroopKind.MOVQ_TO_XMM, [
+                    Operand.reg(_XMMS[xmm_reg]),
+                    Operand.reg(_SCRATCH_TMP1),
+                ]))
+            else:
+                mops.append(Microop(MicroopKind.MOVQ_FROM_XMM, [
+                    Operand.reg(_SCRATCH_TMP1),
+                    Operand.reg(_XMMS[xmm_reg]),
+                ]))
+                mops.append(Microop(MicroopKind.STORE_R, [
+                    Operand.mem(eff_base, eff_disp),
+                    Operand.reg(_SCRATCH_TMP1),
+                    Operand.imm(4),
+                ]))
+            continue
 
         # Bounded scalar f64 SSE2 / bitwise vector / MOVQ forms matching existing
         # MicroopKinds (A2 register-direct + A3b memory/MOVQ/XOR + A7 bitwise
