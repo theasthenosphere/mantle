@@ -1622,6 +1622,9 @@ def _encode_function(
                 if width == 64 and lhs < 16 and rhs >= 16:
                     _encode_alu_abs32_reg(buf, 0x3B, lhs, layout.scratch_addr(rhs))
                     continue
+                if width == 64 and lhs >= 16 and rhs >= 16 and lhs != rhs:
+                    _encode_alu_virtual_pair(buf, 0x39, lhs, rhs, layout)
+                    continue
                 vmap, rplan = _resolve_regs(buf, [lhs, rhs], [])
                 hl, hr = vmap.get(lhs, lhs), vmap.get(rhs, rhs)
                 if width == 8:
@@ -1779,6 +1782,9 @@ def _encode_function(
                 if width == 64 and (lhs >= 16) != (rhs >= 16):
                     virtual, physical = (lhs, rhs) if lhs >= 16 else (rhs, lhs)
                     _encode_alu_abs32_reg(buf, 0x85, physical, layout.scratch_addr(virtual))
+                    continue
+                if width == 64 and lhs >= 16 and rhs >= 16 and lhs != rhs:
+                    _encode_alu_virtual_pair(buf, 0x85, lhs, rhs, layout)
                     continue
                 vmap, rplan = _resolve_regs(buf, [lhs, rhs], [])
                 hl, hr = vmap.get(lhs, lhs), vmap.get(rhs, rhs)
