@@ -2088,7 +2088,6 @@ __declspec(dllexport) int64_t __cdecl os_dispatch(int64_t op, int64_t x) {
             ("lift_movsd_store_reg_0x11", "f2 0f 11 c1 c3"),
             ("lift_movq_mem_6e", "66 48 0f 6e 00 c3"),
             ("lift_movd_32bit_6e", "66 0f 6e c0 c3"),
-            ("lift_xorps_non_self", "0f 57 c1 c3"),
             ("lift_xorps_rex_w", "48 0f 57 c0 c3"),
             ("lift_xorpd_rex_x", "66 42 0f 57 c0 c3"),
         ]
@@ -3145,8 +3144,8 @@ __declspec(dllexport) int64_t __cdecl relu_clamp4_l2_i64(int64_t a, int64_t b, i
         """A7-PE staged walker/RIP-reloc coverage for scalar-f64 bitwise ops:
         ANDPS/ANDPD (0F 54 / 66 0F 54), ORPS/ORPD (0F 56 / 66 0F 56),
         XORPS/XORPD (0F 57 / 66 0F 57), reg-direct and memory (SIB w/ REX.X + RIP-relative).
-        High-level lift_pe32plus_to_mom remains fail-closed for non-self/memory bitwise forms
-        pending A7-ELF integration.
+        The high-level PE lift accepts the reviewed x86-64 Windows forms and preserves
+        fail-closed behavior for unsupported opcodes and encodings.
         """
         from ubeloer_primitives.self_compiler.mom.pe_lifter import (
             _synthesize_pe_rip_relocs,
@@ -3255,7 +3254,7 @@ __declspec(dllexport) int64_t __cdecl relu_clamp4_l2_i64(int64_t a, int64_t b, i
                 self.assertEqual(evs, [("decode_stop", 0)], f"{label} must stop fail-closed at 0, got {evs}")
 
         # 3. Real Clang + lld-link Win64 PE32+ fixture emitting ANDPD/XORPD with RIP-relative .rdata masks:
-        #    verify walker decode + RIP-reloc scanning cleanly (high-level lift remains fail-closed pending A7-ELF).
+        #    verify walker decode, high-level lift, MOM/native parity, and MantleOS-profile materialization.
         clang = shutil.which("clang")
         lld_link = shutil.which("lld-link")
         if clang and lld_link:
@@ -3324,12 +3323,41 @@ __declspec(dllexport) int64_t __cdecl relu_clamp4_l2_i64(int64_t a, int64_t b, i
                     next_sym_id=1,
                 )
                 self.assertGreaterEqual(len(r_map), 2, f"expected >=2 resolved PE .rdata RIP relocs, got {r_map}")
-                # High-level lift must remain fail-closed pending A7-ELF integration
-                with self.assertRaises(PeLiftError, msg="real Win64 fabs_neg_l1_i64 must stay fail-closed until A7-ELF"):
-                    lift_pe32plus_to_mom(dll_bytes, module_name="fabs_neg_staged")
+                crate = lift_pe32plus_to_mom(dll_bytes, module_name="fabs_neg_a7")
+                from ubeloer_primitives.self_compiler.mom.native_dropin import materialize_dropin_binary
 
-        # 4. Synthetic high-level lift_pe32plus_to_mom fail-closed checks (pending A7-ELF integration)
-        high_level_bad_a7 = [
+                parity_cases = [
+                    ((10, 2, 1), -12),
+                    ((-7, 3, 0), 10),
+                    ((-9, -2, 1), -7),
+                ]
+                with tempfile.TemporaryDirectory(prefix="pe-a7-native-") as native_td:
+                    native_dir = Path(native_td)
+                    for idx, (args, expected) in enumerate(parity_cases):
+                        with self.subTest(a7_pe_parity=args):
+                            interpreted = run_lifted_pe_function(crate, "fabs_neg_l1_i64", list(args))
+                            self.assertEqual(interpreted, expected)
+                            elf_linux = materialize_dropin_binary(
+                                dll_bytes, entry="fabs_neg_l1_i64", args=list(args),
+                                module_name=f"fabs_neg_a7_{idx}",
+                            )
+                            exe = native_dir / f"fabs_neg_a7_{idx}"
+                            exe.write_bytes(elf_linux)
+                            exe.chmod(0o755)
+                            proc = subprocess.run([str(exe)], capture_output=True, timeout=10)
+                            self.assertEqual(proc.returncode, 0, proc.stderr)
+                            self.assertEqual(struct.unpack("<q", proc.stdout)[0], expected)
+
+                            elf_mantleos = materialize_dropin_binary(
+                                dll_bytes, entry="fabs_neg_l1_i64", args=list(args),
+                                module_name=f"mos_fabs_neg_a7_{idx}", os_profile="mantleos",
+                            )
+                            self.assertTrue(elf_mantleos.startswith(b"\x7fELF"))
+                            self.assertEqual(struct.unpack_from("<H", elf_mantleos, 18)[0], 62)
+
+        # 4. High-level synthetic PE lift accepts the supported reg-direct/memory matrix;
+        #    unsupported ANDNPS/ANDNPD remain fail-closed.
+        high_level_good_a7 = [
             ("lift_andps_reg", "0f 54 c1 c3"),
             ("lift_andpd_reg", "66 0f 54 c1 c3"),
             ("lift_andpd_mem", "66 0f 54 00 c3"),
@@ -3339,6 +3367,14 @@ __declspec(dllexport) int64_t __cdecl relu_clamp4_l2_i64(int64_t a, int64_t b, i
             ("lift_xorps_non_self", "0f 57 c1 c3"),
             ("lift_xorpd_non_self", "66 0f 57 c1 c3"),
             ("lift_xorpd_mem", "66 0f 57 00 c3"),
+        ]
+        for label, hex_bytes in high_level_good_a7:
+            with self.subTest(lift_good_a7=label):
+                pe_good = build_minimal_pe32plus(bytes.fromhex(hex_bytes), exports={label: 0})
+                crate_good = lift_pe32plus_to_mom(pe_good, module_name=label)
+                self.assertTrue(any(fn.name == label for mod in crate_good.modules for fn in mod.functions))
+
+        high_level_bad_a7 = [
             ("lift_andnps_reg", "0f 55 c1 c3"),
             ("lift_andnpd_reg", "66 0f 55 c1 c3"),
         ]
