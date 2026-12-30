@@ -82,14 +82,19 @@ pub fn infer_rmsnorm(x: &Vec<f64>, weight: &Vec<f64>, w_off: usize, eps: f64) ->
         i = i + 1;
     }
     let mut ss: f64 = 0.0;
+    let mut ss_correction: f64 = 0.0;
     i = 0;
     while i < n {
         let scaled: f64 = x[i] / scale;
-        ss = ss + scaled * scaled;
+        let term: f64 = scaled * scaled;
+        let next: f64 = ss + term;
+        if ss >= term { ss_correction = ss_correction + ((ss - next) + term); }
+        else { ss_correction = ss_correction + ((term - next) + ss); }
+        ss = next;
         i = i + 1;
     }
     let eps_scaled: f64 = root_eps / scale;
-    ss = ss / (n as f64) + eps_scaled * eps_scaled;
+    ss = (ss + ss_correction) / (n as f64) + eps_scaled * eps_scaled;
     let denom: f64 = ss.sqrt();
     // Construct the smallest normal without a tiny decimal literal, whose
     // parsing can depend on the bootstrap compiler.

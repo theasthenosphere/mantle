@@ -58,6 +58,28 @@ def source():
                             f"ratio_{i} > 1.000000000001 {{ return false; }}")
         body += ["}, None => { return false; }, }", "}"]
         checks.append(f"fn check_{len(checks)}() -> bool {{\n" + "\n".join(body) + "\ntrue\n}")
+    # Small squared entries disappear in a sequential sum after the first
+    # unit term. Compute the repeated-row reference without a large oracle list.
+    count = 65536
+    small = 1e-8
+    eps = 1e-5
+    with localcontext() as ctx:
+        ctx.prec = 100
+        d = Decimal.from_float(small)
+        rms = ((1 + count * d * d) / (count + 1) + Decimal.from_float(eps)).sqrt()
+        expected = float(1 / rms)
+    checks.append(f"""fn check_long_row() -> bool {{
+let mut x: Vec<f64> = Vec::new(); let mut w: Vec<f64> = Vec::new();
+x.push(1.0); w.push(1.0); let mut i: usize = 0;
+while i < {count} {{ x.push({literal(small)}); w.push(1.0); i = i + 1; }}
+match native_inference::infer_rmsnorm(&x, &w, 0, {literal(eps)}) {{
+    Some(out) => {{ let ratio: f64 = out[0] / {literal(expected)};
+        if out.len() != {count + 1} || ratio != ratio || ratio < 0.999999999999999 || ratio > 1.000000000000001 {{ return false; }} }},
+    None => {{ return false; }},
+}}
+true
+}}
+""")
     return """
 fn pow2(exponent: i32) -> f64 {
     let mut x: f64 = 1.0; let mut e: i32 = exponent;
@@ -66,8 +88,8 @@ fn pow2(exponent: i32) -> f64 {
     x
 }
 """ + "\n".join(checks) + "\nfn main() -> i32 {\n" + "\n".join(
-        f"if !check_{i}() {{ return {i + 1}; }}" for i in range(len(checks))
-    ) + "\n0\n}\n"
+        f"if !check_{i}() {{ return {i + 1}; }}" for i in range(len(checks) - 1)
+    ) + "\nif !check_long_row() { return 99; }\n0\n}\n"
 
 
 def main():
@@ -82,7 +104,7 @@ def main():
         subprocess.run([str(args.compiler.resolve()), str(unit), str(binary)], check=True, timeout=120)
         binary.chmod(0o700)
         subprocess.run([str(binary)], check=True, timeout=120)
-    print("RMSNorm weighted tails: six Decimal oracle cases passed")
+    print("RMSNorm: weighted tails and long-row Decimal oracle cases passed")
 
 
 if __name__ == "__main__":
