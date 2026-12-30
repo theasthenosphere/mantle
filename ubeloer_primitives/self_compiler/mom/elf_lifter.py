@@ -3584,7 +3584,7 @@ def lift_function_bytes(
             ))
             continue
         if op == 0xA9:
-            if target is not Target.X86_64Linux:
+            if target not in (Target.X86_64Linux, Target.X86_64Windows):
                 raise ElfLiftError(
                     f"{fn_name}+0x{insn_off:x}: 0xA9 TEST rAX,imm unsupported "
                     f"target {target!r} fail-closed"
