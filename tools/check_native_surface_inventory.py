@@ -20,7 +20,7 @@ def main():
         ROOT/"tools/test_chain_fork_adoption.py", ROOT/"tools/test_llama2_topk_sampling.py",
         ROOT/"tools/test_chain_snapshot.py", ROOT/"tools/test_llama2_scoring.py",
         ROOT/"tools/test_chain_snapshot_replay.py", ROOT/"tools/test_llama2_continuation.py",
-        ROOT/"tools/test_chain_snapshot_fork.py", ROOT/"tools/test_q8_scoring.py",
+        ROOT/"tools/test_chain_snapshot_fork.py", ROOT/"tools/test_chain_anchored_fork.py", ROOT/"tools/test_q8_scoring.py",
         ROOT/"tools/test_chain_header_work.py", ROOT/"tools/test_q8_slice_bounds.py",
         ROOT/"tools/test_chain_proposal.py", ROOT/"tools/test_rmsnorm_stability.py",
         ROOT/"tools/test_chain_proposal_batch.py", ROOT/"tools/test_softmax_stability.py",
