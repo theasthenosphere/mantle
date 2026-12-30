@@ -32,6 +32,7 @@ import struct
 from typing import Dict, List, Optional, Tuple
 
 from ubeloer_primitives.self_compiler.mom.alloca_contract import allocation_contract
+from ubeloer_primitives.self_compiler.mom.linux_writev import WRITEV_BODY
 from ubeloer_primitives.self_compiler.mom import microop as _microop_mod
 from ubeloer_primitives.self_compiler.mom.elf_lifter import GLOBAL_DATA_BASE
 from ubeloer_primitives.self_compiler.mom.microop import (
@@ -2278,7 +2279,7 @@ def _encode_function(
 
 
 def _emit_linux_process_syscall(buf: bytearray, layout: _MaterializeLayout) -> None:
-    """Translate the bounded Linux write/exit/exit_group subset to MantleOS ABI v1.
+    """Translate bounded Linux write/writev/exit/exit_group to MantleOS ABI v1.
 
     Unsupported numbers, descriptors, lengths and pointers trap. The kernel
     implements write on its user window and exit via int 0x80. The process
@@ -2296,6 +2297,10 @@ def _emit_linux_process_syscall(buf: bytearray, layout: _MaterializeLayout) -> N
     buf.extend(struct.pack("<I", 231))
     buf.extend((0x0F, 0x84))
     group_exit_fix = len(buf)
+    buf.extend(b"\x00" * 4)
+    # Linux x86-64 writev (20), limited to four vectors and 512 total bytes.
+    buf.extend((0x48, 0x83, 0xF8, 0x14, 0x0F, 0x84))
+    writev_fix = len(buf)
     buf.extend(b"\x00" * 4)
     # cmp rax,1; je write; cmp rax,60; je exit; otherwise trap
     buf.extend((0x48, 0x83, 0xF8, 0x01, 0x0F, 0x84))
@@ -2321,6 +2326,7 @@ def _emit_linux_process_syscall(buf: bytearray, layout: _MaterializeLayout) -> N
     buf.extend((0x49, 0x29, 0xD3, 0x4C, 0x39, 0xDE))  # sub r11,rdx; cmp rsi,r11
     reject_if(0x87)  # ja
     buf.extend((0xB8, 0x01, 0x00, 0x00, 0x00, 0xCD, 0x80))
+    write_resume_at = len(buf)
     _emit_restore_flags_with_layout(buf, layout)
     _emit_mov_abs32_load(buf, 11, layout.flags_slot_addr)  # R11 = incoming flags
     buf.extend((0x48, 0x8D, 0x0D))  # lea rcx,[rip+resume]
@@ -2333,8 +2339,21 @@ def _emit_linux_process_syscall(buf: bytearray, layout: _MaterializeLayout) -> N
     buf.extend((0x31, 0xC0, 0xCD, 0x80, 0x0F, 0x0B))
     trap_at = len(buf)
     buf.extend((0x0F, 0x0B))
+    writev_at = len(buf)
+    # Private slots 192..239 are disjoint from flags, virtual registers and
+    # local slots (which start at 256). SYSCALL preserves these GPRs.
+    saved = (7, 6, 2, 8, 9, 10)
+    for i, reg in enumerate(saved):
+        _emit_mov_abs32_store(buf, layout.scratch_base + 192 + 8 * i, reg)
+    buf.extend(WRITEV_BODY)
+    for i, reg in enumerate(saved):
+        _emit_mov_abs32_load(buf, reg, layout.scratch_base + 192 + 8 * i)
+    buf.append(0xE9)
+    writev_resume_fix = len(buf)
+    buf.extend(b"\x00" * 4)
     done_at = len(buf)
-    for pos, target in [(group_exit_fix, exit_at), (write_fix, write_at), (exit_fix, exit_at),
+    for pos, target in [(group_exit_fix, exit_at), (writev_fix, writev_at),
+                        (writev_resume_fix, write_resume_at), (write_fix, write_at), (exit_fix, exit_at),
                         (resume_fix, done_at), (done_fix, done_at)] + [
         (pos, trap_at) for pos in failures
     ]:
