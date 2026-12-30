@@ -826,6 +826,19 @@ fn chain_supply_matches(balances: &Vec<u64>, expected_supply: u64) -> bool {
     remaining == 0
 }
 
+// Construct a batch under the same fixed issuance and time policy used by
+// snapshot replay. The caller authenticates the initial state and policy.
+// Check supply by subtraction so a sum exceeding u64 cannot wrap. Transfers
+// conserve supply, and all caller inputs remain unchanged on failure.
+pub fn chain_propose_batch_ed25519_supply_policy(balances: &Vec<u64>, nonces: &Vec<u64>,
+    chain_id: u64, previous_height: u64, previous_timestamp: u64, parent: &[u32; 8],
+    target: &[u32; 8], registry: &Vec<u8>, requests: &Vec<u8>, attempts: usize,
+    expected_supply: u64, max_timestamp: u64, max_step: u64) -> Option<Vec<u8>> {
+    if !chain_supply_matches(balances, expected_supply) { return None; }
+    chain_propose_batch_ed25519_time_policy(balances, nonces, chain_id, previous_height,
+        previous_timestamp, parent, target, registry, requests, attempts, max_timestamp, max_step)
+}
+
 // Restore and replay a fixed-supply chain under the opt-in time policy.
 // The caller authenticates the snapshot digest, expected issuance, target,
 // ceiling and maximum time increment. Output vectors must be empty. All

@@ -38,6 +38,40 @@ fn main() -> i32 {{
     {vec("n", ["0u64", "0u64", "0u64"], "u64")}
     let parent: [u32; 8] = {words(parent)};
     let target: [u32; 8] = [4294967295u32; 8];
+    let mut supply_head: [u32; 8] = {words(parent)};
+    let mut supply_b: Vec<u64> = Vec::new(); supply_b.push(100); supply_b.push(0); supply_b.push(0);
+    let mut supply_n: Vec<u64> = Vec::new(); supply_n.push(0); supply_n.push(0); supply_n.push(0);
+    match native_chain::chain_propose_batch_ed25519_supply_policy(&b, &n, 77, 0, 100,
+            &parent, &target, &registry, &requests, 1, 100, 102, 1) {{
+        Some(proposals) => {{
+            if proposals.len() != 432 {{ return 16; }}
+            let mut i: usize = 0;
+            while i < 432 {{ if proposals[i] != normal[i] {{ return 17; }} i = i + 1; }}
+            match native_chain::chain_replay_ed25519_time_policy(&mut supply_b, &mut supply_n,
+                    &mut supply_head, 77, 0, 100, &target, &registry, &proposals, 102, 1) {{
+                Some(meta) => {{ if meta[0] != 2 || meta[1] != 102 || supply_b[0] != 75 ||
+                    supply_b[1] != 15 || supply_b[2] != 10 {{ return 18; }} }},
+                None => {{ return 19; }},
+            }}
+        }},
+        None => {{ return 20; }},
+    }}
+    match native_chain::chain_propose_batch_ed25519_supply_policy(&b, &n, 77, 0, 100,
+            &parent, &target, &registry, &requests, 1, 99, 102, 1) {{
+        Some(_) => {{ return 21; }}, None => {{}},
+    }}
+    // A total above u64::MAX must fail even when wrapping would match 0.
+    let mut overflow_b: Vec<u64> = Vec::new();
+    overflow_b.push(18446744073709551615u64); overflow_b.push(1); overflow_b.push(0);
+    match native_chain::chain_propose_batch_ed25519_supply_policy(&overflow_b, &n, 77, 0, 100,
+            &parent, &target, &registry, &requests, 1, 0, 102, 1) {{
+        Some(_) => {{ return 22; }}, None => {{}},
+    }}
+    match native_chain::chain_propose_batch_ed25519_time_policy(&overflow_b, &n, 77, 0, 100,
+            &parent, &target, &registry, &requests, 1, 102, 1) {{
+        Some(_) => {{}}, None => {{ return 23; }},
+    }}
+    if overflow_b[0] != 18446744073709551615u64 || overflow_b[1] != 1 {{ return 24; }}
     match native_chain::chain_propose_batch_ed25519_time_policy(&b, &n, 77, 0, 100,
             &parent, &target, &registry, &requests, 1, 102, 1) {{
         Some(proposals) => {{
