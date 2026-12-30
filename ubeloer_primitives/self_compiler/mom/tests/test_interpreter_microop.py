@@ -182,6 +182,34 @@ class TestMicroopInterpreterDirect:
             assert condition_result(producer, lhs, rhs, CC_P) == int(even_parity), producer
             assert condition_result(producer, lhs, rhs, CC_NP) == int(not even_parity), producer
 
+    def test_atomic_parity_conditions_use_subtraction_result(self):
+        """What: XADD/CMPXCHG update PF from their architectural result."""
+        data_base = MicroopInterpreter.DATA_BASE
+
+        def condition_result(kind, old, lhs, rhs, width=8):
+            crate = self._make_simple_fn([
+                Microop(MicroopKind.LOAD_IMM, (Operand.reg(RDI), Operand.imm(data_base))),
+                Microop(MicroopKind.LOAD_IMM, (Operand.reg(RAX), Operand.imm(lhs))),
+                Microop(MicroopKind.LOAD_IMM, (Operand.reg(RCX), Operand.imm(rhs))),
+                Microop(kind, (Operand.mem(RDI, 0), Operand.reg(RCX), Operand.imm(width))),
+                Microop(MicroopKind.BR_IF, (Operand.label(7), Operand.cond(CC_P))),
+                Microop(MicroopKind.LOAD_IMM, (Operand.reg(RAX), Operand.imm(0))),
+                Microop(MicroopKind.RET, ()),
+                Microop(MicroopKind.LOAD_IMM, (Operand.reg(RAX), Operand.imm(1))),
+                Microop(MicroopKind.RET, ()),
+            ], data=old.to_bytes(8, "little"))
+            return MicroopInterpreter().run(crate, "main")
+
+        cases = (
+            (MicroopKind.ATOMIC_FADD, 0, 0, 0, True),  # result 0, even parity
+            (MicroopKind.ATOMIC_FADD, 0, 0, 1, False), # result 1, odd parity
+            (MicroopKind.ATOMIC_CAS, 0, 0, 7, True),   # successful compare: 0 - 0
+            (MicroopKind.ATOMIC_CAS, 0, 1, 7, False),  # failed compare: 1 - 0
+            (MicroopKind.ATOMIC_CAS, 1, 4, 7, True),   # failed compare: 4 - 1 = 3 (even parity)
+        )
+        for kind, old, lhs, rhs, even_parity in cases:
+            assert condition_result(kind, old, lhs, rhs) == int(even_parity), (kind, old, lhs, rhs)
+
     def test_integer_parity_conditions_match_native_cmp_and_test(self):
         """What: CC_P/CC_NP after CMP_R and TEST_R match native x86 PF."""
         import struct

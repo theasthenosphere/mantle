@@ -1488,8 +1488,9 @@ class MicroopInterpreter:
             return not self._flags_below                           # CC_UGE
         elif cc == 11:
             return self._flags_zero or self._flags_below           # CC_ULE
-        # What: Parity/unordered CCs (NaN bug). CC_P=12 fires on unordered
-        #       (PF=1), CC_NP=13 on ordered (PF=0).
+        # What: Parity condition codes. CC_P=12 fires when PF=1 (even parity
+        #       after integer flag setters, or unordered after UCOMISD); CC_NP=13
+        #       fires when PF=0 (odd parity or ordered, respectively).
         elif cc == 12:
             return self._flags_unord                               # CC_P
         elif cc == 13:
