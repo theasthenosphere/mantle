@@ -9,6 +9,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
 from tools import test_mantleos_binary_vertical as gate
 from ubeloer_primitives.self_compiler.mom.pe_lifter import build_minimal_pe32plus
 
