@@ -32,6 +32,7 @@ import struct
 from typing import Dict, List, Optional, Tuple
 
 from ubeloer_primitives.self_compiler.mom.alloca_contract import allocation_contract
+from ubeloer_primitives.self_compiler.mom.static_symbols import static_initializers
 from ubeloer_primitives.self_compiler.mom.linux_writev import WRITEV_BODY
 from ubeloer_primitives.self_compiler.mom import microop as _microop_mod
 from ubeloer_primitives.self_compiler.mom.elf_lifter import GLOBAL_DATA_BASE
@@ -826,6 +827,7 @@ def _encode_function(
     layout: _MaterializeLayout = _LINUX_LAYOUT,
     data_base: Optional[int] = None,
     data_size: int = 0,
+    extern_addrs: Optional[Dict[str, int]] = None,
 ) -> Tuple[bytes, List[Tuple[int, str]]]:
     """Encode one MOM MicroopFn to native x86-64 bytes.
 
@@ -1928,6 +1930,29 @@ def _encode_function(
             _finish_regs(buf, rplan)
             continue
 
+        if k in (MicroopKind.LOAD_EXTERN, MicroopKind.STORE_EXTERN):
+            if len(ops) != 2:
+                raise MaterializeError(f"{fn.name}@{mop_idx}: {k.name} requires a symbol and GPR")
+            load = k is MicroopKind.LOAD_EXTERN
+            sym, reg_op = (ops[1], ops[0]) if load else (ops[0], ops[1])
+            if (sym.tag != "sym" or type(sym.value) is not str or not extern_addrs
+                    or sym.value not in extern_addrs):
+                raise MaterializeError(f"{fn.name}@{mop_idx}: unresolved {k.name} symbol")
+            if (reg_op.tag != "reg" or not isinstance(reg_op.value, PhysReg)
+                    or type(reg_op.value.idx) is not int):
+                raise MaterializeError(f"{fn.name}@{mop_idx}: invalid {k.name} register")
+            reg = _check_gpr(reg_op)
+            if reg == 4:
+                raise MaterializeError(f"{fn.name}@{mop_idx}: {k.name} cannot use RSP")
+            vmap, rplan = _resolve_regs(buf, [] if load else [reg], [reg] if load else [])
+            hw = vmap.get(reg, reg)
+            if load:
+                _emit_mov_abs32_load(buf, hw, extern_addrs[sym.value])
+            else:
+                _emit_mov_abs32_store(buf, extern_addrs[sym.value], hw)
+            _finish_regs(buf, rplan)
+            continue
+
         if k is MicroopKind.FSTORE:
             if len(ops) != 2 or ops[0].tag != "mem":
                 raise MaterializeError(f"{fn.name}@{mop_idx}: FSTORE expects memory and XMM operands")
@@ -2630,7 +2655,7 @@ def materialize_crate_to_elf64(
         if process_image_auxv:
             # The generated ELF maps its header and program headers in the RX
             # PT_LOAD at file offset zero. Its e_entry names the startup stub.
-            phnum = 4 if mod.data_segment and mod.data_segment.data else 3
+            phnum = 4 if (mod.data_segment and mod.data_segment.data) or mod.bss_symbols else 3
             code_off = (64 + 56 * phnum + len(MANTLEOS_UBMETA_NOTE) + 15) & ~15
             image_auxv = (layout.code_vaddr + 64, 56, phnum, layout.code_vaddr + code_off)
         start_stub, start_call_pos = _emit_linux_process_start(
@@ -2642,6 +2667,25 @@ def materialize_crate_to_elf64(
     explicit_base = getattr(mod.data_segment, "data_base", None) if mod.data_segment else None
     data_base = (int(explicit_base) if explicit_base is not None else
                  (GLOBAL_DATA_BASE if layout.os_profile == "linux" else None))
+    original_data_size = len(data_bytes)
+    try:
+        statics = static_initializers(mod.bss_symbols, mod.bss_inits)
+    except ValueError as exc:
+        raise MaterializeError(str(exc)) from exc
+    extern_addrs: Dict[str, int] = {}
+    if statics:
+        if data_base is None:
+            raise MaterializeError("Static symbols require an explicit data base on MantleOS")
+        data_bytes = bytearray(data_bytes)
+        data_bytes.extend(bytes((-len(data_bytes)) & 7))
+        for symbol, value in statics.items():
+            addr = data_base + len(data_bytes)
+            # The absolute disp32 encoding sign-extends in 64-bit mode.
+            if not 0 <= addr <= 0x7FFFFFF8:
+                raise MaterializeError("Static symbol address exceeds absolute disp32 range")
+            extern_addrs[symbol] = addr
+            data_bytes.extend(struct.pack("<Q", value & 0xFFFFFFFFFFFFFFFF))
+        data_bytes = bytes(data_bytes)
     code_blob = bytearray(start_stub)
     fn_offsets: Dict[str, int] = {}
     all_call_fixups: List[Tuple[int, str]] = [(start_call_pos, entry)]
@@ -2653,7 +2697,7 @@ def materialize_crate_to_elf64(
         fn_off = len(code_blob)
         fn_offsets[fn.name] = fn_off
         fn_bytes, fn_calls = _encode_function(fn, fn_ids_to_name, layout=layout,
-                                              data_base=data_base, data_size=len(data_bytes))
+                                              data_base=data_base, data_size=original_data_size, extern_addrs=extern_addrs)
         for rel_off, callee in fn_calls:
             all_call_fixups.append((fn_off + rel_off, callee))
         code_blob.extend(fn_bytes)

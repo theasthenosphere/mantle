@@ -37,6 +37,7 @@ if _DIRECTIVES_DIR not in sys.path:
     sys.path.insert(0, _DIRECTIVES_DIR)
 
 from ubeloer_primitives.self_compiler.mom.alloca_contract import allocation_contract
+from ubeloer_primitives.self_compiler.mom.static_symbols import static_initializers
 from ubeloer_primitives.self_compiler.mom.microop import (
     FS_TLS_BASE, GS_TLS_BASE, TLS_REGION_SIZE,
     Microop, MicroopKind, Operand,
@@ -148,6 +149,7 @@ class MicroopInterpreter:
         self._stack: bytearray = bytearray(self.STACK_SIZE)
         # What: Data segments indexed by module name.
         self._data_segments: Dict[str, bytes] = {}
+        self._externs: Dict[str, int] = {}
         # What: Function table: name -> (MicroopFn, module_name).
         self._fn_table: Dict[str, Tuple[MicroopFn, str]] = {}
         # What: Function table by index within module.
@@ -215,6 +217,7 @@ class MicroopInterpreter:
         self._flags_unord = False
         self._stack = bytearray(self.STACK_SIZE)
         self._data_segments.clear()
+        self._externs.clear()
         self._fn_table.clear()
         self._fn_by_idx.clear()
         self._call_stack.clear()
@@ -229,6 +232,14 @@ class MicroopInterpreter:
     def _load_crate(self, crate: MicroopCrate) -> None:
         """What: Load all modules and functions into the function table."""
         for mod_idx, mod in enumerate(crate.modules):
+            try:
+                statics = static_initializers(mod.bss_symbols, mod.bss_inits)
+            except ValueError as exc:
+                raise MicroopRuntimeError(str(exc)) from exc
+            for symbol, value in statics.items():
+                if symbol in self._externs:
+                    raise MicroopRuntimeError(f"Duplicate static symbol '{symbol}'")
+                self._externs[symbol] = _to_i64(value)
             self._data_segments[mod.name] = mod.data_segment.data
             data = mod.data_segment.data
             if data:
@@ -343,6 +354,22 @@ class MicroopInterpreter:
             dst = self._resolve_reg(ops[0])
             val = ops[1].value if len(ops) > 1 else 0
             self._write_gpr(dst, val)
+            return None
+
+        if k in (MicroopKind.LOAD_EXTERN, MicroopKind.STORE_EXTERN):
+            load = k is MicroopKind.LOAD_EXTERN
+            if len(ops) != 2:
+                raise MicroopRuntimeError(f"{k.name} requires a symbol and GPR")
+            sym, reg_op = (ops[1], ops[0]) if load else (ops[0], ops[1])
+            if (sym.tag != "sym" or type(sym.value) is not str or sym.value not in self._externs
+                    or reg_op.tag != "reg" or not isinstance(reg_op.value, PhysReg)
+                    or reg_op.value.cls is not RegClass.GPR or type(reg_op.value.idx) is not int
+                    or not 0 <= reg_op.value.idx <= 20 or reg_op.value.idx == 4):
+                raise MicroopRuntimeError(f"Invalid or unresolved {k.name}")
+            if load:
+                self._write_gpr(reg_op.value, self._externs[sym.value])
+            else:
+                self._externs[sym.value] = self._read_gpr(reg_op.value)
             return None
 
         # What: Load from data segment (constant reference).
