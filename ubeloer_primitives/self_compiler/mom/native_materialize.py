@@ -1616,6 +1616,10 @@ def _encode_function(
                 raise MaterializeError(f"{fn.name}@{mop_idx}: unsupported CMP_R width {width}")
             if ops[1].tag == "reg":
                 rhs = _check_gpr(ops[1])
+                if width == 64 and lhs >= 16 and lhs == rhs:
+                    # x - x sets the same flags for every 64-bit value.
+                    _encode_alu_rr(buf, 0x39, 0, 0)
+                    continue
                 if width == 64 and lhs >= 16 and rhs < 16:
                     _encode_alu_abs32_reg(buf, 0x39, rhs, layout.scratch_addr(lhs))
                     continue
@@ -1779,6 +1783,12 @@ def _encode_function(
                 raise MaterializeError(f"{fn.name}@{mop_idx}: unsupported TEST_R width {width}")
             if ops[1].tag == "reg":
                 rhs = _check_gpr(ops[1])
+                if width == 64 and lhs >= 16 and lhs == rhs:
+                    # TEST x, x has the same result flags as TEST x, -1.
+                    buf.extend((0x48, 0xF7, 0x04, 0x25))
+                    buf.extend(struct.pack("<I", layout.scratch_addr(lhs)))
+                    buf.extend(struct.pack("<i", -1))
+                    continue
                 if width == 64 and (lhs >= 16) != (rhs >= 16):
                     virtual, physical = (lhs, rhs) if lhs >= 16 else (rhs, lhs)
                     _encode_alu_abs32_reg(buf, 0x85, physical, layout.scratch_addr(virtual))
