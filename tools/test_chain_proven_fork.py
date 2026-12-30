@@ -20,6 +20,9 @@ def generate():
     r1 = root([75, 25, 0], [1, 0, 0])
     current_head = block_hash(1, 101, 124, parent, r1)
     current = snapshot(1, 101, current_head, [75, 25, 0], [1, 0, 0], registry)
+    forged_time = snapshot(1, 102, current_head, [75, 25, 0], [1, 0, 0], registry)
+    changed_registry = bytes([registry[0] ^ 1]) + registry[1:]
+    forged_registry = snapshot(1, 101, current_head, [75, 25, 0], [1, 0, 0], changed_registry)
     # Only the work nonce differs. The transfer signature is unchanged.
     current_record = candidate[:16] + (124).to_bytes(8, "big") + candidate[24:216]
     final = snapshot(2, 102, final_head, final_balances, [1, 1, 0], registry)
@@ -35,12 +38,41 @@ def generate():
         branches.append((h2, wire, snapshot(2, 102, h2, [75, 15, 10], [1, 1, 0], registry)))
     winner, loser = sorted(branches, key=lambda branch: branch[0])
     return f"""
+fn same(a: &Vec<u8>, b: &Vec<u8>) -> bool {{
+    if a.len() != b.len() {{ return false; }}
+    let mut i: usize = 0;
+    while i < a.len() {{ if a[i] != b[i] {{ return false; }} i = i + 1; }}
+    true
+}}
+
+// The original composition serves as a differential reference. The fixture
+// bytes and expected snapshots below are independently hashed and signed.
+fn reference(a: &Vec<u8>, ad: &[u32; 8], c: &Vec<u8>, cd: &[u32; 8],
+    cr: &Vec<u8>, fr: &Vec<u8>, supply: u64, ceiling: u64, step: u64,
+    target: &[u32; 8]) -> Option<Vec<u8>> {{
+    if step == 0 || fr.len() < 216 || fr.len() > 216 * 64 || fr.len() % 216 != 0 {{ return None; }}
+    if native_ledger::ledger_equal(ad, cd) {{
+        if cr.len() != 0 {{ return None; }}
+    }} else {{
+        if cr.len() < 216 || cr.len() > 216 * 64 || cr.len() % 216 != 0 {{ return None; }}
+        if !native_chain::chain_verify_snapshot_range_supply_policy_ed25519(
+            a, ad, cd, 77, target, cr, supply, ceiling, step) {{ return None; }}
+    }}
+    native_chain::chain_snapshot_adopt_fork_anchored_supply_policy_ed25519(
+        a, ad, c, cd, 77, target, fr, supply, ceiling, step)
+}}
+
 fn run(a: &Vec<u8>, ad: &[u32; 8], c: &Vec<u8>, cd: &[u32; 8],
     cr: &Vec<u8>, fr: &Vec<u8>, supply: u64, ceiling: u64, step: u64,
     target: &[u32; 8], expected: &Vec<u8>, accept: bool) -> bool {{
+    let original = reference(a, ad, c, cd, cr, fr, supply, ceiling, step, target);
     match native_chain::chain_snapshot_adopt_fork_proven_supply_policy_ed25519(
         a, ad, c, cd, 77, target, cr, fr, supply, ceiling, step) {{
         Some(result) => {{
+            match original {{
+                Some(old) => {{ if !same(&result, &old) {{ return false; }} }},
+                None => {{ return false; }},
+            }}
             if !accept || result.len() != expected.len() {{ return false; }}
             let mut i: usize = 0;
             while i < result.len() {{
@@ -49,13 +81,17 @@ fn run(a: &Vec<u8>, ad: &[u32; 8], c: &Vec<u8>, cd: &[u32; 8],
             }}
             true
         }},
-        None => !accept,
+        None => {{
+            match original {{ Some(_) => false, None => !accept }}
+        }},
     }}
 }}
 
 fn main() -> i32 {{
     {vec("a", [str(v)+"u8" for v in ancestor], "u8")}
     {vec("c", [str(v)+"u8" for v in current], "u8")}
+    {vec("forged_time", [str(v)+"u8" for v in forged_time], "u8")}
+    {vec("forged_registry", [str(v)+"u8" for v in forged_registry], "u8")}
     {vec("cr", [str(v)+"u8" for v in current_record], "u8")}
     {vec("fr", [str(v)+"u8" for v in candidate], "u8")}
     {vec("expected", [str(v)+"u8" for v in final], "u8")}
@@ -67,6 +103,8 @@ fn main() -> i32 {{
     let losing_digest: [u32; 8] = {words(digest(loser[2]))};
     let ad: [u32; 8] = {words(digest(ancestor))};
     let cd: [u32; 8] = {words(digest(current))};
+    let td: [u32; 8] = {words(digest(forged_time))};
+    let rd: [u32; 8] = {words(digest(forged_registry))};
     let wrong: [u32; 8] = [0u32; 8];
     let target: [u32; 8] = [4294967295u32; 8];
     let empty: Vec<u8> = Vec::new();
@@ -74,6 +112,10 @@ fn main() -> i32 {{
     if !run(&a, &ad, &c, &cd, &cr, &fr, 100, 102, 1, &target, &expected, true) {{ return 1; }}
     // The identical ancestor/current case needs no current-branch proof.
     if !run(&a, &ad, &a, &ad, &empty, &fr, 100, 102, 1, &target, &expected, true) {{ return 2; }}
+    // Even an authenticated digest must match the signed replay exactly.
+    if !run(&a, &ad, &forged_time, &td, &cr, &fr, 100, 102, 1, &target, &expected, false) ||
+       !run(&a, &ad, &forged_registry, &rd, &cr, &fr, 100, 102, 1, &target, &expected, false) ||
+       !run(&a, &ad, &c, &ad, &empty, &fr, 100, 102, 1, &target, &expected, false) {{ return 10; }}
     if !run(&a, &ad, &losing_tip, &losing_digest, &losing, &winning, 100, 102, 1,
             &target, &winning_tip, true) ||
        !run(&a, &ad, &winning_tip, &winning_digest, &winning, &losing, 100, 102, 1,

@@ -1084,17 +1084,65 @@ pub fn chain_snapshot_adopt_fork_proven_supply_policy_ed25519(
     expected_supply: u64, max_timestamp: u64, max_step: u64) -> Option<Vec<u8>> {
     if max_step == 0 || candidate_records.len() < 216 || candidate_records.len() > 216 * 64 ||
        candidate_records.len() % 216 != 0 { return None; }
-    if native_ledger::ledger_equal(ancestor_digest, current_digest) {
+    let identical = native_ledger::ledger_equal(ancestor_digest, current_digest);
+    if identical {
         if current_records.len() != 0 { return None; }
     } else {
         // Reject malformed proof lengths before hashing or loading a snapshot.
         if current_records.len() < 216 || current_records.len() > 216 * 64 ||
            current_records.len() % 216 != 0 { return None; }
-        if !chain_verify_snapshot_range_supply_policy_ed25519(ancestor, ancestor_digest,
-            current_digest, chain_id, target, current_records, expected_supply,
-            max_timestamp, max_step) { return None; }
     }
-    chain_snapshot_adopt_fork_anchored_supply_policy_ed25519(ancestor, ancestor_digest,
-        current, current_digest, chain_id, target, candidate_records, expected_supply,
-        max_timestamp, max_step)
+
+    // Load each authenticated snapshot once. Preserve the ancestor for the
+    // candidate while replaying the current branch on a separate staged copy.
+    let mut head: [u32; 8] = [0u32; 8];
+    let mut balances: Vec<u64> = Vec::new();
+    let mut nonces: Vec<u64> = Vec::new();
+    let mut registry: Vec<u8> = Vec::new();
+    let tip = match chain_snapshot_load(current, chain_id, current_digest, &mut head,
+        &mut balances, &mut nonces, &mut registry) {
+        Some(m) => m, None => { return None; },
+    };
+    let mut ancestor_head: [u32; 8] = [0u32; 8];
+    let mut ancestor_b: Vec<u64> = Vec::new();
+    let mut ancestor_n: Vec<u64> = Vec::new();
+    let mut ancestor_r: Vec<u8> = Vec::new();
+    let base = match chain_snapshot_load(ancestor, chain_id, ancestor_digest, &mut ancestor_head,
+        &mut ancestor_b, &mut ancestor_n, &mut ancestor_r) {
+        Some(m) => m, None => { return None; },
+    };
+    if base[0] > tip[0] || (base[0] == tip[0] && base[1] != tip[1]) ||
+       !chain_supply_matches(&balances, expected_supply) ||
+       !chain_supply_matches(&ancestor_b, expected_supply) { return None; }
+
+    if !identical {
+        let mut replay_b: Vec<u64> = Vec::new();
+        let mut replay_n: Vec<u64> = Vec::new();
+        let mut replay_head: [u32; 8] = [0u32; 8];
+        let mut i: usize = 0;
+        while i < ancestor_b.len() {
+            replay_b.push(ancestor_b[i]); replay_n.push(ancestor_n[i]); i = i + 1;
+        }
+        i = 0;
+        while i < 8 { replay_head[i] = ancestor_head[i]; i = i + 1; }
+        let replay = match chain_replay_ed25519_time_policy(&mut replay_b, &mut replay_n,
+            &mut replay_head, chain_id, base[0], base[1], target, &ancestor_r, current_records,
+            max_timestamp, max_step) {
+            Some(m) => m, None => { return None; },
+        };
+        if !chain_supply_matches(&replay_b, expected_supply) { return None; }
+        let encoded = match chain_snapshot_encode(chain_id, replay[0], replay[1], &replay_head,
+            &replay_b, &replay_n, &ancestor_r) {
+            Some(s) => s, None => { return None; },
+        };
+        let actual = native_ledger::sha256(&encoded);
+        if !native_ledger::ledger_equal(&actual, current_digest) { return None; }
+    }
+    let candidate = match chain_adopt_loaded_fork_supply_policy_ed25519(base, tip[0], chain_id,
+        target, &registry, candidate_records, expected_supply, max_timestamp, max_step,
+        &mut head, &mut balances, &mut nonces, &mut ancestor_head, &mut ancestor_b,
+        &mut ancestor_n, &ancestor_r) {
+        Some(m) => m, None => { return None; },
+    };
+    chain_snapshot_encode(chain_id, candidate[0], candidate[1], &head, &balances, &nonces, &registry)
 }
