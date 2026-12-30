@@ -1,0 +1,49 @@
+// Mantle port of the candidate-selection block in fmt_f64_bits.
+// Source: emit/runtime/fmt_f64_shortest.c, SHA-256
+// d33b588fb7b1c437f77ccc38ff4c94bd57c6943a45d2c8078f93005a0c2ec9e1.
+// Select the nearest candidate within [lo, hi], rounding a dropped leading
+// digit of 5 upward as in C. This helper does not wire the runtime formatter.
+// Active lengths must be 1..1099, digits 0..9, t <= 1100 and lo <= hi
+// under decimal_cmp. Return 0 without mutation on invalid inputs.
+pub fn decimal_choose_candidate(out: &mut [u8; 1100], n: &[u8; 1100], nn: usize,
+                                lo: &[u8; 1100], ln: usize, hi: &[u8; 1100],
+                                hn: usize, t: usize) -> usize {
+    if nn == 0 || ln == 0 || hn == 0 || nn > 1099 || ln > 1099 || hn > 1099 || t > 1100 {
+        return 0;
+    }
+    let mut i: usize = 0;
+    while i < nn { if n[i] > 9 { return 0; } i = i + 1; }
+    i = 0;
+    while i < ln { if lo[i] > 9 { return 0; } i = i + 1; }
+    i = 0;
+    while i < hn { if hi[i] > 9 { return 0; } i = i + 1; }
+    if decimal_cmp(lo, ln, hi, hn) > 0 { return 0; }
+    let mut q: [u8; 1100] = [0; 1100];
+    let qn = decimal_shift10(&mut q, n, nn, t);
+    let mut choice: usize = 0;
+    let mut len = qn;
+    if decimal_cmp(&q, qn, lo, ln) < 0 { choice = 1; len = ln; }
+    else if decimal_cmp(&q, qn, hi, hn) > 0 { choice = 2; len = hn; }
+    else if t > 0 {
+        let mut up: [u8; 1100] = [0; 1100];
+        i = 0;
+        while i < qn { up[i] = q[i]; i = i + 1; }
+        let un = decimal_inc(&mut up, qn);
+        if decimal_cmp(&up, un, hi, hn) <= 0 && t - 1 < nn {
+            if n[t - 1] >= 5 {
+                choice = 3; len = un;
+                i = 0;
+                while i < un { q[i] = up[i]; i = i + 1; }
+            }
+        }
+    }
+    i = 0;
+    while i < 1100 {
+        if i >= len { out[i] = 0; }
+        else if choice == 1 { out[i] = lo[i]; }
+        else if choice == 2 { out[i] = hi[i]; }
+        else { out[i] = q[i]; }
+        i = i + 1;
+    }
+    len
+}
