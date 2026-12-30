@@ -29,24 +29,20 @@ pub fn infer_f16_bits_to_f64(bits: u32) -> Option<f64> {
         if sign != 0u32 { return Some(-0.0); }
         return Some(0.0);
     }
+    // Every finite binary16 is an integer multiple of 2^-24. Scale the
+    // significand exactly, then apply the exponent in five binary steps.
+    // All intermediates are representable exactly in binary64.
     let mut val: f64 = 0.0;
-    let mut shift: i32 = 0;
     if exp_raw == 0u32 {
-        // Subnormal: frac * 2^(-24)
-        val = frac as f64;
-        shift = -24;
+        val = (frac as f64) * 0.000000059604644775390625;
     } else {
-        // Normal: (1024 + frac) * 2^(exp_raw - 15 - 10)
-        val = (1024u32 + frac) as f64;
-        shift = (exp_raw as i32) - 25;
-    }
-    while shift > 0 {
-        val = val * 2.0;
-        shift = shift - 1;
-    }
-    while shift < 0 {
-        val = val * 0.5;
-        shift = shift + 1;
+        val = ((1024u32 + frac) as f64) * 0.000000059604644775390625;
+        let power = exp_raw - 1u32;
+        if (power & 1u32) != 0u32 { val = val * 2.0; }
+        if (power & 2u32) != 0u32 { val = val * 4.0; }
+        if (power & 4u32) != 0u32 { val = val * 16.0; }
+        if (power & 8u32) != 0u32 { val = val * 256.0; }
+        if (power & 16u32) != 0u32 { val = val * 65536.0; }
     }
     if sign != 0u32 { val = -val; }
     Some(val)
