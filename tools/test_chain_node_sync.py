@@ -85,8 +85,8 @@ def fake_sync(node, wire, checkpoint, trusted_digest=None, fragment=False):
 
 
 
-def stalled_sync(node, checkpoint, drip=False):
-    # Keep the connection open after a partial frame until the node closes it.
+def stalled_sync(node, checkpoint, drip=False, initial=b"partial"):
+    # Keep the connection open after the supplied bytes until the node closes it.
     with socket.socket() as listener:
         listener.bind(("127.0.0.1", 0))
         listener.listen(1)
@@ -98,7 +98,7 @@ def stalled_sync(node, checkpoint, drip=False):
         def send_partial():
             with listener.accept()[0] as peer:
                 peer.settimeout(10)
-                peer.sendall(b"partial")
+                peer.sendall(initial)
                 if drip:
                     while not stop.wait(0.7):
                         try:
@@ -245,6 +245,10 @@ def main():
             result = stalled_sync(node, destination, drip=drip)
             if result.returncode != 32 or destination.read_bytes() != b"existing checkpoint":
                 raise RuntimeError("Stalled peer was accepted or changed the checkpoint")
+        for result in (fake_sync(node, wire + b"x", destination),
+                       stalled_sync(node, destination, initial=wire)):
+            if result.returncode != 32 or destination.read_bytes() != b"existing checkpoint":
+                raise RuntimeError("Noncanonical frame was accepted or changed the checkpoint")
         fragmented = folder / "fragmented.ckpt"
         result = fake_sync(node, wire, fragmented, fragment=True)
         if result.returncode or fragmented.read_bytes() != served.read_bytes():

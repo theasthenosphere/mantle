@@ -127,16 +127,23 @@ fn tcp_read_frame(fd: usize, n: usize, workspace: usize) -> Option<Vec<u8>> {
     *((poll_addr + 0) as *mut u32) = fd as u32;
     *((poll_addr + 4) as *mut u16) = 1u16; // POLLIN
     let mut got: usize = 0;
-    while got < n {
+    loop {
         let now = match monotonic_ms(workspace) { Some(t) => t, None => { return None; }, };
         if now < start || now - start >= 3000 { return None; }
         let remaining = 3000 - (now - start);
         let ready = __ubeloer_syscall3(7, poll_addr, 1, remaining as usize) as i64;
         if ready <= 0 { return None; }
         // recvfrom with MSG_DONTWAIT, in case readiness changed after poll.
-        let rc = __ubeloer_syscall6(45, fd, base + got, n - got, 64, 0, 0) as i64;
+        // A connection carries one frame. The extra workspace byte detects
+        // trailing data while the same deadline bounds the final EOF wait.
+        let want = if got < n { n - got } else { 1 };
+        let rc = __ubeloer_syscall6(45, fd, base + got, want, 64, 0, 0) as i64;
         if rc == -11 { continue; }
-        if rc <= 0 { return None; }
+        if rc == 0 {
+            if got == n { break; }
+            return None;
+        }
+        if rc < 0 || got == n { return None; }
         got = got + (rc as usize);
     }
     let mut out: Vec<u8> = Vec::new();
