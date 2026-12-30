@@ -595,6 +595,8 @@ pub fn infer_q8_dense(x: &Vec<f64>, blob: &Vec<u8>, bias: &Vec<f64>) -> Option<V
     }
     if rows > 16777216 / cols || blob.len() - 20 != rows * cols ||
        x.len() != cols || bias.len() != rows { return None; }
+    // The header divisor is invariant across every row and column.
+    let divisor_f64: f64 = divisor as f64;
     let mut out: Vec<f64> = Vec::new();
     let mut r: usize = 0;
     while r < rows {
@@ -606,7 +608,7 @@ pub fn infer_q8_dense(x: &Vec<f64>, blob: &Vec<u8>, bias: &Vec<f64>) -> Option<V
         while c < cols {
             let mut code: i32 = blob[row + c] as i32;
             if code >= 128 { code = code - 256; }
-            let term: f64 = (code as f64) * x[c] / (divisor as f64);
+            let term: f64 = (code as f64) * x[c] / divisor_f64;
             let next: f64 = sum + term;
             // With a finite sum, a nonfinite activation or term makes next
             // nonfinite, including a zero code times an infinite activation.

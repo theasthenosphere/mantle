@@ -16,7 +16,8 @@ from test_silu_stability import literal
 def source():
     rng = random.Random(1901)
     cases = []
-    for rows, cols, divisor in ((1, 1, 1), (7, 33, 3), (11, 128, 127), (4, 257, 65537)):
+    for rows, cols, divisor in ((1, 1, 1), (7, 33, 3), (11, 128, 127), (4, 257, 65537),
+                                 (3, 19, 2147483648), (5, 41, 4294967295)):
         x = [rng.randrange(-100, 101) / 16 for _ in range(cols)]
         bias = [rng.randrange(-30, 31) / 8 for _ in range(rows)]
         codes = [rng.randrange(-128, 128) for _ in range(rows * cols)]
