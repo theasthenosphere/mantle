@@ -1,0 +1,26 @@
+// Mantle port of the special-value prefix of fmt_f64_bits in
+// emit/runtime/fmt_f64_shortest.c (SHA-256
+// d33b588fb7b1c437f77ccc38ff4c94bd57c6943a45d2c8078f93005a0c2ec9e1).
+// Write the NUL-terminated special value, preserving bytes after the NUL.
+// Finite nonzero values return 0 without modifying the output.
+pub fn format_f64_special(bits: u64, out: &mut [u8; 5]) -> usize {
+    let magnitude = bits & 0x7fffffffffffffffu64;
+    let negative = (bits >> 63u64) != 0;
+    if magnitude > 0x7ff0000000000000u64 {
+        out[0] = 78; out[1] = 97; out[2] = 78; out[3] = 0;
+        return 3;
+    }
+    if magnitude == 0x7ff0000000000000u64 {
+        let mut i: usize = 0;
+        if negative { out[0] = 45; i = 1; }
+        out[i] = 105; out[i + 1] = 110; out[i + 2] = 102; out[i + 3] = 0;
+        return i + 3;
+    }
+    if magnitude == 0 {
+        let mut i: usize = 0;
+        if negative { out[0] = 45; i = 1; }
+        out[i] = 48; out[i + 1] = 0;
+        return i + 1;
+    }
+    0
+}
