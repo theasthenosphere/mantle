@@ -1400,3 +1400,18 @@ kernel environment service or general auxiliary-vector support.
 Run `tools/probe_mantleos_process_env_guest.py` with the same arguments as
 the process-start probe to check environment-backed output and empty-env
 failure in QEMU.
+
+### Optional static process auxiliary vector
+
+For the MantleOS Linux x86-64 process entry path, pass
+`process_auxv=True` alongside `process_argv` (and optional `process_env`).
+The initial stack contains the existing argc, argv and envp layout followed
+by `AT_PAGESZ=4096` and `AT_NULL=0`. The default remains the existing
+AT_NULL-only vector. The option requires process mode and accepts only a
+boolean. No other auxiliary entries, dynamic linker, or general Linux
+process ABI are supplied.
+
+The opt-in guest probe is
+`tools/probe_mantleos_process_auxv_guest.py --os-root <os> --kernel <kernel> --out <new-dir>`.
+It checks the vector in a lifted static ELF and exercises missing environment
+and disabled-vector rejection paths through the QEMU guest gate.
