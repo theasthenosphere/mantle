@@ -3357,22 +3357,30 @@ __declspec(dllexport) int64_t __cdecl relu_clamp4_l2_i64(int64_t a, int64_t b, i
 
         # 4. High-level synthetic PE lift accepts the supported reg-direct/memory matrix;
         #    unsupported ANDNPS/ANDNPD remain fail-closed.
+        from ubeloer_primitives.self_compiler.mom.microop import MicroopKind
+
         high_level_good_a7 = [
-            ("lift_andps_reg", "0f 54 c1 c3"),
-            ("lift_andpd_reg", "66 0f 54 c1 c3"),
-            ("lift_andpd_mem", "66 0f 54 00 c3"),
-            ("lift_orps_reg", "0f 56 c1 c3"),
-            ("lift_orpd_reg", "66 0f 56 c1 c3"),
-            ("lift_orpd_mem", "66 0f 56 00 c3"),
-            ("lift_xorps_non_self", "0f 57 c1 c3"),
-            ("lift_xorpd_non_self", "66 0f 57 c1 c3"),
-            ("lift_xorpd_mem", "66 0f 57 00 c3"),
+            ("lift_andps_reg", "0f 54 c1 c3", MicroopKind.AND_R, False),
+            ("lift_andpd_reg", "66 0f 54 c1 c3", MicroopKind.AND_R, False),
+            ("lift_andpd_mem", "66 0f 54 00 c3", MicroopKind.AND_R, True),
+            ("lift_orps_reg", "0f 56 c1 c3", MicroopKind.OR_R, False),
+            ("lift_orpd_reg", "66 0f 56 c1 c3", MicroopKind.OR_R, False),
+            ("lift_orpd_mem", "66 0f 56 00 c3", MicroopKind.OR_R, True),
+            ("lift_xorps_non_self", "0f 57 c1 c3", MicroopKind.XOR_R, False),
+            ("lift_xorpd_non_self", "66 0f 57 c1 c3", MicroopKind.XOR_R, False),
+            ("lift_xorpd_mem", "66 0f 57 00 c3", MicroopKind.XOR_R, True),
         ]
-        for label, hex_bytes in high_level_good_a7:
+        for label, hex_bytes, expected_kind, reads_memory in high_level_good_a7:
             with self.subTest(lift_good_a7=label):
                 pe_good = build_minimal_pe32plus(bytes.fromhex(hex_bytes), exports={label: 0})
                 crate_good = lift_pe32plus_to_mom(pe_good, module_name=label)
-                self.assertTrue(any(fn.name == label for mod in crate_good.modules for fn in mod.functions))
+                fn = next(
+                    fn for mod in crate_good.modules for fn in mod.functions if fn.name == label
+                )
+                kinds = [m.kind for m in fn.microops]
+                self.assertIn(expected_kind, kinds, f"{label} did not lower to {expected_kind.name}: {kinds}")
+                if reads_memory:
+                    self.assertIn(MicroopKind.LOAD_R, kinds, f"{label} did not lower its memory source: {kinds}")
 
         high_level_bad_a7 = [
             ("lift_andnps_reg", "0f 55 c1 c3"),
