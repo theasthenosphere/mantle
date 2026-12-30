@@ -100,3 +100,37 @@ pub fn decimal_mul_small(digits: &mut [u8; 1100], n: usize, m: u32) -> usize {
     }
     len
 }
+
+// Mantle port of big_add in the same pinned C formatter source.
+// Inputs and output are distinct. Return 0 without modifying output for
+// invalid lengths/digits or insufficient capacity. Preserve active length
+// even when the inputs have leading zeroes, as the C helper does.
+pub fn decimal_add(out: &mut [u8; 1100], a: &[u8; 1100], an: usize,
+                   b: &[u8; 1100], bn: usize) -> usize {
+    if an == 0 || bn == 0 || an > 1100 || bn > 1100 { return 0; }
+    let n = if an > bn { an } else { bn };
+    let mut carry: u32 = 0;
+    let mut i: usize = 0;
+    while i < n {
+        let x = if i < an { a[i] as u32 } else { 0 };
+        let y = if i < bn { b[i] as u32 } else { 0 };
+        if x > 9 || y > 9 { return 0; }
+        carry = (x + y + carry) / 10;
+        i = i + 1;
+    }
+    if n == 1100 && carry != 0 { return 0; }
+    i = 0;
+    while i < 1100 { out[i] = 0; i = i + 1; }
+    carry = 0;
+    i = 0;
+    while i < n {
+        let x = if i < an { a[i] as u32 } else { 0 };
+        let y = if i < bn { b[i] as u32 } else { 0 };
+        let t = x + y + carry;
+        out[i] = (t % 10) as u8;
+        carry = t / 10;
+        i = i + 1;
+    }
+    if carry != 0 { out[n] = carry as u8; return n + 1; }
+    n
+}
