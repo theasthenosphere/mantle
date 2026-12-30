@@ -68,3 +68,35 @@ pub fn decimal_set_u64(out: &mut [u8; 1100], value: u64) -> usize {
     if len == 0 { return 1; }
     len
 }
+
+// Mantle port of big_mul_small in the same pinned C formatter source.
+// The formatter uses multipliers 2, 5 and 10. Accept 0..10 and decimal
+// digits 0..9. Return the active length, or 0 without mutation on invalid
+// input or insufficient capacity. Inactive bytes are preserved.
+pub fn decimal_mul_small(digits: &mut [u8; 1100], n: usize, m: u32) -> usize {
+    if n == 0 || n > 1100 || m > 10 { return 0; }
+    let mut carry: u32 = 0;
+    let mut i: usize = 0;
+    while i < n {
+        if digits[i] > 9 { return 0; }
+        let t = (digits[i] as u32) * m + carry;
+        carry = t / 10;
+        i = i + 1;
+    }
+    if n == 1100 && carry != 0 { return 0; }
+    carry = 0;
+    i = 0;
+    while i < n {
+        let t = (digits[i] as u32) * m + carry;
+        digits[i] = (t % 10) as u8;
+        carry = t / 10;
+        i = i + 1;
+    }
+    let mut len = n;
+    while carry != 0 {
+        digits[len] = (carry % 10) as u8;
+        len = len + 1;
+        carry = carry / 10;
+    }
+    len
+}
