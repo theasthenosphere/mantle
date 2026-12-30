@@ -466,6 +466,33 @@ This covers a bounded initialized local array, including the System V red zone
 and Win64 stack frame emitted by the tested compiler. Dynamic stack allocation
 and arbitrary stack layouts remain outside this probe.
 
+### Guest execution with integer division and remainder
+
+The opt-in probe compiles signed and unsigned 64-bit quotient/remainder
+functions for ELF64 and PE32+. It requires actual `IDIV` and `DIV` in the
+disassembly. Each case boots a fresh guest and compares a combination of the
+quotient and remainder with an independent Python oracle. Signed division
+truncates toward zero. The inputs exclude zero divisors and signed overflow.
+
+```bash
+python3 tools/probe_mantleos_division_guest.py \
+  --os-root /path/to/os --kernel /path/to/kernel.elf --out /path/to/new-run
+```
+
+On 2026-12-30 fourteen QEMU/KVM boots passed across both formats with zero
+faults and successful shell challenges. Cases include negative signed dividends
+and divisors, a quotient of zero, and unsigned values with the high bit set.
+The kernel SHA-256 was
+`d27d205f964f9c8c66f5802186c04ecf9cb6110baeddf3fb06d9b86c467ab80b`.
+The ELF input SHA-256 was
+`023274b7456de68ef7a2b4c9156448c5bb04391b7de4c8851647fac48c725342`
+and the PE input SHA-256 was
+`f1205dbc5ca490333370e5fed298f26a799a4b1baa169e0f76795e4d663e1eb8`.
+Reports, disassemblies and serial logs are in
+`~/Workspace/scratch/2026-12-30_codex_os-division-guest/`.
+Division exceptions and arbitrary double-width dividends remain outside this
+probe.
+
 ### 2.2 Recorded Linux-compat admission experiment (local untracked, 2026-12-18)
 
 The local Mantle checkout also contains an untracked
