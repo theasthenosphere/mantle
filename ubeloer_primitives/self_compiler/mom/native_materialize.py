@@ -465,6 +465,17 @@ def _encode_alu_abs32_reg(buf: bytearray, opcode: int, reg: int, addr: int) -> N
     buf.extend(struct.pack("<I", addr))
 
 
+def _encode_alu_virtual_pair(
+    buf: bytearray, opcode: int, dst: int, src: int, layout: _MaterializeLayout,
+) -> None:
+    """Use one saved hardware register for a scratch-to-scratch ALU operation."""
+    tmp = 11
+    _emit_mov_abs32_store(buf, layout.save_vreg0_addr, tmp)
+    _emit_mov_abs32_load(buf, tmp, layout.scratch_addr(src))
+    _encode_alu_abs32_reg(buf, opcode, tmp, layout.scratch_addr(dst))
+    _emit_mov_abs32_load(buf, tmp, layout.save_vreg0_addr)
+
+
 def _encode_alu_ri_with_layout(
     buf: bytearray,
     ext: int,
@@ -903,6 +914,8 @@ def _encode_function(
                     _encode_alu_abs32_reg(buf, rr_op, src, layout.scratch_addr(dst))
                 elif dst < 16 and src >= 16:
                     _encode_alu_abs32_reg(buf, rr_op + 2, dst, layout.scratch_addr(src))
+                elif dst >= 16 and src >= 16 and dst != src:
+                    _encode_alu_virtual_pair(buf, rr_op, dst, src, layout)
                 else:
                     vmap, rplan = _resolve_regs(buf, [dst, src], [dst])
                     _encode_alu_rr(buf, rr_op, vmap.get(dst, dst), vmap.get(src, src))
