@@ -625,6 +625,34 @@ Reports, disassemblies and serial logs are in
 The probe excludes negative inputs, special values, subnormal behavior and
 nondefault rounding modes.
 
+### Guest execution with zero initialized BSS data
+
+The opt-in probe reads an uninitialized global, adds a supplied value, writes
+it back and reads it again. It checks ELF NOBITS and PE uninitialized section
+headers, then verifies that the materialized guest has a zero filled writable
+load at the requested address. The ELF fixture is compiled from C. The PE
+fixture uses a minimal image with RIP-relative instructions targeting `.bss`.
+
+```bash
+python3 tools/probe_mantleos_bss_guest.py \
+  --os-root /path/to/os --kernel /path/to/kernel.elf --out /path/to/new-run
+```
+
+On 2026-12-30 eight QEMU/KVM boots passed across ELF64 and PE32+ with zero
+faults and successful shell challenges. Inputs 0, 42, -17 and 4294967297
+returned the same values, including the full 64-bit result. The kernel
+SHA-256 was
+`d27d205f964f9c8c66f5802186c04ecf9cb6110baeddf3fb06d9b86c467ab80b`.
+The ELF input SHA-256 was
+`09ffed0a993fd35a8efbddd94b7800d98c228328aba11b93dcbb165f077d4a55`
+and the PE input SHA-256 was
+`3be5cf748a07decd2865d75d868bcaa3be96fd4dc52c12cdeea210d86296bcba`.
+Reports and serial logs are in
+`~/Workspace/scratch/2026-12-30_codex_os-bss-guest/`.
+Each run starts a fresh guest. The materializer emits the zero bytes in the
+load image, so the probe does not establish lazy page initialization or state
+persistence across launches.
+
 ### 2.2 Recorded Linux-compat admission experiment (local untracked, 2026-12-18)
 
 The local Mantle checkout also contains an untracked
