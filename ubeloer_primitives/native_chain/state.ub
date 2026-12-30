@@ -255,3 +255,25 @@ pub fn chain_apply_block_rsa_linked(balances: &mut Vec<u64>, nonces: &mut Vec<u6
         trusted_head, height, timestamp, root, nonce, target, sender, recipient,
         transfer_nonce, amount, modulus, signature)
 }
+
+// Apply a linked Ed25519 block using a caller-authenticated account registry.
+// registry contains exactly one 32-byte public key per balance, in account
+// index order. The caller must authenticate the registry for the current state.
+// A missing, malformed or mismatched sender key leaves the state unchanged.
+pub fn chain_apply_block_ed25519_registered(balances: &mut Vec<u64>, nonces: &mut Vec<u64>,
+    chain_id: u64, previous_height: u64, previous_timestamp: u64, trusted_head: &[u32; 8],
+    height: u64, timestamp: u64, candidate_parent: &[u32; 8], root: &[u32; 8],
+    nonce: u64, target: &[u32; 8], sender: usize, recipient: usize,
+    transfer_nonce: u64, amount: u64, registry: &Vec<u8>,
+    pubkey: &Vec<u8>, signature: &Vec<u8>) -> Option<[u32; 8]> {
+    if balances.len() > 65536 || sender >= balances.len() ||
+       registry.len() != balances.len() * 32 || pubkey.len() != 32 { return None; }
+    let mut i: usize = 0;
+    while i < 32 {
+        if registry[sender * 32 + i] != pubkey[i] { return None; }
+        i = i + 1;
+    }
+    chain_apply_block_ed25519_linked(balances, nonces, chain_id, previous_height,
+        previous_timestamp, trusted_head, height, timestamp, candidate_parent, root,
+        nonce, target, sender, recipient, transfer_nonce, amount, pubkey, signature)
+}
