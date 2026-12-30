@@ -8336,6 +8336,435 @@ __attribute__((visibility("default"))) uint64_t nan_sel64_bits(uint64_t x, long 
     print("parity_condition_code_lift_and_parity: PASS (JP/JNP short/rel32, SETP/SETNP reg/mem/high-byte, CMOVP/CMOVNP 32/64 reg/mem + real Clang isnan/isfinite differential parity)")
 
 
+def test_cvtsi2sd_r32_signed_lift_and_parity() -> None:
+    """A9-ELF signed 32-bit CVTSI2SD xmm, r/m32 (F2 [REX] 0F 2A /r, REX.W=0).
+
+    Accepted for Target.X86_64Linux only; Win64/other targets stay fail-closed
+    with the existing REX.W-required diagnostic. Lowering uses GPR18 scratch
+    only (GPR20 remains A6b Win64 spill-reserved): copy/load low32, existing
+    _emit_sext32 (AND/XOR/SUB immediates; flag-inert in MOM oracle and native
+    materializer preserves live RFLAGS), then FCVT_I2F. REX.W 64-bit path and
+    reverse 32-bit CVTTSD2SI remain unchanged/fail-closed.
+    """
+    import ctypes
+    import shutil
+    from ubeloer_primitives.self_compiler.mom.microop import MicroopKind, RegClass, Target
+    from ubeloer_primitives.self_compiler.mom.native_materialize import (
+        materialize_crate_to_elf64,
+    )
+
+    def _norm(op):
+        if op.tag == "reg":
+            return ("reg", op.value.cls, op.value.idx)
+        if op.tag == "mem":
+            return ("mem", op.value[0].cls, op.value[0].idx, op.value[1])
+        return (op.tag, op.value)
+
+    GPR = RegClass.GPR
+    XMM = RegClass.XMM
+    RET = (MicroopKind.RET, ())
+
+    def _lift(hx: str, name: str, target=Target.X86_64Linux):
+        return lift_function_bytes(
+            name, bytes.fromhex(hx), 0, {}, {}, {}, target=target,
+        )
+
+    def _shape(hx: str, name: str, target=Target.X86_64Linux):
+        fn = _lift(hx, name, target)
+        for mop in fn.microops:
+            for op in mop.operands:
+                if op.tag == "reg" and op.value.cls is XMM:
+                    assert op.value.idx != 16, (name, mop)
+                if op.tag == "reg" and op.value.cls is GPR:
+                    assert op.value.idx != 20, (name, mop)
+        return [(m.kind, tuple(_norm(op) for op in m.operands)) for m in fn.microops]
+
+    def _sext18():
+        return [
+            (MicroopKind.AND_R, (("reg", GPR, 18), ("imm", 0xFFFFFFFF))),
+            (MicroopKind.XOR_R, (("reg", GPR, 18), ("imm", 0x80000000))),
+            (MicroopKind.SUB_R, (("reg", GPR, 18), ("imm", 0x80000000))),
+        ]
+
+    # 1. Exact accepted 32-bit shapes (Linux target).
+    assert _shape("f2 0f 2a c1 c3", "r32_reg_lo") == [
+        (MicroopKind.MOV_R, (("reg", GPR, 18), ("reg", GPR, 1))),
+        *_sext18(),
+        (MicroopKind.FCVT_I2F, (("reg", XMM, 0), ("reg", GPR, 18))),
+        RET,
+    ]
+    assert _shape("f2 45 0f 2a c1 c3", "r32_reg_hi") == [
+        (MicroopKind.MOV_R, (("reg", GPR, 18), ("reg", GPR, 9))),
+        *_sext18(),
+        (MicroopKind.FCVT_I2F, (("reg", XMM, 8), ("reg", GPR, 18))),
+        RET,
+    ]
+    assert _shape("f2 40 0f 2a c7 c3", "r32_reg_empty_rex") == [
+        (MicroopKind.MOV_R, (("reg", GPR, 18), ("reg", GPR, 7))),
+        *_sext18(),
+        (MicroopKind.FCVT_I2F, (("reg", XMM, 0), ("reg", GPR, 18))),
+        RET,
+    ]
+    assert _shape("f2 0f 2a c4 c3", "r32_reg_rm4") == [
+        (MicroopKind.MOV_R, (("reg", GPR, 18), ("reg", GPR, 4))),
+        *_sext18(),
+        (MicroopKind.FCVT_I2F, (("reg", XMM, 0), ("reg", GPR, 18))),
+        RET,
+    ]
+    assert _shape("f2 0f 2a 47 08 c3", "r32_mem_base") == [
+        (MicroopKind.LOAD_R, (
+            ("reg", GPR, 18), ("mem", GPR, 7, 8), ("imm", 4),
+        )),
+        *_sext18(),
+        (MicroopKind.FCVT_I2F, (("reg", XMM, 0), ("reg", GPR, 18))),
+        RET,
+    ]
+    assert _shape("f2 44 0f 2a 47 08 c3", "r32_mem_hi_dst") == [
+        (MicroopKind.LOAD_R, (
+            ("reg", GPR, 18), ("mem", GPR, 7, 8), ("imm", 4),
+        )),
+        *_sext18(),
+        (MicroopKind.FCVT_I2F, (("reg", XMM, 8), ("reg", GPR, 18))),
+        RET,
+    ]
+    assert _shape("f2 42 0f 2a 44 c7 10 c3", "r32_mem_sib_rexx") == [
+        (MicroopKind.MOV_R, (("reg", GPR, 16), ("reg", GPR, 8))),
+        (MicroopKind.SHL_R, (("reg", GPR, 16), ("imm", 3))),
+        (MicroopKind.ADD_R, (("reg", GPR, 16), ("reg", GPR, 7))),
+        (MicroopKind.ADD_R, (("reg", GPR, 16), ("imm", 16))),
+        (MicroopKind.LOAD_R, (
+            ("reg", GPR, 18), ("mem", GPR, 16, 0), ("imm", 4),
+        )),
+        *_sext18(),
+        (MicroopKind.FCVT_I2F, (("reg", XMM, 0), ("reg", GPR, 18))),
+        RET,
+    ]
+    # Existing REX.W 64-bit shapes unchanged under both x86-64 targets.
+    for target in (Target.X86_64Linux, Target.X86_64Windows):
+        assert _shape("f2 48 0f 2a c1 c3", "r64_reg", target) == [
+            (MicroopKind.FCVT_I2F, (("reg", XMM, 0), ("reg", GPR, 1))),
+            RET,
+        ]
+        assert _shape("f2 48 0f 2a 47 08 c3", "r64_mem", target) == [
+            (MicroopKind.LOAD_R, (
+                ("reg", GPR, 18), ("mem", GPR, 7, 8), ("imm", 8),
+            )),
+            (MicroopKind.FCVT_I2F, (("reg", XMM, 0), ("reg", GPR, 18))),
+            RET,
+        ]
+
+    # 2. Fail-closed matrix: reverse 32-bit 0x2C, malformed prefixes/REX,
+    #    truncation, unrelocated RIP; Windows/other targets reject 32-bit 2A.
+    rejected_linux = (
+        ("cvttsd2si_r32_reg", "f2 0f 2c c1 c3", "REX.W"),
+        ("cvttsd2si_r32_mem", "f2 0f 2c 07 c3", "REX.W"),
+        ("cvtsi2sd_dup_f2", "f2 f2 0f 2a c1 c3", "duplicate mandatory F2"),
+        ("cvtsi2sd_conflict_66_f2", "66 f2 0f 2a c1 c3", "unsupported"),
+        ("cvtsi2sd_conflict_f2_66", "f2 66 0f 2a c1 c3", "unsupported"),
+        ("cvtsi2sd_f3", "f3 0f 2a c1 c3", "unsupported"),
+        ("cvtsi2sd_lock", "f2 f0 0f 2a c1 c3", "unsupported"),
+        ("cvtsi2sd_fs", "64 f2 0f 2a c1 c3", "unsupported"),
+        ("cvtsi2sd_gs", "65 f2 0f 2a 07 c3", "unsupported"),
+        ("cvtsi2sd_cs", "2e f2 0f 2a c1 c3", "unsupported"),
+        ("cvtsi2sd_ds", "26 f2 0f 2a c1 c3", "unsupported"),
+        ("cvtsi2sd_es", "36 f2 0f 2a c1 c3", "unsupported"),
+        ("cvtsi2sd_ss", "3e f2 0f 2a c1 c3", "unsupported"),
+        ("cvtsi2sd_addr", "67 f2 0f 2a c1 c3", "unsupported"),
+        ("cvtsi2sd_rex_before_f2", "48 f2 0f 2a c1 c3", "unsupported"),
+        ("cvtsi2sd_dup_rex", "f2 40 40 0f 2a c1 c3", "unsupported"),
+        ("cvtsi2sd_reg_rexx", "f2 42 0f 2a c1 c3", "REX.X"),
+        ("cvtsi2sd_trunc_modrm", "f2 0f 2a", "truncated"),
+        ("cvtsi2sd_trunc_disp8", "f2 0f 2a 47", "truncated"),
+        ("cvtsi2sd_trunc_sib", "f2 0f 2a 04", "truncated"),
+        ("cvtsi2sd_trunc_riprel", "f2 0f 2a 05 00", "truncated"),
+        ("cvtsi2sd_unreloc_riprel", "f2 0f 2a 05 00 00 00 00 c3", "no data relocation"),
+    )
+    for name, hx, needle in rejected_linux:
+        try:
+            _lift(hx, name, Target.X86_64Linux)
+        except ElfLiftError as exc:
+            assert needle in str(exc), (name, str(exc))
+        else:
+            raise AssertionError(f"{name}: expected ElfLiftError")
+    for target in (Target.X86_64Windows, Target.ARM64Linux, Target.RiscV64Linux):
+        for name, hx in (
+            ("r32_reg", "f2 0f 2a c1 c3"),
+            ("r32_mem", "f2 0f 2a 07 c3"),
+            ("r32_high", "f2 45 0f 2a c1 c3"),
+            ("r32_empty_rex", "f2 40 0f 2a c7 c3"),
+        ):
+            try:
+                _lift(hx, name, target)
+            except ElfLiftError as exc:
+                assert "REX.W" in str(exc), (target, name, str(exc))
+            else:
+                raise AssertionError(f"{target.name} {name}: expected ElfLiftError")
+
+    # 3. Differential execution fixture: register/stack/SIB/REX.X/RIP forms
+    #    and RFLAGS preservation; interpreter + materialized ELF64 vs native.
+    if not (shutil.which("gcc") and shutil.which("clang")):
+        raise unittest.SkipTest("gcc and clang required for A9 CVTSI2SD r32 tests")
+    mask = (1 << 64) - 1
+
+    def _s64(v: int) -> int:
+        v &= mask
+        return v - (1 << 64) if v >= (1 << 63) else v
+
+    def _dbl_bits(val: float) -> int:
+        return struct.unpack("<Q", struct.pack("<d", val))[0]
+
+    def _signed32(x: int) -> int:
+        low = x & 0xFFFFFFFF
+        return low - (1 << 32) if low >= (1 << 31) else low
+
+    asm_src = r"""
+.intel_syntax noprefix
+.section .rodata
+.align 4
+i32_neg_const:
+  .long 0x80000000
+.text
+.globl i32_reg_to_d_bits
+.type i32_reg_to_d_bits,@function
+i32_reg_to_d_bits:
+  cvtsi2sd xmm0, edi
+  movq rax, xmm0
+  ret
+.size i32_reg_to_d_bits,.-i32_reg_to_d_bits
+.globl i32_reg_hi_xmm_to_d_bits
+.type i32_reg_hi_xmm_to_d_bits,@function
+i32_reg_hi_xmm_to_d_bits:
+  cvtsi2sd xmm9, edi
+  movq rax, xmm9
+  ret
+.size i32_reg_hi_xmm_to_d_bits,.-i32_reg_hi_xmm_to_d_bits
+.globl i32_reg_hi_gpr_to_d_bits
+.type i32_reg_hi_gpr_to_d_bits,@function
+i32_reg_hi_gpr_to_d_bits:
+  mov r9, rdi
+  cvtsi2sd xmm0, r9d
+  movq rax, xmm0
+  ret
+.size i32_reg_hi_gpr_to_d_bits,.-i32_reg_hi_gpr_to_d_bits
+.globl i32_stack_to_d_bits
+.type i32_stack_to_d_bits,@function
+i32_stack_to_d_bits:
+  push rdi
+  cvtsi2sd xmm0, DWORD PTR [rsp]
+  movq rax, xmm0
+  pop rcx
+  ret
+.size i32_stack_to_d_bits,.-i32_stack_to_d_bits
+.globl i32_sib_rexx_to_d_bits
+.type i32_sib_rexx_to_d_bits,@function
+i32_sib_rexx_to_d_bits:
+  push rdi
+  mov r8, 0
+  cvtsi2sd xmm0, DWORD PTR [rsp + r8*4]
+  movq rax, xmm0
+  pop rcx
+  ret
+.size i32_sib_rexx_to_d_bits,.-i32_sib_rexx_to_d_bits
+.globl i32_riprel_to_d_bits
+.type i32_riprel_to_d_bits,@function
+i32_riprel_to_d_bits:
+  cvtsi2sd xmm0, DWORD PTR [rip + i32_neg_const]
+  movq rax, xmm0
+  ret
+.size i32_riprel_to_d_bits,.-i32_riprel_to_d_bits
+.globl i32_flags_bits
+.type i32_flags_bits,@function
+i32_flags_bits:
+  xor eax, eax
+  xor ecx, ecx
+  cmp rdi, 5
+  cvtsi2sd xmm0, esi
+  sete al
+  setb cl
+  movzx eax, al
+  movzx ecx, cl
+  shl ecx, 1
+  or eax, ecx
+  ret
+.size i32_flags_bits,.-i32_flags_bits
+.section .note.GNU-stack,"",@progbits
+"""
+    with tempfile.TemporaryDirectory(prefix="mom_cvtsi2sd_r32_") as td:
+        root = pathlib.Path(td)
+        asm_s = root / "cvt.s"
+        asm_o = root / "cvt.o"
+        asm_so = root / "cvt.so"
+        asm_s.write_text(asm_src)
+        subprocess.run(["gcc", "-c", str(asm_s), "-o", str(asm_o)], check=True, capture_output=True)
+        subprocess.run(["gcc", "-shared", str(asm_o), "-o", str(asm_so)], check=True, capture_output=True)
+        crate = lift_elf64_to_mom(asm_o.read_bytes(), module_name="cvt_r32_fixture")
+        funcs = {fn.name: fn for fn in crate.modules[0].functions}
+        expected_funcs = (
+            "i32_reg_to_d_bits", "i32_reg_hi_xmm_to_d_bits",
+            "i32_reg_hi_gpr_to_d_bits", "i32_stack_to_d_bits",
+            "i32_sib_rexx_to_d_bits", "i32_riprel_to_d_bits", "i32_flags_bits",
+        )
+        assert set(expected_funcs).issubset(funcs), sorted(set(expected_funcs) - set(funcs))
+        lib = ctypes.CDLL(str(asm_so))
+        mat_counter = [0]
+
+        def _mat(f: str, args):
+            mat_counter[0] += 1
+            elf = materialize_crate_to_elf64(crate, f, args)
+            exe = root / f"mat_{mat_counter[0]}"
+            exe.write_bytes(elf)
+            exe.chmod(0o755)
+            proc = subprocess.run([str(exe)], capture_output=True, timeout=10)
+            assert proc.returncode == 0, (f, args, proc.stderr)
+            return struct.unpack("<Q", proc.stdout)[0]
+
+        inputs = (
+            0x0000000000000000,
+            0x0000000000000001,
+            0x00000000FFFFFFFF,
+            0x0000000080000000,
+            0x000000007FFFFFFF,
+            0x0000000080000001,
+            0xFFFFFFFF7FFFFFFF,
+            0xDEADBEEF80000000,
+            0x123456789ABCDEF0,
+            0xFFFFFFFFFF000000,
+        )
+        for fname in (
+            "i32_reg_to_d_bits", "i32_reg_hi_xmm_to_d_bits",
+            "i32_reg_hi_gpr_to_d_bits", "i32_stack_to_d_bits",
+            "i32_sib_rexx_to_d_bits",
+        ):
+            nfn = getattr(lib, fname)
+            nfn.argtypes = [ctypes.c_uint64]
+            nfn.restype = ctypes.c_uint64
+            for idx, x in enumerate(inputs):
+                exp = _dbl_bits(float(_signed32(x)))
+                args = [_s64(x)]
+                nat = int(nfn(x)) & mask
+                mom = MicroopInterpreter().run(crate, fname, args) & mask
+                assert nat == exp, (fname, hex(x), hex(nat), hex(exp))
+                assert mom == exp, (fname, hex(x), hex(mom), hex(exp))
+                if idx in (0, 3, 7, 8):
+                    assert _mat(fname, args) == exp, (fname, hex(x))
+
+        rip_exp = _dbl_bits(float(-2147483648))
+        rip_nfn = lib.i32_riprel_to_d_bits
+        rip_nfn.argtypes = []
+        rip_nfn.restype = ctypes.c_uint64
+        assert (int(rip_nfn()) & mask) == rip_exp
+        assert (MicroopInterpreter().run(crate, "i32_riprel_to_d_bits", []) & mask) == rip_exp
+        assert _mat("i32_riprel_to_d_bits", []) == rip_exp
+        rip_fn = funcs["i32_riprel_to_d_bits"]
+        rip_load = next(m for m in rip_fn.microops if m.kind is MicroopKind.LOAD_R)
+        assert rip_load.operands[2].value == 4, rip_load
+
+        flags_nfn = lib.i32_flags_bits
+        flags_nfn.argtypes = [ctypes.c_int64, ctypes.c_uint64]
+        flags_nfn.restype = ctypes.c_int64
+        for cmpv in (3, 4, 5, 6):
+            exp = (1 if cmpv == 5 else 0) | ((1 if cmpv < 5 else 0) << 1)
+            args = [cmpv, _s64(0xDEADBEEF80000000)]
+            nat = int(flags_nfn(*args))
+            mom = MicroopInterpreter().run(crate, "i32_flags_bits", args)
+            assert nat == exp, (cmpv, nat, exp)
+            assert mom == exp, (cmpv, mom, exp)
+            if cmpv in (4, 5):
+                assert _mat("i32_flags_bits", args) == exp, cmpv
+
+        # 4. Real Clang -O2 -fPIC ELF64 fixture: i32/i16/i8/mem -> double.
+        clang_c = root / "cvt_clang.c"
+        clang_o = root / "cvt_clang.o"
+        clang_so = root / "cvt_clang.so"
+        clang_c.write_text(r"""
+#include <stdint.h>
+typedef union { uint64_t u; double d; } U;
+__attribute__((noinline, visibility("default"))) double i32_to_d(int32_t x) { return (double)x; }
+__attribute__((noinline, visibility("default"))) double i16_to_d(int16_t x) { return (double)x; }
+__attribute__((noinline, visibility("default"))) double i8_to_d(int8_t x) { return (double)x; }
+__attribute__((noinline, visibility("default"))) double i32_mem_to_d(const int32_t *p) { return (double)*p; }
+__attribute__((visibility("default"))) uint64_t i32_to_d_bits(uint64_t x) { U r; r.d = i32_to_d((int32_t)x); return r.u; }
+__attribute__((visibility("default"))) uint64_t i16_to_d_bits(uint64_t x) { U r; r.d = i16_to_d((int16_t)x); return r.u; }
+__attribute__((visibility("default"))) uint64_t i8_to_d_bits(uint64_t x) { U r; r.d = i8_to_d((int8_t)x); return r.u; }
+""")
+        subprocess.run(
+            ["clang", "-O2", "-fPIC", "-fno-asynchronous-unwind-tables",
+             "-c", str(clang_c), "-o", str(clang_o)],
+            check=True, capture_output=True,
+        )
+        subprocess.run(
+            ["clang", "-O2", "-fPIC", "-shared", str(clang_c), "-o", str(clang_so)],
+            check=True, capture_output=True,
+        )
+        ccrate = lift_elf64_to_mom(clang_o.read_bytes(), module_name="cvt_r32_clang")
+        cfuncs = {fn.name: fn for fn in ccrate.modules[0].functions}
+        for fname in (
+            "i32_to_d", "i16_to_d", "i8_to_d", "i32_mem_to_d",
+            "i32_to_d_bits", "i16_to_d_bits", "i8_to_d_bits",
+        ):
+            assert fname in cfuncs, fname
+        for fname in ("i32_to_d", "i16_to_d", "i8_to_d"):
+            kinds = [m.kind for m in cfuncs[fname].microops]
+            assert kinds == [
+                MicroopKind.MOV_R, MicroopKind.AND_R, MicroopKind.XOR_R,
+                MicroopKind.SUB_R, MicroopKind.FCVT_I2F, MicroopKind.RET,
+            ], (fname, kinds)
+        mem_kinds = [m.kind for m in cfuncs["i32_mem_to_d"].microops]
+        assert mem_kinds == [
+            MicroopKind.LOAD_R, MicroopKind.AND_R, MicroopKind.XOR_R,
+            MicroopKind.SUB_R, MicroopKind.FCVT_I2F, MicroopKind.RET,
+        ], mem_kinds
+        mem_load = next(
+            m for m in cfuncs["i32_mem_to_d"].microops if m.kind is MicroopKind.LOAD_R
+        )
+        assert mem_load.operands[2].value == 4, mem_load
+        for fname in ("i32_to_d_bits", "i16_to_d_bits", "i8_to_d_bits"):
+            assert any(
+                m.kind is MicroopKind.CALL_DIRECT for m in cfuncs[fname].microops
+            ), fname
+
+        libc = ctypes.CDLL(str(clang_so))
+        c_counter = [0]
+
+        def _mat_c(fname: str, args):
+            c_counter[0] += 1
+            elf = materialize_crate_to_elf64(ccrate, fname, args)
+            exe = root / f"matc_{c_counter[0]}"
+            exe.write_bytes(elf)
+            exe.chmod(0o755)
+            proc = subprocess.run([str(exe)], capture_output=True, timeout=10)
+            assert proc.returncode == 0, (fname, args, proc.stderr)
+            return struct.unpack("<Q", proc.stdout)[0]
+
+        def _signed16(x: int) -> int:
+            low = x & 0xFFFF
+            return low - (1 << 16) if low >= (1 << 15) else low
+
+        def _signed8(x: int) -> int:
+            low = x & 0xFF
+            return low - (1 << 8) if low >= (1 << 7) else low
+
+        for fname, conv in (
+            ("i32_to_d_bits", _signed32),
+            ("i16_to_d_bits", _signed16),
+            ("i8_to_d_bits", _signed8),
+        ):
+            nfn = getattr(libc, fname)
+            nfn.argtypes = [ctypes.c_uint64]
+            nfn.restype = ctypes.c_uint64
+            for idx, x in enumerate(inputs):
+                exp = _dbl_bits(float(conv(x)))
+                args = [_s64(x)]
+                nat = int(nfn(x)) & mask
+                mom = MicroopInterpreter().run(ccrate, fname, args) & mask
+                assert nat == exp, (fname, hex(x), hex(nat), hex(exp))
+                assert mom == exp, (fname, hex(x), hex(mom), hex(exp))
+                if idx in (0, 3, 7, 8):
+                    assert _mat_c(fname, args) == exp, (fname, hex(x))
+
+    print("cvtsi2sd_r32_signed_lift_and_parity: PASS (F2 [REX] 0F 2A r/m32 reg/mem/SIB/RIP, sign-ext + FCVT_I2F, RFLAGS preserved + real Clang i32/i16/i8 differential parity; Win64/0x2C fail-closed)")
+
+
 def test_switch_jump_table_dispatch_parity() -> None:
     """Canonical RIP-relative int32[] switch tables lower to a verified CMP/BR_IF ladder."""
     import shutil

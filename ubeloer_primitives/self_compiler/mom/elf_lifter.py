@@ -1973,7 +1973,9 @@ def lift_function_bytes(
 
                 # Remaining forms are F2-prefixed scalar f64.
                 if _f64_op2 in (0x2A, 0x2C):
-                    if not rex_w:
+                    if not rex_w and not (
+                        _f64_op2 == 0x2A and target is Target.X86_64Linux
+                    ):
                         raise ElfLiftError(
                             f"{fn_name}+0x{insn_off:x}: F2 0F {_f64_op2:02x} scalar f64 conversion "
                             f"requires REX.W 64-bit width (32-bit unsupported fail-closed)"
@@ -2102,13 +2104,45 @@ def lift_function_bytes(
                     continue
 
                 if _f64_op2 == 0x2A:
-                    # CVTSI2SD xmm, r64/m64 (signed 64-bit integer source).
-                    if mod == 3:
-                        mops.append(Microop(MicroopKind.FCVT_I2F, [
-                            Operand.reg(_XMMS[xmm_reg]),
+                    # CVTSI2SD xmm, r64/m64 (REX.W) or signed r32/m32
+                    # (SysV/ELF target only; Win64 remains fail-closed above).
+                    if rex_w:
+                        if mod == 3:
+                            mops.append(Microop(MicroopKind.FCVT_I2F, [
+                                Operand.reg(_XMMS[xmm_reg]),
+                                Operand.reg(_GPRS[rm | (rex_b << 3)]),
+                            ]))
+                        else:
+                            base, index, scale, disp, pos = _decode_mem(
+                                pos, mod, rm, rex_b, rex_x, insn_off,
+                            )
+                            eff_base, eff_disp = _emit_mem_addr_begin(
+                                mops, base, index, scale, disp,
+                            )
+                            mops.append(Microop(MicroopKind.LOAD_R, [
+                                Operand.reg(_SCRATCH_TMP1),
+                                Operand.mem(eff_base, eff_disp),
+                                Operand.imm(8),
+                            ]))
+                            mops.append(Microop(MicroopKind.FCVT_I2F, [
+                                Operand.reg(_XMMS[xmm_reg]),
+                                Operand.reg(_SCRATCH_TMP1),
+                            ]))
+                    elif mod == 3:
+                        # Signed 32-bit register source: copy to GPR18 scratch,
+                        # sign-extend low 32 bits, convert signed 64-bit value.
+                        mops.append(Microop(MicroopKind.MOV_R, [
+                            Operand.reg(_SCRATCH_TMP1),
                             Operand.reg(_GPRS[rm | (rex_b << 3)]),
                         ]))
+                        _emit_sext32(mops, _SCRATCH_TMP1)
+                        mops.append(Microop(MicroopKind.FCVT_I2F, [
+                            Operand.reg(_XMMS[xmm_reg]),
+                            Operand.reg(_SCRATCH_TMP1),
+                        ]))
                     else:
+                        # Signed 32-bit memory source: zero-extended width-4 load
+                        # into GPR18, sign-extend low 32 bits, convert.
                         base, index, scale, disp, pos = _decode_mem(
                             pos, mod, rm, rex_b, rex_x, insn_off,
                         )
@@ -2118,8 +2152,9 @@ def lift_function_bytes(
                         mops.append(Microop(MicroopKind.LOAD_R, [
                             Operand.reg(_SCRATCH_TMP1),
                             Operand.mem(eff_base, eff_disp),
-                            Operand.imm(8),
+                            Operand.imm(4),
                         ]))
+                        _emit_sext32(mops, _SCRATCH_TMP1)
                         mops.append(Microop(MicroopKind.FCVT_I2F, [
                             Operand.reg(_XMMS[xmm_reg]),
                             Operand.reg(_SCRATCH_TMP1),
