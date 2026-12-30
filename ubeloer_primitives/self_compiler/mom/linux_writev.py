@@ -11,7 +11,7 @@ import struct
 class _Code:
     """Emit fixed instructions and resolve internal x86 relative branches."""
 
-    _CONDITIONS = {"b": 2, "ne": 5, "a": 7}
+    _CONDITIONS = {"b": 2, "e": 4, "ne": 5, "a": 7}
 
     def __init__(self):
         self.code = bytearray()
@@ -46,11 +46,11 @@ class _Code:
 
 def emit_writev_body() -> bytes:
     c = _Code()
-    # stdout, 1..4 vectors, and the entire vector table in the user window.
+    # stdout and 0..4 vectors. An empty vector list need not have a table.
     c.emit("48 83 ff 01")                 # cmp rdi,1
     c.branch("ne", "bad")
-    c.emit("48 83 fa 01")                 # cmp rdx,1
-    c.branch("b", "bad")
+    c.emit("48 85 d2")                    # test rdx,rdx
+    c.branch("e", "empty")
     c.emit("48 83 fa 04")                 # cmp rdx,4
     c.branch("a", "bad")
     c.emit("48 81 fe 00 00 00 04")        # cmp rsi,0x4000000
@@ -74,23 +74,29 @@ def emit_writev_body() -> bytes:
     c.emit("49 01 d2")                    # add r10,rdx
     c.emit("49 81 fa 00 02 00 00")        # cmp r10,512
     c.branch("a", "bad", short=True)
+    c.emit("48 85 d2")                    # test rdx,rdx
+    c.branch("e", "next_validate", short=True)  # no buffer needed for zero bytes
     c.emit("48 81 fe 00 00 00 04")        # cmp rsi,0x4000000
     c.branch("b", "bad", short=True)
     c.emit("49 c7 c3 00 00 1f 04")        # mov r11,0x41f0000
     c.emit("49 29 d3")                    # sub r11,rdx
     c.emit("4c 39 de")                    # cmp rsi,r11
     c.branch("a", "bad", short=True)
+    c.label("next_validate")
     c.emit("48 83 c7 10")                 # add rdi,16
     c.emit("48 ff c8")                    # dec rax
     c.branch("ne", "validate", short=True)
     c.label("write_loop")
     c.emit("49 8b 30")                    # mov rsi,[r8]
     c.emit("49 8b 50 08")                 # mov rdx,[r8+8]
+    c.emit("48 85 d2")                    # test rdx,rdx
+    c.branch("e", "next_write", short=True)
     c.emit("bf 01 00 00 00")              # mov edi,1
     c.emit("b8 01 00 00 00")              # mov eax,1
     c.emit("cd 80")                       # int 0x80
     c.emit("48 39 d0")                    # cmp rax,rdx
     c.branch("ne", "bad", short=True)
+    c.label("next_write")
     c.emit("49 83 c0 10")                 # add r8,16
     c.emit("49 ff c9")                    # dec r9
     c.branch("ne", "write_loop", short=True)
@@ -98,6 +104,8 @@ def emit_writev_body() -> bytes:
     c.branch("always", "success", short=True)
     c.label("bad")
     c.emit("0f 0b")                       # ud2
+    c.label("empty")
+    c.emit("31 c0")                       # xor eax,eax
     c.label("success")
     c.emit("90")                          # nop
     return c.finish()

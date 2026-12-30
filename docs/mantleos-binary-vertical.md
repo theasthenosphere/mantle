@@ -1847,16 +1847,18 @@ This does not implement thread creation or multi-thread group termination.
 ### Bounded Linux writev
 
 The MantleOS process adapter accepts Linux x86-64 syscall 20 for stdout
-with 1–4 iovecs and at most 512 bytes in total. It checks the descriptor,
+with 0–4 iovecs and at most 512 bytes in total. It checks the descriptor,
 vector-array range, each buffer range and the total before issuing any writes.
-It performs one ABI-v1 write per vector and returns the total on success.
+It performs one ABI-v1 write per nonempty vector and returns the total on success.
+An empty vector list ignores the table pointer. Zero-length entries ignore
+the buffer pointer and do not issue a write.
 Unsupported requests trap. The adapter preserves the argument and temporary
 registers and restores the incoming flags, as for the existing write path.
 
 Run `tools/probe_mantleos_writev_guest.py --os-root <os> --kernel <kernel.elf>
 --out <new-dir>` with clang installed. The static fixture writes two chunks,
-checks the returned total and preserved registers and flags, and tests an
-oversized second vector. The negative case requires an invalid-opcode fault
+checks the returned total and preserved registers and flags, and tests empty
+lists, zero-length entries, mixed entries, and an oversized second vector. The negative case requires an invalid-opcode fault
 at the decoded writev body trap before any first-chunk output.
 
 On 2026-12-30 the scratch-corrected public-seed kernel
@@ -1866,6 +1868,12 @@ boot produced the expected gate failure and writev trap. The probe exited 0.
 Reports and serial logs are in
 `~/Workspace/scratch/2026-12-30_codex_os_r20/probe-final/`.
 The existing write rejection probe also passed.
+
+The R21 replay on the same kernel passed five positive boots with exit 42
+and zero faults, including empty and all-zero lists and a mixed list with a
+null zero-length buffer. The oversized-vector boot faulted at the adapter
+trap before output. The probe exited 0. Reports and serial logs are in
+`~/Workspace/scratch/2026-12-30_codex_os_r21/probe-final3/`.
 
 This is a bounded stdout adapter. Separate writes do not establish Linux
 writev atomicity or partial-write/error semantics. Range checks cover the

@@ -32,6 +32,32 @@ _start:
     mov %rsi,16(%rsp)
     movq $4,24(%rsp)
     mov 48(%rsp),%rax
+    mov %rsp,%r12
+    mov $2,%r13d
+    mov $8,%r14d
+    cmpl $0x4f52455a,(%rax)
+    jne check_mix
+    xor %r12d,%r12d
+    xor %r13d,%r13d
+    xor %r14d,%r14d
+    jmp ready
+check_mix:
+    cmpl $0x4458494d,(%rax)
+    jne check_all_zero
+    movq $0,(%rsp)
+    movq $0,8(%rsp)
+    mov $4,%r14d
+    jmp ready
+check_all_zero:
+    cmpl $0x5a4c4c41,(%rax)
+    jne check_invalid
+    movq $0,(%rsp)
+    movq $0,8(%rsp)
+    movq $0,16(%rsp)
+    movq $0,24(%rsp)
+    xor %r14d,%r14d
+    jmp ready
+check_invalid:
     cmpl $0x56444142,(%rax)
     jne ready
     movq $513,24(%rsp)
@@ -39,20 +65,20 @@ ready:
     mov $11,%r8
     mov $12,%r9
     mov $13,%r10
-    mov %rsp,%rsi
-    mov $2,%edx
+    mov %r12,%rsi
+    mov %r13,%rdx
     mov $1,%edi
     mov $20,%eax
     cmp $1,%rdi
     syscall
     jne fail
-    cmp $8,%rax
+    cmp %r14,%rax
     jne fail
     cmp $1,%rdi
     jne fail
-    cmp $2,%rdx
+    cmp %r13,%rdx
     jne fail
-    cmp %rsp,%rsi
+    cmp %r12,%rsi
     jne fail
     cmp $11,%r8
     jne fail
@@ -75,11 +101,19 @@ def digest(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def observed_output(tail: bytes, value: bytes) -> bool:
-    _, launch, rest = tail.rpartition(b"\n> spawn\n!")
+def observed_chunks(tail: bytes, chunks: tuple[bytes, ...]) -> bool:
+    _, launch, rest = tail.rpartition(b"\n> spawn\n")
     output, marker, _ = rest.partition(b"SP E=")
-    return bool(launch and marker and len(value) == 8 and re.fullmatch(
-        rb"\.*" + re.escape(value[:4]) + rb"\.*" + re.escape(value[4:]) + rb"\.*", output))
+    if not launch or not marker:
+        return False
+    if not chunks:
+        return re.fullmatch(rb"\.*!?\.*", output) is not None
+    pattern = rb"\.*!\.*" + rb"\.*".join(re.escape(chunk) for chunk in chunks) + rb"\.*"
+    return re.fullmatch(pattern, output) is not None
+
+
+def observed_output(tail: bytes, value: bytes) -> bool:
+    return len(value) == 8 and observed_chunks(tail, (value[:4], value[4:]))
 
 
 def main() -> int:
@@ -99,14 +133,17 @@ def main() -> int:
                         str(source), "-o", str(binary)], check=True, timeout=30)
         validate_input(binary.read_bytes())
         report["input_sha256"] = digest(binary)
-        for i, value in enumerate(("ABCDEFGH", "01234567", "BADVxxxx")):
+        for i, value in enumerate(("ABCDEFGH", "01234567", "ZEROblah", "MIXDefgh", "ALLZxxxx", "BADVxxxx")):
+            chunks = (() if value.startswith(("ZERO", "ALLZ")) else
+                      (value[4:].encode(),) if value.startswith("MIXD") else
+                      (value[:4].encode(), value[4:].encode()))
             run = out / f"boot-{i}"
             command = [sys.executable, str(ROOT / "tools/test_mantleos_binary_vertical.py"),
                        "--os-root", str(args.os_root.resolve()), "--kernel", str(args.kernel.resolve()),
                        "--input-binary", str(binary), "--input-entry", "_start",
                        "--input-process-arg=fixture", f"--input-process-arg={value}",
                        "--input-process-auxv", "--expect-exit", "42",
-                       "--expect-output-hex", value[:4].encode().hex(), "--out", str(run)]
+                       "--expect-output-hex", (chunks[0] if chunks else b"").hex(), "--out", str(run)]
             proc = subprocess.run(command, capture_output=True, text=True, timeout=180)
             case = {"value": value, "command": command, "gate_exit": proc.returncode}
             report["cases"].append(case)
@@ -133,7 +170,8 @@ def main() -> int:
                 if not (proc.returncode == 1 and guest["rejected"] and guest["faults"] == 1
                         and guest["observed_exit"] is None and match and body_offset >= 0
                         and addresses
-                        and int(match[1], 16) == addresses[0] + len(WRITEV_BODY) - 3
+                        and WRITEV_BODY[-5:] == bytes.fromhex("0f 0b 31 c0 90")
+                        and int(match[1], 16) == addresses[0] + len(WRITEV_BODY) - 5
                         and bytes_at_va(artifact, int(match[1], 16), 2) == b"\x0f\x0b"
                         and b"BADV" not in tail and guest["kernel_sha256"] == report["kernel_sha256"]
                         and guest["dropin"]["input_sha256"] == report["input_sha256"]
@@ -151,7 +189,7 @@ def main() -> int:
                     and guest["dropin"]["input_sha256"] == report["input_sha256"]
                     and guest["artifact_sha256"] == digest(artifact)
                     and guest["sidecar_sha256"] == digest(run / "guest.side")
-                    and observed_output(tail, value.encode())):
+                    and observed_chunks(tail, chunks)):
                 raise ValueError("guest evidence mismatch")
             case["artifact_sha256"] = digest(artifact)
         report["passed"] = True
