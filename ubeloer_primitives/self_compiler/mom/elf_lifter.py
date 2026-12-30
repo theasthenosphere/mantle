@@ -2383,6 +2383,7 @@ def lift_function_bytes(
                 0x2D: MicroopKind.SUB_R,
                 0x35: MicroopKind.XOR_R,
                 0x3D: MicroopKind.CMP_R,
+                0xA9: MicroopKind.TEST_R,
             }
             if rex_w:
                 raise ElfLiftError(f"{fn_name}+0x{insn_off:x}: unsupported 0x66+REX.W prefix before opcode 0x{op:02x}")
@@ -2396,6 +2397,11 @@ def lift_function_bytes(
                 _emit_mov_word_imm_reg(mops, reg, imm16)
                 continue
             if op in _WORD_ALU_ACC_IMM:
+                if _WORD_ALU_ACC_IMM[op] is MicroopKind.TEST_R and target is not Target.X86_64Linux:
+                    raise ElfLiftError(
+                        f"{fn_name}+0x{insn_off:x}: 66 0xA9 TEST AX,imm16 unsupported "
+                        f"target {target!r} fail-closed"
+                    )
                 if pos + 2 > n:
                     raise ElfLiftError(f"{fn_name}+0x{insn_off:x}: truncated imm16 for 0x66 0x{op:02x}")
                 imm16 = struct.unpack_from("<H", code, pos)[0]
@@ -3338,7 +3344,44 @@ def lift_function_bytes(
                 0x34: MicroopKind.XOR_R,
                 0x3C: MicroopKind.CMP_R,
             }[op]
-            _emit_byte_alu_imm_reg(mops, kind, RAX, imm8)
+            _emit_byte_alu_imm_reg(mops, kind, RAX, False, imm8)
+            continue
+
+        # TEST AL, imm8 (0xA8) and TEST AX/EAX/RAX, imm (0xA9).
+        # Flags-only TEST_R does not write RAX. The 0x66 form (TEST AX, imm16)
+        # is handled in the 0x66 block above. With REX.W, 0xA9 consumes a
+        # sign-extended imm32 (never an imm64) and tests the 64-bit RAX value.
+        if op == 0xA8:
+            if target is not Target.X86_64Linux:
+                raise ElfLiftError(
+                    f"{fn_name}+0x{insn_off:x}: 0xA8 TEST AL,imm8 unsupported "
+                    f"target {target!r} fail-closed"
+                )
+            if pos >= n:
+                raise ElfLiftError(f"{fn_name}+0x{insn_off:x}: truncated imm8 for 0xA8")
+            imm8 = code[pos]
+            pos += 1
+            mops.append(Microop(
+                MicroopKind.TEST_R,
+                [Operand.reg(RAX), Operand.imm(imm8), Operand.imm(8)],
+            ))
+            continue
+        if op == 0xA9:
+            if target is not Target.X86_64Linux:
+                raise ElfLiftError(
+                    f"{fn_name}+0x{insn_off:x}: 0xA9 TEST rAX,imm unsupported "
+                    f"target {target!r} fail-closed"
+                )
+            if pos + 4 > n:
+                raise ElfLiftError(f"{fn_name}+0x{insn_off:x}: truncated imm32 for 0xA9")
+            imm_pos = pos
+            imm32 = struct.unpack_from("<i", code, pos)[0]
+            pos += 4
+            imm = _abs_imm(imm_pos, imm32, insn_off)
+            mops.append(Microop(
+                MicroopKind.TEST_R,
+                [Operand.reg(RAX), Operand.imm(imm), Operand.imm(64 if rex_w else 32)],
+            ))
             continue
 
         # ALU r/m, r and r, r/m (ADD/OR/AND/SUB/XOR/CMP/MOV/TEST)

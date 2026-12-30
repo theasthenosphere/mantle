@@ -10034,6 +10034,382 @@ __attribute__((visibility("default"))) uint64_t d_mem_to_i32_bits(uint64_t x) { 
     print("cvttsd2si_r32_signed_lift_and_parity: PASS (F2 [REX] 0F 2C r32 reg/mem/SIB/RIP + r64 intermediate postprocess, int32/int64 boundaries/NaN/inf/finite exact result bits, RFLAGS preserved + real Clang d_to_i32/d_mem differential parity; MXCSR status out of scope; Win64/64-bit paths unchanged)")
 
 
+def test_test_accumulator_imm_and_byte_alu_al_imm8_parity() -> None:
+    """A13-ELF byte ALU AL,imm8 fix + TEST accumulator immediates 0xA8/0xA9.
+
+    Fixes the missing dst_high argument on the existing accumulator byte ALU
+    forms 0x04/0x0C/0x24/0x2C/0x34/0x3C (real Clang -O0 f64 compare emits
+    `and al,0x1`), and decodes TEST AL,imm8 (0xA8) and TEST AX/EAX/RAX,imm
+    (0xA9; REX.W consumes signed imm32 extended to 64 bits, never imm64).
+    Flags-only TEST_R leaves RAX unchanged; 0x66 0xA9 is TEST AX,imm16.
+    """
+    import ctypes
+    import math
+    import shutil
+    from ubeloer_primitives.self_compiler.mom import (
+        MicroopCrate, MicroopModule, Target,
+    )
+    from ubeloer_primitives.self_compiler.mom.microop import MicroopKind
+    from ubeloer_primitives.self_compiler.mom.native_materialize import (
+        materialize_crate_to_elf64,
+    )
+
+    def _lift_raw(hx: str, name: str, target=Target.X86_64Linux):
+        return lift_function_bytes(
+            name, bytes.fromhex(hx), 0, {}, {}, {}, target=target,
+        )
+
+    def _run_raw(fn, name: str, val: int) -> int:
+        crate = MicroopCrate(
+            name=name, target=Target.X86_64Linux,
+            modules=[MicroopModule(name="m", functions=[fn])],
+        )
+        return MicroopInterpreter().run(crate, name, [val]) & ((1 << 64) - 1)
+
+    # 1. Exact raw encodings: instruction length, no register write, widths.
+    raw_cases = (
+        ("test_al_raw", "48 89 f8 a8 01 c3", 8),
+        ("test_a9_16_raw", "48 89 f8 66 a9 34 12 c3", 16),
+        ("test_a9_32_raw", "48 89 f8 a9 78 56 34 f2 c3", 32),
+        ("test_a9_64_raw", "48 89 f8 48 a9 00 00 00 80 c3", 64),
+    )
+    for name, hx, width in raw_cases:
+        fn = _lift_raw(hx, name)
+        assert fn.microops[0].kind is MicroopKind.MOV_R, (name, fn.microops)
+        assert fn.microops[-1].kind is MicroopKind.RET, (name, fn.microops)
+        tests = [m for m in fn.microops if m.kind is MicroopKind.TEST_R]
+        assert len(tests) == 1, (name, tests)
+        assert tests[0].operands[2].value == width, (name, tests[0])
+        for val in (0, 1, 0x80, 0xFF, 0x1122334455667788,
+                    0xFFFFFFFF00000000, 0xFFFFFFFFFFFFFFFF):
+            got = _run_raw(fn, name, val)
+            assert got == val, (name, hex(val), hex(got))
+
+    # 2. Fail-closed prefix/truncation matrix.
+    for label, raw, fragment in (
+        ("trunc_a8", b"\xa8", "truncated imm8"),
+        ("trunc_a9_two", b"\xa9\x11\x22", "truncated imm32"),
+        ("trunc_a9_three", b"\xa9\x11\x22\x33", "truncated imm32"),
+        ("trunc_a9_rexw_three", b"\x48\xa9\x11\x22\x33", "truncated imm32"),
+        ("prefix_66_a8", b"\x66\xa8\x01\xc3", "unsupported 0x66"),
+        ("prefix_66_rexw_a9", b"\x66\x48\xa9\x11\x22\x33\x44\xc3",
+         "unsupported 0x66+REX.W"),
+        ("prefix_f3_a8", b"\xf3\xa8\x01\xc3", "unsupported 0xf3"),
+        ("prefix_f2_a9", b"\xf2\xa9\x11\x22\x33\x44\xc3", "unsupported 0xf2"),
+        ("prefix_lock_a8", b"\xf0\xa8\x01\xc3", "unsupported 0xf0 lock"),
+    ):
+        try:
+            lift_function_bytes(
+                label, raw, 0, {}, {}, {}, target=Target.X86_64Linux,
+            )
+        except ElfLiftError as exc:
+            assert fragment in str(exc), (label, str(exc))
+        else:
+            raise AssertionError(f"{label}: expected ElfLiftError")
+
+    # Target staging: A8/A9 accumulator immediates are Linux ELF64 only;
+    # Win64 PE / ARM64 / RISC-V stay fail-closed (no PE parity claim).
+    for target in (Target.X86_64Windows, Target.ARM64Linux, Target.RiscV64Linux):
+        for label, hx in (
+            ("target_a8", "a8 01 c3"),
+            ("target_a9_32", "a9 78 56 34 f2 c3"),
+            ("target_a9_64", "48 a9 00 00 00 80 c3"),
+            ("target_66_a9", "66 a9 34 12 c3"),
+        ):
+            try:
+                _lift_raw(hx, f"{label}_{target.name}", target=target)
+            except ElfLiftError as exc:
+                assert "fail-closed" in str(exc), (target, label, str(exc))
+            else:
+                raise AssertionError(f"{target.name} {label}: expected ElfLiftError")
+
+    if not (shutil.which("gcc") and shutil.which("clang")):
+        raise unittest.SkipTest("gcc and clang required for A13 tests")
+
+    # 3. Native (GCC asm) vs MOM vs materialized ELF64 differential.
+    alu_specs = (
+        # name, opcode, immediate, writes_rax
+        ("add", 0x04, 0x7F, True),
+        ("or", 0x0C, 0x80, True),
+        ("and", 0x24, 0x0F, True),
+        ("sub", 0x2C, 0x0F, True),
+        ("xor", 0x34, 0xAA, True),
+        ("cmp", 0x3C, 0x0F, False),
+    )
+    test_specs = (
+        # name, bytes, width, effective masked immediate
+        ("al", (0xA8, 0x01), 8, 0x01),
+        ("a9_16", (0x66, 0xA9, 0x34, 0x12), 16, 0x1234),
+        ("a9_32", (0xA9, 0x78, 0x56, 0x34, 0xF2), 32, 0xF2345678),
+        ("a9_64", (0x48, 0xA9, 0x00, 0x00, 0x00, 0x80), 64,
+         0xFFFFFFFF80000000),
+    )
+    pack_flags = (
+        "setz %al",
+        "setp %cl",
+        "sets %dl",
+        "movzbl %al, %eax",
+        "movzbl %cl, %ecx",
+        "movzbl %dl, %edx",
+        "shl $1, %ecx",
+        "shl $2, %edx",
+        "or %ecx, %eax",
+        "or %edx, %eax",
+    )
+    asm_lines = [".text"]
+
+    def emit(name: str, body) -> None:
+        asm_lines.extend([
+            f".globl {name}",
+            f".type {name},@function",
+            f"{name}:",
+        ])
+        asm_lines.extend("  " + line for line in body)
+        asm_lines.extend(["  ret", f".size {name},.-{name}"])
+
+    for key, opcode, imm8, _writes in alu_specs:
+        opbytes = [f".byte 0x{opcode:02x}, 0x{imm8:02x}"]
+        emit(f"alu_{key}_val", ["mov %rdi, %rax"] + opbytes)
+        emit(f"alu_{key}_flags", ["mov %rdi, %rax"] + opbytes + list(pack_flags))
+    for key, opbytes_tuple, _width, _imm in test_specs:
+        opbytes = [".byte " + ", ".join(f"0x{b:02x}" for b in opbytes_tuple)]
+        emit(f"test_{key}_val", ["mov %rdi, %rax"] + opbytes)
+        emit(f"test_{key}_flags", ["mov %rdi, %rax"] + opbytes + list(pack_flags))
+    asm_lines.append('.section .note.GNU-stack,"",@progbits\n')
+    asm_src = "\n".join(asm_lines)
+
+    mask64 = (1 << 64) - 1
+    vals = (
+        0, 1, 0x80, 0xFF,
+        0x1122334455667700, 0x1122334455667788, 0x11223344556677FF,
+        0xFFFFFFFF00000000, 0xFFFFFFFFFFFFFF80, 0xFFFFFFFFFFFFFFFF,
+    )
+
+    def flags_of(result: int, width: int) -> int:
+        mask = (1 << width) - 1
+        r = result & mask
+        sign_bit = 1 << (width - 1)
+        parity = ((r & 0xFF).bit_count() & 1) == 0
+        return (1 if r == 0 else 0) | (2 if parity else 0) | (4 if (r & sign_bit) else 0)
+
+    def alu_result(key: str, imm8: int, x: int):
+        low = x & 0xFF
+        if key == "add":
+            r = (low + imm8) & 0xFF
+            return ((x & ~0xFF) | r) & mask64, r
+        if key == "or":
+            r = (low | imm8) & 0xFF
+            return ((x & ~0xFF) | r) & mask64, r
+        if key == "and":
+            r = (low & imm8) & 0xFF
+            return ((x & ~0xFF) | r) & mask64, r
+        if key == "sub":
+            r = (low - imm8) & 0xFF
+            return ((x & ~0xFF) | r) & mask64, r
+        if key == "xor":
+            r = (low ^ imm8) & 0xFF
+            return ((x & ~0xFF) | r) & mask64, r
+        r = (low - imm8) & 0xFF  # cmp: flags only, RAX unchanged
+        return x & mask64, r
+
+    with tempfile.TemporaryDirectory(prefix="mom_test_accum_") as td:
+        root = pathlib.Path(td)
+        s_path = root / "accum.S"
+        o_path = root / "accum.o"
+        so_path = root / "accum.so"
+        s_path.write_text(asm_src)
+        subprocess.run(["gcc", "-c", str(s_path), "-o", str(o_path)], check=True)
+        subprocess.run(
+            ["gcc", "-shared", "-fPIC", str(s_path), "-o", str(so_path)],
+            check=True,
+        )
+        crate = lift_elf64_to_mom(o_path.read_bytes(), module_name="test_accum")
+        funcs = {fn.name: fn for fn in crate.modules[0].functions}
+        lib = ctypes.CDLL(str(so_path))
+        mat_counter = [0]
+
+        def _mat(fname: str, args):
+            mat_counter[0] += 1
+            elf = materialize_crate_to_elf64(crate, fname, args)
+            exe = root / f"mat_{mat_counter[0]}"
+            exe.write_bytes(elf)
+            exe.chmod(0o755)
+            proc = subprocess.run([str(exe)], capture_output=True, timeout=10)
+            assert proc.returncode == 0, (fname, args, proc.stderr)
+            assert len(proc.stdout) == 8, (fname, args, proc.stdout)
+            return struct.unpack("<Q", proc.stdout)[0]
+
+        def _run(fname: str):
+            fn = getattr(lib, fname)
+            fn.argtypes = [ctypes.c_uint64]
+            fn.restype = ctypes.c_uint64
+            return fn
+
+        for key, _opcode, imm8, _writes in alu_specs:
+            vnative = _run(f"alu_{key}_val")
+            fnative = _run(f"alu_{key}_flags")
+            assert f"alu_{key}_val" in funcs and f"alu_{key}_flags" in funcs
+            for idx, val in enumerate(vals):
+                exp_out, res8 = alu_result(key, imm8, val)
+                exp_flags = flags_of(res8, 8)
+                nat_out = int(vnative(val)) & mask64
+                mom_out = MicroopInterpreter().run(crate, f"alu_{key}_val", [val]) & mask64
+                nat_flags = int(fnative(val)) & 0xFF
+                mom_flags = MicroopInterpreter().run(crate, f"alu_{key}_flags", [val]) & 0xFF
+                assert nat_out == exp_out, (key, hex(val), hex(nat_out), hex(exp_out))
+                assert mom_out == exp_out, (key, hex(val), hex(mom_out), hex(exp_out))
+                assert nat_flags == exp_flags, (key, hex(val), nat_flags, exp_flags)
+                assert mom_flags == exp_flags, (key, hex(val), mom_flags, exp_flags)
+                if idx in (0, 5, 8, 9):
+                    assert _mat(f"alu_{key}_val", [val]) == exp_out
+                    assert _mat(f"alu_{key}_flags", [val]) == exp_flags
+
+        for key, _opbytes, width, imm in test_specs:
+            vnative = _run(f"test_{key}_val")
+            fnative = _run(f"test_{key}_flags")
+            assert f"test_{key}_val" in funcs and f"test_{key}_flags" in funcs
+            mask = (1 << width) - 1
+            for idx, val in enumerate(vals):
+                exp_out = val & mask64
+                exp_flags = flags_of((val & imm) & mask, width)
+                nat_out = int(vnative(val)) & mask64
+                mom_out = MicroopInterpreter().run(crate, f"test_{key}_val", [val]) & mask64
+                nat_flags = int(fnative(val)) & 0xFF
+                mom_flags = MicroopInterpreter().run(crate, f"test_{key}_flags", [val]) & 0xFF
+                assert nat_out == exp_out, (key, hex(val), hex(nat_out), hex(exp_out))
+                assert mom_out == exp_out, (key, hex(val), hex(mom_out), hex(exp_out))
+                assert nat_flags == exp_flags, (key, hex(val), nat_flags, exp_flags)
+                assert mom_flags == exp_flags, (key, hex(val), mom_flags, exp_flags)
+                if idx in (0, 5, 8, 9):
+                    assert _mat(f"test_{key}_val", [val]) == exp_out
+                    assert _mat(f"test_{key}_flags", [val]) == exp_flags
+
+        # 4. Real Clang -O0 -fPIC fixture: byte ALU `and al,0x1` path after
+        #    SETcc (f64_gt_i) and TEST AL,1 loop (strcmp_like).
+        clang_c = root / "a13_clang.c"
+        clang_o = root / "a13_clang.o"
+        clang_so = root / "a13_clang.so"
+        clang_c.write_text(r"""
+#include <stdint.h>
+typedef union { uint64_t u; double d; } U;
+__attribute__((noinline, visibility("default"))) int f64_gt_i(double a, double b) { return a > b; }
+__attribute__((visibility("default"))) uint64_t f64_gt_bits(uint64_t a, uint64_t b) {
+    U x, y; x.u = a; y.u = b; return (uint64_t)(uint32_t)f64_gt_i(x.d, y.d);
+}
+__attribute__((noinline, visibility("default"))) int strcmp_like(const char *a, const char *b) {
+    while (*a && *a == *b) { a++; b++; }
+    return (int)(unsigned char)*a - (int)(unsigned char)*b;
+}
+__attribute__((visibility("default"))) uint64_t strcmp_pair(uint64_t a, uint64_t b) {
+    char x[2] = {(char)a, 0};
+    char y[2] = {(char)b, 0};
+    return (uint64_t)(uint32_t)strcmp_like(x, y);
+}
+""")
+        subprocess.run(
+            ["clang", "-O0", "-fPIC", "-fno-asynchronous-unwind-tables",
+             "-c", str(clang_c), "-o", str(clang_o)],
+            check=True, capture_output=True,
+        )
+        subprocess.run(
+            ["clang", "-O0", "-fPIC", "-shared", str(clang_c), "-o", str(clang_so)],
+            check=True, capture_output=True,
+        )
+        ccrate = lift_elf64_to_mom(clang_o.read_bytes(), module_name="a13_clang")
+        cfuncs = {fn.name: fn for fn in ccrate.modules[0].functions}
+        for fname in ("f64_gt_i", "f64_gt_bits", "strcmp_like", "strcmp_pair"):
+            assert fname in cfuncs, fname
+        f64_mops = cfuncs["f64_gt_i"].microops
+        assert any(
+            m.kind is MicroopKind.AND_R
+            and len(m.operands) == 2
+            and m.operands[1].tag == "imm"
+            and m.operands[1].value == 1
+            for m in f64_mops
+        ), f64_mops
+        strcmp_tests = [
+            m for m in cfuncs["strcmp_like"].microops
+            if m.kind is MicroopKind.TEST_R
+            and m.operands[1].tag == "imm"
+            and m.operands[1].value == 1
+            and m.operands[2].value == 8
+        ]
+        assert len(strcmp_tests) == 1, cfuncs["strcmp_like"].microops
+        libc = ctypes.CDLL(str(clang_so))
+        c_counter = [0]
+
+        def _mat_c(fname: str, args):
+            c_counter[0] += 1
+            elf = materialize_crate_to_elf64(ccrate, fname, args)
+            exe = root / f"matc_{c_counter[0]}"
+            exe.write_bytes(elf)
+            exe.chmod(0o755)
+            proc = subprocess.run([str(exe)], capture_output=True, timeout=10)
+            assert proc.returncode == 0, (fname, args, proc.stderr)
+            assert len(proc.stdout) == 8, (fname, args, proc.stdout)
+            return struct.unpack("<Q", proc.stdout)[0]
+
+        def _dbl_bits(v: float) -> int:
+            return struct.unpack("<Q", struct.pack("<d", v))[0]
+
+        def _dbl(bits: int) -> float:
+            return struct.unpack("<d", struct.pack("<Q", bits))[0]
+
+        dbits = (
+            _dbl_bits(0.0), _dbl_bits(-0.0), _dbl_bits(1.0), _dbl_bits(-1.0),
+            _dbl_bits(2.5), _dbl_bits(-2.5), _dbl_bits(math.inf),
+            _dbl_bits(-math.inf), 0x7FF8000000000001, 0xFFF0000012345678,
+        )
+        gtfn = libc.f64_gt_bits
+        gtfn.argtypes = [ctypes.c_uint64, ctypes.c_uint64]
+        gtfn.restype = ctypes.c_uint64
+        pair_cases = [
+            (_dbl_bits(1.0), _dbl_bits(2.0)),
+            (_dbl_bits(2.0), _dbl_bits(1.0)),
+            (_dbl_bits(1.0), _dbl_bits(1.0)),
+            (_dbl_bits(0.0), _dbl_bits(-0.0)),
+            (_dbl_bits(2.5), _dbl_bits(-2.5)),
+            (_dbl_bits(math.inf), _dbl_bits(1.0)),
+            (_dbl_bits(-math.inf), _dbl_bits(1.0)),
+            (0x7FF8000000000001, _dbl_bits(1.0)),
+            (_dbl_bits(1.0), 0xFFF0000012345678),
+        ]
+        for idx, (ab, bb) in enumerate(pair_cases):
+            exp = 1 if (_dbl(ab) > _dbl(bb)) else 0
+            args = [ab, bb]
+            nat = int(gtfn(ab, bb)) & 0xFFFFFFFF
+            mom = MicroopInterpreter().run(ccrate, "f64_gt_bits", args) & 0xFFFFFFFF
+            assert nat == exp, (hex(ab), hex(bb), nat, exp)
+            assert mom == exp, (hex(ab), hex(bb), mom, exp)
+            if idx in (0, 2, 7):
+                assert _mat_c("f64_gt_bits", args) & 0xFFFFFFFF == exp
+
+        pairfn = libc.strcmp_pair
+        pairfn.argtypes = [ctypes.c_uint64, ctypes.c_uint64]
+        pairfn.restype = ctypes.c_uint64
+        for idx, (av, bv) in enumerate((
+            (0, 0), (ord("a"), ord("a")), (ord("a"), ord("b")),
+            (ord("b"), ord("a")), (0, ord("a")), (ord("a"), 0),
+            (0xFF, 0x00), (0x00, 0xFF),
+        )):
+            xb = av & 0xFF
+            yb = bv & 0xFF
+            exp = (0 if (xb != 0 and xb == yb) else (xb - yb)) & 0xFFFFFFFF
+            args = [av, bv]
+            nat = int(pairfn(av, bv)) & 0xFFFFFFFF
+            mom = MicroopInterpreter().run(ccrate, "strcmp_pair", args) & 0xFFFFFFFF
+            assert nat == exp, (av, bv, nat, exp)
+            assert mom == exp, (av, bv, mom, exp)
+            if idx in (1, 2, 4):
+                assert _mat_c("strcmp_pair", args) & 0xFFFFFFFF == exp
+
+    print(
+        "test_accumulator_imm_and_byte_alu_al_imm8_parity: PASS "
+        "(byte ALU AL,imm8 arity fix + 0xA8/0xA9 widths/lengths/flags/"
+        "fail-closed + real Clang -O0 f64_gt_i and strcmp_like differential)"
+    )
+
+
 def test_switch_jump_table_dispatch_parity() -> None:
     """Canonical RIP-relative int32[] switch tables lower to a verified CMP/BR_IF ladder."""
     import shutil
@@ -10936,4 +11312,5 @@ if __name__ == "__main__":
     test_switch_expansion_and_span_tracking_bounds()
     test_switch_jump_table_dispatch_parity()
     test_switch_live_register_and_flag_effects()
+    test_test_accumulator_imm_and_byte_alu_al_imm8_parity()
     print("ALL MOM ELF LIFTER TESTS PASSED!")
