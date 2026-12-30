@@ -599,6 +599,32 @@ Reports, disassemblies and serial logs are in
 The probe excludes zero divisors, NaNs, infinities, subnormal behavior and
 nondefault rounding modes.
 
+### Guest execution with scalar binary64 square root
+
+The opt-in probe computes square roots of finite nonnegative binary64 values
+supplied as integer bit patterns. It checks disassembly for `MOVQ` and
+`SQRTSD`, then compares result bits with Python's square-root calculation.
+The fixture uses explicit scalar assembly.
+
+```bash
+python3 tools/probe_mantleos_fsqrt_guest.py \
+  --os-root /path/to/os --kernel /path/to/kernel.elf --out /path/to/new-run
+```
+
+On 2026-12-30 twelve QEMU/KVM boots passed across ELF64 and PE32+ with zero
+faults and successful shell challenges. Inputs included 0, 0.25, 2, 4,
+12345.5 and the binary64 representation of 1/3, covering exact and rounded
+roots. The kernel SHA-256 was
+`d27d205f964f9c8c66f5802186c04ecf9cb6110baeddf3fb06d9b86c467ab80b`.
+The ELF input SHA-256 was
+`f48dde2fa29a21c2c603020ac6bc8e1a9f66295929194dd2a10102fe239ac173`
+and the PE input SHA-256 was
+`09149ecc874bfc6fca4e6e30a26ae0a7d36b9b85f64c4b5f18eca7e9c796985f`.
+Reports, disassemblies and serial logs are in
+`~/Workspace/scratch/2026-12-30_codex_os-fsqrt-guest/`.
+The probe excludes negative inputs, special values, subnormal behavior and
+nondefault rounding modes.
+
 ### 2.2 Recorded Linux-compat admission experiment (local untracked, 2026-12-18)
 
 The local Mantle checkout also contains an untracked
