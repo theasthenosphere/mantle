@@ -7586,6 +7586,756 @@ __attribute__((visibility("default"))) uint64_t copysign_bits(uint64_t x, uint64
     print("scalar_f64_bitwise_vector_lift_matrix_and_parity: PASS (XORPS/XORPD, ANDPS/ANDPD, ORPS/ORPD reg/mem/SIB/RIP + real Clang ET_REL differential parity; closed-subset low-64 boundary)")
 
 
+def test_parity_condition_code_lift_and_parity() -> None:
+    """A8 parity condition codes: JP/JNP, SETP/SETNP, CMOVP/CMOVNP.
+
+    Real Clang -O2 scalar-f64 NaN checks emit `ucomisd xmm0,xmm0` followed by
+    `setp al` (0F 9A) / `cmovnp` (0F 4B). The decoder previously lacked parity
+    low-nibbles 0xA/0xB in _JCC_MAP/_INV_CC even though interpreter and native
+    materializer already implement MOM CC_P/CC_NP. This slice maps those
+    conditions onto existing Jcc/SETcc/CMOVcc lowering paths only (no new
+    microops or core/interpreter/materializer changes). Parity conditions use
+    the existing MOM CC_P/CC_NP unordered/PF model (FCMP NaN checks); tests
+    below compare ordered vs unordered NaN/±0/inf behavior only.
+    """
+    import ctypes
+    import shutil
+    from ubeloer_primitives.self_compiler.mom.microop import (
+        CC_NP, CC_P, MicroopKind, Target,
+    )
+    from ubeloer_primitives.self_compiler.mom.native_materialize import (
+        materialize_crate_to_elf64,
+    )
+
+    def _lift(hx: str, name: str, target=Target.X86_64Linux):
+        return lift_function_bytes(
+            name, bytes.fromhex(hx), 0, {}, {}, {}, target=target,
+        )
+
+    # 1. Synthetic lift matrix under both x86-64 targets.
+    for target in (Target.X86_64Linux, Target.X86_64Windows):
+        for name, hx, cc in (
+            ("jp_short", "7a 00 c3", CC_P),
+            ("jnp_short", "7b 00 c3", CC_NP),
+            ("jp_rel32", "0f 8a 00 00 00 00 c3", CC_P),
+            ("jnp_rel32", "0f 8b 00 00 00 00 c3", CC_NP),
+        ):
+            fn = _lift(hx, name, target)
+            assert [m.kind for m in fn.microops] == [MicroopKind.BR_IF, MicroopKind.RET], (target, name)
+            assert fn.microops[0].operands[1].value == cc, (target, name)
+        for name, hx, inv_cc in (
+            ("setp_al", "0f 9a c0 c3", CC_NP),
+            ("setnp_al", "0f 9b c0 c3", CC_P),
+        ):
+            fn = _lift(hx, name, target)
+            assert [m.kind for m in fn.microops] == [
+                MicroopKind.LOAD_IMM, MicroopKind.BR_IF, MicroopKind.LOAD_IMM,
+                MicroopKind.AND_R, MicroopKind.OR_R, MicroopKind.RET,
+            ], (target, name)
+            assert fn.microops[1].operands[1].value == inv_cc, (target, name)
+            assert fn.microops[0].operands[0].value.idx == 18
+            assert fn.microops[0].operands[1].value == 0
+            assert fn.microops[2].operands[1].value == 1
+        setp_ah = _lift("0f 9a c4 c3", "setp_ah", target)
+        ah_kinds = [m.kind for m in setp_ah.microops]
+        assert ah_kinds[:3] == [
+            MicroopKind.LOAD_IMM, MicroopKind.BR_IF, MicroopKind.LOAD_IMM,
+        ]
+        assert setp_ah.microops[1].operands[1].value == CC_NP
+        assert MicroopKind.SHL_R in ah_kinds and MicroopKind.OR_R in ah_kinds
+        setp_mem = _lift("0f 9a 00 c3", "setp_mem", target)
+        assert [m.kind for m in setp_mem.microops] == [
+            MicroopKind.LOAD_IMM, MicroopKind.BR_IF, MicroopKind.LOAD_IMM,
+            MicroopKind.STORE_BYTE_R, MicroopKind.RET,
+        ]
+        assert setp_mem.microops[1].operands[1].value == CC_NP
+        for name, hx, cc, width in (
+            ("cmovp32", "0f 4a c1 c3", CC_P, 4),
+            ("cmovnp32", "0f 4b c1 c3", CC_NP, 4),
+            ("cmovp64", "48 0f 4a c1 c3", CC_P, 8),
+            ("cmovnp64", "48 0f 4b c1 c3", CC_NP, 8),
+        ):
+            fn = _lift(hx, name, target)
+            kinds = [m.kind for m in fn.microops]
+            # Lowering skips the move on the inverse condition.
+            inv_expected = CC_NP if cc == CC_P else CC_P
+            assert fn.microops[0].kind is MicroopKind.BR_IF, (target, name)
+            assert fn.microops[0].operands[1].value == inv_expected, (target, name)
+            assert MicroopKind.MOV_R in kinds and kinds[-1] is MicroopKind.RET
+            if width == 4:
+                assert any(
+                    m.kind is MicroopKind.AND_R
+                    and len(m.operands) == 2
+                    and m.operands[1].tag == "imm"
+                    and m.operands[1].value == 0xFFFFFFFF
+                    for m in fn.microops
+                ), (target, name)
+            else:
+                assert not any(
+                    m.kind is MicroopKind.AND_R
+                    and len(m.operands) == 2
+                    and m.operands[1].tag == "imm"
+                    and m.operands[1].value == 0xFFFFFFFF
+                    for m in fn.microops
+                ), (target, name)
+        for name, hx, inv_cc, width in (
+            ("cmovp_mem32", "0f 4a 07 c3", CC_NP, 4),
+            ("cmovnp_mem64", "48 0f 4b 47 08 c3", CC_P, 8),
+            ("cmovp_mem64_high", "4c 0f 4a 44 0f 08 c3", CC_NP, 8),
+        ):
+            fn = _lift(hx, name, target)
+            branch = next(m for m in fn.microops if m.kind is MicroopKind.BR_IF)
+            assert branch.operands[1].value == inv_cc, (target, name)
+            loads = [m for m in fn.microops if m.kind is MicroopKind.LOAD_R]
+            assert loads, (target, name)
+            if width == 4:
+                assert len(loads[0].operands) == 3 and loads[0].operands[2].value == 4
+            else:
+                assert loads[0].operands[1].tag == "mem"
+
+    # 2. Fail-closed matrix: unsupported overflow conditions, truncation,
+    #    unrelocated RIP, lock/F3/FS/CS prefixes remain rejected.
+    rejected = (
+        ("jo_short", "70 00 c3", "unsupported Jcc 0x70"),
+        ("jno_short", "71 00 c3", "unsupported Jcc 0x71"),
+        ("jo_rel32", "0f 80 00 00 00 00 c3", "unsupported Jcc 0F 80"),
+        ("jno_rel32", "0f 81 00 00 00 00 c3", "unsupported Jcc 0F 81"),
+        ("seto", "0f 90 c0 c3", "unsupported SETcc 0F 90"),
+        ("setno", "0f 91 c0 c3", "unsupported SETcc 0F 91"),
+        ("cmovo", "0f 40 c1 c3", "unsupported CMOVcc 0F 40"),
+        ("cmovno", "0f 41 c1 c3", "unsupported CMOVcc 0F 41"),
+        ("jp_trunc_rel8", "7a", "truncated"),
+        ("jnp_trunc_rel32", "0f 8b 00", "truncated"),
+        ("setp_trunc_modrm", "0f 9a", "truncated"),
+        ("cmovp_trunc_modrm", "0f 4a", "truncated"),
+        ("setp_trunc_disp8", "0f 9a 47", "truncated"),
+        ("cmovp_trunc_sib", "0f 4a 04", "truncated"),
+        ("setp_unreloc_riprel", "0f 9a 05 00 00 00 00 c3", "no data relocation"),
+        ("cmovp_unreloc_riprel", "0f 4a 05 00 00 00 00 c3", "no data relocation"),
+        ("setp_lock_prefix", "f0 0f 9a c0 c3", "unsupported"),
+        ("cmovp_f3_prefix", "f3 0f 4a c1 c3", "unsupported"),
+        ("cmovp_cs_prefix", "2e 0f 4a c1 c3", "unsupported"),
+    )
+    for target in (Target.X86_64Linux, Target.X86_64Windows):
+        for name, hx, needle in rejected:
+            try:
+                _lift(hx, name, target)
+            except ElfLiftError as exc:
+                assert needle in str(exc), (target, name, str(exc))
+            else:
+                raise AssertionError(f"{target.name} {name}: expected ElfLiftError")
+
+    # 3. GCC assembly + real Clang differential fixture: ordered/unordered
+    #    FCMP results through MOM interpreter, materialized ELF64, and native.
+    if not (shutil.which("gcc") and shutil.which("clang")):
+        raise unittest.SkipTest("gcc and clang required for A8 parity-CC tests")
+    asm_src = r"""
+.intel_syntax noprefix
+.text
+.globl isnan_jp_short_bits
+.type isnan_jp_short_bits,@function
+isnan_jp_short_bits:
+  movq xmm0, rdi
+  ucomisd xmm0, xmm0
+  jp 1f
+  mov eax, 7
+  ret
+1:
+  mov eax, 11
+  ret
+.size isnan_jp_short_bits,.-isnan_jp_short_bits
+.globl isnan_jnp_short_bits
+.type isnan_jnp_short_bits,@function
+isnan_jnp_short_bits:
+  movq xmm0, rdi
+  ucomisd xmm0, xmm0
+  jnp 1f
+  mov eax, 9
+  ret
+1:
+  mov eax, 13
+  ret
+.size isnan_jnp_short_bits,.-isnan_jnp_short_bits
+.globl isnan_jp_rel32_bits
+.type isnan_jp_rel32_bits,@function
+isnan_jp_rel32_bits:
+  .byte 0x66,0x48,0x0f,0x6e,0xc7,0x31,0xc0,0x66,0x0f,0x2e,0xc0
+  .byte 0x0f,0x8a,0x06,0x00,0x00,0x00,0xb8,0x07,0x00,0x00,0x00,0xc3
+  .byte 0xb8,0x0b,0x00,0x00,0x00,0xc3
+.size isnan_jp_rel32_bits,.-isnan_jp_rel32_bits
+.globl isnan_jnp_rel32_bits
+.type isnan_jnp_rel32_bits,@function
+isnan_jnp_rel32_bits:
+  .byte 0x66,0x48,0x0f,0x6e,0xc7,0x31,0xc0,0x66,0x0f,0x2e,0xc0
+  .byte 0x0f,0x8b,0x06,0x00,0x00,0x00,0xb8,0x09,0x00,0x00,0x00,0xc3
+  .byte 0xb8,0x0d,0x00,0x00,0x00,0xc3
+.size isnan_jnp_rel32_bits,.-isnan_jnp_rel32_bits
+.globl setp_bits
+.type setp_bits,@function
+setp_bits:
+  xor eax, eax
+  movq xmm0, rdi
+  ucomisd xmm0, xmm0
+  setp al
+  ret
+.size setp_bits,.-setp_bits
+.globl setnp_bits
+.type setnp_bits,@function
+setnp_bits:
+  xor eax, eax
+  movq xmm0, rdi
+  ucomisd xmm0, xmm0
+  setnp al
+  ret
+.size setnp_bits,.-setnp_bits
+.globl setp_ah_bits
+.type setp_ah_bits,@function
+setp_ah_bits:
+  movabs rax, 0x1122334455667700
+  movq xmm0, rdi
+  ucomisd xmm0, xmm0
+  setp ah
+  ret
+.size setp_ah_bits,.-setp_ah_bits
+.globl setnp_al_bits
+.type setnp_al_bits,@function
+setnp_al_bits:
+  movabs rax, 0x1122334455667700
+  movq xmm0, rdi
+  ucomisd xmm0, xmm0
+  setnp al
+  ret
+.size setnp_al_bits,.-setnp_al_bits
+.globl setp_mem_bits
+.type setp_mem_bits,@function
+setp_mem_bits:
+  push rax
+  movq xmm0, rdi
+  ucomisd xmm0, xmm0
+  setp BYTE PTR [rsp]
+  movzx eax, BYTE PTR [rsp]
+  pop rcx
+  ret
+.size setp_mem_bits,.-setp_mem_bits
+.globl setnp_mem_bits
+.type setnp_mem_bits,@function
+setnp_mem_bits:
+  push rax
+  movq xmm0, rdi
+  ucomisd xmm0, xmm0
+  setnp BYTE PTR [rsp]
+  movzx eax, BYTE PTR [rsp]
+  pop rcx
+  ret
+.size setnp_mem_bits,.-setnp_mem_bits
+.globl cmovp32_bits
+.type cmovp32_bits,@function
+cmovp32_bits:
+  movq xmm0, rdi
+  ucomisd xmm0, xmm0
+  mov eax, esi
+  cmovp eax, edx
+  ret
+.size cmovp32_bits,.-cmovp32_bits
+.globl cmovnp32_bits
+.type cmovnp32_bits,@function
+cmovnp32_bits:
+  movq xmm0, rdi
+  ucomisd xmm0, xmm0
+  mov eax, esi
+  cmovnp eax, edx
+  ret
+.size cmovnp32_bits,.-cmovnp32_bits
+.globl cmovp64_bits
+.type cmovp64_bits,@function
+cmovp64_bits:
+  movq xmm0, rdi
+  ucomisd xmm0, xmm0
+  mov rax, rsi
+  cmovp rax, rdx
+  ret
+.size cmovp64_bits,.-cmovp64_bits
+.globl cmovnp64_bits
+.type cmovnp64_bits,@function
+cmovnp64_bits:
+  movq xmm0, rdi
+  ucomisd xmm0, xmm0
+  mov rax, rsi
+  cmovnp rax, rdx
+  ret
+.size cmovnp64_bits,.-cmovnp64_bits
+.globl cmovp_mem64_bits
+.type cmovp_mem64_bits,@function
+cmovp_mem64_bits:
+  push rdx
+  movq xmm0, rdi
+  ucomisd xmm0, xmm0
+  mov rax, rsi
+  cmovp rax, QWORD PTR [rsp]
+  pop rcx
+  ret
+.size cmovp_mem64_bits,.-cmovp_mem64_bits
+.globl cmovnp_mem64_bits
+.type cmovnp_mem64_bits,@function
+cmovnp_mem64_bits:
+  push rdx
+  movq xmm0, rdi
+  ucomisd xmm0, xmm0
+  mov rax, rsi
+  cmovnp rax, QWORD PTR [rsp]
+  pop rcx
+  ret
+.size cmovnp_mem64_bits,.-cmovnp_mem64_bits
+.globl cmp_setp32_bits
+.type cmp_setp32_bits,@function
+cmp_setp32_bits:
+  xor eax, eax
+  cmp edi, esi
+  setp al
+  ret
+.size cmp_setp32_bits,.-cmp_setp32_bits
+.globl cmp_setnp32_bits
+.type cmp_setnp32_bits,@function
+cmp_setnp32_bits:
+  xor eax, eax
+  cmp edi, esi
+  setnp al
+  ret
+.size cmp_setnp32_bits,.-cmp_setnp32_bits
+.globl cmp_setp64_bits
+.type cmp_setp64_bits,@function
+cmp_setp64_bits:
+  xor eax, eax
+  cmp rdi, rsi
+  setp al
+  ret
+.size cmp_setp64_bits,.-cmp_setp64_bits
+.globl test_setp32_bits
+.type test_setp32_bits,@function
+test_setp32_bits:
+  xor eax, eax
+  test edi, esi
+  setp al
+  ret
+.size test_setp32_bits,.-test_setp32_bits
+.globl test_setnp32_bits
+.type test_setnp32_bits,@function
+test_setnp32_bits:
+  xor eax, eax
+  test edi, esi
+  setnp al
+  ret
+.size test_setnp32_bits,.-test_setnp32_bits
+.globl test_setp64_bits
+.type test_setp64_bits,@function
+test_setp64_bits:
+  xor eax, eax
+  test rdi, rsi
+  setp al
+  ret
+.size test_setp64_bits,.-test_setp64_bits
+.globl cmp_jp32_bits
+.type cmp_jp32_bits,@function
+cmp_jp32_bits:
+  cmp edi, esi
+  jp 1f
+  mov eax, 7
+  ret
+1:
+  mov eax, 11
+  ret
+.size cmp_jp32_bits,.-cmp_jp32_bits
+.globl cmp_jnp32_bits
+.type cmp_jnp32_bits,@function
+cmp_jnp32_bits:
+  cmp edi, esi
+  jnp 1f
+  mov eax, 9
+  ret
+1:
+  mov eax, 13
+  ret
+.size cmp_jnp32_bits,.-cmp_jnp32_bits
+.globl test_jp64_bits
+.type test_jp64_bits,@function
+test_jp64_bits:
+  test rdi, rsi
+  jp 1f
+  mov eax, 7
+  ret
+1:
+  mov eax, 11
+  ret
+.size test_jp64_bits,.-test_jp64_bits
+.globl test_jnp64_bits
+.type test_jnp64_bits,@function
+test_jnp64_bits:
+  test rdi, rsi
+  jnp 1f
+  mov eax, 9
+  ret
+1:
+  mov eax, 13
+  ret
+.size test_jnp64_bits,.-test_jnp64_bits
+.globl test_cmovp32_bits
+.type test_cmovp32_bits,@function
+test_cmovp32_bits:
+  mov eax, edx
+  test rdi, rsi
+  cmovp eax, ecx
+  ret
+.size test_cmovp32_bits,.-test_cmovp32_bits
+.globl test_cmovnp64_bits
+.type test_cmovnp64_bits,@function
+test_cmovnp64_bits:
+  mov rax, rdx
+  test rdi, rsi
+  cmovnp rax, rcx
+  ret
+.size test_cmovnp64_bits,.-test_cmovnp64_bits
+.section .note.GNU-stack,"",@progbits
+"""
+    mask = (1 << 64) - 1
+
+    def _s64(v: int) -> int:
+        v &= mask
+        return v - (1 << 64) if v >= (1 << 63) else v
+
+    def _is_nan_bits(x: int) -> bool:
+        return (
+            (x & 0x7FF0000000000000) == 0x7FF0000000000000
+            and (x & 0x000FFFFFFFFFFFFF) != 0
+        )
+
+    patterns = (
+        0x0000000000000000,
+        0x8000000000000000,
+        0x0000000000000001,
+        0x8000000000000001,
+        0x3FF0000000000000,
+        0xBFF0000000000000,
+        0x7FF0000000000000,
+        0xFFF0000000000000,
+        0x7FF8000000000001,
+        0xFFF0000012345678,
+    )
+
+    with tempfile.TemporaryDirectory(prefix="mom_parity_cc_") as td:
+        root = pathlib.Path(td)
+        asm_s = root / "parity.s"
+        asm_o = root / "parity.o"
+        asm_so = root / "parity.so"
+        asm_s.write_text(asm_src)
+        subprocess.run(["gcc", "-c", str(asm_s), "-o", str(asm_o)], check=True, capture_output=True)
+        subprocess.run(["gcc", "-shared", str(asm_o), "-o", str(asm_so)], check=True, capture_output=True)
+        crate = lift_elf64_to_mom(asm_o.read_bytes(), module_name="parity_fixture")
+        funcs = {fn.name: fn for fn in crate.modules[0].functions}
+        expected_funcs = (
+            "isnan_jp_short_bits", "isnan_jnp_short_bits",
+            "isnan_jp_rel32_bits", "isnan_jnp_rel32_bits",
+            "setp_bits", "setnp_bits", "setp_ah_bits", "setnp_al_bits",
+            "setp_mem_bits", "setnp_mem_bits",
+            "cmovp32_bits", "cmovnp32_bits", "cmovp64_bits", "cmovnp64_bits",
+            "cmovp_mem64_bits", "cmovnp_mem64_bits",
+            "cmp_setp32_bits", "cmp_setnp32_bits", "cmp_setp64_bits",
+            "test_setp32_bits", "test_setnp32_bits", "test_setp64_bits",
+            "cmp_jp32_bits", "cmp_jnp32_bits", "test_jp64_bits", "test_jnp64_bits",
+            "test_cmovp32_bits", "test_cmovnp64_bits",
+        )
+        assert set(expected_funcs).issubset(funcs), sorted(set(expected_funcs) - set(funcs))
+        lib = ctypes.CDLL(str(asm_so))
+        mat_counter = [0]
+
+        def _mat(f: str, args):
+            mat_counter[0] += 1
+            elf = materialize_crate_to_elf64(crate, f, args)
+            exe = root / f"mat_{mat_counter[0]}"
+            exe.write_bytes(elf)
+            exe.chmod(0o755)
+            proc = subprocess.run([str(exe)], capture_output=True, timeout=10)
+            assert proc.returncode == 0, (f, args, proc.stderr)
+            return struct.unpack("<Q", proc.stdout)[0]
+
+        # Integer-ABI wrappers returning 0/1 or selected constants.
+        for fname, expected_fn in (
+            ("isnan_jp_short_bits", lambda x: 11 if _is_nan_bits(x) else 7),
+            ("isnan_jp_rel32_bits", lambda x: 11 if _is_nan_bits(x) else 7),
+            ("isnan_jnp_short_bits", lambda x: 9 if _is_nan_bits(x) else 13),
+            ("isnan_jnp_rel32_bits", lambda x: 9 if _is_nan_bits(x) else 13),
+            ("setp_bits", lambda x: 1 if _is_nan_bits(x) else 0),
+            ("setnp_bits", lambda x: 0 if _is_nan_bits(x) else 1),
+            ("setp_mem_bits", lambda x: 1 if _is_nan_bits(x) else 0),
+            ("setnp_mem_bits", lambda x: 0 if _is_nan_bits(x) else 1),
+        ):
+            nfn = getattr(lib, fname)
+            nfn.argtypes = [ctypes.c_uint64]
+            nfn.restype = ctypes.c_uint64
+            for idx, x in enumerate(patterns):
+                exp = expected_fn(x)
+                args = [_s64(x)]
+                nat = int(nfn(x)) & mask
+                mom = MicroopInterpreter().run(crate, fname, args) & mask
+                assert nat == exp, (fname, hex(x), nat, exp)
+                assert mom == exp, (fname, hex(x), mom, exp)
+                if idx in (0, 8, 9):
+                    assert _mat(fname, args) == exp, (fname, hex(x))
+
+        base_high = 0x1122334455667700
+        for fname, expected_fn in (
+            ("setp_ah_bits", lambda x: (base_high & ~0xFF00) | ((1 if _is_nan_bits(x) else 0) << 8)),
+            ("setnp_al_bits", lambda x: (base_high & ~0xFF) | (0 if _is_nan_bits(x) else 1)),
+        ):
+            nfn = getattr(lib, fname)
+            nfn.argtypes = [ctypes.c_uint64]
+            nfn.restype = ctypes.c_uint64
+            for idx, x in enumerate(patterns):
+                exp = expected_fn(x)
+                args = [_s64(x)]
+                nat = int(nfn(x)) & mask
+                mom = MicroopInterpreter().run(crate, fname, args) & mask
+                assert nat == exp, (fname, hex(x), hex(nat), hex(exp))
+                assert mom == exp, (fname, hex(x), hex(mom), hex(exp))
+                if idx in (0, 8):
+                    assert _mat(fname, args) == exp, (fname, hex(x))
+
+        a32, b32 = 29, 47
+        for fname, is_p in (
+            ("cmovp32_bits", True), ("cmovnp32_bits", False),
+        ):
+            nfn = getattr(lib, fname)
+            nfn.argtypes = [ctypes.c_uint64, ctypes.c_int32, ctypes.c_int32]
+            nfn.restype = ctypes.c_int32
+            for idx, x in enumerate(patterns):
+                unordered = _is_nan_bits(x)
+                exp = (b32 if unordered else a32) if is_p else (a32 if unordered else b32)
+                args = [_s64(x), a32, b32]
+                nat = int(nfn(x, a32, b32))
+                mom = MicroopInterpreter().run(crate, fname, args)
+                assert nat == exp, (fname, hex(x), nat, exp)
+                assert mom == exp, (fname, hex(x), mom, exp)
+                if idx in (0, 8, 9):
+                    assert _mat(fname, args) == exp, (fname, hex(x))
+
+        a64, b64 = 0x1122334455667788, 0x9988776655443322
+        for fname, is_p in (
+            ("cmovp64_bits", True), ("cmovnp64_bits", False),
+            ("cmovp_mem64_bits", True), ("cmovnp_mem64_bits", False),
+        ):
+            nfn = getattr(lib, fname)
+            nfn.argtypes = [ctypes.c_uint64, ctypes.c_uint64, ctypes.c_uint64]
+            nfn.restype = ctypes.c_uint64
+            for idx, x in enumerate(patterns):
+                unordered = _is_nan_bits(x)
+                exp = (b64 if unordered else a64) if is_p else (a64 if unordered else b64)
+                args = [_s64(x), _s64(a64), _s64(b64)]
+                nat = int(nfn(x, a64, b64)) & mask
+                mom = MicroopInterpreter().run(crate, fname, args) & mask
+                assert nat == exp, (fname, hex(x), hex(nat), hex(exp))
+                assert mom == exp, (fname, hex(x), hex(mom), hex(exp))
+                if idx in (0, 8, 9):
+                    assert _mat(fname, args) == exp, (fname, hex(x))
+
+        # 3b. Integer CMP/TEST PF differential parity after the corrected PF
+        #     interpreter predecessor: ordered integer compares/tests exercise
+        #     hardware low-byte parity just like FCMP NaN unordered parity.
+        pf_pairs = (
+            (0x0000000000000000, 0x0000000000000000),
+            (0x0000000000000000, 0x0000000000000001),
+            (0x0000000000000000, 0x0000000000000003),
+            (0x0000000000000000, 0x000000000000007F),
+            (0x0000000000000000, 0x0000000000000080),
+            (0x0000000000000000, 0x00000000000000FF),
+            (0x1122334455667788, 0x8877665544332211),
+            (0x00000000000000FF, 0x00000000000000FF),
+            (0x0000000000000003, 0x0000000000000005),
+            (0x0000000000000081, 0x0000000000000081),
+            (0x123456789ABCDE10, 0x123456789ABCDE13),
+            (0xFFFFFFFFFFFFFFFF, 0xFFFFFFFFFFFFFF00),
+        )
+
+        def _pf(result: int) -> bool:
+            return ((result & 0xFF).bit_count() & 1) == 0
+
+        for fname, width, op, want_p in (
+            ("cmp_setp32_bits", 32, "cmp", True),
+            ("cmp_setnp32_bits", 32, "cmp", False),
+            ("cmp_setp64_bits", 64, "cmp", True),
+            ("test_setp32_bits", 32, "test", True),
+            ("test_setnp32_bits", 32, "test", False),
+            ("test_setp64_bits", 64, "test", True),
+        ):
+            nfn = getattr(lib, fname)
+            nfn.argtypes = [ctypes.c_uint64, ctypes.c_uint64]
+            nfn.restype = ctypes.c_uint64
+            width_mask = (1 << width) - 1
+            for idx, (a, b) in enumerate(pf_pairs):
+                result = ((a - b) if op == "cmp" else (a & b)) & width_mask
+                pf = _pf(result)
+                exp = 1 if (pf if want_p else not pf) else 0
+                args = [_s64(a), _s64(b)]
+                nat = int(nfn(a, b)) & mask
+                mom = MicroopInterpreter().run(crate, fname, args) & mask
+                assert nat == exp, (fname, hex(a), hex(b), nat, exp)
+                assert mom == exp, (fname, hex(a), hex(b), mom, exp)
+                if idx in (0, 2, 5, 9):
+                    assert _mat(fname, args) == exp, (fname, hex(a), hex(b))
+
+        for fname, width, op, is_p in (
+            ("cmp_jp32_bits", 32, "cmp", True),
+            ("cmp_jnp32_bits", 32, "cmp", False),
+            ("test_jp64_bits", 64, "test", True),
+            ("test_jnp64_bits", 64, "test", False),
+        ):
+            nfn = getattr(lib, fname)
+            nfn.argtypes = [ctypes.c_uint64, ctypes.c_uint64]
+            nfn.restype = ctypes.c_uint64
+            width_mask = (1 << width) - 1
+            for idx, (a, b) in enumerate(pf_pairs):
+                result = ((a - b) if op == "cmp" else (a & b)) & width_mask
+                pf = _pf(result)
+                exp = (11 if pf else 7) if is_p else (9 if pf else 13)
+                args = [_s64(a), _s64(b)]
+                nat = int(nfn(a, b)) & mask
+                mom = MicroopInterpreter().run(crate, fname, args) & mask
+                assert nat == exp, (fname, hex(a), hex(b), nat, exp)
+                assert mom == exp, (fname, hex(a), hex(b), mom, exp)
+                if idx in (0, 2, 5, 9):
+                    assert _mat(fname, args) == exp, (fname, hex(a), hex(b))
+
+        c32, d32 = 29, 47
+        nfn = lib.test_cmovp32_bits
+        nfn.argtypes = [ctypes.c_uint64, ctypes.c_uint64, ctypes.c_int32, ctypes.c_int32]
+        nfn.restype = ctypes.c_int32
+        for idx, (a, b) in enumerate(pf_pairs):
+            pf = _pf((a & b) & 0xFFFFFFFF)
+            exp = d32 if pf else c32
+            args = [_s64(a), _s64(b), c32, d32]
+            nat = int(nfn(a, b, c32, d32))
+            mom = MicroopInterpreter().run(crate, "test_cmovp32_bits", args)
+            assert nat == exp, (hex(a), hex(b), nat, exp)
+            assert mom == exp, (hex(a), hex(b), mom, exp)
+            if idx in (0, 2, 5, 9):
+                assert _mat("test_cmovp32_bits", args) == exp, (hex(a), hex(b))
+
+        c64, d64 = 0x1122334455667788, 0x9988776655443322
+        nfn = lib.test_cmovnp64_bits
+        nfn.argtypes = [ctypes.c_uint64, ctypes.c_uint64, ctypes.c_uint64, ctypes.c_uint64]
+        nfn.restype = ctypes.c_uint64
+        for idx, (a, b) in enumerate(pf_pairs):
+            pf = _pf(a & b)
+            exp = c64 if pf else d64
+            args = [_s64(a), _s64(b), _s64(c64), _s64(d64)]
+            nat = int(nfn(a, b, c64, d64)) & mask
+            mom = MicroopInterpreter().run(crate, "test_cmovnp64_bits", args) & mask
+            assert nat == exp, (hex(a), hex(b), hex(nat), hex(exp))
+            assert mom == exp, (hex(a), hex(b), hex(mom), hex(exp))
+            if idx in (0, 2, 5, 9):
+                assert _mat("test_cmovnp64_bits", args) == exp, (hex(a), hex(b))
+
+        # 4. Real Clang -O2 ELF64 output: isnan/isfinite/cmovp/cmovnp plus
+        #    integer-ABI wrappers; interpreter + materialized ELF64 vs native.
+        clang_c = root / "parity_clang.c"
+        clang_o = root / "parity_clang.o"
+        clang_so = root / "parity_clang.so"
+        clang_c.write_text(r"""
+#include <stdint.h>
+typedef union { uint64_t u; double d; } U;
+__attribute__((noinline, visibility("default"))) int isnan_d(double x) { return __builtin_isnan(x); }
+__attribute__((noinline, visibility("default"))) int isfinite_d(double x) { return __builtin_isfinite(x); }
+__attribute__((noinline, visibility("default"))) int nan_sel(int a, int b, double x) { if (__builtin_isnan(x)) return a; return b; }
+__attribute__((noinline, visibility("default"))) long nan_sel64(long a, long b, double x) { if (x != x) return a; return b; }
+__attribute__((visibility("default"))) uint64_t isnan_bits(uint64_t x) { U v; v.u = x; return (uint64_t)isnan_d(v.d); }
+__attribute__((visibility("default"))) uint64_t isfinite_bits(uint64_t x) { U v; v.u = x; return (uint64_t)isfinite_d(v.d); }
+__attribute__((visibility("default"))) uint64_t nan_sel_bits(uint64_t x, int a, int b) { U v; v.u = x; return (uint64_t)nan_sel(a, b, v.d); }
+__attribute__((visibility("default"))) uint64_t nan_sel64_bits(uint64_t x, long a, long b) { U v; v.u = x; return (uint64_t)nan_sel64(a, b, v.d); }
+""")
+        subprocess.run(
+            ["clang", "-O2", "-fPIC", "-fno-asynchronous-unwind-tables",
+             "-c", str(clang_c), "-o", str(clang_o)],
+            check=True, capture_output=True,
+        )
+        subprocess.run(
+            ["clang", "-O2", "-fPIC", "-shared", str(clang_c), "-o", str(clang_so)],
+            check=True, capture_output=True,
+        )
+        ccrate = lift_elf64_to_mom(clang_o.read_bytes(), module_name="parity_clang")
+        cfuncs = {fn.name: fn for fn in ccrate.modules[0].functions}
+        for fname in (
+            "isnan_d", "isfinite_d", "nan_sel", "nan_sel64",
+            "isnan_bits", "isfinite_bits", "nan_sel_bits", "nan_sel64_bits",
+        ):
+            assert fname in cfuncs, fname
+        isnan_mops = cfuncs["isnan_d"].microops
+        assert any(m.kind is MicroopKind.FCMP for m in isnan_mops), isnan_mops
+        assert any(
+            m.kind is MicroopKind.BR_IF and m.operands[1].value == CC_NP
+            for m in isnan_mops
+        ), isnan_mops
+        for fname in ("nan_sel", "nan_sel64"):
+            mops = cfuncs[fname].microops
+            assert any(m.kind is MicroopKind.FCMP for m in mops), (fname, mops)
+            assert any(
+                m.kind is MicroopKind.BR_IF and m.operands[1].value == CC_P
+                for m in mops
+            ), (fname, mops)
+        for fname in ("isnan_bits", "isfinite_bits", "nan_sel_bits", "nan_sel64_bits"):
+            assert any(m.kind is MicroopKind.CALL_DIRECT for m in cfuncs[fname].microops), fname
+
+        libc = ctypes.CDLL(str(clang_so))
+        c_counter = [0]
+
+        def _mat_c(fname: str, args):
+            c_counter[0] += 1
+            elf = materialize_crate_to_elf64(ccrate, fname, args)
+            exe = root / f"matc_{c_counter[0]}"
+            exe.write_bytes(elf)
+            exe.chmod(0o755)
+            proc = subprocess.run([str(exe)], capture_output=True, timeout=10)
+            assert proc.returncode == 0, (fname, args, proc.stderr)
+            return struct.unpack("<Q", proc.stdout)[0]
+
+        for fname, expected_fn in (
+            ("isnan_bits", lambda x: 1 if _is_nan_bits(x) else 0),
+            ("isfinite_bits", lambda x: 0 if (_is_nan_bits(x) or (x & 0x7FFFFFFFFFFFFFFF) == 0x7FF0000000000000) else 1),
+        ):
+            nfn = getattr(libc, fname)
+            nfn.argtypes = [ctypes.c_uint64]
+            nfn.restype = ctypes.c_uint64
+            for idx, x in enumerate(patterns):
+                exp = expected_fn(x)
+                args = [_s64(x)]
+                nat = int(nfn(x)) & mask
+                mom = MicroopInterpreter().run(ccrate, fname, args) & mask
+                assert nat == exp, (fname, hex(x), nat, exp)
+                assert mom == exp, (fname, hex(x), mom, exp)
+                if idx in (0, 4, 6, 8, 9):
+                    assert _mat_c(fname, args) == exp, (fname, hex(x))
+
+        for fname, a, b, wrapper_kind in (
+            ("nan_sel_bits", a32, b32, "32"),
+            ("nan_sel64_bits", a64, b64, "64"),
+        ):
+            nfn = getattr(libc, fname)
+            if wrapper_kind == "32":
+                nfn.argtypes = [ctypes.c_uint64, ctypes.c_int32, ctypes.c_int32]
+                nfn.restype = ctypes.c_uint64
+            else:
+                nfn.argtypes = [ctypes.c_uint64, ctypes.c_int64, ctypes.c_int64]
+                nfn.restype = ctypes.c_uint64
+            for idx, x in enumerate(patterns):
+                exp = (a if _is_nan_bits(x) else b) & mask
+                args = [_s64(x), _s64(a), _s64(b)]
+                nat = int(nfn(x, _s64(a), _s64(b))) & mask
+                mom = MicroopInterpreter().run(ccrate, fname, args) & mask
+                assert nat == exp, (fname, hex(x), hex(nat), hex(exp))
+                assert mom == exp, (fname, hex(x), hex(mom), hex(exp))
+                if idx in (0, 4, 8, 9):
+                    assert _mat_c(fname, args) == exp, (fname, hex(x))
+
+    print("parity_condition_code_lift_and_parity: PASS (JP/JNP short/rel32, SETP/SETNP reg/mem/high-byte, CMOVP/CMOVNP 32/64 reg/mem + real Clang isnan/isfinite differential parity)")
+
+
 def test_switch_jump_table_dispatch_parity() -> None:
     """Canonical RIP-relative int32[] switch tables lower to a verified CMP/BR_IF ladder."""
     import shutil

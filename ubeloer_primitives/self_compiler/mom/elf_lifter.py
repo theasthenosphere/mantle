@@ -22,7 +22,7 @@ from typing import Callable, Dict, List, Optional, Tuple
 
 from .microop import (
     CC_EQ, CC_NE, CC_LT, CC_GT, CC_LE, CC_GE,
-    CC_ULT, CC_UGE, CC_ULE, CC_UGT,
+    CC_ULT, CC_UGE, CC_ULE, CC_UGT, CC_P, CC_NP,
     FS_TLS_BASE, GS_TLS_BASE,
     DataSegment, Microop, MicroopCrate, MicroopFn, MicroopKind, MicroopModule,
     Operand, PhysReg, RegClass, Target,
@@ -92,6 +92,8 @@ _JCC_MAP: Dict[int, int] = {
     0x7: CC_UGT,  # JA
     0x8: _CC_S,   # JS
     0x9: _CC_NS,  # JNS
+    0xA: CC_P,    # JP / SETP / CMOVP (unordered/PF=1)
+    0xB: CC_NP,   # JNP / SETNP / CMOVNP (ordered/PF=0)
     0xC: CC_LT,   # JL
     0xD: CC_GE,   # JGE
     0xE: CC_LE,   # JLE
@@ -104,6 +106,7 @@ _INV_CC: Dict[int, int] = {
     CC_LE: CC_GT, CC_GT: CC_LE,
     CC_ULT: CC_UGE, CC_UGE: CC_ULT,
     CC_ULE: CC_UGT, CC_UGT: CC_ULE,
+    CC_P: CC_NP, CC_NP: CC_P,
     _CC_S: _CC_NS, _CC_NS: _CC_S,
 }
 
