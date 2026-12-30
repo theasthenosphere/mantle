@@ -79,22 +79,40 @@ pub fn infer_softmax(x: &Vec<f64>) -> Option<Vec<f64>> {
     let mut mx: f64 = x[0];
     let mut i: usize = 0;
     while i < x.len() {
-        // A nonfinite score makes the normalization undefined.
         if x[i] - x[i] != 0.0 { return None; }
-        if x[i] > mx { mx = x[i]; }
+        let order: f64 = x[i] - mx;
+        if order != 0.0 && order > 0.0 { mx = x[i]; }
         i = i + 1;
     }
     let mut out: Vec<f64> = Vec::new();
     let mut total: f64 = 0.0;
+    let mut correction: f64 = 0.0;
     let mut j: usize = 0;
     while j < x.len() {
-        let v: f64 = infer_exp_negative(x[j] - mx);
+        let distance: f64 = x[j] - mx;
+        // Terms this small cannot affect a normalizer of at least one.
+        let mut v: f64 = 0.0;
+        if distance >= -700.0 { v = distance.exp(); }
         out.push(v);
-        total = total + v;
+        let next: f64 = total + v;
+        if total >= v { correction = correction + ((total - next) + v); }
+        else { correction = correction + ((v - next) + total); }
+        total = next;
         j = j + 1;
     }
+    total = total + correction;
     let mut k: usize = 0;
-    while k < out.len() { out[k] = out[k] / total; k = k + 1; }
+    while k < out.len() {
+        let distance: f64 = x[k] - mx;
+        if distance < -700.0 {
+            // Scale before dividing so the probability rounds into the
+            // subnormal range only at the final multiplication.
+            if distance >= -746.0 {
+                out[k] = ((distance + 512.0).exp() / total) * (-512.0).exp();
+            } else { out[k] = 0.0; }
+        } else { out[k] = out[k] / total; }
+        k = k + 1;
+    }
     Some(out)
 }
 
