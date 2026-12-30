@@ -789,6 +789,19 @@ def _emit_zext32(mops: List[Microop], reg: PhysReg) -> None:
     mops.append(Microop(MicroopKind.AND_R, [Operand.reg(reg), Operand.imm(0xFFFFFFFF)]))
 
 
+def _emit_xchg_gpr(mops: List[Microop], left: PhysReg, right: PhysReg, width: int) -> None:
+    """Exchange architectural GPRs without changing the modeled flags."""
+    tmp = _SCRATCH_TMP1
+    if left != right:
+        mops.append(Microop(MicroopKind.MOV_R, [Operand.reg(tmp), Operand.reg(left)]))
+        mops.append(Microop(MicroopKind.MOV_R, [Operand.reg(left), Operand.reg(right)]))
+        mops.append(Microop(MicroopKind.MOV_R, [Operand.reg(right), Operand.reg(tmp)]))
+    if width == 4:
+        _emit_zext32(mops, left)
+        if right != left:
+            _emit_zext32(mops, right)
+
+
 def _emit_sext32(mops: List[Microop], reg: PhysReg) -> None:
     """Sign-extend low 32 bits of GPR to 64-bit signed integer (MOVSXD / CDQE)."""
     mops.append(Microop(MicroopKind.AND_R, [Operand.reg(reg), Operand.imm(0xFFFFFFFF)]))
@@ -2839,9 +2852,20 @@ def lift_function_bytes(
             mops.append(Microop(kind, [Operand.imm(width), Operand.imm(mode)]))
             continue
 
-        # Single-byte NOP
+        # 90+rd is XCHG accumulator, GPR when REX.B selects an extended
+        # register. 90 itself remains NOP, including REX.W 90.
         if op == 0x90:
-            mops.append(Microop(MicroopKind.NOP, []))
+            if rex_b:
+                if has_lock or has_fs or has_gs:
+                    raise ElfLiftError(f"{fn_name}+0x{insn_off:x}: unsupported prefix on register XCHG")
+                _emit_xchg_gpr(mops, RAX, _GPRS[8], 8 if rex_w else 4)
+            else:
+                mops.append(Microop(MicroopKind.NOP, []))
+            continue
+        if 0x91 <= op <= 0x97:
+            if has_lock or has_fs or has_gs:
+                raise ElfLiftError(f"{fn_name}+0x{insn_off:x}: unsupported prefix on register XCHG")
+            _emit_xchg_gpr(mops, RAX, _GPRS[(op - 0x90) | (rex_b << 3)], 8 if rex_w else 4)
             continue
 
         # RET
@@ -3453,7 +3477,10 @@ def lift_function_bytes(
             mod, reg_f, rm = (modrm >> 6) & 3, (modrm >> 3) & 7, modrm & 7
             src = _GPRS[reg_f | (rex_r << 3)]
             if mod == 3:
-                raise ElfLiftError(f"{fn_name}+0x{insn_off:x}: register-form XCHG unsupported")
+                if has_lock or has_fs or has_gs:
+                    raise ElfLiftError(f"{fn_name}+0x{insn_off:x}: unsupported prefix on register XCHG")
+                _emit_xchg_gpr(mops, _GPRS[rm | (rex_b << 3)], src, 8 if rex_w else 4)
+                continue
             base, index, scale, disp, pos = _decode_mem(pos, mod, rm, rex_b, rex_x, insn_off)
             eff_base, eff_disp = _emit_mem_addr_begin(mops, base, index, scale, disp)
             width = 8 if rex_w else 4

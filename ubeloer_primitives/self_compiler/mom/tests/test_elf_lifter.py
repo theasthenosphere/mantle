@@ -2118,7 +2118,7 @@ def test_atomic_xchg_xadd_cmpxchg_parity() -> None:
         ("lock_xadd8", bytes.fromhex("f0 0f c0 07 c3")),
         ("reg_xadd", bytes.fromhex("48 0f c1 c0 c3")),
         ("reg_cmpxchg", bytes.fromhex("48 0f b1 c0 c3")),
-        ("reg_xchg", bytes.fromhex("48 87 ca c3")),
+        ("lock_reg_xchg", bytes.fromhex("f0 48 87 ca c3")),
         ("word_cmpxchg", bytes.fromhex("66 0f b1 07 c3")),
     ):
         try:
