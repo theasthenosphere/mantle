@@ -67,6 +67,43 @@ unsigned long oracle(const unsigned char *nd, int nn, const unsigned char *ld, i
             digest = (digest * 31 + shift.value) % 1000000007
             for byte in out:
                 digest = (digest * 31 + byte) % 1000000007
+        # Exercise asymmetric binary rounding intervals, decimal carries and
+        # exact inclusive endpoints independently of the symmetric panel.
+        extra_checks = []
+        cases = []
+        for power in (2, 4, 8, 16, 24):
+            pivot = 10**power
+            cases.extend([
+                (pivot, pivot - 1, pivot + 3, False),
+                (pivot + 7, pivot + 6, pivot + 21, True),
+                (pivot, pivot, pivot + 11, True),
+                (pivot - 1, pivot - 19, pivot - 1, True),
+            ])
+        for nval, loval, hival, inclusive in cases:
+            def digits_of(value):
+                ds = [int(c) for c in reversed(str(value))]
+                return (ctypes.c_ubyte * 1100)(*ds), len(ds)
+            n, nn = digits_of(nval)
+            lo, ln = digits_of(loval)
+            hi, hn = digits_of(hival)
+            expected = (ctypes.c_ubyte * 1100)()
+            shift = ctypes.c_ulong()
+            length = oracle(n, nn, lo, ln, hi, hn, int(inclusive), expected, ctypes.byref(shift))
+            lines = ["{", "let mut n: [u8; 1100] = [0; 1100];",
+                     "let mut lo: [u8; 1100] = [0; 1100];",
+                     "let mut hi: [u8; 1100] = [0; 1100];",
+                     "let mut out: [u8; 1100] = [0; 1100];",
+                     "let mut expected: [u8; 1100] = [0; 1100];",
+                     "let mut shift: [usize; 1] = [0; 1];"]
+            for name, values in (("n", n), ("lo", lo), ("hi", hi), ("expected", expected)):
+                lines.extend(f"{name}[{i}] = {v};" for i, v in enumerate(values) if v)
+            flag = str(inclusive).lower()
+            lines.append(f"if native_numeric::decimal_shortest_interval(&mut out, &mut shift, &n, {nn}, &lo, {ln}, &hi, {hn}, {flag}) != {length} {{ return 21; }}")
+            lines.append(f"if shift[0] != {shift.value} {{ return 22; }}")
+            lines.append("let mut i: usize = 0; while i < 1100 { if out[i] != expected[i] { return 23; } i = i + 1; }")
+            lines.append("}")
+            extra_checks.append("\n".join(lines))
+        extra_checks = "\n".join(extra_checks)
         entry = f"""
 fn make_digits(out: &mut [u8; 1100], value: u64, pad: usize, suffix: u64) -> usize {{
     if pad > 0 {{ out[0] = suffix as u8; }}
@@ -137,6 +174,7 @@ fn main() -> i32 {{
     if shift[0] != 123 {{ return 8; }}
     let mut i: usize = 0;
     while i < 1100 {{ if out[i] != 7 {{ return 9; }} i = i + 1; }}
+    {extra_checks}
     0
 }}
 """
@@ -146,7 +184,7 @@ fn main() -> i32 {{
         subprocess.run([str(args.compiler.resolve()), str(program), str(binary)], check=True, timeout=120)
         binary.chmod(0o700)
         subprocess.run([str(binary)], check=True, timeout=120)
-    print('Passed 96 pinned C interval cases and invalid-input guards')
+    print('Passed 116 pinned C interval cases and invalid-input guards')
 
 
 if __name__ == '__main__':
