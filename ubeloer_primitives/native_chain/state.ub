@@ -813,3 +813,48 @@ pub fn chain_snapshot_adopt_fork_time_policy_ed25519(snapshot: &Vec<u8>,
     while i < 8 { head[i] = staged_head[i]; i = i + 1; }
     Some(candidate)
 }
+
+// Compare the sum to an exact u64 issuance without overflowing an accumulator.
+fn chain_supply_matches(balances: &Vec<u64>, expected_supply: u64) -> bool {
+    if balances.len() > 65536 { return false; }
+    let mut remaining = expected_supply;
+    let mut i: usize = 0;
+    while i < balances.len() {
+        if balances[i] > remaining { return false; }
+        remaining = remaining - balances[i]; i = i + 1;
+    }
+    remaining == 0
+}
+
+// Restore and replay a fixed-supply chain under the opt-in time policy.
+// The caller authenticates the snapshot digest, expected issuance, target,
+// ceiling and maximum time increment. Output vectors must be empty. All
+// outputs remain unchanged if any validation fails.
+pub fn chain_snapshot_replay_ed25519_supply_policy(snapshot: &Vec<u8>, digest: &[u32; 8],
+    chain_id: u64, target: &[u32; 8], records: &Vec<u8>, expected_supply: u64,
+    max_timestamp: u64, max_step: u64, head: &mut [u32; 8], balances: &mut Vec<u64>,
+    nonces: &mut Vec<u64>, registry: &mut Vec<u8>) -> Option<[u64; 2]> {
+    if balances.len() != 0 || nonces.len() != 0 || registry.len() != 0 { return None; }
+    let mut staged_head: [u32; 8] = [0u32; 8];
+    let mut staged_b: Vec<u64> = Vec::new();
+    let mut staged_n: Vec<u64> = Vec::new();
+    let mut staged_r: Vec<u8> = Vec::new();
+    let base = match chain_snapshot_load(snapshot, chain_id, digest, &mut staged_head,
+        &mut staged_b, &mut staged_n, &mut staged_r) {
+        Some(m) => m, None => { return None; },
+    };
+    if !chain_supply_matches(&staged_b, expected_supply) { return None; }
+    let result = match chain_replay_ed25519_time_policy(&mut staged_b, &mut staged_n,
+        &mut staged_head, chain_id, base[0], base[1], target, &staged_r, records,
+        max_timestamp, max_step) {
+        Some(m) => m, None => { return None; },
+    };
+    if !chain_supply_matches(&staged_b, expected_supply) { return None; }
+    let mut i: usize = 0;
+    while i < staged_b.len() { balances.push(staged_b[i]); nonces.push(staged_n[i]); i = i + 1; }
+    i = 0;
+    while i < staged_r.len() { registry.push(staged_r[i]); i = i + 1; }
+    i = 0;
+    while i < 8 { head[i] = staged_head[i]; i = i + 1; }
+    Some(result)
+}
