@@ -16,6 +16,7 @@ def main():
         ROOT/"tools/test_q8_mixed_slice.py", ROOT/"tools/test_chain_linked_block.py",
         ROOT/"tools/test_chain_linked_ed25519.py", ROOT/"tools/test_chain_linked_rsa.py",
         ROOT/"tools/test_chain_registered_ed25519.py", ROOT/"tools/test_chain_replay_ed25519.py",
+        ROOT/"tools/test_q8_generation.py",
     ))
     errors = []
     for name, files in modules.items():
