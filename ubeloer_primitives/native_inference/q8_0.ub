@@ -200,11 +200,10 @@ pub fn infer_q8_0_dequantize(blocks: &Vec<u8>) -> Option<Vec<f64>> {
 // Integer-inner-loop Q8_0 x Q8_0 dot product (exact ggml_vec_dot_q8_0_q8_0 algorithm).
 // Computes 4-way unrolled integer MAC per 32-element block, then a single f64 scale multiply.
 pub fn infer_q8_0_vec_dot(a: &Vec<u8>, a_off: usize, b: &Vec<u8>, b_off: usize, n_blocks: usize) -> Option<f64> {
-    if n_blocks == 0 {
+    if n_blocks == 0 || a_off > a.len() || b_off > b.len() {
         return None;
     }
-    let bytes: usize = n_blocks * 34;
-    if a_off + bytes > a.len() || b_off + bytes > b.len() {
+    if n_blocks > (a.len() - a_off) / 34 || n_blocks > (b.len() - b_off) / 34 {
         return None;
     }
     let mut sum: f64 = 0.0;
@@ -239,7 +238,7 @@ pub fn infer_q8_0_vec_dot(a: &Vec<u8>, a_off: usize, b: &Vec<u8>, b_off: usize, 
 // Quantized matrix-vector multiply: y[0..d] = W_q8[d, n] * x[n].
 // Quantizes activation vector x once into Q8_0, then runs integer-inner-loop dot products.
 pub fn infer_q8_0_matmul(x: &Vec<f64>, w_q8: &Vec<u8>, n: usize, d: usize) -> Option<Vec<f64>> {
-    if n == 0 || n % 32 != 0 || d == 0 || x.len() != n {
+    if n == 0 || n % 32 != 0 || n > (16777216 / 34) * 32 || d == 0 || x.len() != n {
         return None;
     }
     let nb: usize = n / 32;
@@ -266,7 +265,7 @@ pub fn infer_q8_0_matmul(x: &Vec<f64>, w_q8: &Vec<u8>, n: usize, d: usize) -> Op
 // Mixed-precision Q8_0 matrix-vector multiply: y[0..d] = dequant(W_q8[d, n]) * x_f64[n].
 // Useful for high-precision activation dot products and differential verification.
 pub fn infer_q8_0_matmul_f64(x: &Vec<f64>, w_q8: &Vec<u8>, n: usize, d: usize) -> Option<Vec<f64>> {
-    if n == 0 || n % 32 != 0 || d == 0 || x.len() != n {
+    if n == 0 || n % 32 != 0 || n > (16777216 / 34) * 32 || d == 0 || x.len() != n {
         return None;
     }
     let nb: usize = n / 32;
@@ -345,14 +344,15 @@ pub fn infer_q8_0_matmul_f64_slice(x: &Vec<f64>, w_q8: &Vec<u8>, w_byte_off: usi
 // Quantized matrix-vector multiply from a byte offset inside a packed Q8_0 weight buffer.
 pub fn infer_q8_0_matmul_slice(x: &Vec<f64>, w_q8: &Vec<u8>, w_byte_off: usize,
                                n: usize, d: usize) -> Option<Vec<f64>> {
-    if n == 0 || n % 32 != 0 || d == 0 || x.len() != n {
+    if n == 0 || n % 32 != 0 || n > (16777216 / 34) * 32 || d == 0 || x.len() != n {
         return None;
     }
     let nb: usize = n / 32;
     let row_bytes: usize = nb * 34;
-    if d > 16777216 / row_bytes || w_byte_off + d * row_bytes > w_q8.len() {
+    if d > 16777216 / row_bytes || w_byte_off > w_q8.len() {
         return None;
     }
+    if d > (w_q8.len() - w_byte_off) / row_bytes { return None; }
     let x_q8: Vec<u8> = match infer_q8_0_quantize(x) {
         Some(q) => q,
         None => { return None; },
