@@ -19,20 +19,23 @@ pub fn infer_dense(x: &Vec<f64>, weights: &Vec<f64>, bias: &Vec<f64>) -> Option<
         let mut sum: f64 = bias[r];
         let mut correction: f64 = 0.0;
         if sum - sum != 0.0 { return None; }
+        let row: usize = r * cols;
         let mut c: usize = 0;
         while c < cols {
-            let w: f64 = weights[r * cols + c];
-            if w - w != 0.0 { return None; }
+            let w: f64 = weights[row + c];
             let term: f64 = w * x[c];
             let next: f64 = sum + term;
-            if term - term != 0.0 || next - next != 0.0 { return None; }
+            // With a finite running sum, a nonfinite weight or product
+            // necessarily makes next nonfinite, including infinity times zero.
+            if next - next != 0.0 { return None; }
             let mut residual: f64 = 0.0;
             let abs_sum: f64 = if sum < 0.0 { -sum } else { sum };
             let abs_term: f64 = if term < 0.0 { -term } else { term };
             if abs_sum >= abs_term { residual = (sum - next) + term; }
             else { residual = (term - next) + sum; }
             correction = correction + residual;
-            if correction - correction != 0.0 { return None; }
+            // A nonfinite correction propagates to the final sum, which is
+            // checked below. Avoid testing it on every multiply.
             sum = next;
             c = c + 1;
         }

@@ -42,6 +42,17 @@ while i < 1023 { huge = huge * 2.0; i = i + 1; }
 x[0] = huge; w[0] = 2.0;
 if native_inference::infer_dense(&x, &w, &b).is_some() ||
    native_inference::infer_mlp(&x, &w, &b, &w, &b).is_some() { return false; }
+// A nonfinite weight times zero must still be rejected by the sum check.
+x[0] = 0.0; w[0] = 1.0 / z;
+if native_inference::infer_dense(&x, &w, &b).is_some() { return false; }
+w[0] = z / z;
+if native_inference::infer_dense(&x, &w, &b).is_some() { return false; }
+// Both products are finite, but their sum overflows.
+x[0] = 1.0; x.push(1.0); w[0] = huge; w.push(huge);
+if native_inference::infer_dense(&x, &w, &b).is_some() { return false; }
+// An invalid value in a later row must reject the entire output.
+w[0] = 1.0; w[1] = 1.0; w.push(1.0); w.push(1.0 / z); b.push(0.0);
+if native_inference::infer_dense(&x, &w, &b).is_some() { return false; }
 true
 }
 fn main() -> i32 { if check() { 0 } else { 1 } }
