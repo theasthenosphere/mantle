@@ -15,6 +15,11 @@ def source():
     cases = [([0.0, -0.0, 3.0, 3.0, -1.0], k) for k in range(1, 6)]
     cases += [([float(rng.randrange(-12, 13)) for _ in range(37)], k)
               for k in (1, 2, 7, 36, 37)]
+    # Repeated cutoff ties exercise rejected candidates after the cache is full.
+    cases += [([float((i * 13) % 9 - 4) for i in range(73)], k)
+              for k in (1, 3, 8, 32)]
+    cases += [([float(i) for i in range(40)], 7),
+              ([float(40 - i) for i in range(40)], 7)]
     checks = []
     for values, k in cases:
         literals = [repr(v) for v in values]
@@ -73,7 +78,7 @@ def main():
                        check=True, timeout=120)
         binary.chmod(0o700)
         subprocess.run([str(binary)], check=True, timeout=120)
-    print("Top-k: 10 ordering cases, input preservation, boundaries and nonfinite rejection passed")
+    print("Top-k: 16 ordering cases, input preservation, boundaries and nonfinite rejection passed")
 
 
 if __name__ == "__main__":

@@ -151,13 +151,14 @@ pub fn infer_argmax(x: &Vec<f64>) -> Option<usize> {
 pub fn infer_top_k(x: &Vec<f64>, k: usize) -> Option<Vec<usize>> {
     if k == 0 || k > 256 || x.len() > 65536 || k > x.len() { return None; }
     let mut best: Vec<usize> = Vec::new();
+    let mut cutoff: f64 = 0.0;
     let mut i: usize = 0;
     while i < x.len() {
         let value: f64 = x[i];
-        if value != value || value - value != 0.0 { return None; }
+        if value - value != 0.0 { return None; }
         if best.len() < k {
             best.push(i);
-        } else if value > x[best[k - 1]] {
+        } else if value > cutoff {
             best[k - 1] = i;
         } else {
             i = i + 1;
@@ -169,6 +170,9 @@ pub fn infer_top_k(x: &Vec<f64>, k: usize) -> Option<Vec<usize>> {
             pos = pos - 1;
         }
         best[pos] = i;
+        // Rejected candidates are compared with the cached weakest score.
+        // Refresh only when insertion changes the selected IDs.
+        if best.len() == k { cutoff = x[best[k - 1]]; }
         i = i + 1;
     }
     Some(best)
