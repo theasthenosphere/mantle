@@ -441,6 +441,11 @@ fn llama2_forward_impl(token: usize, pos: usize, cfg: &Vec<usize>, weights: &Vec
             Some(v) => v, None => { return None; },
         };
         logits = llama2_matmul(&x_final, weights, off_wcls, dim, vocab);
+        let mut i: usize = 0;
+        while i < logits.len() {
+            if logits[i] - logits[i] != 0.0 { return None; }
+            i = i + 1;
+        }
     }
     let mut layer: usize = 0;
     while layer < layers {
