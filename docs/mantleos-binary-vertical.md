@@ -1401,6 +1401,15 @@ Run `tools/probe_mantleos_process_env_guest.py` with the same arguments as
 the process-start probe to check environment-backed output and empty-env
 failure in QEMU.
 
+The drop-in guest gate accepts `--input-process-arg=VALUE` repeatedly,
+starting with `argv[0]`, and `--input-process-env=NAME=VALUE` repeatedly.
+These options require `--input-binary` and `--input-entry` and cannot be
+combined with `--input-arg`. The standalone `mantle_dropin.py materialize`
+command exposes the same inputs as `--process-arg` and `--process-env` with
+`--os-profile mantleos`. Values are recorded in the local materialization
+output and guest report, and are embedded in the generated image. Use public
+values for guest probes.
+
 ### Optional static process auxiliary vector
 
 For the MantleOS Linux x86-64 process entry path, pass

@@ -60,6 +60,22 @@ class DropinGuestTests(unittest.TestCase):
         self.assertEqual(proc.returncode, 2)
         self.assertIn("not allowed", proc.stderr)
 
+    def test_process_start_options_require_binary_and_argv(self):
+        gate_path = str(gate.ROOT / "tools/test_mantleos_binary_vertical.py")
+        cases = [
+            (["--artifact", "a", "--input-process-arg=app"], "require --input-binary"),
+            (["--input-binary", "a", "--input-entry", "_start", "--input-process-env=K=V"],
+             "requires --input-process-arg"),
+            (["--input-binary", "a", "--input-entry", "_start", "--input-process-arg=app", "--input-arg=1"],
+             "cannot be combined"),
+        ]
+        for args, message in cases:
+            with self.subTest(args=args):
+                proc = subprocess.run([sys.executable, gate_path, *args], capture_output=True,
+                                      text=True, timeout=10)
+                self.assertEqual(proc.returncode, 2)
+                self.assertIn(message, proc.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

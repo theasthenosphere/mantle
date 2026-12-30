@@ -344,6 +344,8 @@ def _cmd_materialize(args: argparse.Namespace) -> int:
         module_name=Path(args.binary).stem or "dropin",
         os_profile=os_profile,
         data_base=data_base,
+        process_argv=args.process_arg,
+        process_env=args.process_env,
     )
 
     tmp_path: Optional[Path] = None
@@ -381,6 +383,9 @@ def _cmd_materialize(args: argparse.Namespace) -> int:
         "output": str(out_path),
         "bytes": len(elf_bytes),
     }
+    if args.process_arg is not None:
+        payload["process_argv"] = args.process_arg
+        payload["process_env"] = args.process_env or []
     if data_base is not None:
         payload["data_base"] = data_base
     validation_note = (
@@ -776,6 +781,10 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Optional explicit page-aligned data segment base address (dec or 0x hex).",
     )
     p_mat.add_argument("--arg", action="append", default=[], help="Entry integer argument (repeatable; dec or 0x hex).")
+    p_mat.add_argument("--process-arg", action="append", default=None,
+                       help="MantleOS process argv string, including argv[0] (repeatable).")
+    p_mat.add_argument("--process-env", action="append", default=None,
+                       help="MantleOS process environment NAME=VALUE (repeatable).")
     p_mat.add_argument("--force", action="store_true", help="Overwrite existing destination file.")
     p_mat.add_argument("--json", action="store_true", help="Emit JSON output.")
     p_mat.set_defaults(func=_cmd_materialize)

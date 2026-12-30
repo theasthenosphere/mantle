@@ -164,7 +164,9 @@ def make_sidecar(elf: bytes) -> bytes:
 
 
 def materialize_guest_input(binary: Path, entry: str, entry_args: List[str],
-                            data_base: Optional[str], out: Path) -> Tuple[Optional[Path], Dict[str, object]]:
+                            data_base: Optional[str], out: Path,
+                            process_argv: Optional[List[str]] = None,
+                            process_env: Optional[List[str]] = None) -> Tuple[Optional[Path], Dict[str, object]]:
     """Snapshot the input and materialize that snapshot into a new guest ELF."""
     source = binary.resolve(strict=True)
     snapshot = out / "dropped-in.bin"
@@ -176,6 +178,8 @@ def materialize_guest_input(binary: Path, entry: str, entry_args: List[str],
     command = [sys.executable, str(tool), "materialize", str(snapshot),
                f"--entry={entry}", "--output", str(artifact), "--os-profile", "mantleos", "--json"]
     command.extend(f"--arg={arg}" for arg in entry_args)
+    command.extend(f"--process-arg={arg}" for arg in (process_argv or []))
+    command.extend(f"--process-env={item}" for item in (process_env or []))
     if data_base is not None:
         command.append(f"--data-base={data_base}")
     log = out / "dropin-materialize.log"
@@ -184,6 +188,8 @@ def materialize_guest_input(binary: Path, entry: str, entry_args: List[str],
         "entry": entry, "args": entry_args, "data_base": data_base,
         "materializer_sha256": sha256_file(tool), "materialize_log": str(log),
     }
+    if process_argv is not None:
+        provenance.update({"process_argv": process_argv, "process_env": process_env or []})
     with log.open("xb") as f:
         try:
             proc = subprocess.run(command, stdout=f, stderr=subprocess.STDOUT, timeout=120)
@@ -446,6 +452,10 @@ def main() -> int:
     parser.add_argument("--input-entry", default=None, help="lifted function name for --input-binary")
     parser.add_argument("--input-arg", action="append", default=[],
                         help="integer argument for --input-entry (repeatable)")
+    parser.add_argument("--input-process-arg", action="append", default=None,
+                        help="process argv string including argv[0] (repeatable)")
+    parser.add_argument("--input-process-env", action="append", default=None,
+                        help="process environment NAME=VALUE (repeatable)")
     parser.add_argument("--input-data-base", default=None,
                         help="explicit data segment base for --input-binary")
     parser.add_argument("--out", type=Path, default=None,
@@ -466,8 +476,13 @@ def main() -> int:
     if args.input_binary is not None and not args.input_entry:
         parser.error("--input-binary requires --input-entry")
     if args.input_binary is None and (args.input_entry is not None or args.input_arg or
-                                      args.input_data_base is not None):
-        parser.error("--input-entry, --input-arg and --input-data-base require --input-binary")
+                                      args.input_data_base is not None or args.input_process_arg is not None or
+                                      args.input_process_env is not None):
+        parser.error("input options require --input-binary")
+    if args.input_process_env is not None and args.input_process_arg is None:
+        parser.error("--input-process-env requires --input-process-arg")
+    if args.input_process_arg is not None and args.input_arg:
+        parser.error("--input-process-arg cannot be combined with --input-arg")
     if args.self_test and (args.artifact is not None or args.input_binary is not None):
         parser.error("--self-test cannot be combined with a guest input")
     if args.self_test:
@@ -542,7 +557,8 @@ def main() -> int:
         artifact_source = "materialized drop-in"
         try:
             artifact, input_provenance = materialize_guest_input(
-                args.input_binary, args.input_entry, args.input_arg, args.input_data_base, out
+                args.input_binary, args.input_entry, args.input_arg, args.input_data_base, out,
+                args.input_process_arg, args.input_process_env
             )
         except OSError as exc:
             return report_failure(out, f"cannot materialize drop-in: {exc}",
