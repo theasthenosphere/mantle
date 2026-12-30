@@ -826,6 +826,30 @@ Reports, source, disassembly and serial logs are in
 The probe covers one recursive helper to depth 12. Stack exhaustion,
 indirect calls and exception unwinding remain outside the probe.
 
+### Guest execution with a linked switch table
+
+The opt-in probe compiles a static PIE with an eight case integer switch.
+It checks the read-only table address and its targets in `.text`, along with
+the compiler's indirect dispatch instructions. The guest runs each case
+and the default against an independent arithmetic oracle.
+
+```bash
+python3 tools/probe_mantleos_switch_guest.py \
+  --os-root /path/to/os --kernel /path/to/kernel.elf --out /path/to/new-run
+```
+
+On 2026-12-30 ten QEMU/KVM boots passed with zero faults and successful
+shell challenges. With operands 12 and 5, cases 0 through 7 returned
+17, 7, 60, 9, 13, 29, 1 and 24. Inputs -1 and 8 returned -1.
+The kernel SHA-256 was
+`d27d205f964f9c8c66f5802186c04ecf9cb6110baeddf3fb06d9b86c467ab80b`.
+The static PIE SHA-256 was
+`e606f4a09e7d87221981f42c3ceb8ad56d6c2109d94b0760bf0a611237b92f7a`.
+Reports, source, disassembly and serial logs are in
+`~/Workspace/scratch/2026-12-30_codex_os-switch-guest/`.
+The materializer lowers this compiler's bounded table to conditional
+branches. General indirect jumps and writable tables remain outside the probe.
+
 ### 2.2 Recorded Linux-compat admission experiment (local untracked, 2026-12-18)
 
 The local Mantle checkout also contains an untracked
