@@ -118,6 +118,19 @@ pub fn infer_rope_apply(q: &mut Vec<f64>, k: &mut Vec<f64>, dim: usize, kv_dim: 
        q.len() != dim || k.len() != kv_dim {
         return false;
     }
+    // Stage both vectors so a nonfinite rotation cannot partially modify them.
+    let mut next_q: Vec<f64> = Vec::new();
+    let mut next_k: Vec<f64> = Vec::new();
+    let mut i: usize = 0;
+    while i < dim {
+        if q[i] - q[i] != 0.0 { return false; }
+        next_q.push(q[i]); i = i + 1;
+    }
+    i = 0;
+    while i < kv_dim {
+        if k[i] - k[i] != 0.0 { return false; }
+        next_k.push(k[i]); i = i + 1;
+    }
     let mut head_dim: usize = 0;
     while head_dim < head_size {
         // Every head uses the same angle for this channel pair.
@@ -130,18 +143,28 @@ pub fn infer_rope_apply(q: &mut Vec<f64>, k: &mut Vec<f64>, dim: usize, kv_dim: 
             let i: usize = base + head_dim;
             let q0: f64 = q[i];
             let q1: f64 = q[i + 1];
-            q[i] = q0 * fcr - q1 * fci;
-            q[i + 1] = q0 * fci + q1 * fcr;
+            let qx: f64 = q0 * fcr - q1 * fci;
+            let qy: f64 = q0 * fci + q1 * fcr;
+            if qx - qx != 0.0 || qy - qy != 0.0 { return false; }
+            next_q[i] = qx;
+            next_q[i + 1] = qy;
             if i < kv_dim {
                 let k0: f64 = k[i];
                 let k1: f64 = k[i + 1];
-                k[i] = k0 * fcr - k1 * fci;
-                k[i + 1] = k0 * fci + k1 * fcr;
+                let kx: f64 = k0 * fcr - k1 * fci;
+                let ky: f64 = k0 * fci + k1 * fcr;
+                if kx - kx != 0.0 || ky - ky != 0.0 { return false; }
+                next_k[i] = kx;
+                next_k[i + 1] = ky;
             }
             base = base + head_size;
         }
         head_dim = head_dim + 2;
     }
+    i = 0;
+    while i < dim { q[i] = next_q[i]; i = i + 1; }
+    i = 0;
+    while i < kv_dim { k[i] = next_k[i]; i = i + 1; }
     true
 }
 
