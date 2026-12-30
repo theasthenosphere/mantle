@@ -1016,3 +1016,41 @@ pub fn chain_snapshot_adopt_fork_supply_policy_ed25519(snapshot: &Vec<u8>,
     while i < 8 { head[i] = staged_head[i]; i = i + 1; }
     Some(candidate)
 }
+
+// Adopt a fork against an independently authenticated current snapshot.
+// Both digests, the fixed target, issuance and time bounds must be supplied
+// by the caller's trust policy. A lower ancestor still requires external
+// authentication as an ancestor of the current tip. At the current height,
+// the snapshots must agree on time as well as head, state and registry.
+// Return the canonical new snapshot only after the entire fork validates.
+pub fn chain_snapshot_adopt_fork_anchored_supply_policy_ed25519(
+    ancestor: &Vec<u8>, ancestor_digest: &[u32; 8],
+    current: &Vec<u8>, current_digest: &[u32; 8], chain_id: u64,
+    target: &[u32; 8], records: &Vec<u8>, expected_supply: u64,
+    max_timestamp: u64, max_step: u64) -> Option<Vec<u8>> {
+    if max_step == 0 || records.len() < 216 || records.len() > 216 * 64 ||
+       records.len() % 216 != 0 { return None; }
+    let mut head: [u32; 8] = [0u32; 8];
+    let mut balances: Vec<u64> = Vec::new();
+    let mut nonces: Vec<u64> = Vec::new();
+    let mut registry: Vec<u8> = Vec::new();
+    let tip = match chain_snapshot_load(current, chain_id, current_digest, &mut head,
+        &mut balances, &mut nonces, &mut registry) {
+        Some(m) => m, None => { return None; },
+    };
+    let mut ancestor_head: [u32; 8] = [0u32; 8];
+    let mut ancestor_b: Vec<u64> = Vec::new();
+    let mut ancestor_n: Vec<u64> = Vec::new();
+    let mut ancestor_r: Vec<u8> = Vec::new();
+    let base = match chain_snapshot_load(ancestor, chain_id, ancestor_digest, &mut ancestor_head,
+        &mut ancestor_b, &mut ancestor_n, &mut ancestor_r) {
+        Some(m) => m, None => { return None; },
+    };
+    if base[0] == tip[0] && base[1] != tip[1] { return None; }
+    let candidate = match chain_snapshot_adopt_fork_supply_policy_ed25519(ancestor,
+        ancestor_digest, chain_id, tip[0], target, &registry, records, expected_supply,
+        max_timestamp, max_step, &mut head, &mut balances, &mut nonces) {
+        Some(m) => m, None => { return None; },
+    };
+    chain_snapshot_encode(chain_id, candidate[0], candidate[1], &head, &balances, &nonces, &registry)
+}
