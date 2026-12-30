@@ -641,6 +641,46 @@ fn llama2_random_f64(rng_state: &mut u64) -> f64 {
     ((r >> 8) as f64) / 16777216.0
 }
 
+// Sample from the k highest finite logits. k must be in 1..=256 and
+// no larger than the vocabulary, which is limited to 65536 entries.
+// Temperature must be finite and nonnegative.
+// Zero temperature returns the best ID without advancing the RNG. Positive
+// temperature consumes one draw, even for k=1. Invalid inputs leave it intact.
+pub fn infer_sample_top_k(logits: &Vec<f64>, k: usize, temperature: f64,
+                          rng_state: &mut u64) -> Option<usize> {
+    if temperature != temperature || temperature - temperature != 0.0 || temperature < 0.0 {
+        return None;
+    }
+    let ids = match infer_top_k(logits, k) {
+        Some(v) => v, None => { return None; },
+    };
+    if temperature == 0.0 { return Some(ids[0]); }
+    let max_logit: f64 = logits[ids[0]];
+    let mut probs: Vec<f64> = Vec::new();
+    let mut total: f64 = 0.0;
+    let mut i: usize = 0;
+    while i < ids.len() {
+        let value: f64 = logits[ids[i]];
+        let delta: f64 = value - max_logit;
+        let mut scaled: f64 = delta / temperature;
+        // Opposite extreme finite logits can overflow during subtraction.
+        if delta - delta != 0.0 { scaled = value / temperature - max_logit / temperature; }
+        let p: f64 = infer_exp_negative(scaled);
+        probs.push(p);
+        total = total + p;
+        i = i + 1;
+    }
+    let target: f64 = llama2_random_f64(rng_state) * total;
+    let mut cumulative: f64 = 0.0;
+    i = 0;
+    while i < ids.len() {
+        cumulative = cumulative + probs[i];
+        if target < cumulative { return Some(ids[i]); }
+        i = i + 1;
+    }
+    Some(ids[ids.len() - 1])
+}
+
 // Greedy (temperature == 0.0) or temperature + top-p (nucleus) sampler.
 pub fn infer_sample_top_p(logits: &Vec<f64>, temperature: f64, topp: f64, rng_state: &mut u64) -> Option<usize> {
     let n: usize = logits.len();
