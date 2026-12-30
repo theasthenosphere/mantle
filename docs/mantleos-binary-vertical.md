@@ -1762,8 +1762,10 @@ paths. The compiled static ELF requests a 513-byte write, descriptor 2,
 an unsupported syscall number, a null buffer, and a buffer crossing the
 user-window upper bound. Each case must produce a failing guest gate with
 one invalid-opcode fault and no exit marker. The probe maps the reported
-fault RIP back into the generated executable load and verifies the UD2
-instruction bytes. It also checks the input, artifact, sidecar and kernel
+fault RIP back into the generated executable load. It decodes the syscall
+dispatch and write-guard branch targets, and requires the fault at the
+corresponding source syscall's dispatch trap or shared write-guard trap.
+The four write guards share a trap within each adapter. It also checks the input, artifact, sidecar and kernel
 hashes. These expected gate failures make the probe succeed only when the
 specified rejection evidence is present.
 

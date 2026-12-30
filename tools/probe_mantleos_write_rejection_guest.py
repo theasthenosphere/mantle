@@ -34,7 +34,10 @@ _start:
     jmp fail
 length:
     mov $513,%edx
-    jmp write
+    mov $1,%edi
+    mov $1,%eax
+    syscall
+    jmp fail
 descriptor:
     mov $2,%edi
     mov $1,%edx
@@ -48,11 +51,13 @@ number:
 pointer:
     mov $0,%esi
     mov $1,%edx
-    jmp write
+    mov $1,%edi
+    mov $1,%eax
+    syscall
+    jmp fail
 upper:
     mov $0x041effff,%esi
     mov $2,%edx
-write:
     mov $1,%edi
     mov $1,%eax
     syscall
@@ -83,6 +88,52 @@ def bytes_at_va(path: Path, address: int, count: int) -> bytes:
     raise ValueError("fault RIP is outside the executable load")
 
 
+def adapter_traps(path: Path) -> list[tuple[int, int]]:
+    """Decode dispatch and write-guard branch targets in each emitted adapter."""
+    data = path.read_bytes()
+    phoff = struct.unpack_from("<Q", data, 32)[0]
+    size, num = struct.unpack_from("<HH", data, 54)
+    if size != 56 or phoff + size * num > len(data):
+        raise ValueError("invalid generated program headers")
+    signature = bytes.fromhex("48 83 f8 01 0f 84")
+    traps = []
+    for i in range(num):
+        typ, flags, offset, va, _, filesz, _, _ = struct.unpack_from(
+            "<IIQQQQQQ", data, phoff + size * i)
+        if typ != 1 or not flags & 1:
+            continue
+        code = data[offset:offset + filesz]
+        pos = 0
+        while (pos := code.find(signature, pos)) >= 0:
+            start = pos
+            pos += len(signature)
+            # cmp rax,1 / je write / cmp rax,60 / je exit / ud2
+            if code[start + 10:start + 16] != bytes.fromhex("48 83 f8 3c 0f 84"):
+                raise ValueError("unexpected syscall dispatch")
+            write = start + 10 + struct.unpack_from("<i", code, start + 6)[0]
+            exit_target = start + 20 + struct.unpack_from("<i", code, start + 16)[0]
+            if (code[start + 20:start + 22] != b"\x0f\x0b"
+                    or code[exit_target:exit_target + 4] != bytes.fromhex("31 c0 cd 80")):
+                raise ValueError("unexpected syscall dispatch trap or exit")
+            # Decode the descriptor, length, lower and upper bound branches.
+            if (code[write:write + 4] != bytes.fromhex("48 83 ff 01")
+                    or code[write + 4:write + 6] != b"\x0f\x85"
+                    or code[write + 10:write + 17] != bytes.fromhex("48 81 fa 00 02 00 00")
+                    or code[write + 17:write + 19] != b"\x0f\x87"
+                    or code[write + 23:write + 30] != bytes.fromhex("48 81 fe 00 00 00 04")
+                    or code[write + 30:write + 32] != b"\x0f\x82"
+                    or code[write + 36:write + 52] != bytes.fromhex(
+                        "49 bb 00 00 1f 04 00 00 00 00 49 29 d3 4c 39 de")
+                    or code[write + 52:write + 54] != b"\x0f\x87"):
+                raise ValueError("unexpected write guards")
+            branch_ends = (write + 10, write + 23, write + 36, write + 58)
+            targets = [end + struct.unpack_from("<i", code, end - 4)[0] for end in branch_ends]
+            if len(set(targets)) != 1 or code[targets[0]:targets[0] + 2] != b"\x0f\x0b":
+                raise ValueError("write guards do not target the same trap")
+            traps.append((va + start + 20, va + targets[0]))
+    return traps
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--os-root", type=Path, required=True)
@@ -100,7 +151,9 @@ def main() -> int:
                         str(source), "-o", str(binary)], check=True, timeout=30)
         validate_input(binary.read_bytes())
         report["input_sha256"] = digest(binary)
-        for value in ("len!", "fd!!", "nr!!", "ptr!", "end!"):
+        # Each case has its own source syscall in this order. The final
+        # syscall is the fixture's failure exit.
+        for index, value in enumerate(("len!", "fd!!", "nr!!", "ptr!", "end!")):
             run = out / value.replace("!", "")
             command = [sys.executable, str(ROOT / "tools/test_mantleos_binary_vertical.py"),
                        "--os-root", str(args.os_root.resolve()), "--kernel", str(args.kernel.resolve()),
@@ -113,6 +166,10 @@ def main() -> int:
             report["cases"].append(case)
             guest = json.loads((run / "report.json").read_text())
             artifact = run / "dropped-in.elf"
+            traps = adapter_traps(artifact)
+            if len(traps) != 6:
+                raise ValueError("expected six emitted syscall adapters")
+            expected_trap = traps[index][0 if value == "nr!!" else 1]
             faults = guest.get("fault_lines", [])
             match = re.search(r"F V=06 E=0000000000000000 RIP=([0-9A-Fa-f]+) CR2=0000000000000000",
                               faults[0]) if len(faults) == 1 else None
@@ -122,9 +179,11 @@ def main() -> int:
                     and guest["dropin"]["input_sha256"] == report["input_sha256"]
                     and guest["artifact_sha256"] == digest(artifact)
                     and guest["sidecar_sha256"] == digest(run / "guest.side") and match
+                    and int(match[1], 16) == expected_trap
                     and bytes_at_va(artifact, int(match[1], 16), 2) == b"\x0f\x0b"):
                 raise ValueError(f"expected adapter UD2 rejection for {value}: {faults}")
             case["fault_rip"] = match[1]
+            case["expected_trap"] = hex(expected_trap)
             case["artifact_sha256"] = digest(artifact)
         report["passed"] = True
     except (OSError, ValueError, KeyError, subprocess.SubprocessError, struct.error) as exc:
