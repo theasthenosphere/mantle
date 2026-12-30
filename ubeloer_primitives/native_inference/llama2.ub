@@ -259,7 +259,13 @@ pub fn infer_llama2_forward(token: usize, pos: usize, cfg: &Vec<usize>, weights:
     let vocab: usize = cfg[5];
     let seq_len: usize = cfg[6];
     let shared: usize = cfg[7];
-    if token >= vocab || pos >= seq_len { return None; }
+    // Match the model parser limits before any divisions or size products.
+    if dim == 0 || dim > 8192 || hidden == 0 || hidden > 32768 ||
+       layers == 0 || layers > 128 || heads == 0 || heads > dim ||
+       kv_heads == 0 || kv_heads > heads || vocab == 0 || vocab > 131072 ||
+       seq_len == 0 || seq_len > 8192 || shared > 1 { return None; }
+    if dim % heads != 0 || heads % kv_heads != 0 || (dim / heads) % 2 != 0 ||
+       token >= vocab || pos >= seq_len { return None; }
 
     let head_size: usize = dim / heads;
     let kv_dim: usize = (dim * kv_heads) / heads;
@@ -279,6 +285,10 @@ pub fn infer_llama2_forward(token: usize, pos: usize, cfg: &Vec<usize>, weights:
     let off_w2: usize = off_w1 + layers * dim * hidden;
     let off_w3: usize = off_w2 + layers * hidden * dim;
     let off_rms_final: usize = off_w3 + layers * dim * hidden;
+    let weight_count: usize = off_rms_final + dim;
+    if shared == 0 {
+        if weights.len() != weight_count + vocab * dim { return None; }
+    } else if weights.len() != weight_count { return None; }
     let mut off_wcls: usize = off_tok;
     if shared == 0 {
         off_wcls = off_rms_final + dim;
@@ -295,6 +305,9 @@ pub fn infer_llama2_forward(token: usize, pos: usize, cfg: &Vec<usize>, weights:
     let eps: f64 = 0.00001;
     let inv_sqrt_hs: f64 = 1.0 / (head_size as f64).sqrt();
 
+    // Keep cache updates private until the complete forward pass succeeds.
+    let mut pending_k: Vec<f64> = Vec::new();
+    let mut pending_v: Vec<f64> = Vec::new();
     let mut l: usize = 0;
     while l < layers {
         // 1. Attention RMSNorm
@@ -313,13 +326,12 @@ pub fn infer_llama2_forward(token: usize, pos: usize, cfg: &Vec<usize>, weights:
             return None;
         }
 
-        // 4. Write K and V into layer KV cache at pos
+        // 4. Stage K and V for the cache entry at pos
         let loff: usize = l * seq_len * kv_dim;
-        let pos_off: usize = loff + pos * kv_dim;
         let mut kvi: usize = 0;
         while kvi < kv_dim {
-            key_cache[pos_off + kvi] = k[kvi];
-            val_cache[pos_off + kvi] = v[kvi];
+            pending_k.push(k[kvi]);
+            pending_v.push(v[kvi]);
             kvi = kvi + 1;
         }
 
@@ -337,7 +349,9 @@ pub fn infer_llama2_forward(token: usize, pos: usize, cfg: &Vec<usize>, weights:
                 let mut dot: f64 = 0.0;
                 let mut d: usize = 0;
                 while d < head_size {
-                    dot = dot + q[q_off + d] * key_cache[k_base + d];
+                    let mut key: f64 = k[kv_h_off + d];
+                    if t < pos { key = key_cache[k_base + d]; }
+                    dot = dot + q[q_off + d] * key;
                     d = d + 1;
                 }
                 scores.push(dot * inv_sqrt_hs);
@@ -353,7 +367,9 @@ pub fn infer_llama2_forward(token: usize, pos: usize, cfg: &Vec<usize>, weights:
                 let mut t2: usize = 0;
                 while t2 <= pos {
                     let v_base: usize = loff + t2 * kv_dim + kv_h_off;
-                    acc = acc + probs[t2] * val_cache[v_base + d2];
+                    let mut value: f64 = v[kv_h_off + d2];
+                    if t2 < pos { value = val_cache[v_base + d2]; }
+                    acc = acc + probs[t2] * value;
                     t2 = t2 + 1;
                 }
                 att_out.push(acc);
@@ -397,7 +413,19 @@ pub fn infer_llama2_forward(token: usize, pos: usize, cfg: &Vec<usize>, weights:
         Some(v) => v,
         None => { return None; },
     };
-    Some(llama2_matmul(&x_final, weights, off_wcls, dim, vocab))
+    let logits = llama2_matmul(&x_final, weights, off_wcls, dim, vocab);
+    let mut layer: usize = 0;
+    while layer < layers {
+        let mut c: usize = 0;
+        while c < kv_dim {
+            let at: usize = layer * seq_len * kv_dim + pos * kv_dim + c;
+            key_cache[at] = pending_k[layer * kv_dim + c];
+            val_cache[at] = pending_v[layer * kv_dim + c];
+            c = c + 1;
+        }
+        layer = layer + 1;
+    }
+    Some(logits)
 }
 
 fn llama2_push_utf8_bytes(out: &mut String, blob: &Vec<u8>, off: usize, len: usize) {
