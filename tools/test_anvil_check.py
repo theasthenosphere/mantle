@@ -2,6 +2,7 @@
 """Unit and integration tests for tools/anvil_check.py (definition-level incremental check)."""
 
 from pathlib import Path
+from concurrent.futures import ThreadPoolExecutor
 import json
 import subprocess
 import sys
@@ -18,6 +19,22 @@ from ubeloer_compile import default_compiler
 
 
 class AnvilCheckTests(unittest.TestCase):
+    def test_concurrent_cache_publication(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="anvil-check-writers-") as td:
+            root = Path(td)
+            cache = root / "cache.json"
+
+            def publish(i: int) -> None:
+                for _ in range(20):
+                    anvil_check.save_cache(cache, "compiler", [], {"source": str(i)}, True)
+
+            with ThreadPoolExecutor(max_workers=8) as pool:
+                list(pool.map(publish, range(8)))
+            entry = json.loads(cache.read_text())
+            self.assertEqual(entry["compiler_sha256"], "compiler")
+            self.assertIn(entry["files"]["source"], {str(i) for i in range(8)})
+            self.assertEqual(list(root.iterdir()), [cache])
+
     def test_body_edit_vs_signature_edit_invalidation_rust(self) -> None:
         with tempfile.TemporaryDirectory(prefix="anvil-check-ut-") as td:
             root = Path(td)

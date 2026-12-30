@@ -702,9 +702,22 @@ def save_cache(
             for d in defs
         },
     }
-    tmp = cache_file.with_suffix(".tmp")
-    tmp.write_text(json.dumps(payload, separators=(",", ":"), sort_keys=True) + "\n", encoding="utf-8")
-    os.replace(tmp, cache_file)
+    # Concurrent checks may share a cache path. Each writer needs its own
+    # temporary file so it cannot replace another writer's file.
+    tmp: Optional[Path] = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w", encoding="utf-8", dir=cache_file.parent,
+            prefix=cache_file.name + ".", suffix=".tmp", delete=False,
+        ) as stream:
+            tmp = Path(stream.name)
+            json.dump(payload, stream, separators=(",", ":"), sort_keys=True)
+            stream.write("\n")
+        os.replace(tmp, cache_file)
+        tmp = None
+    finally:
+        if tmp is not None:
+            tmp.unlink(missing_ok=True)
 
 
 def check_sources(
