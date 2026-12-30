@@ -435,13 +435,30 @@ pub fn infer_llama2_quantize_q8_0(cfg: &Vec<usize>, weights: &Vec<f64>) -> Optio
     Some(q8)
 }
 
+fn q8_0_decoder_config_valid(cfg: &Vec<usize>) -> bool {
+    if cfg.len() != 8 { return false; }
+    let dim: usize = cfg[0];
+    let hidden: usize = cfg[1];
+    let layers: usize = cfg[2];
+    let heads: usize = cfg[3];
+    let kv_heads: usize = cfg[4];
+    let vocab: usize = cfg[5];
+    let seq_len: usize = cfg[6];
+    if dim == 0 || dim > 8192 || hidden == 0 || hidden > 32768 ||
+       layers == 0 || layers > 128 || heads == 0 || heads > dim ||
+       kv_heads == 0 || kv_heads > heads || vocab == 0 || vocab > 131072 ||
+       seq_len == 0 || seq_len > 8192 || cfg[7] > 1 { return false; }
+    dim % heads == 0 && heads % kv_heads == 0 && (dim / heads) % 2 == 0 &&
+        dim % 32 == 0 && hidden % 32 == 0
+}
+
 // Single-token Llama-2 forward pass using Q8_0 integer-inner-loop matmul for all linear layers.
 // RMSNorm scales and token embedding lookup use `weights` (f64), while all 8 matmul projections
 // per layer + output head run on `q8_weights` (GGUF Q8_0).
 pub fn infer_llama2_forward_q8_0(token: usize, pos: usize, cfg: &Vec<usize>,
                                  weights: &Vec<f64>, q8_weights: &Vec<u8>,
                                  key_cache: &mut Vec<f64>, val_cache: &mut Vec<f64>) -> Option<Vec<f64>> {
-    if cfg.len() != 8 { return None; }
+    if !q8_0_decoder_config_valid(cfg) { return None; }
     let dim: usize = cfg[0];
     let hidden: usize = cfg[1];
     let layers: usize = cfg[2];
@@ -450,13 +467,7 @@ pub fn infer_llama2_forward_q8_0(token: usize, pos: usize, cfg: &Vec<usize>,
     let vocab: usize = cfg[5];
     let seq_len: usize = cfg[6];
     let shared: usize = cfg[7];
-    // Match the parsed model limits before computing any products or divisions.
-    if dim == 0 || dim > 8192 || hidden == 0 || hidden > 32768 ||
-       layers == 0 || layers > 128 || heads == 0 || heads > dim ||
-       kv_heads == 0 || kv_heads > heads || vocab == 0 || vocab > 131072 ||
-       seq_len == 0 || seq_len > 8192 || shared > 1 { return None; }
-    if dim % heads != 0 || heads % kv_heads != 0 || (dim / heads) % 2 != 0 ||
-       token >= vocab || pos >= seq_len || dim % 32 != 0 || hidden % 32 != 0 {
+    if token >= vocab || pos >= seq_len {
         return None;
     }
 
@@ -643,5 +654,55 @@ pub fn infer_llama2_forward_q8_0(token: usize, pos: usize, cfg: &Vec<usize>,
         layer = layer + 1;
     }
     Some(logits)
+}
+
+// Generate up to `steps` new token IDs from preloaded Q8 weights. EOS (2)
+// stops generation and is excluded from the result. The final sampled token
+// need not be fed back, so prompt length + steps may exceed seq_len by one.
+// Cache allocation is capped at 16 Mi elements per cache.
+pub fn infer_llama2_generate_q8_0(prompt: &Vec<usize>, cfg: &Vec<usize>,
+    weights: &Vec<f64>, q8: &Vec<u8>, steps: usize, temperature: f64,
+    topp: f64, seed: u64) -> Option<Vec<usize>> {
+    if !q8_0_decoder_config_valid(cfg) { return None; }
+    let dim: usize = cfg[0];
+    let layers: usize = cfg[2];
+    let heads: usize = cfg[3];
+    let kv_heads: usize = cfg[4];
+    let vocab: usize = cfg[5];
+    let seq_len: usize = cfg[6];
+    if vocab < 3 || prompt.len() == 0 || prompt.len() > seq_len || steps == 0 ||
+       steps > seq_len - prompt.len() + 1 { return None; }
+    if temperature != temperature || temperature - temperature != 0.0 || temperature < 0.0 ||
+       topp != topp || topp - topp != 0.0 || topp < 0.0 || topp > 1.0 { return None; }
+    let mut i: usize = 0;
+    while i < prompt.len() { if prompt[i] >= vocab { return None; } i = i + 1; }
+    let kv_dim: usize = (dim / heads) * kv_heads;
+    let cache_len: usize = layers * seq_len * kv_dim;
+    if cache_len > 16777216 { return None; }
+    let mut keys: Vec<f64> = Vec::new();
+    let mut values: Vec<f64> = Vec::new();
+    i = 0;
+    while i < cache_len { keys.push(0.0); values.push(0.0); i = i + 1; }
+    let mut rng: u64 = seed;
+    let mut generated: Vec<usize> = Vec::new();
+    let mut token: usize = prompt[0];
+    let mut pos: usize = 0;
+    while generated.len() < steps {
+        let logits = match infer_llama2_forward_q8_0(token, pos, cfg, weights, q8, &mut keys, &mut values) {
+            Some(v) => v, None => { return None; },
+        };
+        if pos + 1 < prompt.len() {
+            token = prompt[pos + 1];
+        } else {
+            let next = match infer_sample_top_p(&logits, temperature, topp, &mut rng) {
+                Some(v) => v, None => { return None; },
+            };
+            if next == 2 { return Some(generated); }
+            generated.push(next);
+            token = next;
+        }
+        pos = pos + 1;
+    }
+    Some(generated)
 }
 
