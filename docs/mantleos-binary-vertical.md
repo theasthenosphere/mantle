@@ -754,6 +754,31 @@ The fixture uses a single chain in a synthetic image. The guest load combines
 the input data sections, so this probe does not establish separate runtime
 page permissions for those sections.
 
+### Guest execution with a static PIE relocation
+
+The opt-in probe compiles an ELF64 static PIE with a pointer initialized
+to an array element. It checks the ET_DYN type, absence of a dynamic
+interpreter, the R_X86_64_RELATIVE relocation and the original pointer.
+It then checks the rebased pointer in the materialized guest load. The guest
+dereferences it, updates the element and reads it again.
+
+```bash
+python3 tools/probe_mantleos_static_pie_guest.py \
+  --os-root /path/to/os --kernel /path/to/kernel.elf --out /path/to/new-run
+```
+
+On 2026-12-30 four QEMU/KVM boots passed with zero faults and successful
+shell challenges. Inputs 0, 25, -20 and 100 returned 34, 59, 14 and 134.
+The kernel SHA-256 was
+`d27d205f964f9c8c66f5802186c04ecf9cb6110baeddf3fb06d9b86c467ab80b`.
+The static PIE SHA-256 was
+`4c0864b736a13ef40a426c1f95832e52f0a92bd6a4deca8e9d64b8c05907628c`.
+Reports, source and serial logs are in
+`~/Workspace/scratch/2026-12-30_codex_os-static-pie-guest/`.
+The fixture uses one relative data relocation and the materializer's
+function harness. Shared library imports, a dynamic linker and process
+startup remain outside this probe.
+
 ### 2.2 Recorded Linux-compat admission experiment (local untracked, 2026-12-18)
 
 The local Mantle checkout also contains an untracked
