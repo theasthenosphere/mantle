@@ -75,7 +75,7 @@ fn check() -> bool {
     };
     if eos.len() != 0 { return false; }
     weights[7392+2*32] = 0.0; weights[7392+3*32] = 1.0;
-    let q8 = match native_inference::infer_llama2_quantize_q8_0(&cfg, &weights) {
+    let mut q8 = match native_inference::infer_llama2_quantize_q8_0(&cfg, &weights) {
         Some(x) => x, None => { return false; },
     };
     let greedy = match native_inference::infer_llama2_generate_q8_0(&prompt, &cfg, &weights, &q8, 3, 0.0, 1.0, 42u64) {
@@ -97,9 +97,19 @@ fn check() -> bool {
     if native_inference::infer_llama2_generate_q8_0(&prompt, &cfg, &weights, &q8, 1, zero / zero, 1.0, 1u64).is_some() ||
        native_inference::infer_llama2_generate_q8_0(&prompt, &cfg, &weights, &q8, 1, 1.0, 1.0 / zero, 1u64).is_some() { return false; }
     let mut large: Vec<usize> = Vec::new();
-    large.push(8192); large.push(32); large.push(128); large.push(1);
-    large.push(1); large.push(3); large.push(8192); large.push(1);
-    if native_inference::infer_llama2_generate_q8_0(&prompt, &large, &weights, &q8, 1, 0.0, 1.0, 1u64).is_some() { return false; }
+    large.push(8192); large.push(32); large.push(1); large.push(1);
+    large.push(1); large.push(3); large.push(2048); large.push(1);
+    // This layout requests two 128 MiB caches. Invalid weights must be
+    // rejected before either allocation is attempted.
+    let empty_weights: Vec<f64> = Vec::new();
+    let empty_q8: Vec<u8> = Vec::new();
+    if native_inference::infer_llama2_generate_q8_0(&prompt, &large, &empty_weights, &empty_q8, 1, 0.0, 1.0, 1u64).is_some() ||
+       native_inference::infer_llama2_generate_q8_0(&prompt, &cfg, &empty_weights, &q8, 1, 0.0, 1.0, 1u64).is_some() ||
+       native_inference::infer_llama2_generate_q8_0(&prompt, &cfg, &weights, &empty_q8, 1, 0.0, 1.0, 1u64).is_some() { return false; }
+    q8.push(0u8);
+    if native_inference::infer_llama2_generate_q8_0(&prompt, &cfg, &weights, &q8, 1, 0.0, 1.0, 1u64).is_some() { return false; }
+    weights.push(0.0);
+    if native_inference::infer_llama2_generate_q8_0(&prompt, &cfg, &weights, &eos_q8, 1, 0.0, 1.0, 1u64).is_some() { return false; }
     true
 }
 fn main() -> i32 { if check() { 0 } else { 1 } }
@@ -118,6 +128,24 @@ def main():
         subprocess.run([str(args.compiler.resolve()), str(unit), str(binary)], check=True, timeout=120)
         binary.chmod(0o700)
         subprocess.run([str(binary)], check=True, timeout=120)
+
+        # A malformed large layout should return promptly without filling caches.
+        entry.write_text("""
+fn main() -> i32 {
+    let mut cfg: Vec<usize> = Vec::new();
+    cfg.push(8192); cfg.push(32); cfg.push(1); cfg.push(1);
+    cfg.push(1); cfg.push(3); cfg.push(2048); cfg.push(1);
+    let mut prompt: Vec<usize> = Vec::new(); prompt.push(0);
+    let weights: Vec<f64> = Vec::new(); let q8: Vec<u8> = Vec::new();
+    if native_inference::infer_llama2_generate_q8_0(&prompt, &cfg, &weights, &q8, 1, 0.0, 1.0, 1u64).is_some() { 1 } else { 0 }
+}
+""")
+        unit.write_text(bundle(entry))
+        binary.unlink()
+        subprocess.run([str(args.compiler.resolve()), str(unit), str(binary)], check=True, timeout=120)
+        binary.chmod(0o700)
+
+        subprocess.run([str(binary)], check=True, timeout=10)
     print("Q8 generation: EOS, greedy, seeded sampling and context checks passed")
 
 

@@ -452,13 +452,32 @@ fn q8_0_decoder_config_valid(cfg: &Vec<usize>) -> bool {
         dim % 32 == 0 && hidden % 32 == 0
 }
 
+// Validate the complete packed layout before allocating caches or reading weights.
+fn q8_0_decoder_layout_valid(cfg: &Vec<usize>, weights: &Vec<f64>, q8: &Vec<u8>) -> bool {
+    if !q8_0_decoder_config_valid(cfg) { return false; }
+    let dim: usize = cfg[0];
+    let hidden: usize = cfg[1];
+    let layers: usize = cfg[2];
+    let kv_dim: usize = (dim / cfg[3]) * cfg[4];
+    let vocab: usize = cfg[5];
+    let mut floats: usize = vocab * dim + 2 * layers * dim + 2 * layers * dim * dim +
+        2 * layers * dim * kv_dim + 3 * layers * dim * hidden + dim;
+    if cfg[7] == 0 { floats = floats + vocab * dim; }
+    if weights.len() != floats { return false; }
+    let dim_row_bytes: usize = (dim / 32) * 34;
+    let hidden_row_bytes: usize = (hidden / 32) * 34;
+    let bytes: usize = (layers * (2 * dim + 2 * kv_dim + 2 * hidden) + vocab) * dim_row_bytes +
+        layers * dim * hidden_row_bytes;
+    q8.len() == bytes
+}
+
 // Single-token Llama-2 forward pass using Q8_0 integer-inner-loop matmul for all linear layers.
 // RMSNorm scales and token embedding lookup use `weights` (f64), while all 8 matmul projections
 // per layer + output head run on `q8_weights` (GGUF Q8_0).
 pub fn infer_llama2_forward_q8_0(token: usize, pos: usize, cfg: &Vec<usize>,
                                  weights: &Vec<f64>, q8_weights: &Vec<u8>,
                                  key_cache: &mut Vec<f64>, val_cache: &mut Vec<f64>) -> Option<Vec<f64>> {
-    if !q8_0_decoder_config_valid(cfg) { return None; }
+    if !q8_0_decoder_layout_valid(cfg, weights, q8_weights) { return None; }
     let dim: usize = cfg[0];
     let hidden: usize = cfg[1];
     let layers: usize = cfg[2];
@@ -466,7 +485,6 @@ pub fn infer_llama2_forward_q8_0(token: usize, pos: usize, cfg: &Vec<usize>,
     let kv_heads: usize = cfg[4];
     let vocab: usize = cfg[5];
     let seq_len: usize = cfg[6];
-    let shared: usize = cfg[7];
     if token >= vocab || pos >= seq_len {
         return None;
     }
@@ -489,10 +507,6 @@ pub fn infer_llama2_forward_q8_0(token: usize, pos: usize, cfg: &Vec<usize>,
     let off_w2_f: usize = off_w1_f + layers * dim * hidden;
     let off_w3_f: usize = off_w2_f + layers * hidden * dim;
     let off_rms_final: usize = off_w3_f + layers * dim * hidden;
-    let weight_count: usize = off_rms_final + dim;
-    if shared == 0 {
-        if weights.len() != weight_count + vocab * dim { return None; }
-    } else if weights.len() != weight_count { return None; }
 
     // Q8_0 byte offsets for linear projection matrices
     let dim_row_b: usize = (dim / 32) * 34;
@@ -505,10 +519,6 @@ pub fn infer_llama2_forward_q8_0(token: usize, pos: usize, cfg: &Vec<usize>,
     let q_w2: usize = q_w1 + layers * hidden * dim_row_b;
     let q_w3: usize = q_w2 + layers * dim * hid_row_b;
     let q_wcls: usize = q_w3 + layers * hidden * dim_row_b;
-    let q_total: usize = q_wcls + vocab * dim_row_b;
-    if q8_weights.len() != q_total {
-        return None;
-    }
 
     let mut x: Vec<f64> = Vec::new();
     let mut ci: usize = 0;
@@ -663,7 +673,7 @@ pub fn infer_llama2_forward_q8_0(token: usize, pos: usize, cfg: &Vec<usize>,
 pub fn infer_llama2_generate_q8_0(prompt: &Vec<usize>, cfg: &Vec<usize>,
     weights: &Vec<f64>, q8: &Vec<u8>, steps: usize, temperature: f64,
     topp: f64, seed: u64) -> Option<Vec<usize>> {
-    if !q8_0_decoder_config_valid(cfg) { return None; }
+    if !q8_0_decoder_layout_valid(cfg, weights, q8) { return None; }
     let dim: usize = cfg[0];
     let layers: usize = cfg[2];
     let heads: usize = cfg[3];
