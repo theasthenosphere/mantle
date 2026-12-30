@@ -141,12 +141,20 @@ pub fn infer_mlp(x: &Vec<f64>, w1: &Vec<f64>, b1: &Vec<f64>,
 }
 
 // Single-head causal scaled dot-product attention. Q, K and V are
-// row-major [tokens, dim]. Returns None on shape mismatch.
+// row-major [tokens, dim]. Returns None for invalid shapes or nonfinite inputs
+// and results. All entries are checked, including causally masked entries.
 pub fn infer_causal_attention(q: &Vec<f64>, k: &Vec<f64>, v: &Vec<f64>,
                               dim: usize) -> Option<Vec<f64>> {
     if dim == 0 { return None; }
     if q.len() == 0 || q.len() % dim != 0 || k.len() != q.len() || v.len() != q.len() {
         return None;
+    }
+    let mut ix: usize = 0;
+    while ix < q.len() {
+        if q[ix] - q[ix] != 0.0 || k[ix] - k[ix] != 0.0 || v[ix] - v[ix] != 0.0 {
+            return None;
+        }
+        ix = ix + 1;
     }
     let tokens: usize = q.len() / dim;
     let scale: f64 = (dim as f64).sqrt();
@@ -175,6 +183,7 @@ pub fn infer_causal_attention(q: &Vec<f64>, k: &Vec<f64>, v: &Vec<f64>,
                         sum = sum + probs[n] * v[n * dim + c];
                         n = n + 1;
                     }
+                    if sum - sum != 0.0 { return None; }
                     output.push(sum);
                     c = c + 1;
                 }
