@@ -516,22 +516,58 @@ pub fn infer_llama2_forward(token: usize, pos: usize, cfg: &Vec<usize>, weights:
 pub fn infer_log_probability(logits: &Vec<f64>, target: usize) -> Option<f64> {
     if logits.len() == 0 || logits.len() > 131072 || target >= logits.len() { return None; }
     let mut peak: f64 = logits[0];
+    let mut peak_index: usize = 0;
     let mut i: usize = 0;
     while i < logits.len() {
         let value: f64 = logits[i];
         if value != value || value - value != 0.0 { return None; }
-        if value > peak { peak = value; }
+        let order: f64 = value - peak;
+        if order != 0.0 && order > 0.0 { peak = value; peak_index = i; }
         i = i + 1;
     }
     let delta: f64 = logits[target] - peak;
     if delta - delta != 0.0 { return None; }
-    let mut total: f64 = 0.0;
+    // Remove one exact peak contribution. Keeping the remaining mass separate
+    // preserves the log correction even when 1 + mass rounds to 1.
+    let mut mass: f64 = 0.0;
+    let mut correction: f64 = 0.0;
+    let mut scaled_mass: f64 = 0.0;
+    let mut scaled_correction: f64 = 0.0;
     i = 0;
     while i < logits.len() {
-        total = total + infer_exp_negative(logits[i] - peak);
+        if i != peak_index {
+            let distance: f64 = logits[i] - peak;
+            if distance < -700.0 {
+                // Accumulate very small terms before scaling back. Individual
+                // exponentials can underflow even when their sum is representable.
+                if distance > -1200.0 {
+                    let term: f64 = (distance + 512.0).exp();
+                    let next: f64 = scaled_mass + term;
+                    if scaled_mass >= term { scaled_correction = scaled_correction + ((scaled_mass - next) + term); }
+                    else { scaled_correction = scaled_correction + ((term - next) + scaled_mass); }
+                    scaled_mass = next;
+                }
+            } else {
+                let term: f64 = distance.exp();
+                let next: f64 = mass + term;
+                if mass >= term { correction = correction + ((mass - next) + term); }
+                else { correction = correction + ((term - next) + mass); }
+                mass = next;
+            }
+        }
         i = i + 1;
     }
-    Some(delta - total.ln())
+    mass = (mass + correction) + (scaled_mass + scaled_correction) * (-512.0).exp();
+    let rounded: f64 = 1.0 + mass;
+    let mut log_total: f64 = 0.0;
+    if rounded == 1.0 { log_total = mass; }
+    else if mass < 0.5 {
+        // Correct for the rounding in forming 1 + mass.
+        log_total = rounded.ln() * (mass / (rounded - 1.0));
+    } else { log_total = rounded.ln(); }
+    let result: f64 = delta - log_total;
+    if result - result != 0.0 { return None; }
+    Some(result)
 }
 
 // Score each next token given its preceding tokens. The first ID supplies

@@ -78,6 +78,7 @@ case "${1:-}" in
     python3 tools/test_chain_snapshot_replay.py --compiler ubeloer_primitives/self_compiler/bootstrap/seeds/rc2.seed
     python3 tools/test_llama2_continuation.py --compiler ubeloer_primitives/self_compiler/bootstrap/seeds/rc2.seed
     python3 tools/test_chain_snapshot.py --compiler ubeloer_primitives/self_compiler/bootstrap/seeds/rc2.seed
+    python3 tools/test_logprob_stability.py --compiler ubeloer_primitives/self_compiler/bootstrap/seeds/rc2.seed
     python3 tools/test_llama2_scoring.py --compiler ubeloer_primitives/self_compiler/bootstrap/seeds/rc2.seed
     python3 tools/test_llama2_decoder_validation.py --compiler ubeloer_primitives/self_compiler/bootstrap/seeds/rc2.seed
     ;;
