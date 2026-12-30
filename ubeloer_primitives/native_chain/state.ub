@@ -411,3 +411,67 @@ pub fn chain_adopt_fork_ed25519(checkpoint: &Vec<u8>, trusted_digest: &[u32; 8],
     while i < 8 { head[i] = staged_head[i]; i = i + 1; }
     Some(candidate)
 }
+
+// Snapshot wire format: "UBEL-SNAP-v1\0", checkpoint length (u64 big endian),
+// canonical checkpoint bytes, then 32 registry bytes per account in order.
+// At most 65536 accounts and 3145826 total bytes are permitted. The caller
+// must authenticate the SHA-256 digest of the entire snapshot independently.
+pub fn chain_snapshot_encode(chain_id: u64, height: u64, timestamp: u64,
+    head: &[u32; 8], balances: &Vec<u64>, nonces: &Vec<u64>,
+    registry: &Vec<u8>) -> Option<Vec<u8>> {
+    if balances.len() > 65536 || balances.len() != nonces.len() ||
+       registry.len() != balances.len() * 32 { return None; }
+    let checkpoint = match chain_checkpoint_encode(chain_id, height, timestamp, head, balances, nonces) {
+        Some(c) => c, None => { return None; },
+    };
+    let mut out: Vec<u8> = Vec::new();
+    out.push(85); out.push(66); out.push(69); out.push(76); out.push(45);
+    out.push(83); out.push(78); out.push(65); out.push(80); out.push(45);
+    out.push(118); out.push(49); out.push(0);
+    chain_u64(&mut out, checkpoint.len() as u64);
+    let mut i: usize = 0;
+    while i < checkpoint.len() { out.push(checkpoint[i]); i = i + 1; }
+    i = 0;
+    while i < registry.len() { out.push(registry[i]); i = i + 1; }
+    Some(out)
+}
+
+// Restore a snapshot only after authenticating its entire encoding. The caller
+// supplies the trusted digest and expected chain ID. Output vectors must be
+// empty. On rejection the head and all output vectors remain unchanged.
+// Returns the authenticated checkpoint height and timestamp.
+pub fn chain_snapshot_load(data: &Vec<u8>, chain_id: u64, trusted_digest: &[u32; 8],
+    head: &mut [u32; 8], balances: &mut Vec<u64>, nonces: &mut Vec<u64>,
+    registry: &mut Vec<u8>) -> Option<[u64; 2]> {
+    if balances.len() != 0 || nonces.len() != 0 || registry.len() != 0 ||
+       data.len() < 98 || data.len() > 3145826 { return None; }
+    if data[0] != 85 || data[1] != 66 || data[2] != 69 || data[3] != 76 ||
+       data[4] != 45 || data[5] != 83 || data[6] != 78 || data[7] != 65 ||
+       data[8] != 80 || data[9] != 45 || data[10] != 118 || data[11] != 49 ||
+       data[12] != 0 { return None; }
+    let checkpoint_len = chain_read_u64(data, 13);
+    if checkpoint_len < 77 || checkpoint_len > 1048653 { return None; }
+    let count = chain_read_u64(data, 90);
+    if count > 65536 || checkpoint_len != 77 + count * 16 ||
+       data.len() != 21 + (checkpoint_len as usize) + (count as usize) * 32 { return None; }
+    let actual = native_ledger::sha256(data);
+    if !native_ledger::ledger_equal(&actual, trusted_digest) { return None; }
+    let mut checkpoint: Vec<u8> = Vec::new();
+    let mut i: usize = 0;
+    while i < checkpoint_len as usize { checkpoint.push(data[21 + i]); i = i + 1; }
+    let checkpoint_digest = native_ledger::sha256(&checkpoint);
+    let mut staged_head: [u32; 8] = [0u32; 8];
+    let mut staged_b: Vec<u64> = Vec::new();
+    let mut staged_n: Vec<u64> = Vec::new();
+    let meta = match chain_checkpoint_load(&checkpoint, chain_id, &checkpoint_digest,
+        &mut staged_head, &mut staged_b, &mut staged_n) {
+        Some(m) => m, None => { return None; },
+    };
+    i = 0;
+    while i < staged_b.len() { balances.push(staged_b[i]); nonces.push(staged_n[i]); i = i + 1; }
+    i = 21 + checkpoint_len as usize;
+    while i < data.len() { registry.push(data[i]); i = i + 1; }
+    i = 0;
+    while i < 8 { head[i] = staged_head[i]; i = i + 1; }
+    Some(meta)
+}
