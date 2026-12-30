@@ -920,7 +920,8 @@ pub fn infer_sample_top_p(logits: &Vec<f64>, temperature: f64, topp: f64, rng_st
     while i < n {
         let v: f64 = logits[i];
         if v - v != 0.0 { return None; }
-        if v > peak { peak = v; }
+        let order: f64 = v - peak;
+        if order != 0.0 && order > 0.0 { peak = v; }
         i = i + 1;
     }
     if temperature == 0.0 { return infer_argmax(logits); }
@@ -931,8 +932,9 @@ pub fn infer_sample_top_p(logits: &Vec<f64>, temperature: f64, topp: f64, rng_st
         let delta: f64 = v - peak;
         let mut value: f64 = delta / temperature;
         if delta - delta != 0.0 { value = v / temperature - peak / temperature; }
-        // Values below the exponential cutoff have zero probability.
-        if value < -80.0 { value = -81.0; }
+        // Values below this bound round to zero after exponentiation.
+        // Clamp overflow as well, so softmax receives only finite inputs.
+        if value < -746.0 { value = -746.0; }
         scaled.push(value);
         i = i + 1;
     }
@@ -944,10 +946,15 @@ pub fn infer_sample_top_p(logits: &Vec<f64>, temperature: f64, topp: f64, rng_st
     if n == 1 { return Some(0); }
     if topp <= 0.0 || topp >= 1.0 {
         let mut cdf: f64 = 0.0;
+        let mut correction: f64 = 0.0;
         let mut j: usize = 0;
         while j < n {
-            cdf = cdf + probs[j];
-            if coin < cdf { return Some(j); }
+            let term: f64 = probs[j];
+            let next: f64 = cdf + term;
+            if cdf >= term { correction = correction + ((cdf - next) + term); }
+            else { correction = correction + ((term - next) + cdf); }
+            cdf = next;
+            if coin < cdf + correction { return Some(j); }
             j = j + 1;
         }
         return Some(n - 1);
@@ -969,22 +976,32 @@ pub fn infer_sample_top_p(logits: &Vec<f64>, temperature: f64, topp: f64, rng_st
     }
     llama2_sort_candidates(&mut cand_p, &mut cand_idx);
     let mut cum: f64 = 0.0;
+    let mut correction: f64 = 0.0;
     let mut last_idx: usize = cand_p.len() - 1;
     let mut m: usize = 0;
     while m < cand_p.len() {
-        cum = cum + cand_p[m];
-        if cum > topp {
+        let term: f64 = cand_p[m];
+        let next: f64 = cum + term;
+        if cum >= term { correction = correction + ((cum - next) + term); }
+        else { correction = correction + ((term - next) + cum); }
+        cum = next;
+        if cum + correction >= topp {
             last_idx = m;
             break;
         }
         m = m + 1;
     }
-    let r: f64 = coin * cum;
+    let r: f64 = coin * (cum + correction);
     let mut cdf2: f64 = 0.0;
+    correction = 0.0;
     let mut m2: usize = 0;
     while m2 <= last_idx {
-        cdf2 = cdf2 + cand_p[m2];
-        if r < cdf2 { return Some(cand_idx[m2]); }
+        let term: f64 = cand_p[m2];
+        let next: f64 = cdf2 + term;
+        if cdf2 >= term { correction = correction + ((cdf2 - next) + term); }
+        else { correction = correction + ((term - next) + cdf2); }
+        cdf2 = next;
+        if r < cdf2 + correction { return Some(cand_idx[m2]); }
         m2 = m2 + 1;
     }
     Some(cand_idx[last_idx])
