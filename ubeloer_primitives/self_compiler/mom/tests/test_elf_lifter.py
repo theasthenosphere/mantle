@@ -12991,4 +12991,6 @@ if __name__ == "__main__":
     test_test_accumulator_imm_and_byte_alu_al_imm8_parity()
     test_memory_shift_rotate_lift_matrix_and_fail_closed()
     test_memory_shift_rotate_and_double_shift_parity()
+    test_memory_bit_test_lift_matrix_and_fail_closed()
+    test_memory_bit_test_parity_and_compiled_fixtures()
     print("ALL MOM ELF LIFTER TESTS PASSED!")
