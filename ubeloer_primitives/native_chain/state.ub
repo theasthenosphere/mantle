@@ -617,3 +617,60 @@ pub fn chain_propose_ed25519(balances: &Vec<u64>, nonces: &Vec<u64>, chain_id: u
     while i < 64 { record.push(signature[i]); i = i + 1; }
     Some(record)
 }
+
+// Build 1..64 signed proposals without changing caller state. Each request
+// contains timestamp, start nonce, sender, recipient, transfer nonce, amount
+// (u64 big endian), public key (32 bytes), signature (64 bytes). Each request
+// uses at most attempts work hashes. Return canonical replay records only
+// after every request succeeds. The caller authenticates the initial state,
+// head, registry and target.
+pub fn chain_propose_batch_ed25519(balances: &Vec<u64>, nonces: &Vec<u64>, chain_id: u64,
+    previous_height: u64, previous_timestamp: u64, parent: &[u32; 8], target: &[u32; 8],
+    registry: &Vec<u8>, requests: &Vec<u8>, attempts: usize) -> Option<Vec<u8>> {
+    if balances.len() > 65536 || balances.len() != nonces.len() ||
+       registry.len() != balances.len() * 32 || requests.len() < 144 ||
+       requests.len() > 144 * 64 || requests.len() % 144 != 0 ||
+       attempts == 0 || attempts > 4096 { return None; }
+    let mut staged_b: Vec<u64> = Vec::new();
+    let mut staged_n: Vec<u64> = Vec::new();
+    let mut i: usize = 0;
+    while i < balances.len() {
+        staged_b.push(balances[i]); staged_n.push(nonces[i]); i = i + 1;
+    }
+    let mut staged_head: [u32; 8] = [0u32; 8];
+    i = 0;
+    while i < 8 { staged_head[i] = parent[i]; i = i + 1; }
+    let mut height = previous_height;
+    let mut timestamp = previous_timestamp;
+    let mut records: Vec<u8> = Vec::new();
+    let mut offset: usize = 0;
+    while offset < requests.len() {
+        let next_timestamp = chain_read_u64(requests, offset);
+        let start_nonce = chain_read_u64(requests, offset + 8);
+        let sender = chain_read_u64(requests, offset + 16);
+        let recipient = chain_read_u64(requests, offset + 24);
+        let transfer_nonce = chain_read_u64(requests, offset + 32);
+        let amount = chain_read_u64(requests, offset + 40);
+        if sender >= balances.len() as u64 || recipient >= balances.len() as u64 { return None; }
+        let mut key: Vec<u8> = Vec::new();
+        let mut signature: Vec<u8> = Vec::new();
+        i = 0;
+        while i < 32 { key.push(requests[offset + 48 + i]); i = i + 1; }
+        i = 0;
+        while i < 64 { signature.push(requests[offset + 80 + i]); i = i + 1; }
+        let proposal = match chain_propose_ed25519(&staged_b, &staged_n, chain_id, height,
+            timestamp, &staged_head, next_timestamp, target, sender as usize, recipient as usize,
+            transfer_nonce, amount, registry, &key, &signature, start_nonce, attempts) {
+            Some(p) => p, None => { return None; },
+        };
+        let meta = match chain_replay_ed25519(&mut staged_b, &mut staged_n, &mut staged_head,
+            chain_id, height, timestamp, target, registry, &proposal) {
+            Some(m) => m, None => { return None; },
+        };
+        height = meta[0]; timestamp = meta[1];
+        i = 0;
+        while i < proposal.len() { records.push(proposal[i]); i = i + 1; }
+        offset = offset + 144;
+    }
+    Some(records)
+}
