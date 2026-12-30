@@ -254,14 +254,22 @@ class MicroopInterpreter:
         # overlap them. The ordinary memory operations and symbol operations
         # then observe the same bytes.
         for mod in crate.modules:
-            for symbol, value in static_initializers(mod.bss_symbols, mod.bss_inits).items():
-                addr = (self._next_heap_addr + 7) & ~7
-                for base, data in sorted(self._heap.items()):
-                    if addr < base + len(data) and base < addr + 8:
-                        addr = (base + len(data) + 7) & ~7
-                self._heap[addr] = bytearray(struct.pack("<Q", value & 0xFFFFFFFFFFFFFFFF))
-                self._externs[symbol] = addr
-                self._next_heap_addr = addr + 8
+            statics = static_initializers(mod.bss_symbols, mod.bss_inits)
+            if not statics:
+                continue
+            size = len(statics) * 8
+            addr = (self._next_heap_addr + 7) & ~7
+            for base, data in sorted(self._heap.items()):
+                if addr < base + len(data) and base < addr + size:
+                    addr = (base + len(data) + 7) & ~7
+            # Match the native data segment, where adjacent statics occupy
+            # contiguous bytes even for unaligned accesses spanning slots.
+            data = bytearray()
+            for symbol, value in statics.items():
+                self._externs[symbol] = addr + len(data)
+                data.extend(struct.pack("<Q", value & 0xFFFFFFFFFFFFFFFF))
+            self._heap[addr] = data
+            self._next_heap_addr = addr + size
 
     def _execute_fn(self, fn: MicroopFn, mod_name: str) -> int:
         """Execute with bounded, frame-scoped allocations."""

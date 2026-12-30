@@ -47,6 +47,26 @@ class NativeStaticTests(unittest.TestCase):
                 MicroopInterpreter().run(c, "f", [])
 
     @unittest.skipUnless(platform.machine() == "x86_64", "requires x86-64")
+    def test_unaligned_access_spans_adjacent_statics(self):
+        symbols = ("first", "second")
+        initial = (0x0102030405060708, 0x1112131415161718)
+        ptr = PhysReg(RegClass.GPR, 16)
+        read = crate([
+            Microop(K.LEA_SYM, [g(16), O.sym_ref("first")]),
+            Microop(K.LOAD_R, [g(0), O.mem(ptr, 4)]), Microop(K.RET, []),
+        ], symbols, initial)
+        write = crate([
+            Microop(K.LEA_SYM, [g(16), O.sym_ref("first")]),
+            Microop(K.STORE_R, [O.mem(ptr, 4), g(7)]),
+            Microop(K.LOAD_EXTERN, [g(0), O.sym_ref("second")]), Microop(K.RET, []),
+        ], symbols, initial)
+        for c, args, expected in ((read, [], 0x1516171801020304),
+                                  (write, [0x1122334455667788], 0x1112131411223344)):
+            with self.subTest(args=args):
+                self.assertEqual(MicroopInterpreter().run(c, "f", args), expected)
+                self.assertEqual(_run_materialized_native(c, "f", args), expected)
+
+    @unittest.skipUnless(platform.machine() == "x86_64", "requires x86-64")
     def test_static_address_aliases_named_load_and_store(self):
         c = crate([
             Microop(K.LEA_SYM, [g(16), O.sym_ref("count")]),
