@@ -379,3 +379,35 @@ pub fn chain_checkpoint_replay_ed25519(checkpoint: &Vec<u8>, trusted_digest: &[u
     while i < 8 { head[i] = staged_head[i]; i = i + 1; }
     Some(final_meta)
 }
+
+// Adopt a preferred candidate from an authenticated common checkpoint.
+// The caller must authenticate the checkpoint as an ancestor of the current
+// chain, the current height/head/state, the registry, chain ID and fixed
+// target. A tip alone cannot establish common ancestry. On success replace
+// the current state and head and return the candidate height and timestamp.
+// Every failure, including a nonpreferred tip, leaves outputs unchanged.
+pub fn chain_adopt_fork_ed25519(checkpoint: &Vec<u8>, trusted_digest: &[u32; 8],
+    chain_id: u64, current_height: u64, target: &[u32; 8], registry: &Vec<u8>,
+    records: &Vec<u8>, head: &mut [u32; 8], balances: &mut Vec<u64>,
+    nonces: &mut Vec<u64>) -> Option<[u64; 2]> {
+    if balances.len() > 65536 || balances.len() != nonces.len() ||
+       registry.len() != balances.len() * 32 { return None; }
+    let mut staged_b: Vec<u64> = Vec::new();
+    let mut staged_n: Vec<u64> = Vec::new();
+    let mut staged_head: [u32; 8] = [0u32; 8];
+    let base = match chain_checkpoint_load(checkpoint, chain_id, trusted_digest,
+        &mut staged_head, &mut staged_b, &mut staged_n) {
+        Some(m) => m, None => { return None; },
+    };
+    if base[0] > current_height || staged_b.len() != balances.len() { return None; }
+    let candidate = match chain_replay_ed25519(&mut staged_b, &mut staged_n, &mut staged_head,
+        chain_id, base[0], base[1], target, registry, records) {
+        Some(m) => m, None => { return None; },
+    };
+    if !chain_prefer_tip(candidate[0], &staged_head, current_height, head) { return None; }
+    let mut i: usize = 0;
+    while i < balances.len() { balances[i] = staged_b[i]; nonces[i] = staged_n[i]; i = i + 1; }
+    i = 0;
+    while i < 8 { head[i] = staged_head[i]; i = i + 1; }
+    Some(candidate)
+}
