@@ -79,8 +79,18 @@ if native_inference::infer_causal_attention(&q, &k, &v, 1).is_some() ||
 v[1] = 2.0; q[1] = 1.0;
 let mut huge: f64 = 1.0; let mut i: usize = 0;
 while i < 1023 { huge = huge * 2.0; i = i + 1; }
-q[1] = huge; k[1] = huge;
+q[0] = huge; k[0] = huge;
+if native_inference::infer_causal_attention(&q, &k, &v, 1).is_some() ||
+   native_inference::infer_multihead_causal_attention(&q, &k, &v, 1, 1).is_some() { return false; }
+q[0] = 1.0; k[0] = 1.0; q[1] = huge; k[1] = huge;
 if native_inference::infer_causal_attention(&q, &k, &v, 1).is_some() { return false; }
+// The singleton compensated sum normalizes negative zero to positive zero.
+q[0] = 0.0; k[0] = 0.0; v[0] = -0.0;
+q[1] = 0.0; k[1] = 0.0;
+match native_inference::infer_causal_attention(&q, &k, &v, 1) {
+    Some(out) => { if out[0] != 0.0 || 1.0 / out[0] < 0.0 { return false; } },
+    None => { return false; },
+}
 true
 }
 fn main() -> i32 { if check() { 0 } else { 1 } }

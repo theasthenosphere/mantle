@@ -242,6 +242,18 @@ pub fn infer_causal_attention(q: &Vec<f64>, k: &Vec<f64>, v: &Vec<f64>,
             scores.push((dot + correction) / scale);
             j = j + 1;
         }
+        if t == 0 {
+            // The singleton softmax is exactly one. Preserve score overflow
+            // rejection and the positive-zero result of the compensated sum.
+            if scores[0] - scores[0] != 0.0 { return None; }
+            let mut c: usize = 0;
+            while c < dim {
+                output.push(0.0 + v[c]);
+                c = c + 1;
+            }
+            t = t + 1;
+            continue;
+        }
         match infer_softmax(&scores) {
             Some(probs) => {
                 let mut c: usize = 0;

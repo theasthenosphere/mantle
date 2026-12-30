@@ -46,7 +46,11 @@ def main():
     parser.add_argument("--compiler", required=True, type=Path)
     parser.add_argument("--baseline", required=True)
     parser.add_argument("--pairs", type=int, default=9)
+    parser.add_argument("--case", choices=("wide", "medium", "context", "multihead"), action="append")
+    parser.add_argument("--repeat-multiplier", type=int, default=1)
     args = parser.parse_args()
+    if args.repeat_multiplier < 1:
+        parser.error("repeat multiplier must be positive")
     if args.pairs < 2:
         parser.error("pairs must be at least two")
     path = "ubeloer_primitives/native_inference/inference.ub"
@@ -62,8 +66,12 @@ def main():
     rng = random.Random(23)
     with tempfile.TemporaryDirectory(prefix="mantle-multihead-single-") as tmp:
         root = Path(tmp)
-        for tokens, dim, heads, repeats in ((1, 4096, 1, 1024), (4, 1024, 1, 128),
-                                            (32, 64, 1, 32), (32, 64, 4, 32)):
+        cases = (("wide", 1, 4096, 1, 1024), ("medium", 4, 1024, 1, 128),
+                 ("context", 32, 64, 1, 32), ("multihead", 32, 64, 4, 32))
+        for name, tokens, dim, heads, repeats in cases:
+            if args.case and name not in args.case:
+                continue
+            repeats *= args.repeat_multiplier
             entry = ENTRY.replace("TOKENS", str(tokens)).replace("DIM", str(dim))
             entry = entry.replace("HEADS", str(heads)).replace("REPEATS", str(repeats))
             ep = root / "entry.ub"
