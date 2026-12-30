@@ -73,6 +73,7 @@ CODE_VADDR = 0x10000000
 #   [88..95]   _SAVE_CF_TMP1_ADDR (owned exclusively by CF-only flag merge)
 #   [120..127] _FLAGS_SLOT_ADDR (dedicated 8-byte flag save slot; _FLAGS_STACK_TOP = +128)
 #   [128..135] _FLAGS_CF_SLOT_ADDR (post-op RFLAGS slot for CF-only merge; _FLAGS_CF_STACK_TOP = +136)
+#   [144..151] FNEG temporary RAX save (disjoint from virtual GPRs and flags)
 SCRATCH_BASE = 0x21000000
 _SAVE_VREG0_ADDR = SCRATCH_BASE + 32
 _SAVE_VREG1_ADDR = SCRATCH_BASE + 40
@@ -1724,6 +1725,26 @@ def _encode_function(
                 _finish_regs(buf, rplan)
             else:
                 raise MaterializeError(f"{fn.name}@{mop_idx}: unsupported CMP_R rhs {ops[1]!r}")
+            continue
+
+        if k is MicroopKind.FNEG:
+            if len(ops) != 1:
+                raise MaterializeError(
+                    f"{fn.name}@{mop_idx}: FNEG expects 1 operand, got {len(ops)}"
+                )
+            dst_x = _check_xmm(ops[0])
+            # Flip only the binary64 sign bit, preserving NaN payloads and signed
+            # zero. RAX is saved even when it is live in the surrounding MOM.
+            if flags_live_after[mop_idx]:
+                _emit_save_flags_redzone_safe(buf)
+            temp_addr = layout.scratch_base + 144
+            _emit_mov_abs32_store(buf, temp_addr, 0)
+            _emit_sse2_rr(buf, 0x66, 0x7E, dst_x, 0, w=1)
+            buf.extend((0x48, 0x0F, 0xBA, 0xF8, 0x3F))  # BTC RAX, 63
+            _emit_sse2_rr(buf, 0x66, 0x6E, dst_x, 0, w=1)
+            _emit_mov_abs32_load(buf, 0, temp_addr)
+            if flags_live_after[mop_idx]:
+                _emit_restore_flags_redzone_safe(buf)
             continue
 
         if k in (

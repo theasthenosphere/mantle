@@ -1195,10 +1195,10 @@ class NativeMaterializeTests(unittest.TestCase):
         self.assertEqual(_run_materialized_native(crate, "canary_fn", [77]), 77)
 
     def test_fail_closed_on_unsupported_microop_and_missing_entry(self) -> None:
-        fn = MicroopFn(name="bad", microops=[Microop(kind=MicroopKind.FNEG, operands=[])])
+        fn = MicroopFn(name="bad", microops=[Microop(kind=MicroopKind.FLOAD, operands=[])])
         mod = MicroopModule(name="m", functions=[fn], data_segment=DataSegment(data=b""))
         crate = MicroopCrate(name="c", target=Target.X86_64Linux, modules=[mod])
-        with self.assertRaisesRegex(MaterializeError, "unsupported MicroopKind FNEG"):
+        with self.assertRaisesRegex(MaterializeError, "unsupported MicroopKind FLOAD"):
             materialize_crate_to_elf64(crate, "bad")
         with self.assertRaisesRegex(MaterializeError, "Entry function 'missing' not found"):
             materialize_crate_to_elf64(crate, "missing")
@@ -1459,7 +1459,7 @@ uint64_t rotate_mix(uint64_t x, uint64_t k) {
 
         # Other unsupported MOM ops must remain explicitly fail-closed
         for unsupported_kind in (
-            MicroopKind.FNEG,
+            MicroopKind.FSTORE,
             MicroopKind.FLOAD,
         ):
             with self.subTest(kind=unsupported_kind.name):
