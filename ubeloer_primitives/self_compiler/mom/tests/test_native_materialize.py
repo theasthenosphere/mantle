@@ -85,6 +85,51 @@ def _run_materialized_native(crate: MicroopCrate, entry: str, args: list[int]) -
 
 
 class NativeMaterializeTests(unittest.TestCase):
+    def test_virtual_cmp_direct_size_layout_and_width(self) -> None:
+        from ubeloer_primitives.self_compiler.mom import native_materialize as native
+
+        reg = lambda i: Operand.reg(PhysReg(RegClass.GPR, i))
+        for layout in (native._LINUX_LAYOUT, native._MANTLEOS_LAYOUT):
+            for lhs, rhs, size in ((20, reg(11), 8), (11, reg(20), 8),
+                                   (20, Operand.imm(-128), 9),
+                                   (20, Operand.imm(128), 12)):
+                fn = MicroopFn(name="cmp", microops=[
+                    Microop(MicroopKind.CMP_R, [reg(lhs), rhs, Operand.imm(64)]),
+                    Microop(MicroopKind.RET, []),
+                ])
+                code, _ = native._encode_function(fn, {}, layout)
+                self.assertEqual(len(code), size + 1)
+                self.assertEqual(struct.unpack_from("<I", code, 4)[0], layout.scratch_addr(20))
+            for width in (8, 16, 32):
+                fn = MicroopFn(name="narrow", microops=[
+                    Microop(MicroopKind.CMP_R, [reg(20), Operand.imm(1), Operand.imm(width)]),
+                    Microop(MicroopKind.RET, []),
+                ])
+                code, _ = native._encode_function(fn, {}, layout)
+                self.assertGreater(len(code), 13)
+
+    def test_virtual_cmp_native_oracle_flags(self) -> None:
+        reg = lambda i: Operand.reg(PhysReg(RegClass.GPR, i))
+        for lhs, rhs in ((20, reg(7)), (7, reg(20)), (20, Operand.imm(-128)),
+                         (20, Operand.imm(128)), (20, Operand.imm(-0x80000000))):
+            for cc in (CC_EQ, CC_LT, CC_ULT):
+                fn = MicroopFn(name="cmp", microops=[
+                    Microop(MicroopKind.LOAD_IMM, [reg(20), Operand.imm(-128)]),
+                    Microop(MicroopKind.CMP_R, [reg(lhs), rhs, Operand.imm(64)]),
+                    Microop(MicroopKind.BR_IF, [Operand.label(5), Operand.cond(cc)]),
+                    Microop(MicroopKind.LOAD_IMM, [reg(0), Operand.imm(0)]),
+                    Microop(MicroopKind.RET, []),
+                    Microop(MicroopKind.LOAD_IMM, [reg(0), Operand.imm(1)]),
+                    Microop(MicroopKind.RET, []),
+                ])
+                crate = MicroopCrate(name="c", target=Target.X86_64Linux, modules=[
+                    MicroopModule(name="m", functions=[fn], data_segment=DataSegment(data=b""))
+                ])
+                for arg in (-129, -128, 0, 128):
+                    with self.subTest(lhs=lhs, rhs=rhs, cc=cc, arg=arg):
+                        self.assertEqual(_run_materialized_native(crate, "cmp", [arg]),
+                                         run_dropin_crate(crate, "cmp", [arg]))
+
     def test_mixed_alu_direct_encoding_layout_and_size(self) -> None:
         from ubeloer_primitives.self_compiler.mom import native_materialize as native
 

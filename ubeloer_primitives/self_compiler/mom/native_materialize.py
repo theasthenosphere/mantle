@@ -1603,6 +1603,12 @@ def _encode_function(
                 raise MaterializeError(f"{fn.name}@{mop_idx}: unsupported CMP_R width {width}")
             if ops[1].tag == "reg":
                 rhs = _check_gpr(ops[1])
+                if width == 64 and lhs >= 16 and rhs < 16:
+                    _encode_alu_abs32_reg(buf, 0x39, rhs, layout.scratch_addr(lhs))
+                    continue
+                if width == 64 and lhs < 16 and rhs >= 16:
+                    _encode_alu_abs32_reg(buf, 0x3B, lhs, layout.scratch_addr(rhs))
+                    continue
                 vmap, rplan = _resolve_regs(buf, [lhs, rhs], [])
                 hl, hr = vmap.get(lhs, lhs), vmap.get(rhs, rhs)
                 if width == 8:
@@ -1622,6 +1628,9 @@ def _encode_function(
                 _finish_regs(buf, rplan)
             elif ops[1].tag == "imm":
                 imm = int(ops[1].value)
+                if width == 64 and lhs >= 16 and _fits_i32(imm):
+                    _encode_alu_abs32_imm(buf, 7, layout.scratch_addr(lhs), imm)
+                    continue
                 vmap, rplan = _resolve_regs(buf, [lhs], [])
                 hl = vmap.get(lhs, lhs)
                 if width == 8:
