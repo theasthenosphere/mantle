@@ -277,3 +277,76 @@ pub fn chain_apply_block_ed25519_registered(balances: &mut Vec<u64>, nonces: &mu
         previous_timestamp, trusted_head, height, timestamp, candidate_parent, root,
         nonce, target, sender, recipient, transfer_nonce, amount, pubkey, signature)
 }
+
+// Read eight big-endian hash words from a bounds-checked record.
+fn chain_replay_words(data: &Vec<u8>, offset: usize) -> [u32; 8] {
+    let mut words: [u32; 8] = [0u32; 8];
+    let mut i: usize = 0;
+    while i < 8 {
+        let mut word: u32 = 0;
+        let mut j: usize = 0;
+        while j < 4 { word = (word << 8) | (data[offset + i * 4 + j] as u32); j = j + 1; }
+        words[i] = word; i = i + 1;
+    }
+    words
+}
+
+// Replay 1..64 fixed-size Ed25519 records atomically. Each 216-byte record
+// contains height, timestamp, work nonce (u64 big endian), parent and root
+// (32 bytes each), sender, recipient, transfer nonce and amount (u64 big
+// endian), public key (32 bytes), and signature (64 bytes). The caller
+// authenticates the starting head/state, chain ID, target and account registry.
+// On success update state and head and return the final height and timestamp.
+// On failure leave all caller outputs unchanged.
+pub fn chain_replay_ed25519(balances: &mut Vec<u64>, nonces: &mut Vec<u64>,
+    head: &mut [u32; 8], chain_id: u64, previous_height: u64, previous_timestamp: u64,
+    target: &[u32; 8], registry: &Vec<u8>, records: &Vec<u8>) -> Option<[u64; 2]> {
+    if balances.len() > 65536 || balances.len() != nonces.len() ||
+       registry.len() != balances.len() * 32 || records.len() < 216 ||
+       records.len() > 216 * 64 || records.len() % 216 != 0 { return None; }
+    let mut staged_b: Vec<u64> = Vec::new();
+    let mut staged_n: Vec<u64> = Vec::new();
+    let mut i: usize = 0;
+    while i < balances.len() {
+        staged_b.push(balances[i]); staged_n.push(nonces[i]); i = i + 1;
+    }
+    let mut staged_head: [u32; 8] = [0u32; 8];
+    i = 0;
+    while i < 8 { staged_head[i] = head[i]; i = i + 1; }
+    let mut height = previous_height;
+    let mut timestamp = previous_timestamp;
+    let mut offset: usize = 0;
+    while offset < records.len() {
+        let next_height = chain_read_u64(records, offset);
+        let next_timestamp = chain_read_u64(records, offset + 8);
+        let nonce = chain_read_u64(records, offset + 16);
+        let parent = chain_replay_words(records, offset + 24);
+        let root = chain_replay_words(records, offset + 56);
+        let sender = chain_read_u64(records, offset + 88);
+        let recipient = chain_read_u64(records, offset + 96);
+        let transfer_nonce = chain_read_u64(records, offset + 104);
+        let amount = chain_read_u64(records, offset + 112);
+        if sender >= balances.len() as u64 || recipient >= balances.len() as u64 { return None; }
+        let mut pubkey: Vec<u8> = Vec::new();
+        let mut signature: Vec<u8> = Vec::new();
+        i = 0;
+        while i < 32 { pubkey.push(records[offset + 120 + i]); i = i + 1; }
+        i = 0;
+        while i < 64 { signature.push(records[offset + 152 + i]); i = i + 1; }
+        let next_head = match chain_apply_block_ed25519_registered(&mut staged_b, &mut staged_n,
+            chain_id, height, timestamp, &staged_head, next_height, next_timestamp, &parent,
+            &root, nonce, target, sender as usize, recipient as usize, transfer_nonce,
+            amount, registry, &pubkey, &signature) {
+            Some(h) => h, None => { return None; },
+        };
+        i = 0;
+        while i < 8 { staged_head[i] = next_head[i]; i = i + 1; }
+        height = next_height; timestamp = next_timestamp;
+        offset = offset + 216;
+    }
+    i = 0;
+    while i < balances.len() { balances[i] = staged_b[i]; nonces[i] = staged_n[i]; i = i + 1; }
+    i = 0;
+    while i < 8 { head[i] = staged_head[i]; i = i + 1; }
+    Some([height, timestamp])
+}
