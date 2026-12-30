@@ -37,3 +37,15 @@ For a local interval-only timing comparison, run
 The benchmark alternates five runs of each version using the same compiler and
 inputs. It checks a small checksum and includes process startup in the timings.
 The C and Fraction oracle tests provide the correctness checks.
+
+The shortest-interval selector scans up to 24 leading shifts before searching
+the remaining decimal grids by bisection. Feasibility is monotone because
+every multiple of 10^(t+1) is also a multiple of 10^t. The scan handles the
+usual binary64 case and bisection bounds the work on unusually narrow
+intervals. Run `python3 tools/test_native_format_search.py --compiler PATH`
+for independent Python integer checks, including narrow intervals and exact
+endpoints. Compare with a revision using
+`python3 tools/bench_native_format_search.py --compiler PATH --baseline REV`.
+Pass `--workload binary64` for the representative binary64 panel. These
+timings include process startup, and the binary64 panel includes interval
+construction once per input.

@@ -63,6 +63,30 @@ fn interval_shift10(out: &mut [u8; 1100], a: &[u8; 1100], n: usize,
     len
 }
 
+// Construct the inclusive integer bounds for multiples of 10^t. The
+// buffers retain zero tails, and lengths record their previous active sizes.
+fn interval_scaled_bounds(lo: &[u8; 1100], ln: usize, hi: &[u8; 1100], hn: usize,
+                          t: usize, inclusive: bool, qlo: &mut [u8; 1100],
+                          qhi: &mut [u8; 1100], lengths: &mut [usize; 2]) -> bool {
+    let mut l = interval_shift10(qlo, lo, ln, t, lengths[0]);
+    let mut h = interval_shift10(qhi, hi, hn, t, lengths[1]);
+    let mut i: usize = 0;
+    if !(inclusive && decimal_low_zero(lo, ln, t)) {
+        while i < l && qlo[i] == 9 { qlo[i] = 0; i = i + 1; }
+        if i == l { qlo[l] = 1; l = l + 1; }
+        else { qlo[i] = qlo[i] + 1; }
+    }
+    if !inclusive && decimal_low_zero(hi, hn, t) && !decimal_is_zero(qhi, h) {
+        i = 0;
+        while qhi[i] == 0 { qhi[i] = 9; i = i + 1; }
+        qhi[i] = qhi[i] - 1;
+        while h > 1 && qhi[h - 1] == 0 { h = h - 1; }
+    }
+    lengths[0] = l;
+    lengths[1] = h;
+    decimal_cmp(qlo, l, qhi, h) <= 0
+}
+
 // Select the shortest decimal significand inside a binary rounding interval.
 // Inputs are canonical, least-significant-first integers, each with 1..1099
 // digits. The center must lie inside the interval, strictly for open bounds.
@@ -94,31 +118,36 @@ pub fn decimal_shortest_interval(out: &mut [u8; 1100], shift_out: &mut [usize; 1
 
     let mut qlo: [u8; 1100] = [0; 1100];
     let mut qhi: [u8; 1100] = [0; 1100];
-    let mut t = hn;
-    let mut l: usize = 0;
-    let mut h: usize = 0;
-    while t > 0 {
-        l = interval_shift10(&mut qlo, lo, ln, t, l);
-        h = interval_shift10(&mut qhi, hi, hn, t, h);
-        if !(inclusive && decimal_low_zero(lo, ln, t)) {
-            // The validated shifted length is at most 1098, so a carry
-            // always fits. The inactive tail was cleared by interval_shift10.
-            i = 0;
-            while i < l && qlo[i] == 9 { qlo[i] = 0; i = i + 1; }
-            if i == l { qlo[l] = 1; l = l + 1; }
-            else { qlo[i] = qlo[i] + 1; }
+    // Binary64 intervals usually need only a few leading shifts. Scan those
+    // first, then use the nesting of multiples of 10^(t+1) within multiples
+    // of 10^t to binary-search unusually narrow intervals.
+    let mut lengths: [usize; 2] = [0; 2];
+    let mut t: usize = 0;
+    let mut upper_shift = hn;
+    let mut scanned: usize = 0;
+    while upper_shift > 0 && scanned < 24 {
+        if interval_scaled_bounds(lo, ln, hi, hn, upper_shift, inclusive, &mut qlo, &mut qhi, &mut lengths) {
+            t = upper_shift;
+            break;
         }
-        if !inclusive && decimal_low_zero(hi, hn, t) && !decimal_is_zero(&qhi, h) {
-            // qhi is canonical and nonzero, so subtracting one in place
-            // cannot underflow. Its inactive tail is already zero.
-            i = 0;
-            while qhi[i] == 0 { qhi[i] = 9; i = i + 1; }
-            qhi[i] = qhi[i] - 1;
-            while h > 1 && qhi[h - 1] == 0 { h = h - 1; }
-        }
-        if decimal_cmp(&qlo, l, &qhi, h) <= 0 { break; }
-        t = t - 1;
+        upper_shift = upper_shift - 1;
+        scanned = scanned + 1;
     }
+    if t == 0 && upper_shift > 0 {
+        while t < upper_shift {
+            let mid = t + (upper_shift - t + 1) / 2;
+            if interval_scaled_bounds(lo, ln, hi, hn, mid, inclusive, &mut qlo, &mut qhi, &mut lengths) {
+                t = mid;
+            } else {
+                upper_shift = mid - 1;
+            }
+        }
+        if t > 0 {
+            interval_scaled_bounds(lo, ln, hi, hn, t, inclusive, &mut qlo, &mut qhi, &mut lengths);
+        }
+    }
+    let l = lengths[0];
+    let h = lengths[1];
     let mut q: [u8; 1100] = [0; 1100];
     let mut len: usize = 0;
     if t == 0 {
