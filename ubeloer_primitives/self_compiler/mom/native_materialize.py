@@ -578,6 +578,18 @@ def _is_virtual_identity_alu(mop: Microop) -> bool:
     )
 
 
+def _virtual_mul_constant(mop: Microop) -> int | None:
+    """Return a flag-inert constant fold for a virtual GPR multiply."""
+    if mop.kind is not MicroopKind.MUL_R or len(mop.operands) != 2:
+        return None
+    dst, rhs = mop.operands
+    if (dst.tag != "reg" or not isinstance(dst.value, PhysReg)
+            or dst.value.cls is not RegClass.GPR or not 16 <= dst.value.idx <= 20
+            or rhs.tag != "imm" or rhs.value not in (0, 1)):
+        return None
+    return int(rhs.value)
+
+
 def _grouped_flag_edges(mops: List[Microop], live_after: List[bool]) -> set[int]:
     """Return indices whose flag guard can extend to the next instruction.
 
@@ -845,6 +857,7 @@ def _encode_function(
             (k in _FLAG_CLOBBERING_KINDS)
             and (not is_flag_setting_shift)
             and not _is_virtual_identity_alu(mop)
+            and _virtual_mul_constant(mop) is None
             and flags_live_after[mop_idx]
         )
         if preserve_flags:
@@ -956,6 +969,11 @@ def _encode_function(
 
         if k is MicroopKind.MUL_R:
             dst = _check_gpr(ops[0])
+            folded = _virtual_mul_constant(mop)
+            if folded is not None:
+                if folded == 0:
+                    _emit_mov_abs32_imm32_signext(buf, layout.scratch_addr(dst), 0)
+                continue
             if ops[1].tag == "reg":
                 src = _check_gpr(ops[1])
                 vmap, rplan = _resolve_regs(buf, [dst, src], [dst])

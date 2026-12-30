@@ -85,6 +85,44 @@ def _run_materialized_native(crate: MicroopCrate, entry: str, args: list[int]) -
 
 
 class NativeMaterializeTests(unittest.TestCase):
+    def test_virtual_mul_constants_preserve_flags(self) -> None:
+        from ubeloer_primitives.self_compiler.mom import native_materialize as native
+
+        reg = lambda i: Operand.reg(PhysReg(RegClass.GPR, i))
+        for layout in (native._LINUX_LAYOUT, native._MANTLEOS_LAYOUT):
+            for dst in range(16, 21):
+                for imm in (0, 1):
+                    fn = MicroopFn(name="mul", microops=[
+                        Microop(MicroopKind.MUL_R, [reg(dst), Operand.imm(imm)]),
+                        Microop(MicroopKind.RET, [])])
+                    code, _ = native._encode_function(fn, {}, layout)
+                    self.assertEqual(len(code), 1 if imm else 13)
+                    if imm:
+                        self.assertEqual(code, b"\xc3")
+        for imm in (0, 1, -1, 2):
+            fn = MicroopFn(name="mul", microops=[
+                Microop(MicroopKind.MOV_R, [reg(20), reg(7)]),
+                Microop(MicroopKind.CMP_R, [reg(7), Operand.imm(0), Operand.imm(64)]),
+                Microop(MicroopKind.MUL_R, [reg(20), Operand.imm(imm)]),
+                Microop(MicroopKind.BR_IF, [Operand.label(6), Operand.cond(CC_EQ)]),
+                Microop(MicroopKind.MOV_R, [reg(0), reg(20)]),
+                Microop(MicroopKind.RET, []),
+                Microop(MicroopKind.LOAD_IMM, [reg(0), Operand.imm(37)]),
+                Microop(MicroopKind.RET, [])])
+            crate = MicroopCrate(name="c", target=Target.X86_64Linux, modules=[
+                MicroopModule(name="m", functions=[fn], data_segment=DataSegment(data=b""))])
+            for arg in (0, 1, -3, 0x12345678):
+                self.assertEqual(_run_materialized_native(crate, "mul", [arg]),
+                                 run_dropin_crate(crate, "mul", [arg]))
+
+    def test_virtual_mul_fold_rejects_other_operands(self) -> None:
+        from ubeloer_primitives.self_compiler.mom import native_materialize as native
+
+        reg = lambda i: Operand.reg(PhysReg(RegClass.GPR, i))
+        for ops in ([reg(0), Operand.imm(0)], [reg(20), reg(20)],
+                    [reg(20), Operand.imm(2)], [reg(20), Operand.imm(0), Operand.imm(1)]):
+            self.assertIsNone(native._virtual_mul_constant(Microop(MicroopKind.MUL_R, ops)))
+
     def test_virtual_identity_alu_emits_no_code_or_guards(self) -> None:
         from ubeloer_primitives.self_compiler.mom import native_materialize as native
 
