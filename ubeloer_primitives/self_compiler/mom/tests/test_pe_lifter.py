@@ -2937,9 +2937,42 @@ __declspec(dllexport) int64_t __cdecl relu_clamp4_l2_i64(int64_t a, int64_t b, i
 
                 # End-to-end Win64 PE lift + MOM interpreter == materialized native Linux ELF + MantleOS ELF
                 # (exercises MOVAPD + all-6-volatile-XMM0..5 Win64 GPR20 spill fallback + MAXSD + MINSD + SQRTSD)
+                from ubeloer_primitives.self_compiler.mom.microop import MicroopKind, PhysReg, RegClass
                 from ubeloer_primitives.self_compiler.mom.native_dropin import materialize_dropin_binary
+                from ubeloer_primitives.self_compiler.mom.native_materialize import (
+                    MANTLEOS_CODE_VADDR,
+                    MANTLEOS_LOAD_LIMIT,
+                    MANTLEOS_UBMETA_NOTE,
+                )
 
                 crate_rc4 = lift_pe32plus_to_mom(dll_bytes, module_name="win64_relu_clamp4")
+                gpr20 = PhysReg(RegClass.GPR, 20)
+                rc4_fn = next(
+                    fn for mod in crate_rc4.modules for fn in mod.functions if fn.name == "relu_clamp4_l2_i64"
+                )
+                gpr20_saves = sum(
+                    1
+                    for m in rc4_fn.microops
+                    if m.kind is MicroopKind.MOVQ_FROM_XMM
+                    and len(m.operands) >= 2
+                    and m.operands[0].tag == "reg"
+                    and m.operands[0].value == gpr20
+                )
+                gpr20_restores = sum(
+                    1
+                    for m in rc4_fn.microops
+                    if m.kind is MicroopKind.MOVQ_TO_XMM
+                    and len(m.operands) >= 2
+                    and m.operands[1].tag == "reg"
+                    and m.operands[1].value == gpr20
+                )
+                self.assertGreaterEqual(
+                    gpr20_saves, 1, "expected relu_clamp4_l2_i64 to trigger Win64 GPR20 spill fallback"
+                )
+                self.assertEqual(
+                    gpr20_saves, gpr20_restores,
+                    f"unbalanced GPR20 save/restore counts: saves={gpr20_saves} restores={gpr20_restores}",
+                )
                 rc4_cases = [
                     ((0, 0, 20, 0), 50),       # lane2=60.0 clamped to 50.0 -> sqrt(50^2) = 50
                     ((2, 2, -10, -5), 5),      # negative lanes ReLU'd -> sqrt(3^2 + 4^2) = 5
@@ -2959,10 +2992,33 @@ __declspec(dllexport) int64_t __cdecl relu_clamp4_l2_i64(int64_t a, int64_t b, i
                         self.assertEqual(proc.returncode, 0, proc.stderr)
                         self.assertEqual(struct.unpack("<q", proc.stdout)[0], expected)
 
+                # Validate MantleOS ELF profile structure (ABI note + admitted load/entry window);
+                # actual QEMU guest execution is verified separately by the guest gate.
                 elf_mos = materialize_dropin_binary(
                     dll_bytes, entry="relu_clamp4_l2_i64", args=[0, 0, 20, 0], module_name="mos_rc4", os_profile="mantleos"
                 )
                 self.assertTrue(elf_mos.startswith(b"\x7fELF"))
+                e_entry, e_phoff = struct.unpack_from("<QQ", elf_mos, 24)
+                e_phentsize, e_phnum = struct.unpack_from("<HH", elf_mos, 54)
+                self.assertGreaterEqual(e_entry, MANTLEOS_CODE_VADDR)
+                self.assertLess(e_entry, MANTLEOS_LOAD_LIMIT)
+                load_count = 0
+                found_ubmeta = False
+                for ph_i in range(e_phnum):
+                    ph_off = e_phoff + ph_i * e_phentsize
+                    p_type, _p_flags, p_offset, p_vaddr, _p_paddr, p_filesz, p_memsz, _p_align = struct.unpack_from(
+                        "<IIQQQQQQ", elf_mos, ph_off
+                    )
+                    if p_type == 1:  # PT_LOAD
+                        load_count += 1
+                        self.assertGreaterEqual(p_vaddr, MANTLEOS_CODE_VADDR)
+                        self.assertLessEqual(p_vaddr + p_memsz, MANTLEOS_LOAD_LIMIT)
+                    elif p_type == 4:  # PT_NOTE
+                        note_raw = elf_mos[p_offset : p_offset + p_filesz]
+                        if note_raw == MANTLEOS_UBMETA_NOTE:
+                            found_ubmeta = True
+                self.assertGreaterEqual(load_count, 1, "expected >=1 PT_LOAD segment in MantleOS ELF")
+                self.assertTrue(found_ubmeta, "expected MANTLEOS_UBMETA_NOTE PT_NOTE in MantleOS ELF")
 
         # 4. Synthetic Win64 PE32+ reg-direct MOVAPS/MOVAPD low-64 differential parity
         #    (-0.0, qNaN, sNaN, normal) + RFLAGS preservation across MOVAPS/MOVAPD.
