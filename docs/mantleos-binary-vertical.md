@@ -678,6 +678,30 @@ The probe covers one static executable with a fixed data address. It uses
 the materializer's entry harness and does not exercise a dynamic linker or
 a process startup stack.
 
+### Guest execution with a linked ELF pointer
+
+The opt-in probe links an ELF64 executable containing a pointer initialized
+to an array element in writable data. It checks the symbol addresses and
+pointer bytes in both the linked input and the materialized guest load.
+The guest dereferences the pointer, updates the element and reads it again.
+
+```bash
+python3 tools/probe_mantleos_linked_pointer_guest.py \
+  --os-root /path/to/os --kernel /path/to/kernel.elf --out /path/to/new-run
+```
+
+On 2026-12-30 four QEMU/KVM boots passed with zero faults and successful
+shell challenges. Inputs 0, 25, -20 and 100 returned 34, 59, 14 and 134.
+The kernel SHA-256 was
+`d27d205f964f9c8c66f5802186c04ecf9cb6110baeddf3fb06d9b86c467ab80b`.
+The linked ELF SHA-256 was
+`aefbea8fd8c01b7454b2e8fd8a65e254853356ec8687df9e6d46894562873a19`.
+The pointer at `0x04100000` referred to the second array element at
+`0x04100018`. Reports, source, linker script and serial logs are in
+`~/Workspace/scratch/2026-12-30_codex_os-linked-pointer-guest/`.
+This covers a fixed address pointer in one static executable. Dynamic
+relocations and process startup remain outside the probe.
+
 ### 2.2 Recorded Linux-compat admission experiment (local untracked, 2026-12-18)
 
 The local Mantle checkout also contains an untracked
