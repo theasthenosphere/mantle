@@ -107,11 +107,12 @@ pub fn infer_silu(x: f64) -> f64 {
     // For x < -40 the sigmoid denominator rounds to one in this form.
     // Negative infinity and values below the representable tail yield -0.
     if x < -760.0 { return -0.0; }
+    if x < -700.0 {
+        // Scale before exponentiation so only the final product can underflow.
+        return (x * (x + 512.0).exp()) * (-512.0).exp();
+    }
     if x < -40.0 {
-        let log_magnitude: f64 = x + (-x).ln();
-        // Scale the final product so exp itself never needs to produce a subnormal.
-        if x < -700.0 { return -(log_magnitude + 700.0).exp() * (-700.0).exp(); }
-        return -log_magnitude.exp();
+        return x * x.exp();
     }
     x / (1.0 + (-x).exp())
 }

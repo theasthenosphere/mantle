@@ -27,13 +27,18 @@ def source():
     with localcontext() as ctx:
         ctx.prec = 100
         for x in [-1000., -760., -752., -751., -750., -745., -740., -710., -700.,
-                  -300., -100., -80., -40.0001, -40., -1., 0., 1., 40., 700., 1000.]:
+                  -300., -100., -80., -40.0001, -40., -1., 0., 1., 40., 700., 1000.,
+                  -715.8125, -700.0001, -699.9999, -40.0000000001, -39.9999999999] + [
+                      -700.0 - i / 4 for i in range(1, 222)
+                  ] + [-708.0 - i / 8 for i in range(353)]:
             d = Decimal.from_float(x)
             expected = float(d / (1 + (-d).exp()))
             if expected == 0:
                 check = "if y != 0.0 { return false; }"
+                if x < 0:
+                    check += " if 1.0 / y >= 0.0 { return false; }"
             elif abs(expected) < math.ldexp(1., -1022):
-                # Permit one unit of subnormal rounding, but never lose a nonzero tail.
+                # Permit one subnormal ULP, but never lose a nonzero tail.
                 check = (f"if y == 0.0 {{ return false; }} let err: f64 = (y - {literal(expected)}) / pow2(-1074); "
                          "if err != err || err < -1.0 || err > 1.0 { return false; }")
             else:
