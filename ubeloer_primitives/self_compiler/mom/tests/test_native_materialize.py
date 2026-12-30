@@ -85,6 +85,57 @@ def _run_materialized_native(crate: MicroopCrate, entry: str, args: list[int]) -
 
 
 class NativeMaterializeTests(unittest.TestCase):
+    def test_virtual_immediate_store_boundaries_and_layout(self) -> None:
+        from ubeloer_primitives.self_compiler.mom import native_materialize as native
+
+        reg = lambda i: Operand.reg(PhysReg(RegClass.GPR, i))
+        cases = ((0, True), (0x7FFFFFFF, True), (0x80000000, False),
+                 (0xFFFFFFFF, False), (0x100000000, False),
+                 (-0x80000000, True), (-0x80000001, False), (-1, True),
+                 (0xFFFFFFFFFFFFFFFF, True))
+        for layout in (native._LINUX_LAYOUT, native._MANTLEOS_LAYOUT):
+            for dst in range(16, 21):
+                for value, direct in cases:
+                    with self.subTest(layout=layout.os_profile, dst=dst, value=value):
+                        fn = MicroopFn(name="imm", microops=[
+                            Microop(MicroopKind.LOAD_IMM, [reg(dst), Operand.imm(value)]),
+                            Microop(MicroopKind.RET, []),
+                        ])
+                        code, _ = native._encode_function(fn, {}, layout)
+                        if direct:
+                            self.assertEqual(len(code), 13)
+                            self.assertEqual(code[:4], bytes.fromhex("48c70425"))
+                            self.assertEqual(struct.unpack_from("<I", code, 4)[0], layout.scratch_addr(dst))
+                            self.assertEqual(struct.unpack_from("<I", code, 8)[0], value & 0xFFFFFFFF)
+                            baseline = bytearray()
+                            mapping, plan = native._resolve_regs_with_layout(baseline, [], [dst], layout)
+                            native._emit_mov_r64_imm64(baseline, mapping[dst], value)
+                            native._finish_regs_with_layout(baseline, plan, layout)
+                            self.assertLess(len(code) - 1, len(baseline))
+                        else:
+                            self.assertGreater(len(code), 13)
+
+    def test_virtual_immediate_store_native_parity_and_flags(self) -> None:
+        reg = lambda i: Operand.reg(PhysReg(RegClass.GPR, i))
+        for value in (0, 0x7FFFFFFF, 0x80000000, 0xFFFFFFFF,
+                      -0x80000000, -0x80000001, -1, 0x8000000000000000):
+            fn = MicroopFn(name="imm", microops=[
+                Microop(MicroopKind.CMP_R, [reg(7), Operand.imm(0), Operand.imm(64)]),
+                Microop(MicroopKind.LOAD_IMM, [reg(20), Operand.imm(value)]),
+                Microop(MicroopKind.BR_IF, [Operand.label(5), Operand.cond(CC_EQ)]),
+                Microop(MicroopKind.LOAD_IMM, [reg(0), Operand.imm(1)]),
+                Microop(MicroopKind.RET, []),
+                Microop(MicroopKind.MOV_R, [reg(0), reg(20)]),
+                Microop(MicroopKind.RET, []),
+            ])
+            crate = MicroopCrate(name="c", target=Target.X86_64Linux, modules=[
+                MicroopModule(name="m", functions=[fn], data_segment=DataSegment(data=b""))
+            ])
+            for arg in (0, 1):
+                with self.subTest(value=value, arg=arg):
+                    self.assertEqual(_run_materialized_native(crate, "imm", [arg]),
+                                     run_dropin_crate(crate, "imm", [arg]))
+
     def test_direct_virtual_mov_layout_and_size(self) -> None:
         from ubeloer_primitives.self_compiler.mom import native_materialize as native
 

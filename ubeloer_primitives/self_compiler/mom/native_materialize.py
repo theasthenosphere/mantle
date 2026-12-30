@@ -294,6 +294,13 @@ def _emit_mov_abs32_load(buf: bytearray, hw_reg: int, addr32: int) -> None:
     buf.extend(struct.pack("<I", addr32))
 
 
+def _emit_mov_abs32_imm32_signext(buf: bytearray, addr32: int, value: int) -> None:
+    """Store a sign-extended imm32 as a qword without changing flags."""
+    buf.extend((0x48, 0xC7, 0x04, 0x25))
+    buf.extend(struct.pack("<I", addr32))
+    buf.extend(struct.pack("<I", value & 0xFFFFFFFF))
+
+
 def _emit_mov_r64_imm64(buf: bytearray, hw_reg: int, imm: int) -> None:
     """Load the exact 64-bit value using the shortest flag-inert MOV form."""
     value = _u64(imm)
@@ -833,6 +840,10 @@ def _encode_function(
             if ops[1].tag != "imm":
                 raise MaterializeError(f"{fn.name}@{mop_idx}: LOAD_IMM requires imm operand")
             imm = int(ops[1].value)
+            value = _u64(imm)
+            if dst >= 16 and (value <= 0x7FFFFFFF or value >= 0xFFFFFFFF80000000):
+                _emit_mov_abs32_imm32_signext(buf, layout.scratch_addr(dst), value)
+                continue
             vmap, rplan = _resolve_regs(buf, [], [dst])
             _emit_mov_r64_imm64(buf, vmap.get(dst, dst), imm)
             _finish_regs(buf, rplan)
