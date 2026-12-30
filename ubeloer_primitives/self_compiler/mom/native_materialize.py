@@ -552,7 +552,7 @@ def _compute_flags_live_after(mops: List[Microop]) -> List[bool]:
             else:
                 out_v = live_in[i + 1] if i + 1 < n else False
 
-            if k is MicroopKind.BR_IF:
+            if k in (MicroopKind.BR_IF, MicroopKind.CALL_INDIRECT):
                 in_v = True
             elif k in (
                 MicroopKind.CMP_R,
@@ -1933,14 +1933,26 @@ def _encode_function(
         if k is MicroopKind.LEA_SYM:
             if (len(ops) != 2 or ops[0].tag != "reg" or not isinstance(ops[0].value, PhysReg)
                     or type(ops[0].value.idx) is not int or ops[1].tag != "sym"
-                    or type(ops[1].value) is not str or not extern_addrs
-                    or ops[1].value not in extern_addrs):
+                    or type(ops[1].value) is not str):
                 raise MaterializeError(f"{fn.name}@{mop_idx}: unresolved or malformed LEA_SYM")
             dst = _check_gpr(ops[0])
             if dst == 4:
                 raise MaterializeError(f"{fn.name}@{mop_idx}: LEA_SYM cannot use RSP")
+            symbol = ops[1].value
+            static_addr = (extern_addrs or {}).get(symbol)
+            if static_addr is None and symbol not in fn_ids_to_name.values():
+                raise MaterializeError(f"{fn.name}@{mop_idx}: unresolved LEA_SYM '{symbol}'")
             vmap, rplan = _resolve_regs(buf, [], [dst])
-            _emit_mov_r64_imm64(buf, vmap.get(dst, dst), extern_addrs[ops[1].value])
+            hw = vmap.get(dst, dst)
+            if static_addr is not None:
+                _emit_mov_r64_imm64(buf, hw, static_addr)
+            else:
+                # RIP-relative function addresses use the same rel32 relocation
+                # as direct calls, measured from the end of the instruction.
+                buf.append(_rex(w=1, r=hw >> 3))
+                buf.extend((0x8D, _modrm(0, hw & 7, 5)))
+                call_fixups.append((len(buf), symbol))
+                buf.extend(b"\x00" * 4)
             _finish_regs(buf, rplan)
             continue
 
@@ -2292,6 +2304,50 @@ def _encode_function(
             buf.extend((0x0F, op2))
             branch_fixups.append((len(buf), target_idx))
             buf.extend(b"\x00\x00\x00\x00")
+            continue
+
+        if k is MicroopKind.CALL_INDIRECT:
+            if (len(ops) != 1 or ops[0].tag != "reg" or not isinstance(ops[0].value, PhysReg)
+                    or type(ops[0].value.idx) is not int):
+                raise MaterializeError(f"{fn.name}@{mop_idx}: CALL_INDIRECT requires a GPR")
+            src = _check_gpr(ops[0])
+            if src == 4:
+                raise MaterializeError(f"{fn.name}@{mop_idx}: CALL_INDIRECT cannot use RSP")
+            targets = list(fn_ids_to_name.values())
+            if not 1 <= len(targets) <= 32 or sum(
+                    m.kind is MicroopKind.CALL_INDIRECT for m in fn.microops) > 64:
+                raise MaterializeError(f"{fn.name}@{mop_idx}: indirect dispatch exceeds bounded function/site limit")
+            # Validate the opaque target against this module's function entries.
+            # Restore registers and incoming flags before the selected call,
+            # so the callee observes the same state as CALL_DIRECT.
+            _emit_save_flags_redzone_safe(buf)
+            _emit_mov_abs32_store(buf, layout.save_vreg0_addr, 10)
+            _emit_mov_abs32_store(buf, layout.save_vreg1_addr, 11)
+            if src >= 16:
+                _emit_mov_abs32_load(buf, 10, layout.scratch_addr(src))
+            else:
+                _emit_mov_r64_r64(buf, 10, src)
+            done_fixups: List[int] = []
+            for target in targets:
+                buf.extend((0x4C, 0x8D, 0x1D))  # lea r11,[rip+target]
+                call_fixups.append((len(buf), target))
+                buf.extend(b"\x00" * 4)
+                buf.extend((0x4D, 0x39, 0xDA, 0x0F, 0x85))  # cmp r10,r11; jne next
+                next_fix = len(buf)
+                buf.extend(b"\x00" * 4)
+                _emit_mov_abs32_load(buf, 10, layout.save_vreg0_addr)
+                _emit_mov_abs32_load(buf, 11, layout.save_vreg1_addr)
+                _emit_restore_flags_redzone_safe(buf)
+                buf.append(0xE8)
+                call_fixups.append((len(buf), target))
+                buf.extend(b"\x00" * 4)
+                buf.append(0xE9)
+                done_fixups.append(len(buf))
+                buf.extend(b"\x00" * 4)
+                struct.pack_into("<i", buf, next_fix, len(buf) - (next_fix + 4))
+            buf.extend((0x0F, 0x0B))  # ud2: not a declared function
+            for pos in done_fixups:
+                struct.pack_into("<i", buf, pos, len(buf) - (pos + 4))
             continue
 
         if k is MicroopKind.CALL_DIRECT:

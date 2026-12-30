@@ -152,6 +152,8 @@ class MicroopInterpreter:
         self._externs: Dict[str, int] = {}
         # What: Function table: name -> (MicroopFn, module_name).
         self._fn_table: Dict[str, Tuple[MicroopFn, str]] = {}
+        self._fn_addrs: Dict[str, int] = {}
+        self._fn_by_addr: Dict[int, Tuple[MicroopFn, str]] = {}
         # What: Function table by index within module.
         self._fn_by_idx: Dict[int, Tuple[MicroopFn, str]] = {}
         # What: Call stack.
@@ -219,6 +221,8 @@ class MicroopInterpreter:
         self._data_segments.clear()
         self._externs.clear()
         self._fn_table.clear()
+        self._fn_addrs.clear()
+        self._fn_by_addr.clear()
         self._fn_by_idx.clear()
         self._call_stack.clear()
         self._locals.clear()
@@ -270,6 +274,11 @@ class MicroopInterpreter:
                 data.extend(struct.pack("<Q", value & 0xFFFFFFFFFFFFFFFF))
             self._heap[addr] = data
             self._next_heap_addr = addr + size
+        # Function addresses are opaque, distinct values in the oracle.
+        for i, (name, target) in enumerate(self._fn_table.items()):
+            addr = 0x700000000000 + i * 16
+            self._fn_addrs[name] = addr
+            self._fn_by_addr[addr] = target
 
     def _execute_fn(self, fn: MicroopFn, mod_name: str) -> int:
         """Execute with bounded, frame-scoped allocations."""
@@ -569,8 +578,8 @@ class MicroopInterpreter:
             symbol = ops[1].value
             if symbol in self._externs:
                 self._write_gpr(dst, self._externs[symbol])
-            elif symbol in self._fn_table:
-                self._write_gpr(dst, 0x401000)
+            elif symbol in self._fn_addrs:
+                self._write_gpr(dst, self._fn_addrs[symbol])
             else:
                 raise MicroopRuntimeError(f"Unresolved LEA_SYM '{symbol}'")
             return None
@@ -1387,7 +1396,15 @@ class MicroopInterpreter:
 
         # What: Call indirect (via function pointer -- simplified).
         if k == MicroopKind.CALL_INDIRECT:
-            return None
+            if (len(ops) != 1 or ops[0].tag != "reg" or not isinstance(ops[0].value, PhysReg)
+                    or ops[0].value.cls is not RegClass.GPR or type(ops[0].value.idx) is not int
+                    or not 0 <= ops[0].value.idx <= 20 or ops[0].value.idx == 4):
+                raise MicroopRuntimeError("CALL_INDIRECT requires a non-RSP GPR")
+            address = self._read_gpr(ops[0].value)
+            target = self._fn_by_addr.get(address)
+            if target is None:
+                raise MicroopRuntimeError("CALL_INDIRECT target is not a declared function")
+            return ("call", target[0], target[1])
 
         # What: Return.
         if k == MicroopKind.RET:
