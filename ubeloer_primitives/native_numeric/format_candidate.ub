@@ -48,6 +48,21 @@ pub fn decimal_choose_candidate(out: &mut [u8; 1100], n: &[u8; 1100], nn: usize,
     len
 }
 
+// Shift a canonical, validated interval bound into a reusable zero-tailed
+// buffer. previous is its active length (or zero before its first use).
+// Unlike decimal_shift10, this private helper only clears the stale suffix.
+fn interval_shift10(out: &mut [u8; 1100], a: &[u8; 1100], n: usize,
+                    t: usize, previous: usize) -> usize {
+    let len = if t >= n { 1 } else { n - t };
+    let mut i: usize = 0;
+    if t >= n { out[0] = 0; i = 1; }
+    else {
+        while i < len { out[i] = a[i + t]; i = i + 1; }
+    }
+    while i < previous { out[i] = 0; i = i + 1; }
+    len
+}
+
 // Select the shortest decimal significand inside a binary rounding interval.
 // Inputs are canonical, least-significant-first integers, each with 1..1099
 // digits. The center must lie inside the interval, strictly for open bounds.
@@ -77,27 +92,29 @@ pub fn decimal_shortest_interval(out: &mut [u8; 1100], shift_out: &mut [usize; 1
         return 0;
     }
 
-    let mut a: [u8; 1100] = [0; 1100];
-    let mut b: [u8; 1100] = [0; 1100];
     let mut qlo: [u8; 1100] = [0; 1100];
     let mut qhi: [u8; 1100] = [0; 1100];
-    let mut one: [u8; 1100] = [0; 1100];
-    one[0] = 1;
     let mut t = hn;
     let mut l: usize = 0;
     let mut h: usize = 0;
     while t > 0 {
-        let an = decimal_shift10(&mut a, lo, ln, t);
-        let bn = decimal_shift10(&mut b, hi, hn, t);
-        i = 0;
-        while i < 1100 { qlo[i] = a[i]; qhi[i] = b[i]; i = i + 1; }
-        l = an;
-        h = bn;
-        if !(inclusive && decimal_low_zero(lo, ln, t)) { l = decimal_inc(&mut qlo, l); }
-        if !inclusive && decimal_low_zero(hi, hn, t) && !decimal_is_zero(&qhi, h) {
-            h = decimal_sub(&mut b, &qhi, h, &one, 1);
+        l = interval_shift10(&mut qlo, lo, ln, t, l);
+        h = interval_shift10(&mut qhi, hi, hn, t, h);
+        if !(inclusive && decimal_low_zero(lo, ln, t)) {
+            // The validated shifted length is at most 1098, so a carry
+            // always fits. The inactive tail was cleared by interval_shift10.
             i = 0;
-            while i < 1100 { qhi[i] = b[i]; i = i + 1; }
+            while i < l && qlo[i] == 9 { qlo[i] = 0; i = i + 1; }
+            if i == l { qlo[l] = 1; l = l + 1; }
+            else { qlo[i] = qlo[i] + 1; }
+        }
+        if !inclusive && decimal_low_zero(hi, hn, t) && !decimal_is_zero(&qhi, h) {
+            // qhi is canonical and nonzero, so subtracting one in place
+            // cannot underflow. Its inactive tail is already zero.
+            i = 0;
+            while qhi[i] == 0 { qhi[i] = 9; i = i + 1; }
+            qhi[i] = qhi[i] - 1;
+            while h > 1 && qhi[h - 1] == 0 { h = h - 1; }
         }
         if decimal_cmp(&qlo, l, &qhi, h) <= 0 { break; }
         t = t - 1;
@@ -114,9 +131,12 @@ pub fn decimal_shortest_interval(out: &mut [u8; 1100], shift_out: &mut [usize; 1
         if len == 0 { return 0; }
     }
     while len > 1 && q[0] == 0 {
-        len = decimal_shift10(&mut a, &q, len, 1);
+        // Shift the active digits down in place. Clear the vacated digit
+        // so the zero tail remains valid for the final output.
         i = 0;
-        while i < 1100 { q[i] = a[i]; i = i + 1; }
+        while i + 1 < len { q[i] = q[i + 1]; i = i + 1; }
+        q[len - 1] = 0;
+        len = len - 1;
         t = t + 1;
     }
     i = 0;
