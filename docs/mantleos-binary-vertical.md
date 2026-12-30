@@ -850,6 +850,32 @@ Reports, source, disassembly and serial logs are in
 The materializer lowers this compiler's bounded table to conditional
 branches. General indirect jumps and writable tables remain outside the probe.
 
+### Guest execution from a stripped static PIE
+
+The opt-in probe compiles a two-function ELF64 static PIE and strips all
+symbols. It checks that the entry and code bytes match the original image,
+that no symbol table or interpreter remains, and that the entry calls the
+helper twice. The materializer selects the discovered `_start` function.
+The guest result is checked against an independent arithmetic calculation.
+
+```bash
+python3 tools/probe_mantleos_stripped_guest.py \
+  --os-root /path/to/os --kernel /path/to/kernel.elf --out /path/to/new-run
+```
+
+On 2026-12-30 four QEMU/KVM boots passed with zero faults and successful
+shell challenges. Inputs -7, 0, 5 and 100 returned -22, 20, 50 and 620.
+The kernel SHA-256 was
+`d27d205f964f9c8c66f5802186c04ecf9cb6110baeddf3fb06d9b86c467ab80b`.
+The stripped ELF SHA-256 was
+`00e72e4bc307ced84b4ed08eb4915f44317b0cbca4bb107ee0e1aa667a14e0e3`.
+The original ELF SHA-256 was
+`f7d9af8e38bab6f66643de52179fa2108d109a3f918e20e9fd2e20da96737197`.
+Reports, both images, source, disassembly and serial logs are in
+`~/Workspace/scratch/2026-12-30_codex_os-stripped-guest-v2/`.
+The entry uses the materializer's function harness. General stripped
+program startup, indirect calls and dynamic imports remain outside this probe.
+
 ### 2.2 Recorded Linux-compat admission experiment (local untracked, 2026-12-18)
 
 The local Mantle checkout also contains an untracked
