@@ -775,3 +775,41 @@ pub fn chain_propose_batch_ed25519_time_policy(balances: &Vec<u64>, nonces: &Vec
     chain_propose_batch_ed25519(balances, nonces, chain_id, previous_height,
         previous_timestamp, parent, target, registry, requests, attempts)
 }
+
+// Adopt a preferred snapshot-backed fork under the opt-in time policy.
+// The caller authenticates the common ancestor snapshot, current tip/state
+// and registry, chain ID, target, ceiling and maximum increment. Registry
+// changes are unsupported. All failures leave the current outputs unchanged.
+pub fn chain_snapshot_adopt_fork_time_policy_ed25519(snapshot: &Vec<u8>,
+    trusted_digest: &[u32; 8], chain_id: u64, current_height: u64, target: &[u32; 8],
+    registry: &Vec<u8>, records: &Vec<u8>, head: &mut [u32; 8], balances: &mut Vec<u64>,
+    nonces: &mut Vec<u64>, max_timestamp: u64, max_step: u64) -> Option<[u64; 2]> {
+    if balances.len() > 65536 || balances.len() != nonces.len() ||
+       registry.len() != balances.len() * 32 { return None; }
+    let mut staged_b: Vec<u64> = Vec::new();
+    let mut staged_n: Vec<u64> = Vec::new();
+    let mut staged_registry: Vec<u8> = Vec::new();
+    let mut staged_head: [u32; 8] = [0u32; 8];
+    let base = match chain_snapshot_load(snapshot, chain_id, trusted_digest, &mut staged_head,
+        &mut staged_b, &mut staged_n, &mut staged_registry) {
+        Some(m) => m, None => { return None; },
+    };
+    if base[0] > current_height || staged_b.len() != balances.len() ||
+       staged_registry.len() != registry.len() { return None; }
+    let mut i: usize = 0;
+    while i < registry.len() {
+        if staged_registry[i] != registry[i] { return None; }
+        i = i + 1;
+    }
+    let candidate = match chain_replay_ed25519_time_policy(&mut staged_b, &mut staged_n,
+        &mut staged_head, chain_id, base[0], base[1], target, &staged_registry, records,
+        max_timestamp, max_step) {
+        Some(m) => m, None => { return None; },
+    };
+    if !chain_prefer_tip(candidate[0], &staged_head, current_height, head) { return None; }
+    i = 0;
+    while i < balances.len() { balances[i] = staged_b[i]; nonces[i] = staged_n[i]; i = i + 1; }
+    i = 0;
+    while i < 8 { head[i] = staged_head[i]; i = i + 1; }
+    Some(candidate)
+}
