@@ -30,6 +30,7 @@ def main():
         ROOT/"tools/test_chain_proposal_batch_time_policy.py", ROOT/"tools/test_top_p_sort.py",
         ROOT/"tools/test_chain_snapshot_fork_time_policy.py", ROOT/"tools/test_rope_head_reuse.py",
         ROOT/"tools/test_chain_snapshot_supply.py", ROOT/"tools/test_llama2_load_validation.py",
+        ROOT/"tools/test_chain_snapshot_fork_supply.py", ROOT/"tools/test_layer_norm_stability.py",
     ))
     errors = []
     for name, files in modules.items():
