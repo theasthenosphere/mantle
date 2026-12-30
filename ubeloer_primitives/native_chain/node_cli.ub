@@ -442,7 +442,7 @@ fn run_sync(port: usize, ckpt_path: &str, resume: bool, checkpoint_height: u64,
 fn main() -> i32 {
     let args = std::env::args();
     if args.len() < 4 {
-        println!("usage: node_cli <serve|sync|sync-trusted|resume> <port> <ckpt_file> [trusted_checkpoint_sha256]");
+        println!("usage: node_cli <serve|sync|sync-trusted|resume|resume-trusted> <port> <ckpt_file> [trusted_checkpoint_sha256]");
         return 1;
     }
     let mode = args[1].as_str();
@@ -459,9 +459,14 @@ fn main() -> i32 {
         let zero: [u32; 8] = [0u32; 8];
         return run_sync(port, ckpt, false, 0, &zero, true, &terminal);
     }
-    if mode == "resume" {
-        if args.len() != 5 { return 50; }
+    if mode == "resume" || mode == "resume-trusted" {
+        if (mode == "resume" && args.len() != 5) ||
+           (mode == "resume-trusted" && args.len() != 6) { return 50; }
         let trusted = match parse_digest(args[4].as_str()) { Some(d) => d, None => { return 51; }, };
+        let mut terminal: [u32; 8] = [0u32; 8];
+        if mode == "resume-trusted" {
+            terminal = match parse_digest(args[5].as_str()) { Some(d) => d, None => { return 51; }, };
+        }
         let checkpoint = match read_checkpoint(ckpt) { Some(c) => c, None => { return 52; }, };
         let mut head: [u32; 8] = [0u32; 8];
         let mut balances: Vec<u64> = Vec::new();
@@ -476,8 +481,7 @@ fn main() -> i32 {
             remaining = remaining - balances[i]; i = i + 1;
         }
         if remaining != 0 { return 53; }
-        let zero: [u32; 8] = [0u32; 8];
-        return run_sync(port, ckpt, true, meta[0], &trusted, false, &zero);
+        return run_sync(port, ckpt, true, meta[0], &trusted, mode == "resume-trusted", &terminal);
     }
     2
 }

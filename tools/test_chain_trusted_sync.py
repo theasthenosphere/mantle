@@ -36,7 +36,7 @@ def alternate_wire(wire, checkpoint):
     return bytes(altered), bytes(new_checkpoint)
 
 
-def sync_from_peer(node, wire, destination, trusted=None):
+def sync_from_peer(node, wire, destination, trusted=None, local=None):
     with socket.socket() as listener:
         listener.bind(("127.0.0.1", 0))
         listener.listen(1)
@@ -50,8 +50,13 @@ def sync_from_peer(node, wire, destination, trusted=None):
         thread = threading.Thread(target=send)
         thread.start()
         try:
-            command = [str(node), "sync" if trusted is None else "sync-trusted",
-                       str(port), str(destination)]
+            if local is not None:
+                mode = "resume" if trusted is None else "resume-trusted"
+            else:
+                mode = "sync" if trusted is None else "sync-trusted"
+            command = [str(node), mode, str(port), str(destination)]
+            if local is not None:
+                command.append(local)
             if trusted is not None:
                 command.append(trusted)
             return subprocess.run(command, capture_output=True, text=True, timeout=30)
@@ -107,6 +112,38 @@ def main():
         result = sync_from_peer(node, alternate, destination, trusted)
         if result.returncode != 55 or destination.read_bytes() != b"existing checkpoint":
             raise RuntimeError("Alternate endpoint bypassed the trusted digest")
+
+        # Both branches share the first block. Pinning the local checkpoint
+        # alone cannot distinguish their valid second blocks.
+        first_head = hashlib.sha256(
+            b"UBEL-BLOCK-v1\0" + struct.pack(">QQ", 777, 1)
+            + wire[24:56] + wire[56:88] + struct.pack(">QQ", 1001, int.from_bytes(wire[16:24], "big"))
+        ).digest()
+        local_checkpoint = (b"UBEL-CKPT-v1\0" + struct.pack(">QQQ", 777, 1, 1001)
+                            + first_head + struct.pack(">Q6Q", 3, 75, 1, 25, 0, 0, 0))
+        local_digest = hashlib.sha256(local_checkpoint).hexdigest()
+        resumed = folder / "resumed.ckpt"
+        resumed.write_text(local_checkpoint.hex())
+        result = sync_from_peer(node, wire, resumed, trusted, local_digest)
+        if result.returncode or bytes.fromhex(resumed.read_text()) != checkpoint:
+            raise RuntimeError("Trusted resume failed for the pinned endpoint")
+
+        resumed.write_text(local_checkpoint.hex())
+        result = sync_from_peer(node, alternate, resumed, local=local_digest)
+        if result.returncode or bytes.fromhex(resumed.read_text()) != alternate_checkpoint:
+            raise RuntimeError("Alternate descendant was not valid for ordinary resume")
+        resumed.write_text(local_checkpoint.hex())
+        result = sync_from_peer(node, alternate, resumed, trusted, local_digest)
+        if result.returncode != 55 or resumed.read_text() != local_checkpoint.hex():
+            raise RuntimeError("Trusted resume accepted an alternate descendant")
+
+        for local, terminal, expected in (("x" * 64, trusted, 51),
+                                          (local_digest, "x" * 64, 51),
+                                          ("0" * 64, trusted, 53)):
+            result = subprocess.run([str(node), "resume-trusted", "0", str(resumed), local, terminal],
+                                    capture_output=True, timeout=10)
+            if result.returncode != expected or resumed.read_text() != local_checkpoint.hex():
+                raise RuntimeError("Invalid resume anchors changed the checkpoint")
 
         corrupt = bytearray(wire)
         corrupt[368] ^= 1
