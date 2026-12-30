@@ -295,9 +295,24 @@ def _emit_mov_abs32_load(buf: bytearray, hw_reg: int, addr32: int) -> None:
 
 
 def _emit_mov_r64_imm64(buf: bytearray, hw_reg: int, imm: int) -> None:
+    """Load the exact 64-bit value using the shortest flag-inert MOV form."""
+    value = _u64(imm)
+    if value <= 0xFFFFFFFF:
+        # A 32-bit destination zero-extends to 64 bits on x86-64.
+        if hw_reg >= 8:
+            buf.append(_rex(w=0, b=1))
+        buf.append(0xB8 + (hw_reg & 7))
+        buf.extend(struct.pack("<I", value))
+        return
+    if value >= 0xFFFFFFFF80000000:
+        # REX.W + C7 /0 sign-extends the encoded imm32.
+        buf.append(_rex(w=1, b=(hw_reg >> 3)))
+        buf.extend((0xC7, _modrm(3, 0, hw_reg & 7)))
+        buf.extend(struct.pack("<I", value & 0xFFFFFFFF))
+        return
     buf.append(_rex(w=1, b=(hw_reg >> 3)))
     buf.append(0xB8 + (hw_reg & 7))
-    buf.extend(struct.pack("<Q", _u64(imm)))
+    buf.extend(struct.pack("<Q", value))
 
 
 def _emit_mov_r64_r64(buf: bytearray, dst: int, src: int) -> None:

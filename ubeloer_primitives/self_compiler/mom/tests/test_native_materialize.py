@@ -85,6 +85,41 @@ def _run_materialized_native(crate: MicroopCrate, entry: str, args: list[int]) -
 
 
 class NativeMaterializeTests(unittest.TestCase):
+    def test_compact_mov_immediate_boundaries(self) -> None:
+        from ubeloer_primitives.self_compiler.mom import native_materialize as native
+
+        cases = (
+            (0, 5), (0x7FFFFFFF, 5), (0x80000000, 5), (0xFFFFFFFF, 5),
+            (0x100000000, 10), (0xFFFFFFFF7FFFFFFF, 10),
+            (-0x80000000, 7), (-1, 7), (0xFFFFFFFFFFFFFFFF, 7),
+        )
+        for value, low_size in cases:
+            for hw_reg in (0, 4, 7, 8, 15):
+                with self.subTest(value=value, reg=hw_reg):
+                    code = bytearray()
+                    native._emit_mov_r64_imm64(code, hw_reg, value)
+                    self.assertEqual(len(code), low_size + int(low_size == 5 and hw_reg >= 8))
+
+    def test_compact_mov_immediate_native_parity_and_flags(self) -> None:
+        reg = lambda i: Operand.reg(PhysReg(RegClass.GPR, i))
+        for value in (0, 0xFFFFFFFF, 0x100000000, -0x80000000, -1, 0x8000000000000000):
+            fn = MicroopFn(name="imm", microops=[
+                Microop(MicroopKind.CMP_R, [reg(7), Operand.imm(0), Operand.imm(64)]),
+                Microop(MicroopKind.LOAD_IMM, [reg(16), Operand.imm(value)]),
+                Microop(MicroopKind.LOAD_IMM, [reg(8), Operand.imm(value)]),
+                Microop(MicroopKind.BR_IF, [Operand.label(5), Operand.cond(CC_EQ)]),
+                Microop(MicroopKind.LOAD_IMM, [reg(0), Operand.imm(0)]),
+                Microop(MicroopKind.MOV_R, [reg(0), reg(16)]),
+                Microop(MicroopKind.RET, []),
+            ])
+            crate = MicroopCrate(name="c", target=Target.X86_64Linux, modules=[
+                MicroopModule(name="m", functions=[fn], data_segment=DataSegment(data=b""))
+            ])
+            for arg in (0, 1):
+                with self.subTest(value=value, arg=arg):
+                    self.assertEqual(_run_materialized_native(crate, "imm", [arg]),
+                                     run_dropin_crate(crate, "imm", [arg]))
+
     def test_local_branch_relaxation_boundaries_and_cascade(self) -> None:
         from ubeloer_primitives.self_compiler.mom import native_materialize as native
 
