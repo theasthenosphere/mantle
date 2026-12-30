@@ -402,7 +402,7 @@ fn prefix_matches(height: u64, trusted: &[u32; 8], snapshot: &Vec<u8>, digest: &
 }
 
 fn run_sync(port: usize, ckpt_path: &str, resume: bool, checkpoint_height: u64,
-            trusted_checkpoint: &[u32; 8]) -> i32 {
+            trusted_checkpoint: &[u32; 8], pin_terminal: bool, terminal_digest: &[u32; 8]) -> i32 {
     let registry = match demo_registry() { Some(r) => r, None => { return 30; }, };
     let snapshot = match demo_snapshot(&registry) { Some(s) => s, None => { return 30; }, };
     let digest = native_ledger::sha256(&snapshot);
@@ -432,6 +432,8 @@ fn run_sync(port: usize, ckpt_path: &str, resume: bool, checkpoint_height: u64,
         &balances, &nonces) { Some(c) => c, None => { return 47; }, };
     let actual = native_ledger::sha256(&ckpt);
     if !native_ledger::ledger_equal(&actual, &peer_digest) { return 48; }
+    // The operator's endpoint digest is independent of the peer's claim.
+    if pin_terminal && !native_ledger::ledger_equal(&actual, terminal_digest) { return 55; }
     if !persist_checkpoint(ckpt_path, &ckpt) { return 49; }
     println!("NODE_SYNC_OK height={} bal0={} bal1={} bal2={}", meta[0], balances[0], balances[1], balances[2]);
     0
@@ -440,7 +442,7 @@ fn run_sync(port: usize, ckpt_path: &str, resume: bool, checkpoint_height: u64,
 fn main() -> i32 {
     let args = std::env::args();
     if args.len() < 4 {
-        println!("usage: node_cli <serve|sync|resume> <port> <ckpt_file> [trusted_checkpoint_sha256]");
+        println!("usage: node_cli <serve|sync|sync-trusted|resume> <port> <ckpt_file> [trusted_checkpoint_sha256]");
         return 1;
     }
     let mode = args[1].as_str();
@@ -449,7 +451,13 @@ fn main() -> i32 {
     if mode == "serve" { return run_serve(port, ckpt); }
     if mode == "sync" {
         let zero: [u32; 8] = [0u32; 8];
-        return run_sync(port, ckpt, false, 0, &zero);
+        return run_sync(port, ckpt, false, 0, &zero, false, &zero);
+    }
+    if mode == "sync-trusted" {
+        if args.len() != 5 { return 50; }
+        let terminal = match parse_digest(args[4].as_str()) { Some(d) => d, None => { return 51; }, };
+        let zero: [u32; 8] = [0u32; 8];
+        return run_sync(port, ckpt, false, 0, &zero, true, &terminal);
     }
     if mode == "resume" {
         if args.len() != 5 { return 50; }
@@ -468,7 +476,8 @@ fn main() -> i32 {
             remaining = remaining - balances[i]; i = i + 1;
         }
         if remaining != 0 { return 53; }
-        return run_sync(port, ckpt, true, meta[0], &trusted);
+        let zero: [u32; 8] = [0u32; 8];
+        return run_sync(port, ckpt, true, meta[0], &trusted, false, &zero);
     }
     2
 }
