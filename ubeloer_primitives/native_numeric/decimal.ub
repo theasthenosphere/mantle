@@ -172,3 +172,31 @@ pub fn decimal_sub(out: &mut [u8; 1100], a: &[u8; 1100], an: usize,
     while len > 1 && out[len - 1] == 0 { len = len - 1; }
     len
 }
+
+// Mantle port of big_inc in the same pinned C formatter source.
+// Increment the active digits and clear the inactive tail as big_add does.
+// Return 0 without mutation for invalid digits, length or capacity overflow.
+pub fn decimal_inc(digits: &mut [u8; 1100], n: usize) -> usize {
+    if n == 0 || n > 1100 { return 0; }
+    let mut carry: u32 = 1;
+    let mut i: usize = 0;
+    while i < n {
+        if digits[i] > 9 { return 0; }
+        carry = ((digits[i] as u32) + carry) / 10;
+        i = i + 1;
+    }
+    if n == 1100 && carry != 0 { return 0; }
+    carry = 1;
+    i = 0;
+    while i < n {
+        let t = (digits[i] as u32) + carry;
+        digits[i] = (t % 10) as u8;
+        carry = t / 10;
+        i = i + 1;
+    }
+    let mut len = n;
+    if carry != 0 { digits[len] = carry as u8; len = len + 1; }
+    i = len;
+    while i < 1100 { digits[i] = 0; i = i + 1; }
+    len
+}
