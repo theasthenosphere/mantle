@@ -61,6 +61,10 @@ x[1] = x[0]; blob[20] = 1u8; blob[21] = 1u8;
 if native_inference::infer_q8_dense(&x, &blob, &bias).is_some() { return false; }
 x[1] = -x[0]; blob[21] = 255u8;
 if native_inference::infer_q8_dense(&x, &blob, &bias).is_some() { return false; }
+x[0] = -x[0]; x[1] = x[0]; blob[21] = 1u8;
+if native_inference::infer_q8_dense(&x, &blob, &bias).is_some() { return false; }
+// Reset row zero so this case reaches the overflowing product in row one.
+x[0] = -x[0]; x[1] = 1.0; blob[20] = 0u8; blob[21] = 1u8;
 blob[22] = 127u8;
 if native_inference::infer_q8_dense(&x, &blob, &bias).is_some() { return false; }
 true
