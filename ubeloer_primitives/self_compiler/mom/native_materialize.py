@@ -1744,17 +1744,17 @@ def _encode_function(
                 raise MaterializeError(f"{fn.name}@{mop_idx}: unsupported CMP_R rhs {ops[1]!r}")
             continue
 
-        if k is MicroopKind.FLOAD:
+        if k in (MicroopKind.FLOAD, MicroopKind.LOAD_CONST_REF):
             if len(ops) != 2 or ops[1].tag != "data":
-                raise MaterializeError(f"{fn.name}@{mop_idx}: FLOAD expects GPR and data reference")
+                raise MaterializeError(f"{fn.name}@{mop_idx}: {k.name} expects GPR and data reference")
             dst = _check_gpr(ops[0])
             offset = ops[1].value
             if (data_base is None or type(offset) is not int or offset < 0 or
                     offset > data_size - 8):
-                raise MaterializeError(f"{fn.name}@{mop_idx}: FLOAD outside data segment")
+                raise MaterializeError(f"{fn.name}@{mop_idx}: {k.name} outside data segment")
             vmap, rplan = _resolve_regs(buf, [], [dst])
             hd = vmap.get(dst, dst)
-            # Load the current data segment bits, preserving NaN payloads and flags.
+            # Load the current data segment bits without changing flags.
             _emit_mov_r64_imm64(buf, hd, data_base + offset)
             buf.append(_rex(w=1, r=(hd >> 3), b=(hd >> 3)))
             buf.append(0x8B)

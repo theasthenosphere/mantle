@@ -147,6 +147,8 @@ def _map_load(instr: Instruction, ctx: OpcodeMapContext) -> List[Microop]:
     Why:  Constants live in the data segment; load by offset.
     """
     reg, const_id = instr.operands[0], instr.operands[1]
+    if const_id not in ctx.const_offsets:
+        raise ValueError(f"LOAD: unknown constant {const_id}")
     dst = ctx.phys(reg)
     offset = ctx.const_offset(const_id)
     return [Microop(

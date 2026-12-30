@@ -324,8 +324,13 @@ class MicroopInterpreter:
 
         # What: Load from data segment (constant reference).
         if k == MicroopKind.LOAD_CONST_REF:
+            if (len(ops) != 2 or ops[0].tag != "reg" or ops[1].tag != "data" or
+                    type(ops[1].value) is not int or not 0 <= ops[1].value <= len(data) - 8):
+                raise MicroopRuntimeError("LOAD_CONST_REF requires a register and an in-bounds data reference")
             dst = self._resolve_reg(ops[0])
-            offset = ops[1].value if len(ops) > 1 else 0
+            if dst.cls != RegClass.GPR or not 0 <= dst.idx < len(self._gprs):
+                raise MicroopRuntimeError("LOAD_CONST_REF requires a valid GPR destination")
+            offset = ops[1].value
             val = self._read_data(data, offset)
             self._write_gpr(dst, val)
             return None
