@@ -789,6 +789,46 @@ pub fn infer_sample_top_k(logits: &Vec<f64>, k: usize, temperature: f64,
     Some(ids[ids.len() - 1])
 }
 
+// Stable bottom-up merge sort of nucleus candidates by descending probability.
+fn llama2_sort_candidates(probs: &mut Vec<f64>, ids: &mut Vec<usize>) {
+    let n: usize = probs.len();
+    if n < 2 { return; }
+    let mut tmp_p: Vec<f64> = Vec::new();
+    let mut tmp_i: Vec<usize> = Vec::new();
+    let mut i: usize = 0;
+    while i < n { tmp_p.push(probs[i]); tmp_i.push(ids[i]); i = i + 1; }
+    let mut width: usize = 1;
+    while width < n {
+        let mut start: usize = 0;
+        while start < n {
+            let mut mid: usize = n;
+            if width < n - start { mid = start + width; }
+            let mut end: usize = n;
+            if width < n - mid { end = mid + width; }
+            let mut left: usize = start;
+            let mut right: usize = mid;
+            let mut out: usize = start;
+            while out < end {
+                // Take the left entry on ties to preserve the original ID order.
+                let mut take_left: bool = right >= end;
+                if left < mid && right < end { take_left = probs[left] >= probs[right]; }
+                if left >= mid { take_left = false; }
+                if take_left {
+                    tmp_p[out] = probs[left]; tmp_i[out] = ids[left]; left = left + 1;
+                } else {
+                    tmp_p[out] = probs[right]; tmp_i[out] = ids[right]; right = right + 1;
+                }
+                out = out + 1;
+            }
+            start = end;
+        }
+        i = 0;
+        while i < n { probs[i] = tmp_p[i]; ids[i] = tmp_i[i]; i = i + 1; }
+        if width >= n - width { break; }
+        width = width * 2;
+    }
+}
+
 // Greedy at zero temperature, otherwise temperature and nucleus sampling.
 // Inputs must be finite, temperature nonnegative and top-p in [0, 1].
 // Top-p 0 or 1 uses the full distribution. Invalid inputs leave the RNG intact.
@@ -848,21 +888,7 @@ pub fn infer_sample_top_p(logits: &Vec<f64>, temperature: f64, topp: f64, rng_st
     if cand_idx.len() == 0 {
         return infer_argmax(logits);
     }
-    // Simple insertion sort descending on cand_p
-    let mut a: usize = 1;
-    while a < cand_p.len() {
-        let key_p: f64 = cand_p[a];
-        let key_i: usize = cand_idx[a];
-        let mut b: usize = a;
-        while b > 0 && cand_p[b - 1] < key_p {
-            cand_p[b] = cand_p[b - 1];
-            cand_idx[b] = cand_idx[b - 1];
-            b = b - 1;
-        }
-        cand_p[b] = key_p;
-        cand_idx[b] = key_i;
-        a = a + 1;
-    }
+    llama2_sort_candidates(&mut cand_p, &mut cand_idx);
     let mut cum: f64 = 0.0;
     let mut last_idx: usize = cand_p.len() - 1;
     let mut m: usize = 0;
