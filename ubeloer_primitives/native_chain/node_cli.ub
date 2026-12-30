@@ -456,8 +456,12 @@ fn main() -> i32 {
     let mode = args[1].as_str();
     let port: usize = match parse_port(args[2].as_str()) { Some(p) => p, None => { return 3; }, };
     let ckpt = args[3].as_str();
-    if mode == "serve" { return run_serve(port, ckpt); }
+    if mode == "serve" {
+        if args.len() != 4 { return 50; }
+        return run_serve(port, ckpt);
+    }
     if mode == "sync" {
+        if args.len() != 4 { return 50; }
         let zero: [u32; 8] = [0u32; 8];
         return run_sync(port, ckpt, false, 0, &zero, false, &zero);
     }

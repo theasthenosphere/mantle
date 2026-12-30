@@ -134,6 +134,15 @@ def main():
         # Invalid endpoints must be rejected before opening sockets or writing files.
         port_checkpoint = folder / "port.ckpt"
         port_checkpoint.write_bytes(b"existing checkpoint")
+        for mode, expected in (("serve", 4), ("sync", 4), ("sync-trusted", 5),
+                               ("resume", 5), ("resume-trusted", 6)):
+            arguments = [str(node), mode, "1", str(port_checkpoint), "0" * 64, "0" * 64, "extra"]
+            for count in range(2, 8):
+                if count == expected:
+                    continue
+                result = subprocess.run(arguments[:count], capture_output=True, timeout=5)
+                if result.returncode not in (1, 50) or port_checkpoint.read_bytes() != b"existing checkpoint":
+                    raise RuntimeError(f"Wrong argument count {count} reached {mode}")
         for port in ("", "0", "65536", "999999999999999999999999", "-1", "+1", "12x", " 80", "80 "):
             for mode in ("serve", "sync", "sync-trusted", "resume", "resume-trusted"):
                 result = subprocess.run([str(node), mode, port, str(port_checkpoint), "invalid", "invalid"],
