@@ -74,6 +74,16 @@ fn main() -> i32 {{
     if !rejected(&empty, &registry) {{ return 1; }}
     empty.push(0u8);
     if !rejected(&empty, &registry) {{ return 2; }}
+    // Every byte of the independently generated parent and root must
+    // participate in the decoded digest. A mutation must reject atomically.
+    let mut byte_index: usize = 24;
+    while byte_index < 88 {{
+        let original = wire[byte_index];
+        wire[byte_index] = original ^ 128u8;
+        if !rejected(&wire, &registry) {{ return 20; }}
+        wire[byte_index] = original;
+        byte_index = byte_index + 1;
+    }}
     // Corrupt fields in the second record after the first has been applied
     // to staged state. Each failure must leave all caller outputs intact.
     let mut positions: Vec<usize> = Vec::new();
