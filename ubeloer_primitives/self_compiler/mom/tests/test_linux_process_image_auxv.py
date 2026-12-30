@@ -26,7 +26,7 @@ class ProcessImageAuxvTests(unittest.TestCase):
                     process_argv=["prog"], process_auxv=True, process_image_auxv=True)
                 header = struct.unpack_from("<16sHHIQQQIHHHHHH", image)
                 phoff, entry, phent, phnum = header[5], header[4], header[9], header[10]
-                self.assertEqual(emit.call_args.args[-1],
+                self.assertEqual(emit.call_args.args[4],
                                  (native.MANTLEOS_CODE_VADDR + phoff, phent, phnum, entry))
                 self.assertEqual(phnum, 4 if data else 3)
 
