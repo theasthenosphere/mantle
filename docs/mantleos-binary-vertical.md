@@ -727,6 +727,33 @@ The fixture covers a single data pointer relocation and uses the materializer
 function harness. Imported functions and a Windows process startup are outside
 the probe.
 
+### Guest execution with a PE pointer chain across sections
+
+The opt-in probe builds a minimal PE32+ image with two DIR64 relocations.
+A pointer in the read-only input section refers to a pointer in the writable
+section, which refers to a value in that section. The probe verifies the
+preferred-base addresses and both rewritten addresses in the guest load.
+The guest follows the chain, updates the value and reads it back.
+
+```bash
+python3 tools/probe_mantleos_pe_chain_guest.py \
+  --os-root /path/to/os --kernel /path/to/kernel.elf --out /path/to/new-run
+```
+
+On 2026-12-30 four QEMU/KVM boots passed with zero faults and successful
+shell challenges. Inputs 0, 25, -20 and 100 returned 17, 42, -3 and 117.
+The input pointers `0x140004000` and `0x140004008` became
+`0x04100200` and `0x04100208` in the materialized load.
+The kernel SHA-256 was
+`d27d205f964f9c8c66f5802186c04ecf9cb6110baeddf3fb06d9b86c467ab80b`.
+The PE input SHA-256 was
+`85d000e2ffcda3d874efb664090787ba5da384696044e8bf9d4aa7e15eb1d185`.
+Reports and serial logs are in
+`~/Workspace/scratch/2026-12-30_codex_os-pe-chain-guest/`.
+The fixture uses a single chain in a synthetic image. The guest load combines
+the input data sections, so this probe does not establish separate runtime
+page permissions for those sections.
+
 ### 2.2 Recorded Linux-compat admission experiment (local untracked, 2026-12-18)
 
 The local Mantle checkout also contains an untracked
