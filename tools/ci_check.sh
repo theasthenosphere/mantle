@@ -9,6 +9,8 @@ case "${1:-}" in
     python3 tools/check_release_contract.py
     ;;
   proof)
+    python3 tools/test_chain_node_sync.py --compiler ubeloer_primitives/self_compiler/bootstrap/seeds/rc2.seed
+    python3 tools/test_dense_finite.py --compiler ubeloer_primitives/self_compiler/bootstrap/seeds/rc2.seed
     python3 tools/test_native_numeric.py --compiler ubeloer_primitives/self_compiler/bootstrap/seeds/rc2.seed
     python3 tools/test_native_bfloat16.py --compiler ubeloer_primitives/self_compiler/bootstrap/seeds/rc2.seed
     python3 tools/test_native_decimal.py --compiler ubeloer_primitives/self_compiler/bootstrap/seeds/rc2.seed
