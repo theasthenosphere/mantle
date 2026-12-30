@@ -92,8 +92,13 @@ pub fn infer_softmax(x: &Vec<f64>) -> Option<Vec<f64>> {
         let distance: f64 = x[j] - mx;
         // Terms this small cannot affect a normalizer of at least one.
         let mut v: f64 = 0.0;
-        if distance >= -700.0 { v = distance.exp(); }
-        out.push(v);
+        if distance < -700.0 {
+            // Negative distances mark the subnormal tail for normalization.
+            out.push(distance);
+        } else {
+            v = distance.exp();
+            out.push(v);
+        }
         let next: f64 = total + v;
         if total >= v { correction = correction + ((total - next) + v); }
         else { correction = correction + ((v - next) + total); }
@@ -102,15 +107,17 @@ pub fn infer_softmax(x: &Vec<f64>) -> Option<Vec<f64>> {
     }
     total = total + correction;
     let mut k: usize = 0;
+    let mut tail_scale: f64 = 0.0;
     while k < out.len() {
-        let distance: f64 = x[k] - mx;
-        if distance < -700.0 {
+        let value: f64 = out[k];
+        if value < 0.0 {
             // Scale before dividing so the probability rounds into the
             // subnormal range only at the final multiplication.
-            if distance >= -746.0 {
-                out[k] = ((distance + 512.0).exp() / total) * (-512.0).exp();
+            if value >= -746.0 {
+                if tail_scale == 0.0 { tail_scale = (-512.0).exp(); }
+                out[k] = ((value + 512.0).exp() / total) * tail_scale;
             } else { out[k] = 0.0; }
-        } else { out[k] = out[k] / total; }
+        } else { out[k] = value / total; }
         k = k + 1;
     }
     Some(out)
