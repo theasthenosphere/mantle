@@ -195,6 +195,8 @@ pub fn infer_mlp(x: &Vec<f64>, w1: &Vec<f64>, b1: &Vec<f64>,
 
 // Neumaier residual for an addition. A nonfinite intermediate propagates
 // through the correction and is rejected when the result is consumed.
+// The attention inner loops spell out this expression to avoid a function
+// call per multiply-accumulate in the bootstrap compiler's native output.
 fn infer_sum_residual(sum: f64, term: f64, next: f64) -> f64 {
     let abs_sum: f64 = if sum < 0.0 { -sum } else { sum };
     let abs_term: f64 = if term < 0.0 { -term } else { term };
@@ -231,7 +233,10 @@ pub fn infer_causal_attention(q: &Vec<f64>, k: &Vec<f64>, v: &Vec<f64>,
             while c < dim {
                 let term: f64 = q[t * dim + c] * k[j * dim + c];
                 let next: f64 = dot + term;
-                correction = correction + infer_sum_residual(dot, term, next);
+                let res_sum: f64 = if dot < 0.0 { -dot } else { dot };
+                let res_term: f64 = if term < 0.0 { -term } else { term };
+                let residual: f64 = if res_sum >= res_term { (dot - next) + term } else { (term - next) + dot };
+                correction = correction + residual;
                 dot = next;
                 c = c + 1;
             }
@@ -248,7 +253,10 @@ pub fn infer_causal_attention(q: &Vec<f64>, k: &Vec<f64>, v: &Vec<f64>,
                     while n <= t {
                         let term: f64 = probs[n] * v[n * dim + c];
                         let next: f64 = sum + term;
-                        correction = correction + infer_sum_residual(sum, term, next);
+                        let res_sum: f64 = if sum < 0.0 { -sum } else { sum };
+                        let res_term: f64 = if term < 0.0 { -term } else { term };
+                        let residual: f64 = if res_sum >= res_term { (sum - next) + term } else { (term - next) + sum };
+                        correction = correction + residual;
                         sum = next;
                         n = n + 1;
                     }
@@ -714,7 +722,10 @@ pub fn infer_cached_stack_step(x: &Vec<f64>, weights: &Vec<f64>,
                             if t < past { key = cache_k[t * stride + layer * dim + channel]; }
                             let term: f64 = q[channel] * key;
                             let next: f64 = dot + term;
-                            correction = correction + infer_sum_residual(dot, term, next);
+                            let res_sum: f64 = if dot < 0.0 { -dot } else { dot };
+                            let res_term: f64 = if term < 0.0 { -term } else { term };
+                            let residual: f64 = if res_sum >= res_term { (dot - next) + term } else { (term - next) + dot };
+                            correction = correction + residual;
                             dot = next;
                             c = c + 1;
                         }
@@ -734,7 +745,10 @@ pub fn infer_cached_stack_step(x: &Vec<f64>, weights: &Vec<f64>,
                                     if p < past { element = cache_v[p * stride + layer * dim + channel]; }
                                     let term: f64 = prob[p] * element;
                                     let next: f64 = value + term;
-                                    correction = correction + infer_sum_residual(value, term, next);
+                                    let res_sum: f64 = if value < 0.0 { -value } else { value };
+                                    let res_term: f64 = if term < 0.0 { -term } else { term };
+                                    let residual: f64 = if res_sum >= res_term { (value - next) + term } else { (term - next) + value };
+                                    correction = correction + residual;
                                     value = next;
                                     p = p + 1;
                                 }
