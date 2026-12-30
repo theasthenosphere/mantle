@@ -1,20 +1,29 @@
 // Reference CPU inference operations. Inputs are finite f64, row-major.
-// Shape errors return None. This is a small dense-network runtime.
+// Shape errors and nonfinite values return None. This is a small dense-network runtime.
 pub fn infer_dense(x: &Vec<f64>, weights: &Vec<f64>, bias: &Vec<f64>) -> Option<Vec<f64>> {
     let cols: usize = x.len();
     let rows: usize = bias.len();
     if cols == 0 || rows == 0 || weights.len() % cols != 0 || weights.len() / cols != rows {
         return None;
     }
+    let mut c0: usize = 0;
+    while c0 < cols {
+        if x[c0] - x[c0] != 0.0 { return None; }
+        c0 = c0 + 1;
+    }
     let mut out: Vec<f64> = Vec::new();
     let mut r: usize = 0;
     while r < rows {
         let mut sum: f64 = bias[r];
+        if sum - sum != 0.0 { return None; }
         let mut c: usize = 0;
         while c < cols {
-            sum = sum + weights[r * cols + c] * x[c];
+            let w: f64 = weights[r * cols + c];
+            if w - w != 0.0 { return None; }
+            sum = sum + w * x[c];
             c = c + 1;
         }
+        if sum - sum != 0.0 { return None; }
         out.push(sum);
         r = r + 1;
     }
