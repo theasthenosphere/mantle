@@ -1825,3 +1825,20 @@ exited 0. Reports, disassembly and serial logs are in
 `~/Workspace/scratch/2026-12-30_codex_os_r18/probe-final/`.
 This checks two direct calls and one stack alignment failure in a static
 fixture. It does not establish general dynamic linking or a full libc ABI.
+
+### Single-task exit_group
+
+The process adapter accepts Linux x86-64 syscall 231 (`exit_group`) and
+terminates the single MantleOS task through ABI v1 exit. The current process
+profile has no thread groups. Existing syscall 60 (`exit`) remains supported.
+
+Run `tools/probe_mantleos_exit_group_guest.py --os-root <os> --kernel
+<kernel.elf> --out <new-dir>` with clang installed. The static ELF selects
+exit_group or exit from its startup argument and verifies distinct statuses.
+On 2026-12-30 both QEMU/KVM boots passed with zero faults, shell challenge
+and kernel resumption. Observed exits were 42 and 7. The scratch-corrected
+public-seed kernel SHA-256 was
+`c52fbda1bab8003bcf389c41bc85ca051fff732f8a205a4beef6fa51959ab713`.
+Reports and serial logs are in
+`~/Workspace/scratch/2026-12-30_codex_os_r19/probe/`.
+This does not implement thread creation or multi-thread group termination.

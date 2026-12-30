@@ -2208,10 +2208,11 @@ def _encode_function(
 
 
 def _emit_linux_process_syscall(buf: bytearray, layout: _MaterializeLayout) -> None:
-    """Translate the bounded Linux write/exit subset to MantleOS ABI v1.
+    """Translate the bounded Linux write/exit/exit_group subset to MantleOS ABI v1.
 
     Unsupported numbers, descriptors, lengths and pointers trap. The kernel
-    implements write on its user window and exit via int 0x80.
+    implements write on its user window and exit via int 0x80. The process
+    profile has no threads, so exit_group terminates the same single task.
     """
     failures: List[int] = []
     def reject_if(opcode: int) -> None:
@@ -2220,6 +2221,12 @@ def _emit_linux_process_syscall(buf: bytearray, layout: _MaterializeLayout) -> N
         buf.extend(b"\x00\x00\x00\x00")
     # Save incoming flags before checks. SYSCALL exposes them in R11.
     _emit_save_flags_with_layout(buf, layout)
+    # Linux x86-64 exit_group (231) terminates the single supported task.
+    buf.extend((0x48, 0x3D))  # cmp rax,231
+    buf.extend(struct.pack("<I", 231))
+    buf.extend((0x0F, 0x84))
+    group_exit_fix = len(buf)
+    buf.extend(b"\x00" * 4)
     # cmp rax,1; je write; cmp rax,60; je exit; otherwise trap
     buf.extend((0x48, 0x83, 0xF8, 0x01, 0x0F, 0x84))
     write_fix = len(buf)
@@ -2257,7 +2264,8 @@ def _emit_linux_process_syscall(buf: bytearray, layout: _MaterializeLayout) -> N
     trap_at = len(buf)
     buf.extend((0x0F, 0x0B))
     done_at = len(buf)
-    for pos, target in [(write_fix, write_at), (exit_fix, exit_at), (resume_fix, done_at), (done_fix, done_at)] + [
+    for pos, target in [(group_exit_fix, exit_at), (write_fix, write_at), (exit_fix, exit_at),
+                        (resume_fix, done_at), (done_fix, done_at)] + [
         (pos, trap_at) for pos in failures
     ]:
         struct.pack_into("<i", buf, pos, target - (pos + 4))
