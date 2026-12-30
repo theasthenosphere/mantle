@@ -1998,7 +1998,7 @@ def _emit_linux_process_syscall(buf: bytearray, layout: _MaterializeLayout) -> N
         struct.pack_into("<i", buf, pos, target - (pos + 4))
 
 
-def _emit_linux_process_start(argv: List[str]) -> Tuple[bytes, int]:
+def _emit_linux_process_start(argv: List[str], env: Optional[List[str]] = None) -> Tuple[bytes, int]:
     """Construct a bounded deterministic Linux-style initial stack, then jump."""
     if not isinstance(argv, (list, tuple)) or not 1 <= len(argv) <= 8:
         raise MaterializeError("process_argv must contain 1..8 strings")
@@ -2013,14 +2013,37 @@ def _emit_linux_process_start(argv: List[str]) -> Tuple[bytes, int]:
         if len(raw) > 64:
             raise MaterializeError("process_argv strings must be at most 64 bytes")
         encoded.append(raw + b"\0")
-    # Reserve one page at the top of the kernel-provided stack. The frame has
-    # argc, argv pointers, NULL, empty envp NULL, and AT_NULL/0 auxv.
+    if env is None:
+        env = []
+    if not isinstance(env, (list, tuple)) or len(env) > 8:
+        raise MaterializeError("process_env must contain 0..8 strings")
+    encoded_env = []
+    names = set()
+    for item in env:
+        if not isinstance(item, str) or "\0" in item or "=" not in item:
+            raise MaterializeError("process_env requires NUL-free ASCII NAME=VALUE strings")
+        name = item.split("=", 1)[0]
+        if not name or name in names:
+            raise MaterializeError("process_env names must be nonempty and unique")
+        try:
+            raw = item.encode("ascii")
+        except UnicodeEncodeError as exc:
+            raise MaterializeError("process_env requires ASCII strings") from exc
+        if len(raw) > 64:
+            raise MaterializeError("process_env strings must be at most 64 bytes")
+        names.add(name)
+        encoded_env.append(raw + b"\0")
+    # One page: argc, argv pointers, NULL, envp pointers, NULL, AT_NULL/0.
     base = MANTLEOS_STACK_TOP - 4096
     data = bytearray(4096)
-    cursor = 8 * (len(encoded) + 5)
+    cursor = 8 * (len(encoded) + len(encoded_env) + 5)
     struct.pack_into("<Q", data, 0, len(encoded))
     for i, raw in enumerate(encoded):
         struct.pack_into("<Q", data, 8 + i * 8, base + cursor)
+        data[cursor:cursor + len(raw)] = raw
+        cursor += len(raw)
+    for i, raw in enumerate(encoded_env):
+        struct.pack_into("<Q", data, 8 * (len(encoded) + 2 + i), base + cursor)
         data[cursor:cursor + len(raw)] = raw
         cursor += len(raw)
     buf = bytearray()
@@ -2154,6 +2177,7 @@ def materialize_crate_to_elf64(
     *,
     os_profile: str = "linux",
     process_argv: Optional[List[str]] = None,
+    process_env: Optional[List[str]] = None,
 ) -> bytes:
     """Materialize a supported MOM MicroopCrate into a standalone x86-64 ELF64 binary.
 
@@ -2184,11 +2208,13 @@ def materialize_crate_to_elf64(
         raise MaterializeError(f"Entry function '{entry}' not found in crate")
 
     call_args = _validate_entry_args(args)
+    if process_env is not None and process_argv is None:
+        raise MaterializeError("process_env requires process_argv")
     if process_argv is not None:
         if os_profile != "mantleos" or crate.target is not Target.X86_64Linux or call_args:
             raise MaterializeError("process_argv requires MantleOS Linux x86-64 target and no function args")
         layout = replace(layout, process_start=True)
-        start_stub, start_call_pos = _emit_linux_process_start(process_argv)
+        start_stub, start_call_pos = _emit_linux_process_start(process_argv, process_env)
     else:
         start_stub, start_call_pos = _emit_start_harness(crate.target, call_args, layout=layout)
 

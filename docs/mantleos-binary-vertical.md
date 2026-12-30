@@ -1385,3 +1385,18 @@ Run the opt-in guest probe with
 `python3 tools/probe_mantleos_process_start_guest.py --os-root <os> --kernel <kernel.elf> --out <new-dir>`.
 It builds a static assembly fixture and checks both argc paths in fresh boots,
 including stdout, exit status, kernel resumption and artifact hashes.
+
+### Bounded process environment
+
+The opt-in `process_env` argument supplies 0–8 deterministic ASCII
+`NAME=VALUE` strings, each at most 64 bytes. Names must be nonempty and
+unique. NUL bytes are rejected. The initial stack contains argc, argv pointers,
+a null, envp pointers, a null and an AT_NULL/0 pair. Strings live in the same
+reserved 4096-byte stack page. Omitting `process_env` preserves the empty
+environment and existing output. It requires `process_argv` and the MantleOS
+Linux x86-64 process profile. This supplies startup data only, without a
+kernel environment service or general auxiliary-vector support.
+
+Run `tools/probe_mantleos_process_env_guest.py` with the same arguments as
+the process-start probe to check environment-backed output and empty-env
+failure in QEMU.

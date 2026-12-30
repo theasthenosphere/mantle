@@ -5026,3 +5026,30 @@ def test_process_start_emits_jump_and_stack():
     stub, fix = _emit_linux_process_start(["fixture", "hello"])
     assert stub[fix - 1] == 0xE9
     assert fix + 4 == len(stub)
+
+
+def test_process_environment_stack_and_bounds():
+    from unittest.mock import patch
+    from ubeloer_primitives.self_compiler.mom import native_materialize as m
+    import pytest
+    import struct
+
+    stores = {}
+    current = [None]
+    def mov(buf, reg, value):
+        current[0] = value
+    def store(buf, address, reg):
+        stores[address] = current[0]
+    with patch.object(m, "_emit_mov_r64_imm64", mov), patch.object(m, "_emit_mov_abs32_store", store):
+        m._emit_linux_process_start(["prog", "arg"], ["A=hello", "B="])
+    base = m.MANTLEOS_STACK_TOP - 4096
+    frame = b"".join(struct.pack("<Q", stores[a]) for a in sorted(stores))
+    words = struct.unpack_from("<9Q", frame)
+    assert words[0] == 2 and words[3] == 0 and words[6:9] == (0, 0, 0)
+    for pointer, value in zip((words[1], words[2], words[4], words[5]),
+                              (b"prog\0", b"arg\0", b"A=hello\0", b"B=\0")):
+        assert frame[pointer-base:pointer-base+len(value)] == value
+    assert m._emit_linux_process_start(["prog"]) == m._emit_linux_process_start(["prog"], [])
+    for env in (["A=x"] * 2, ["x"] * 9, ["=x"], ["x"], ["A=é"], ["A=\0"], ["A=" + "x" * 63], "A=x", [1]):
+        with pytest.raises(m.MaterializeError):
+            m._emit_linux_process_start(["prog"], env)
