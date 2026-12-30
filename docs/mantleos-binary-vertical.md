@@ -1681,9 +1681,9 @@ and builds the kernel. Build output is retained in `$WORK/build.log`.
 
 ```bash
 set -euo pipefail
-OS=/home/eta235/Workspace/projects/ubeloer/os
+OS=${OS:-/home/eta235/Workspace/projects/ubeloer/os}
 SEED="$PWD/ubeloer_primitives/self_compiler/bootstrap/seeds/rc2.seed"
-WORK=/home/eta235/Workspace/scratch/2026-12-30_codex_os_seed_repro
+WORK=${WORK:-/home/eta235/Workspace/scratch/2026-12-30_codex_os_seed_repro_$(date +%Y%m%dT%H%M%S)_$$}
 python3 - "$OS/kernel" "$SEED" "$WORK" <<'PY'
 import hashlib
 import json
