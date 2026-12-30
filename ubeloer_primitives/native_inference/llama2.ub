@@ -66,21 +66,37 @@ pub fn infer_f32_bits_to_f64(bits: u32) -> f64 {
 
 pub fn infer_rmsnorm(x: &Vec<f64>, weight: &Vec<f64>, w_off: usize, eps: f64) -> Option<Vec<f64>> {
     let n: usize = x.len();
-    if n == 0 || eps <= 0.0 || w_off + n > weight.len() {
+    if n == 0 || eps <= 0.0 || eps - eps != 0.0 || w_off > weight.len() || n > weight.len() - w_off {
         return None;
     }
-    let mut ss: f64 = 0.0;
+    // Scale before squaring so finite large values cannot overflow the sum.
+    let root_eps: f64 = eps.sqrt();
+    let mut scale: f64 = root_eps;
     let mut i: usize = 0;
     while i < n {
-        ss = ss + x[i] * x[i];
+        let v: f64 = x[i];
+        let w: f64 = weight[w_off + i];
+        if v - v != 0.0 || w - w != 0.0 { return None; }
+        let magnitude: f64 = if v < 0.0 { -v } else { v };
+        if magnitude > scale { scale = magnitude; }
         i = i + 1;
     }
-    ss = ss / (n as f64) + eps;
-    let inv: f64 = 1.0 / ss.sqrt();
+    let mut ss: f64 = 0.0;
+    i = 0;
+    while i < n {
+        let scaled: f64 = x[i] / scale;
+        ss = ss + scaled * scaled;
+        i = i + 1;
+    }
+    let eps_scaled: f64 = root_eps / scale;
+    ss = ss / (n as f64) + eps_scaled * eps_scaled;
+    let denom: f64 = ss.sqrt();
     let mut out: Vec<f64> = Vec::new();
     let mut j: usize = 0;
     while j < n {
-        out.push(weight[w_off + j] * (inv * x[j]));
+        let value: f64 = weight[w_off + j] * ((x[j] / scale) / denom);
+        if value - value != 0.0 { return None; }
+        out.push(value);
         j = j + 1;
     }
     Some(out)
