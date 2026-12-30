@@ -49,7 +49,12 @@ let mut b: Vec<f64> = Vec::new(); b.push(0.0);
 if native_inference::infer_dense(&x, &w, &b).is_some() { return false; }
 let zero: f64 = 0.0; x[0] = 1.0; w[0] = zero / zero;
 if native_inference::infer_dense(&x, &w, &b).is_some() { return false; }
-w[0] = 1.0; b[0] = 1.0 / zero;
+// Finite products can overflow the running sum before later terms.
+x[0] = pow2(1023); x.push(pow2(1023)); w[0] = 1.0; w.push(1.0);
+if native_inference::infer_dense(&x, &w, &b).is_some() { return false; }
+x[1] = -x[0]; w[1] = -1.0;
+if native_inference::infer_dense(&x, &w, &b).is_some() { return false; }
+x[0] = 1.0; x[1] = 1.0; w[1] = 1.0; b[0] = 1.0 / zero;
 if native_inference::infer_dense(&x, &w, &b).is_some() { return false; }
 true
 }

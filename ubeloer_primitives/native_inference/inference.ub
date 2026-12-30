@@ -25,9 +25,8 @@ pub fn infer_dense(x: &Vec<f64>, weights: &Vec<f64>, bias: &Vec<f64>) -> Option<
             let w: f64 = weights[row + c];
             let term: f64 = w * x[c];
             let next: f64 = sum + term;
-            // With a finite running sum, a nonfinite weight or product
-            // necessarily makes next nonfinite, including infinity times zero.
-            if next - next != 0.0 { return None; }
+            // Nonfinite products and sums propagate through the correction
+            // and are rejected by the final sum check.
             let mut residual: f64 = 0.0;
             let abs_sum: f64 = if sum < 0.0 { -sum } else { sum };
             let abs_term: f64 = if term < 0.0 { -term } else { term };
