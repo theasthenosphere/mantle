@@ -177,23 +177,48 @@ pub fn infer_causal_attention(q: &Vec<f64>, k: &Vec<f64>, v: &Vec<f64>,
     Some(output)
 }
 
+fn infer_norm_delta(value: f64, anchor: f64, scale: f64) -> f64 {
+    let delta: f64 = value - anchor;
+    if delta - delta != 0.0 { return value / scale - anchor / scale; }
+    delta / scale
+}
+
 pub fn infer_layer_norm(x: &Vec<f64>, epsilon: f64) -> Option<Vec<f64>> {
-    if x.len() == 0 || epsilon <= 0.0 { return None; }
-    let mut mean: f64 = 0.0;
+    if x.len() == 0 || epsilon <= 0.0 || epsilon - epsilon != 0.0 { return None; }
+    let root_eps: f64 = epsilon.sqrt();
+    let mut scale: f64 = root_eps;
     let mut i: usize = 0;
-    while i < x.len() { mean = mean + x[i]; i = i + 1; }
+    while i < x.len() {
+        let v: f64 = x[i];
+        if v - v != 0.0 { return None; }
+        let magnitude: f64 = if v < 0.0 { -v } else { v };
+        if magnitude > scale { scale = magnitude; }
+        i = i + 1;
+    }
+    // Center relative to the first scaled value to retain small differences
+    // in rows with a large common offset.
+    let anchor: f64 = x[0];
+    let mut mean: f64 = 0.0;
+    i = 0;
+    while i < x.len() { mean = mean + infer_norm_delta(x[i], anchor, scale); i = i + 1; }
     mean = mean / (x.len() as f64);
     let mut variance: f64 = 0.0;
     let mut j: usize = 0;
     while j < x.len() {
-        let d: f64 = x[j] - mean;
+        let d: f64 = infer_norm_delta(x[j], anchor, scale) - mean;
         variance = variance + d * d;
         j = j + 1;
     }
-    let scale: f64 = (variance / (x.len() as f64) + epsilon).sqrt();
+    let eps_scaled: f64 = root_eps / scale;
+    let denom: f64 = (variance / (x.len() as f64) + eps_scaled * eps_scaled).sqrt();
     let mut out: Vec<f64> = Vec::new();
     let mut k: usize = 0;
-    while k < x.len() { out.push((x[k] - mean) / scale); k = k + 1; }
+    while k < x.len() {
+        // A constant row remains zero even if scaled epsilon underflows.
+        if denom == 0.0 { out.push(0.0); }
+        else { out.push((infer_norm_delta(x[k], anchor, scale) - mean) / denom); }
+        k = k + 1;
+    }
     Some(out)
 }
 
