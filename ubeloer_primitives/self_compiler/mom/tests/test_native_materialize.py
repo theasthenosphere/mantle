@@ -4447,11 +4447,11 @@ int64_t qdot_table(uint64_t x_pack, int64_t bias) {
             ("fmov_xmm16", [Microop(MicroopKind.FMOV, [xmm16, xmm0]), Microop(MicroopKind.RET, [])], "XMM index out of range"),
             ("fcmp_gpr", [Microop(MicroopKind.FCMP, [xmm0, rax]), Microop(MicroopKind.RET, [])], "Expected XMM operand"),
             ("i2f_arity1", [Microop(MicroopKind.FCVT_I2F, [xmm0]), Microop(MicroopKind.RET, [])], "expects 2 operands"),
-            ("i2f_bad_dst", [Microop(MicroopKind.FCVT_I2F, [rax, rdi]), Microop(MicroopKind.RET, [])], "Expected XMM operand"),
+            ("i2f_bad_dst", [Microop(MicroopKind.FCVT_I2F, [rax, xmm0]), Microop(MicroopKind.RET, [])], "Expected GPR operand"),
             ("i2f_bad_src", [Microop(MicroopKind.FCVT_I2F, [xmm0, xmm1]), Microop(MicroopKind.RET, [])], "Expected GPR operand"),
             ("f2i_arity3", [Microop(MicroopKind.FCVT_F2I, [rax, xmm0, xmm1]), Microop(MicroopKind.RET, [])], "expects 2 operands"),
             ("f2i_bad_dst", [Microop(MicroopKind.FCVT_F2I, [xmm0, xmm1]), Microop(MicroopKind.RET, [])], "Expected GPR operand"),
-            ("f2i_bad_src", [Microop(MicroopKind.FCVT_F2I, [rax, rdi]), Microop(MicroopKind.RET, [])], "Expected XMM operand"),
+            ("f2i_bad_src", [Microop(MicroopKind.FCVT_F2I, [rax, Operand.imm(1)]), Microop(MicroopKind.RET, [])], "Expected XMM operand"),
             ("f2i_xmm16", [Microop(MicroopKind.FCVT_F2I, [rax, xmm16]), Microop(MicroopKind.RET, [])], "XMM index out of range"),
         ]
         for bname, mops, regex in bad_float_cases:

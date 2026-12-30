@@ -560,6 +560,8 @@ def _map_fcvt_i2f(instr: Instruction, ctx: OpcodeMapContext) -> List[Microop]:
     XMM-aware regalloc), so: CVTSI2SD XMM0 <- gpr_src; MOVQ gpr_dst <- XMM0."""
     dst = ctx.phys(instr.operands[0])
     src = ctx.phys(instr.operands[1])
+    if dst.cls is RegClass.GPR and src.cls is RegClass.GPR:
+        return [Microop(MicroopKind.FCVT_I2F, (Operand.reg(dst), Operand.reg(src)))]
     return [
         Microop(MicroopKind.FCVT_I2F, (Operand.reg(XMM0), Operand.reg(src)),
                 comment="i2f: CVTSI2SD XMM0 <- gpr"),
@@ -573,6 +575,8 @@ def _map_fcvt_f2i(instr: Instruction, ctx: OpcodeMapContext) -> List[Microop]:
     gpr_dst <- XMM0."""
     dst = ctx.phys(instr.operands[0])
     src = ctx.phys(instr.operands[1])
+    if dst.cls is RegClass.GPR and src.cls is RegClass.GPR:
+        return [Microop(MicroopKind.FCVT_F2I, (Operand.reg(dst), Operand.reg(src)))]
     return [
         Microop(MicroopKind.MOVQ_TO_XMM, (Operand.reg(XMM0), Operand.reg(src)),
                 comment="f2i: MOVQ XMM0 <- gpr (f64 bits)"),

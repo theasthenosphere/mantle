@@ -639,6 +639,11 @@ class MicroopInterpreter:
                 raise MicroopRuntimeError(f"FCVT_I2F requires register operands, got {ops!r}")
             dst = self._resolve_reg(ops[0])
             src = self._resolve_reg(ops[1])
+            if dst.cls == RegClass.GPR:
+                self._check_float_gprs(ops, dst, src)
+                bits = struct.unpack("<q", struct.pack("<d", float(self._read_gpr(src))))[0]
+                self._write_gpr(dst, bits)
+                return None
             if dst.cls != RegClass.XMM or not (0 <= dst.idx < len(self._xmms)):
                 raise MicroopRuntimeError(f"FCVT_I2F destination must be XMM0..XMM15, got {dst!r}")
             if src.cls not in (RegClass.GPR, RegClass.STACK):
@@ -658,9 +663,13 @@ class MicroopInterpreter:
                 raise MicroopRuntimeError(f"FCVT_F2I destination must be GPR/STACK, got {dst!r}")
             if dst.cls == RegClass.GPR and not (0 <= dst.idx < len(self._gprs)):
                 raise MicroopRuntimeError(f"FCVT_F2I destination GPR index out of range: {dst.idx}")
-            if src.cls != RegClass.XMM or not (0 <= src.idx < len(self._xmms)):
-                raise MicroopRuntimeError(f"FCVT_F2I source must be XMM0..XMM15, got {src!r}")
-            val = self._xmms[src.idx]
+            if src.cls == RegClass.GPR:
+                self._check_float_gprs(ops, dst, src)
+                val = struct.unpack("<d", struct.pack("<Q", self._read_gpr(src) & _MASK64))[0]
+            elif src.cls == RegClass.XMM and 0 <= src.idx < len(self._xmms):
+                val = self._xmms[src.idx]
+            else:
+                raise MicroopRuntimeError(f"FCVT_F2I source must be GPR or XMM0..XMM15, got {src!r}")
             if (
                 math.isnan(val)
                 or math.isinf(val)

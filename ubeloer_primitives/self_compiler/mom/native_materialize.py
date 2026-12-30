@@ -1911,6 +1911,17 @@ def _encode_function(
                 raise MaterializeError(
                     f"{fn.name}@{mop_idx}: FCVT_I2F expects 2 operands, got {len(ops)}"
                 )
+            if (ops[0].tag == "reg" and isinstance(ops[0].value, PhysReg)
+                    and ops[0].value.cls is RegClass.GPR):
+                dst_g, src_g = _check_gpr(ops[0]), _check_gpr(ops[1])
+                vmap, rplan = _resolve_regs(buf, [src_g], [dst_g])
+                hd, hs = vmap.get(dst_g, dst_g), vmap.get(src_g, src_g)
+                _emit_float_temp_xmms(buf, layout, restore=False)
+                _emit_sse2_rr(buf, 0xF2, 0x2A, 0, hs, w=1)  # CVTSI2SD
+                _emit_sse2_rr(buf, 0x66, 0x7E, 0, hd, w=1)
+                _emit_float_temp_xmms(buf, layout, restore=True)
+                _finish_regs(buf, rplan)
+                continue
             dst_x = _check_xmm(ops[0])
             src_g = _check_gpr(ops[1])
             vmap, rplan = _resolve_regs(buf, [src_g], [])
@@ -1926,6 +1937,17 @@ def _encode_function(
                     f"{fn.name}@{mop_idx}: FCVT_F2I expects 2 operands, got {len(ops)}"
                 )
             dst_g = _check_gpr(ops[0])
+            if (ops[1].tag == "reg" and isinstance(ops[1].value, PhysReg)
+                    and ops[1].value.cls is RegClass.GPR):
+                src_g = _check_gpr(ops[1])
+                vmap, rplan = _resolve_regs(buf, [src_g], [dst_g])
+                hd, hs = vmap.get(dst_g, dst_g), vmap.get(src_g, src_g)
+                _emit_float_temp_xmms(buf, layout, restore=False)
+                _emit_sse2_rr(buf, 0x66, 0x6E, 0, hs, w=1)
+                _emit_sse2_rr(buf, 0xF2, 0x2C, hd, 0, w=1)  # CVTTSD2SI
+                _emit_float_temp_xmms(buf, layout, restore=True)
+                _finish_regs(buf, rplan)
+                continue
             src_x = _check_xmm(ops[1])
             vmap, rplan = _resolve_regs(buf, [], [dst_g])
             hd = vmap.get(dst_g, dst_g)
