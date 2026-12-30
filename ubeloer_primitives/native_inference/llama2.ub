@@ -784,17 +784,32 @@ pub fn infer_sample_top_k(logits: &Vec<f64>, k: usize, temperature: f64,
     Some(ids[ids.len() - 1])
 }
 
-// Greedy (temperature == 0.0) or temperature + top-p (nucleus) sampler.
+// Greedy at zero temperature, otherwise temperature and nucleus sampling.
+// Inputs must be finite, temperature nonnegative and top-p in [0, 1].
+// Top-p 0 or 1 uses the full distribution. Invalid inputs leave the RNG intact.
 pub fn infer_sample_top_p(logits: &Vec<f64>, temperature: f64, topp: f64, rng_state: &mut u64) -> Option<usize> {
     let n: usize = logits.len();
-    if n == 0 { return None; }
-    if temperature <= 0.0 {
-        return infer_argmax(logits);
-    }
-    let mut scaled: Vec<f64> = Vec::new();
+    if n == 0 || temperature - temperature != 0.0 || temperature < 0.0 ||
+       topp - topp != 0.0 || topp < 0.0 || topp > 1.0 { return None; }
+    let mut peak: f64 = logits[0];
     let mut i: usize = 0;
     while i < n {
-        scaled.push(logits[i] / temperature);
+        let v: f64 = logits[i];
+        if v - v != 0.0 { return None; }
+        if v > peak { peak = v; }
+        i = i + 1;
+    }
+    if temperature == 0.0 { return infer_argmax(logits); }
+    let mut scaled: Vec<f64> = Vec::new();
+    i = 0;
+    while i < n {
+        let v: f64 = logits[i];
+        let delta: f64 = v - peak;
+        let mut value: f64 = delta / temperature;
+        if delta - delta != 0.0 { value = v / temperature - peak / temperature; }
+        // Values below the exponential cutoff have zero probability.
+        if value < -80.0 { value = -81.0; }
+        scaled.push(value);
         i = i + 1;
     }
     let probs = match infer_softmax(&scaled) {
@@ -802,6 +817,7 @@ pub fn infer_sample_top_p(logits: &Vec<f64>, temperature: f64, topp: f64, rng_st
         None => { return None; },
     };
     let coin: f64 = llama2_random_f64(rng_state);
+    if n == 1 { return Some(0); }
     if topp <= 0.0 || topp >= 1.0 {
         let mut cdf: f64 = 0.0;
         let mut j: usize = 0;
