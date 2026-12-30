@@ -1807,3 +1807,21 @@ Reports and serial logs are in
 
 The fixture uses fixed linked addresses and one writable data segment.
 This probe does not establish arbitrary ELF relocation or dynamic loading.
+### Nested calls and process stack alignment
+
+Run `tools/probe_mantleos_nested_start_guest.py --os-root <os> --kernel
+<kernel.elf> --out <new-dir>` with clang and objdump installed. A static ELF
+checks initial stack alignment, calls an outer function which calls an inner
+function, checks the callee alignment at both levels, and writes the computed
+eight-byte result from a stack slot. Two argument values exercise the call
+and return path. A separately compiled deliberately misaligned caller must
+take the failure exit.
+
+On 2026-12-30 the scratch-corrected public-seed kernel
+`c52fbda1bab8003bcf389c41bc85ca051fff732f8a205a4beef6fa51959ab713`
+ran all three QEMU/KVM cases. Observed exits were 42, 42 and 9, with zero
+faults and successful shell challenges and kernel resumption. The probe
+exited 0. Reports, disassembly and serial logs are in
+`~/Workspace/scratch/2026-12-30_codex_os_r18/probe-final/`.
+This checks two direct calls and one stack alignment failure in a static
+fixture. It does not establish general dynamic linking or a full libc ABI.
