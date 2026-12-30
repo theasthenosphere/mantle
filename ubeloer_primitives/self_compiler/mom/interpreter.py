@@ -816,12 +816,19 @@ class MicroopInterpreter:
             self._write_mem(addr, bits)
             return None
         if k == MicroopKind.FCMP:
+            if len(ops) != 2 or any(op.tag != "reg" for op in ops):
+                raise MicroopRuntimeError("FCMP requires two register operands")
             l = self._resolve_reg(ops[0])
             r = self._resolve_reg(ops[1])
             if l.cls == RegClass.XMM and r.cls == RegClass.XMM:
+                if not (0 <= l.idx < len(self._xmms) and 0 <= r.idx < len(self._xmms)):
+                    raise MicroopRuntimeError("FCMP requires valid XMM operands")
                 a, b = self._xmms[l.idx], self._xmms[r.idx]
             else:
-                a, b = float(self._read_gpr(l)), float(self._read_gpr(r))
+                self._check_float_gprs(ops, l, r)
+                # Lowered scalar floats are binary64 bit patterns in GPRs.
+                a = struct.unpack("<d", struct.pack("<Q", self._read_gpr(l) & _MASK64))[0]
+                b = struct.unpack("<d", struct.pack("<Q", self._read_gpr(r) & _MASK64))[0]
             # What: Model UCOMISD precisely (NaN bug). If EITHER operand is NaN
             #       the result is UNORDERED: x86 sets ZF=CF=PF=1. The PF-aware
             #       lowering's CC_NP guard corrects the boolean. NaN detected via

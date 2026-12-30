@@ -393,6 +393,13 @@ def _emit_sse2_rr(
     buf.extend((0x0F, op2, _modrm(3, reg & 7, rm & 7)))
 
 
+def _emit_float_temp_xmms(buf: bytearray, layout: _MaterializeLayout, *, restore: bool) -> None:
+    """Save or restore the full XMM0/XMM1 values in disjoint scratch slots."""
+    for xmm in (0, 1):
+        buf.extend((0xF3, 0x0F, 0x6F if restore else 0x7F, _modrm(0, xmm, 4), 0x25))
+        buf.extend(struct.pack("<I", layout.scratch_base + 160 + 16 * xmm))
+
+
 def _resolve_regs_with_layout(
     buf: bytearray,
     read_regs: List[int],
@@ -1822,18 +1829,27 @@ def _encode_function(
                 vmap, rplan = _resolve_regs(buf, [dst_g, src_g], [dst_g])
                 hd, hs = vmap.get(dst_g, dst_g), vmap.get(src_g, src_g)
                 # Preserve all 128 bits of both temporary XMM registers.
-                for xmm in (0, 1):
-                    buf.extend((0xF3, 0x0F, 0x7F, _modrm(0, xmm, 4), 0x25))
-                    buf.extend(struct.pack("<I", layout.scratch_base + 160 + 16 * xmm))
+                _emit_float_temp_xmms(buf, layout, restore=False)
                 _emit_sse2_rr(buf, 0x66, 0x6E, 0, hd, w=1)  # MOVQ xmm0, dst
                 _emit_sse2_rr(buf, 0x66, 0x6E, 1, hs, w=1)  # MOVQ xmm1, src
                 op2 = {MicroopKind.FADD: 0x58, MicroopKind.FSUB: 0x5C,
                        MicroopKind.FMUL: 0x59, MicroopKind.FDIV: 0x5E}[k]
                 _emit_sse2_rr(buf, 0xF2, op2, 0, 1)
                 _emit_sse2_rr(buf, 0x66, 0x7E, 0, hd, w=1)  # MOVQ dst, xmm0
-                for xmm in (0, 1):
-                    buf.extend((0xF3, 0x0F, 0x6F, _modrm(0, xmm, 4), 0x25))
-                    buf.extend(struct.pack("<I", layout.scratch_base + 160 + 16 * xmm))
+                _emit_float_temp_xmms(buf, layout, restore=True)
+                _finish_regs(buf, rplan)
+                continue
+            if (k is MicroopKind.FCMP and ops[0].tag == "reg" and isinstance(ops[0].value, PhysReg)
+                    and ops[0].value.cls is RegClass.GPR):
+                lhs = _check_gpr(ops[0])
+                rhs = _check_gpr(ops[1])
+                vmap, rplan = _resolve_regs(buf, [lhs, rhs], [])
+                hl, hr = vmap.get(lhs, lhs), vmap.get(rhs, rhs)
+                _emit_float_temp_xmms(buf, layout, restore=False)
+                _emit_sse2_rr(buf, 0x66, 0x6E, 0, hl, w=1)
+                _emit_sse2_rr(buf, 0x66, 0x6E, 1, hr, w=1)
+                _emit_sse2_rr(buf, 0x66, 0x2E, 0, 1)  # UCOMISD sets ZF/CF/PF
+                _emit_float_temp_xmms(buf, layout, restore=True)
                 _finish_regs(buf, rplan)
                 continue
             dst_x = _check_xmm(ops[0])
