@@ -521,6 +521,33 @@ This probe covers scalar multiply and add with integer bit-pattern entry
 arguments. NaNs, infinities, rounding modes, floating-point ABI arguments and
 exception handling remain outside its scope.
 
+### Guest execution with scalar integer and binary64 conversions
+
+The opt-in probe converts signed 64-bit integers to binary64 and finite
+binary64 values to signed integers with truncation toward zero. The entry ABI
+uses integer bit patterns. The disassembly must include `CVTSI2SD`,
+`CVTTSD2SI` and `MOVQ`. The integer-to-float fixture uses explicit scalar
+assembly to avoid unrelated compiler-generated XMM zeroing.
+
+```bash
+python3 tools/probe_mantleos_convert_guest.py \
+  --os-root /path/to/os --kernel /path/to/kernel.elf --out /path/to/new-run
+```
+
+On 2026-12-30 fourteen QEMU/KVM boots passed across ELF64 and PE32+ with zero
+faults and successful shell challenges. Cases include negative values,
+fractional truncation toward zero and an exactly representable large integer.
+The kernel SHA-256 was
+`d27d205f964f9c8c66f5802186c04ecf9cb6110baeddf3fb06d9b86c467ab80b`.
+The ELF input SHA-256 was
+`19a9d5c1ebbac3cb3f69e2742c7eccb87397ef228d58b90e6ecf93d57c14fdec`
+and the PE input SHA-256 was
+`03c17c54ce6fcd184e99038ac84d0ecb8bbaed646592fc911894a2b0ffcad7fe`.
+Reports, disassemblies and serial logs are in
+`~/Workspace/scratch/2026-12-30_codex_os-convert-guest-v2/`.
+The probe excludes NaNs, infinities, out-of-range conversions and nondefault
+rounding modes. It does not exercise floating-point argument registers.
+
 ### 2.2 Recorded Linux-compat admission experiment (local untracked, 2026-12-18)
 
 The local Mantle checkout also contains an untracked
