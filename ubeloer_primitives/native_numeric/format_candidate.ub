@@ -47,3 +47,80 @@ pub fn decimal_choose_candidate(out: &mut [u8; 1100], n: &[u8; 1100], nn: usize,
     }
     len
 }
+
+// Select the shortest decimal significand inside a binary rounding interval.
+// Inputs are canonical, least-significant-first integers, each with 1..1099
+// digits. The center must lie inside the interval, strictly for open bounds.
+// On success write the normalized significand and its decimal shift to
+// shift_out[0]. Return its length. Invalid inputs leave both outputs unchanged.
+// This is the interval-selection stage only, before exponent adjustment and
+// positional rendering. It follows fmt_f64_bits in the pinned C source.
+pub fn decimal_shortest_interval(out: &mut [u8; 1100], shift_out: &mut [usize; 1],
+                                 n: &[u8; 1100], nn: usize,
+                                 lo: &[u8; 1100], ln: usize,
+                                 hi: &[u8; 1100], hn: usize,
+                                 inclusive: bool) -> usize {
+    if nn == 0 || ln == 0 || hn == 0 || nn > 1099 || ln > 1099 || hn > 1099 {
+        return 0;
+    }
+    if (nn > 1 && n[nn - 1] == 0) || (ln > 1 && lo[ln - 1] == 0) ||
+       (hn > 1 && hi[hn - 1] == 0) { return 0; }
+    let mut i: usize = 0;
+    while i < nn { if n[i] > 9 { return 0; } i = i + 1; }
+    i = 0;
+    while i < ln { if lo[i] > 9 { return 0; } i = i + 1; }
+    i = 0;
+    while i < hn { if hi[i] > 9 { return 0; } i = i + 1; }
+    let lower = decimal_cmp(n, nn, lo, ln);
+    let upper = decimal_cmp(n, nn, hi, hn);
+    if lower < 0 || upper > 0 || (!inclusive && (lower == 0 || upper == 0)) {
+        return 0;
+    }
+
+    let mut a: [u8; 1100] = [0; 1100];
+    let mut b: [u8; 1100] = [0; 1100];
+    let mut qlo: [u8; 1100] = [0; 1100];
+    let mut qhi: [u8; 1100] = [0; 1100];
+    let mut one: [u8; 1100] = [0; 1100];
+    one[0] = 1;
+    let mut t = hn;
+    let mut l: usize = 0;
+    let mut h: usize = 0;
+    while t > 0 {
+        let an = decimal_shift10(&mut a, lo, ln, t);
+        let bn = decimal_shift10(&mut b, hi, hn, t);
+        i = 0;
+        while i < 1100 { qlo[i] = a[i]; qhi[i] = b[i]; i = i + 1; }
+        l = an;
+        h = bn;
+        if !(inclusive && decimal_low_zero(lo, ln, t)) { l = decimal_inc(&mut qlo, l); }
+        if !inclusive && decimal_low_zero(hi, hn, t) && !decimal_is_zero(&qhi, h) {
+            h = decimal_sub(&mut b, &qhi, h, &one, 1);
+            i = 0;
+            while i < 1100 { qhi[i] = b[i]; i = i + 1; }
+        }
+        if decimal_cmp(&qlo, l, &qhi, h) <= 0 { break; }
+        t = t - 1;
+    }
+    let mut q: [u8; 1100] = [0; 1100];
+    let mut len: usize = 0;
+    if t == 0 {
+        // No coarser multiple lies in the interval. The center is exact.
+        len = nn;
+        i = 0;
+        while i < nn { q[i] = n[i]; i = i + 1; }
+    } else {
+        len = decimal_choose_candidate(&mut q, n, nn, &qlo, l, &qhi, h, t);
+        if len == 0 { return 0; }
+    }
+    while len > 1 && q[0] == 0 {
+        len = decimal_shift10(&mut a, &q, len, 1);
+        i = 0;
+        while i < 1100 { q[i] = a[i]; i = i + 1; }
+        t = t + 1;
+    }
+    i = 0;
+    while i < 1100 { out[i] = q[i]; i = i + 1; }
+    shift_out[0] = t;
+    len
+}
