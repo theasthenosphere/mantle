@@ -674,3 +674,26 @@ pub fn chain_propose_batch_ed25519(balances: &Vec<u64>, nonces: &Vec<u64>, chain
     }
     Some(records)
 }
+
+// Verify that a signed batch connects two independently authenticated
+// snapshots. The start snapshot supplies the committed registry. Replay
+// derives the terminal state, head and time; the canonical terminal snapshot
+// must match the trusted end digest exactly. Registry changes are unsupported.
+// The caller authenticates both digests, the chain ID and the fixed target.
+pub fn chain_verify_snapshot_range_ed25519(start: &Vec<u8>, start_digest: &[u32; 8],
+    end_digest: &[u32; 8], chain_id: u64, target: &[u32; 8], records: &Vec<u8>) -> bool {
+    let mut head: [u32; 8] = [0u32; 8];
+    let mut balances: Vec<u64> = Vec::new();
+    let mut nonces: Vec<u64> = Vec::new();
+    let mut registry: Vec<u8> = Vec::new();
+    let meta = match chain_snapshot_replay_ed25519(start, start_digest, chain_id, target,
+        records, &mut head, &mut balances, &mut nonces, &mut registry) {
+        Some(m) => m, None => { return false; },
+    };
+    let end = match chain_snapshot_encode(chain_id, meta[0], meta[1], &head,
+        &balances, &nonces, &registry) {
+        Some(s) => s, None => { return false; },
+    };
+    let actual = native_ledger::sha256(&end);
+    native_ledger::ledger_equal(&actual, end_digest)
+}
