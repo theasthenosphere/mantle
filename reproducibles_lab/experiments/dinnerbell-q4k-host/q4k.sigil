@@ -1,0 +1,30 @@
+// Q4_K block coefficient decoding. The two half scales remain with the caller.
+// Each block has 144 bytes. Check bounds before invoking q4k_coefficients.
+fn q4k_valid(block: &Vec<u8>, lane: usize) -> bool {
+    block.len() == 144 && lane < 256
+}
+
+// Call with a validated block and group < 8.
+fn q4k_scale_min(block: &Vec<u8>, group: usize) -> u32 {
+    if group < 4 {
+        return (((block[4 + group] as u32) & 63) << 8) | ((block[8 + group] as u32) & 63);
+    }
+    let mixed = block[8 + group] as u32;
+    let sc = (mixed & 15) | (((block[group] as u32) >> 6) << 4);
+    let mn = (mixed >> 4) | (((block[4 + group] as u32) >> 6) << 4);
+    (sc << 8) | mn
+}
+
+// Returns (scale * nibble, minimum) packed as two 32-bit fields.
+// The caller applies the block's half-precision d and dmin.
+fn q4k_coefficients(block: &Vec<u8>, lane: usize) -> u64 {
+    let group: usize = lane / 32;
+    let sm = q4k_scale_min(block, group);
+    let sc = sm >> 8;
+    let mn = sm & 255;
+    let pos: usize = 16 + (lane / 64) * 32 + lane % 32;
+    let packed = block[pos] as u32;
+    let mut q: u32 = packed & 15;
+    if group % 2 == 1 { q = packed >> 4; }
+    (((sc * q) as u64) << 32) | (mn as u64)
+}

@@ -1,0 +1,14 @@
+Command: python3 reproducibles_lab/experiments/dinnerbell-q4k-host/check.py --mantle . --source /home/eta235/Workspace/projects/DinnerBell-BBQ-Dev/src/engine/moe_expert_loader.c
+{"status": "pass", "blocks": 259, "scale_pairs": 2072, "lanes": 66304, "output_sha256": "4bf7fe91e3421b21dcc5f9d0c6e5bc8356f22c1623e7ea0d08ce11d4d38ba601"}
+Exit: 0
+Command: python3 reproducibles_lab/experiments/dinnerbell-q4k-host/check.py --mantle . --source /dev/null
+Traceback (most recent call last):
+  File "/home/eta235/Workspace/worktrees/codex/mantle/conversions-coordinator-20261231/reproducibles_lab/experiments/dinnerbell-q4k-host/check.py", line 177, in <module>
+    main()
+  File "/home/eta235/Workspace/worktrees/codex/mantle/conversions-coordinator-20261231/reproducibles_lab/experiments/dinnerbell-q4k-host/check.py", line 132, in main
+    raise ValueError("source or seed checksum mismatch")
+ValueError: source or seed checksum mismatch
+Exit: 1
+Python: Python 3.12.3
+CC: cc (Ubuntu 13.3.0-6ubuntu2~24.04.2) 13.3.0
+CC SHA256: d32b775cee11c3940d0ae8ca0cac87a0ff7d0506792b036100172134e8c0337c  /usr/bin/x86_64-linux-gnu-gcc-13
