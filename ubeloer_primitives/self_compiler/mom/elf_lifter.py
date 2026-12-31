@@ -873,6 +873,15 @@ def _emit_alu_flags_cmp(mops: List[Microop], reg: PhysReg, width: int) -> None:
     ))
 
 
+def _emit_neg_flags(mops: List[Microop], original: PhysReg, width: int) -> None:
+    """NEG flags are those of zero minus the original operand."""
+    zero = _SCRATCH_TMP1
+    mops.append(Microop(MicroopKind.LOAD_IMM, [Operand.reg(zero), Operand.imm(0)]))
+    mops.append(Microop(MicroopKind.CMP_R, [
+        Operand.reg(zero), Operand.reg(original), Operand.imm(width),
+    ]))
+
+
 _FLAG_SETTER_KINDS = frozenset({
     MicroopKind.CMP_R,
     MicroopKind.TEST_R,
@@ -4559,11 +4568,10 @@ def lift_function_bytes(
                     if subop == 2:
                         mops.append(Microop(MicroopKind.NOT_R, [Operand.reg(dst)]))
                     else:
+                        _emit_neg_flags(mops, dst, width_bits)
                         mops.append(Microop(MicroopKind.NEG_R, [Operand.reg(dst)]))
                     if not rex_w:
                         _emit_zext32(mops, dst)
-                    if subop == 3:
-                        _emit_alu_flags_cmp(mops, dst, width_bits)
                 else:
                     base, index, scale, disp, pos = _decode_mem(pos, mod, rm, rex_b, rex_x, insn_off)
                     eff_base, eff_disp = _emit_mem_addr_begin(mops, base, index, scale, disp)
@@ -4572,14 +4580,13 @@ def lift_function_bytes(
                     if subop == 2:
                         mops.append(Microop(MicroopKind.NOT_R, [Operand.reg(scr)]))
                     else:
+                        _emit_neg_flags(mops, scr, width_bits)
                         mops.append(Microop(MicroopKind.NEG_R, [Operand.reg(scr)]))
                     store_ops = [Operand.mem(eff_base, eff_disp), Operand.reg(scr)]
                     if not rex_w:
                         _emit_zext32(mops, scr)
                         store_ops.append(Operand.imm(4))
                     mops.append(Microop(MicroopKind.STORE_R, store_ops))
-                    if subop == 3:
-                        _emit_alu_flags_cmp(mops, scr, width_bits)
             else:
                 raise ElfLiftError(f"{fn_name}+0x{insn_off:x}: unsupported 0xF7 /{subop}")
             continue
