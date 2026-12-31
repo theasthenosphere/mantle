@@ -330,6 +330,14 @@ Native fixed search matches ripgrep finite corpus; original native regex arm his
 
 **Limits:** Single explicitly named file, no recursive traversal or full Rust app, regex mismatch expected at historical pin; does not claim parity in error outputs or large file handling.
 
+### [Rust slice binary search in Sigil](experiments/rust-binary-search-sigil/manifest.json) — runnable
+
+Sigil binary search agrees with Rust slice::binary_search on sorted unique i64 values.
+
+**Expected:** 25 Rust and Sigil output cases match.
+
+**Limits:** Duplicate-value insertion-point behavior is out of scope.
+
 ### [Rust integer clamp in Sigil](experiments/rust-clamp-sigil/manifest.json) — runnable
 
 The Sigil signed 64-bit clamp agrees with native Rust i64::clamp for bounded and edge inputs.

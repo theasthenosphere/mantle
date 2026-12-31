@@ -1,0 +1,11 @@
+{
+  "schema": 1,
+  "id": "rust-binary-search-sigil",
+  "recorded_at": "20261231T132451Z",
+  "commit": "5f6f9c0918599f0d0076358bcd448151117ce6dc",
+  "seed_sha256": "8496df30c6aee917f71a17cd4ddb761a73620c23d771c4fb118b001c862b0299",
+  "status": "expected-outcome-reproduced",
+  "observations": 25,
+  "unit": "25 Rust and Sigil output cases match.",
+  "receipt_canonical_sha256": "be3bcd924c6a5536cdf37468f6db661bb7514e8efc2e138bd9eed903aeaefa39"
+}

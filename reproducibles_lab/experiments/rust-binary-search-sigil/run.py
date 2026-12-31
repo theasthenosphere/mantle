@@ -22,7 +22,7 @@ def main():
     seed = root / "mantle_primitives/self_compiler/bootstrap/seeds/rc2.seed"
     if hashlib.sha256(seed.read_bytes()).hexdigest() != SEED_SHA:
         raise ValueError("unexpected seed")
-    port = (root / "reproducibles_lab/experiments/rust-binary-search-sigil/search.sigil").read_text()
+    port = Path(__file__).with_name("search.sigil").read_text()
     values = " ".join(f"values.push({v});" for v in VALUES)
     needles = " ".join(f"needles.push({v});" for v in NEEDLES)
     sigil = port + f"""
