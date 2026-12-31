@@ -2524,8 +2524,8 @@ def lift_function_bytes(
                 f"{fn_name}+0x{insn_off:x}: unsupported prefix on Win64 66 0xA9 TEST AX fail-closed"
             )
 
-        # Low-byte memory atomics. AH/CH/DH/BH have no MOM register
-        # representation here, so reject those encodings explicitly.
+        # Byte memory atomics. High-byte sources are extracted into a
+        # virtual GPR and merged back for the two exchange operations.
         byte_atomic = (op == 0x86 or
                        (op == 0x0F and pos < n and code[pos] in (0xB0, 0xC0)))
         if byte_atomic:
@@ -2544,11 +2544,16 @@ def lift_function_bytes(
             pos += 1
             mod, reg_f, rm = (modrm >> 6) & 3, (modrm >> 3) & 7, modrm & 7
             src, high = _decode_byte_reg(reg_f, has_rex, rex_r)
-            if mod == 3 or high:
-                raise ElfLiftError(f"{fn_name}+0x{insn_off:x}: byte atomic requires memory and low-byte source fail-closed")
+            if mod == 3:
+                raise ElfLiftError(f"{fn_name}+0x{insn_off:x}: byte atomic requires memory fail-closed")
             base, index, scale, disp, pos = _decode_mem(pos, mod, rm, rex_b, rex_x, insn_off)
             eff_base, eff_disp = _emit_mem_addr_begin(mops, base, index, scale, disp)
-            mops.append(Microop(kind, [Operand.mem(eff_base, eff_disp), Operand.reg(src), Operand.imm(1)]))
+            atomic_src = _SCRATCH_TMP1 if high else src
+            if high:
+                _emit_read_byte_reg(mops, atomic_src, src, True)
+            mops.append(Microop(kind, [Operand.mem(eff_base, eff_disp), Operand.reg(atomic_src), Operand.imm(1)]))
+            if high and kind is not MicroopKind.ATOMIC_CAS:
+                _emit_write_byte_reg(mops, src, True, atomic_src)
             continue
 
         # Word-sized memory atomics. Register forms and other prefixes remain
