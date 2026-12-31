@@ -11,6 +11,19 @@ Mantle is the language, Sigil is its syntax, and Anvil is the compiler. The exis
 - Keep the compiler verification corpus separate from the reproducibles lab. For new lab experiments, follow [its contribution guide](reproducibles_lab/CONTRIBUTING.md) and include pinned inputs, expected outcomes, and known limits.
 - Do not change compiler seed, language semantics, verification expectations, or dependency boundaries silently. Explain the change and provide the relevant reproducibility evidence.
 
+## External repository contributions
+
+Before using material from another developer's repository, check the license
+at the exact revision and review its terms and notices. This includes code,
+ports, test fixtures, reference oracles, and assets.
+
+Then contact the developer through an appropriate channel and obtain their
+permission before including the material. Record the license, revision,
+permission scope, and required attribution in the contribution's provenance.
+If the license is unclear, permission is declined, or no response arrives,
+leave the material out. Use independently developed work where appropriate.
+Do not send outreach on someone else's behalf without authorization.
+
 ## Verification
 
 Use the instructions in [README.md](README.md) for the pinned seed checksum, inventory and proof gates, native/corpus checks, and self-host rebuild. Run the relevant tests on Linux x86-64 in scratch space. Report any tests skipped, known failures, and exact compiler/commit pins.
