@@ -1,0 +1,16 @@
+// Adapted from Rust core::cmp::clamp semantics (MIT OR Apache-2.0).
+// Preconditions: low <= high. The result is bounded inclusively by [low, high].
+fn clamp(x: i64, low: i64, high: i64) -> i64 {
+    if x < low { return low; }
+    if x > high { return high; }
+    x
+}
+
+fn main() -> i32 {
+    println!("{}", clamp(-20, -10, 10));
+    println!("{}", clamp(-10, -10, 10));
+    println!("{}", clamp(0, -10, 10));
+    println!("{}", clamp(10, -10, 10));
+    println!("{}", clamp(20, -10, 10));
+    0
+}
