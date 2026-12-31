@@ -30,14 +30,6 @@ Compiled Sigil Q4_K integer scale/minimum and lane coefficients agree with the p
 
 **Limits:** 259 full synthetic host blocks with finite half scales. No GPU, GGUF parser, nonfinite scales or model inference. External source is required.
 
-### [rMox escape decoder differential](experiments/rmox-escape-differential/manifest.json) — runnable
-
-The Sigil escape decoder agrees with the pinned rMox C function for every byte.
-
-**Expected:** 256 byte values agree and two corrupted outputs are rejected.
-
-**Limits:** Decoder only, with host C char conversion semantics. No lexer integration or performance claim.
-
 ## cuda-host-semantics
 
 ### [Two-pass byte histogram host phase model](experiments/cuda-byte-histogram-host/manifest.json) — runnable

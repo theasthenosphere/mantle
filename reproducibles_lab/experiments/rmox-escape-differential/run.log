@@ -1,7 +1,0 @@
-Command: python3 reproducibles_lab/experiments/rmox-escape-differential/run.py --mantle . --work /tmp --receipt /tmp/rmox-escape-receipt.json
-Environment: x86_64; Python 3.12.3; cc Ubuntu 13.3.0
-Exit: 0
-stdout (temporary binary path normalized):
-<temporary directory>/native
-256/256 byte values match; 2/2 corruptions rejected
-stderr: empty
