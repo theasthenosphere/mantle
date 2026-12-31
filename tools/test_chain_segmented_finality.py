@@ -31,8 +31,12 @@ def fixtures():
                  + struct.pack(">QQQQ", 0, 1, 65, 1) + keys[0] + NEXT_SIGNATURE)
     tip = block_hash(66, 166, 0, parent, state)
     expected = snapshot(66, 166, tip, [34, 66], [66, 0], b"".join(keys))
-    return dict(start=start, proof=proof, ancestor=ancestor,
-                candidate=candidate, expected=expected)
+    current_wire = (struct.pack(">QQQ", 66, 166, 1) + candidate[24:])
+    current_head = block_hash(66, 166, 1, parent, state)
+    assert current_head > tip  # Equal-height tie favors the candidate.
+    current = snapshot(66, 166, current_head, [34, 66], [66, 0], b"".join(keys))
+    return dict(start=start, proof=proof, ancestor=ancestor, current=current,
+                current_wire=current_wire, candidate=candidate, expected=expected)
 
 
 def declarations(name, data):
@@ -91,15 +95,31 @@ fn main() -> i32 {{
     let ancestor = make_ancestor();
     let mut proof = make_proof();
     let candidate = make_candidate();
+    let current = make_current();
+    let current_wire = make_current_wire();
     let expected = make_expected();
     let empty: Vec<u8> = Vec::new();
     let sh: [u32; 8] = {words(digest(f["start"]))};
     let ah: [u32; 8] = {words(digest(f["ancestor"]))};
     let wrong: [u32; 8] = [0u32; 8];
+    let ch: [u32; 8] = {words(digest(f["current"]))};
+    let target: [u32; 8] = [4294967295u32; 8];
+    // Prove a distinct current branch and select the lower-hash candidate.
+    match native_chain::chain_snapshot_adopt_fork_segmented_finalized_ed25519(
+        &start, &sh, &proof, &ancestor, &ah, &current, &ch, 77, &target,
+        &current_wire, &candidate, 100, 166, 1, 1) {{
+        Some(result) => {{ if !same(&result, &expected) {{ return 8; }} }},
+        None => {{ return 8; }},
+    }}
+    if native_chain::chain_snapshot_adopt_fork_segmented_finalized_ed25519(
+        &start, &sh, &proof, &ancestor, &ah, &current, &ch, 77, &target,
+        &current_wire, &candidate, 100, 166, 1, 0).is_some() ||
+       native_chain::chain_snapshot_adopt_fork_segmented_finalized_ed25519(
+        &start, &sh, &proof, &ancestor, &ah, &current, &wrong, 77, &target,
+        &current_wire, &candidate, 100, 166, 1, 1).is_some() {{ return 9; }}
     if !check(&start, &sh, &proof, &ancestor, &ah, &empty, &candidate,
         100, 0, &expected, true) {{ return 1; }}
     // The original entry point still limits finalized proofs to 64 records.
-    let target: [u32; 8] = [4294967295u32; 8];
     if native_chain::chain_snapshot_adopt_fork_checkpoint_finalized_ed25519(
         &start, &sh, &proof, &ancestor, &ah, &ancestor, &ah, 77, &target,
         &empty, &candidate, 100, 166, 1, 0).is_some() {{ return 2; }}
