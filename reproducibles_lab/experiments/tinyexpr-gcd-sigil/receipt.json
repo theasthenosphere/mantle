@@ -1,0 +1,7 @@
+{
+  "status": "pass",
+  "cases": 65732,
+  "negative_controls": 2,
+  "output_sha256": "238b93bc2218b1364d965ceac7b888a1eb37d76d0d01d928cc537dca39fc9236",
+  "sigil_sha256": "79b794aa6157f4538fffa4214535e10d5542e01429b6e010950223ce31d941c1"
+}
