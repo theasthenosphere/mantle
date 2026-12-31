@@ -37,6 +37,14 @@ def moves(src, first, second):
 
 
 class VirtualLoadReuseTests(unittest.TestCase):
+    def test_rejects_noninteger_register_indices_in_both_modes(self):
+        for bad in (16.0, True, False):
+            ops = [Microop(K.MOV_R, [g(0), g(16)]),
+                   Microop(K.MOV_R, [g(9), g(bad)]), Microop(K.RET, [])]
+            for reuse in (False, True):
+                with self.subTest(bad=bad, reuse=reuse), self.assertRaises(native.MaterializeError):
+                    native.materialize_crate_to_elf64(crate(ops), "f", reuse_virtual_loads=reuse)
+
     def test_encodings_and_validation(self):
         c = crate([*moves(16, 0, 9), Microop(K.RET, [])])
         fn = c.modules[0].functions[0]

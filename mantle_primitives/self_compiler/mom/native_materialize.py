@@ -383,15 +383,15 @@ def _check_gpr(op: Operand) -> int:
     if op.tag != "reg" or not isinstance(op.value, PhysReg) or op.value.cls is not RegClass.GPR:
         raise MaterializeError(f"Expected GPR operand, got {op!r}")
     idx = op.value.idx
-    if not (0 <= idx <= 20):
-        raise MaterializeError(f"GPR index out of range: {idx}")
+    if type(idx) is not int or not (0 <= idx <= 20):
+        raise MaterializeError(f"GPR index must be an integer in 0..20: {idx!r}")
     return idx
 
 
 def _check_mem_base(base: object, ctx: str) -> int:
     if not isinstance(base, PhysReg) or base.cls is not RegClass.GPR:
         raise MaterializeError(f"{ctx}: memory base must be GPR0..GPR19, got {base!r}")
-    if not (0 <= base.idx <= 19):
+    if type(base.idx) is not int or not (0 <= base.idx <= 19):
         raise MaterializeError(
             f"{ctx}: memory base GPR{base.idx} out of range (GPR20 is reserved for FP spill scratch)"
         )
