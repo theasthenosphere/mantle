@@ -46,12 +46,20 @@ unsigned long oracle(const unsigned char *digits, int n, int e10, int sign, char
         lengths = (1, 2, 19, 1099, 1100)
         exponents = (-1074, -1100 + 27, -20, -19, -2, -1, 0, 1, 308)
         digest = 0
-        for case in range(270):
-            n = lengths[case % 5]
-            exp = exponents[(case * 7 + case // 5) % 9]
+        for case in range(390):
+            if case < 270:
+                n = lengths[case % 5]
+                exp = exponents[(case * 7 + case // 5) % 9]
+            else:
+                j = case - 270
+                n = lengths[j % 5]
+                exp = -(n + (j // 5) % 3 - 1)
+                if exp < -1074:
+                    exp = -1074
             digits = (ctypes.c_ubyte * 1100)()
             for i in range(1100):
-                digits[i] = (i * 13 + case) % 10
+                digits[i] = ((i * 13 + case) % 10 if case < 270
+                             else (0 if (case - 270) // 15 % 2 == 0 else 9))
             out = (ctypes.c_ubyte * 1410)(*([165] * 1410))
             length = oracle(digits, n, exp, case % 2, out)
             digest = (digest * 31 + length) % 1000000007
@@ -63,15 +71,25 @@ fn main() -> i32 {{
     let exponents: [i32; 9] = [-1074, -1073, -20, -19, -2, -1, 0, 1, 308];
     let mut case: usize = 0;
     let mut digest: u64 = 0;
-    while case < 270 {{
-        let n = lengths[case % 5];
-        let exp = exponents[(case * 7 + case / 5) % 9];
+    while case < 390 {{
+        let mut n = lengths[case % 5];
+        let mut exp = exponents[(case * 7 + case / 5) % 9];
+        if case >= 270 {{
+            let j = case - 270;
+            n = lengths[j % 5];
+            exp = 0 - ((n as i32) + (((j / 5) % 3) as i32) - 1);
+            if exp < -1074 {{ exp = -1074; }}
+        }}
         let mut digits: [u8; 1100] = [0; 1100];
         let mut out: [u8; 1410] = [0; 1410];
         let mut i: usize = 0;
         while i < 1410 {{
             out[i] = 165;
-            if i < 1100 {{ digits[i] = ((i * 13 + case) % 10) as u8; }}
+            if i < 1100 {{
+                if case < 270 {{ digits[i] = ((i * 13 + case) % 10) as u8; }}
+                else if ((case - 270) / 15) % 2 == 0 {{ digits[i] = 0; }}
+                else {{ digits[i] = 9; }}
+            }}
             i = i + 1;
         }}
         let len = native_numeric::format_decimal_digits(&digits, n, exp, case % 2 == 1, &mut out);
@@ -105,7 +123,7 @@ fn main() -> i32 {{
         subprocess.run([str(args.compiler.resolve()), str(source), str(binary)], check=True, timeout=120)
         binary.chmod(0o700)
         subprocess.run([str(binary)], check=True, timeout=60)
-    print('Passed 270 C layout cases with full-buffer parity and invalid guards')
+    print('Passed 390 C layout cases with full-buffer parity and invalid guards')
 
 
 if __name__ == '__main__':
