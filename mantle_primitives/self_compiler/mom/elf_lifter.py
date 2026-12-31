@@ -3655,7 +3655,25 @@ def lift_function_bytes(
                 mod, reg_f, rm = (modrm >> 6) & 3, (modrm >> 3) & 7, modrm & 7
                 src = _GPRS[reg_f | (rex_r << 3)]
                 if mod == 3:
-                    raise ElfLiftError(f"{fn_name}+0x{insn_off:x}: register-form XADD unsupported")
+                    dst = _GPRS[rm | (rex_b << 3)]
+                    # Restrict to ordinary Linux GPRs. LOCK is invalid on
+                    # register operands and RSP cannot be used as a scratch.
+                    if (target is not Target.X86_64Linux or not rex_w or rex_x
+                            or has_66 or has_2e or has_fs or has_gs
+                            or has_f2 or has_f3 or has_lock
+                            or src == RSP or dst == RSP):
+                        raise ElfLiftError(f"{fn_name}+0x{insn_off:x}: unsupported register-form XADD prefix/target")
+                    # XADD writes the sum to dst and the old dst to src.
+                    # When both operands name the same register the sum wins.
+                    if src != dst:
+                        mops.append(Microop(MicroopKind.MOV_R, [
+                            Operand.reg(_SCRATCH_TMP1), Operand.reg(dst)]))
+                    mops.append(Microop(MicroopKind.ADD_R, [Operand.reg(dst), Operand.reg(src)]))
+                    if src != dst:
+                        mops.append(Microop(MicroopKind.MOV_R, [
+                            Operand.reg(src), Operand.reg(_SCRATCH_TMP1)]))
+                    _emit_alu_flags_cmp(mops, dst, 64)
+                    continue
                 base, index, scale, disp, pos = _decode_mem(pos, mod, rm, rex_b, rex_x, insn_off)
                 eff_base, eff_disp = _emit_mem_addr_begin(mops, base, index, scale, disp)
                 width = 8 if rex_w else 4
