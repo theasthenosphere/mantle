@@ -672,6 +672,40 @@ pub fn infer_log_probabilities(logits: &Vec<f64>, targets: &Vec<usize>) -> Optio
     Some(scores)
 }
 
+// Score alternative next-token IDs after one shared context. Decode the
+// context once, projecting only its final position. The caller owns no cache.
+pub fn infer_llama2_score_candidates(context: &Vec<usize>, targets: &Vec<usize>,
+    cfg: &Vec<usize>, weights: &Vec<f64>) -> Option<Vec<f64>> {
+    if !llama2_decoder_layout_valid(cfg, weights) { return None; }
+    let dim: usize = cfg[0];
+    let layers: usize = cfg[2];
+    let vocab: usize = cfg[5];
+    let seq_len: usize = cfg[6];
+    if context.len() == 0 || context.len() > seq_len ||
+       targets.len() == 0 || targets.len() > 131072 { return None; }
+    let mut i: usize = 0;
+    while i < context.len() { if context[i] >= vocab { return None; } i = i + 1; }
+    i = 0;
+    while i < targets.len() { if targets[i] >= vocab { return None; } i = i + 1; }
+    let kv_dim: usize = (dim / cfg[3]) * cfg[4];
+    let cache_len: usize = layers * seq_len * kv_dim;
+    if cache_len > 16777216 { return None; }
+    let mut keys: Vec<f64> = Vec::new();
+    let mut values: Vec<f64> = Vec::new();
+    i = 0;
+    while i < cache_len { keys.push(0.0); values.push(0.0); i = i + 1; }
+    let mut pos: usize = 0;
+    while pos < context.len() {
+        let project: bool = pos + 1 == context.len();
+        let logits = match llama2_forward_impl(context[pos], pos, cfg, weights, &mut keys, &mut values, project) {
+            Some(v) => v, None => { return None; },
+        };
+        if project { return infer_log_probabilities(&logits, targets); }
+        pos = pos + 1;
+    }
+    None
+}
+
 // Score each next token given its preceding tokens. The first ID supplies
 // context and has no score. Cache allocation is capped at 16 Mi elements.
 pub fn infer_llama2_score_tokens(ids: &Vec<usize>, cfg: &Vec<usize>,
