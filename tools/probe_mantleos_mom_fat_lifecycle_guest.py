@@ -50,6 +50,12 @@ def fault_target(disk):
     return sector
 
 
+def verify_serial_faults(serial):
+    """Reject faults anywhere in the complete, stopped guest's serial log."""
+    if b"F V=" in serial.read_bytes():
+        raise ValueError("fault in complete guest serial log")
+
+
 def run(out, os_root, kernel):
     validate_output_path(out)
     out.mkdir(parents=True, exist_ok=False)
@@ -200,6 +206,14 @@ def run(out, os_root, kernel):
                 proc.wait(timeout=5)
         if err is not None:
             err.close()
+        # Check after QEMU stops so faults outside the individual launch
+        # slices, including late faults, cannot leave a passing receipt.
+        if report["passed"]:
+            try:
+                verify_serial_faults(out / "serial.log")
+            except (OSError, ValueError) as exc:
+                report["passed"] = False
+                report["error"] = str(exc)
         (out / "probe-report.json").write_text(json.dumps(report, indent=2, sort_keys=True) + "\n")
     return report
 
