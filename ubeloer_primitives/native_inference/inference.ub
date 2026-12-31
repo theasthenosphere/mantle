@@ -1140,3 +1140,77 @@ pub fn infer_i8_network4(a: i64, b: i64, c: i64, d: i64) -> i64 {
     winner + 4 * (s0 + 256) + 2048 * (s1 + 256) + 1048576 * (s2 + 256)
 }
 // End fixed two-layer signed-byte classifier.
+
+// Parameterized 4-4-3 signed-byte model. Five tagged words contain 35 bytes.
+// Each row consists of four signed weights and one signed bias. The first
+// four rows form the hidden layer and the last three form the output layer.
+fn i8_model_row(row: u64, w0: u64, w1: u64, w2: u64, w3: u64, w4: u64) -> u64 {
+    let mut packed: u64 = 0u64;
+    let mut j: u64 = 0u64;
+    while j < 5u64 {
+        let pos: u64 = row * 5u64 + j;
+        let word_index: u64 = pos / 7u64;
+        let mut word: u64 = w0;
+        if word_index == 1u64 { word = w1; }
+        if word_index == 2u64 { word = w2; }
+        if word_index == 3u64 { word = w3; }
+        if word_index == 4u64 { word = w4; }
+        let byte: u64 = (word >> ((pos % 7u64) * 8u64)) & 255u64;
+        packed = packed | (byte << (j * 8u64));
+        j = j + 1u64;
+    }
+    packed
+}
+
+fn i8_model_eval(a: i64, b: i64, c: i64, d: i64, row: u64) -> i64 {
+    let weights: u64 = row & 4294967295u64;
+    let mut bias: i64 = ((row >> 32u64) & 255u64) as i64;
+    if bias >= 128 { bias = bias - 256; }
+    infer_i8_dot4(a, b, c, d, weights, bias)
+}
+
+fn i8_model_feature(packed: u64, index: u64) -> i64 {
+    let mut value: i64 = ((packed >> (index * 8u64)) & 255u64) as i64;
+    if value >= 128 { value = value - 256; }
+    value
+}
+
+// The feature word contains four signed bytes, each in [-15, 15].
+// The top byte of each model word must be 0x40 + its index. The remaining
+// seven bytes carry the row data in little-endian order. Invalid input
+// returns 255. Scores are biased by 16384 in 15-bit fields starting at bit 2;
+// the low two bits hold the lowest-index winning class.
+pub fn infer_i8_packed_network4(features: u64, w0: u64, w1: u64, w2: u64, w3: u64, w4: u64) -> i64 {
+    if features > 4294967295u64 ||
+       (w0 >> 56u64) != 64u64 || (w1 >> 56u64) != 65u64 ||
+       (w2 >> 56u64) != 66u64 || (w3 >> 56u64) != 67u64 ||
+       (w4 >> 56u64) != 68u64 { return 255; }
+    let a: i64 = i8_model_feature(features, 0u64);
+    let b: i64 = i8_model_feature(features, 1u64);
+    let c: i64 = i8_model_feature(features, 2u64);
+    let d: i64 = i8_model_feature(features, 3u64);
+    if a < -15 || a > 15 || b < -15 || b > 15 ||
+       c < -15 || c > 15 || d < -15 || d > 15 { return 255; }
+    let mut h0: i64 = i8_model_eval(a, b, c, d, i8_model_row(0u64, w0, w1, w2, w3, w4));
+    let mut h1: i64 = i8_model_eval(a, b, c, d, i8_model_row(1u64, w0, w1, w2, w3, w4));
+    let mut h2: i64 = i8_model_eval(a, b, c, d, i8_model_row(2u64, w0, w1, w2, w3, w4));
+    let mut h3: i64 = i8_model_eval(a, b, c, d, i8_model_row(3u64, w0, w1, w2, w3, w4));
+    if h0 < 0 { h0 = 0; }
+    if h1 < 0 { h1 = 0; }
+    if h2 < 0 { h2 = 0; }
+    if h3 < 0 { h3 = 0; }
+    h0 = h0 / 2; h1 = h1 / 2; h2 = h2 / 2; h3 = h3 / 2;
+    if h0 > 31 { h0 = 31; }
+    if h1 > 31 { h1 = 31; }
+    if h2 > 31 { h2 = 31; }
+    if h3 > 31 { h3 = 31; }
+    let s0: i64 = i8_model_eval(h0, h1, h2, h3, i8_model_row(4u64, w0, w1, w2, w3, w4));
+    let s1: i64 = i8_model_eval(h0, h1, h2, h3, i8_model_row(5u64, w0, w1, w2, w3, w4));
+    let s2: i64 = i8_model_eval(h0, h1, h2, h3, i8_model_row(6u64, w0, w1, w2, w3, w4));
+    let mut winner: i64 = 0;
+    let mut best: i64 = s0;
+    if s1 > best { winner = 1; best = s1; }
+    if s2 > best { winner = 2; }
+    winner + 4 * (s0 + 16384) + 131072 * (s1 + 16384) + 4294967296 * (s2 + 16384)
+}
+// End parameterized packed network.
