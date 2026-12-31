@@ -2041,3 +2041,21 @@ On 2026-12-30 the QEMU/KVM replay on scratch-corrected public-seed kernel
 passed 56 queries across descriptors, whence values and offsets, including
 register and flag preservation. Logs and report are in
 `~/Workspace/scratch/2026-12-30_codex_os_r29/`.
+
+### Positional I/O on streams
+
+The Linux process profile handles pread64 and pwrite64 for its fixed
+nonseekable descriptors. A negative offset returns raw -EINVAL before
+descriptor validation. Otherwise an unsupported descriptor returns -EBADF
+and descriptors 0–2 return -ESPIPE. No buffer is accessed and no stream
+position is maintained. This includes zero-byte requests.
+
+Run `python3 tools/test_mantleos_positional_io.py` for the Linux pipe
+oracle and emitted control-flow checks. Run
+`tools/probe_mantleos_positional_io_guest.py --os-root <os> --kernel
+<kernel.elf> --out <new-dir>` with clang for the guest matrix. The
+2026-12-30 QEMU/KVM replay on scratch-corrected public-seed kernel
+`c52fbda1bab8003bcf389c41bc85ca051fff732f8a205a4beef6fa51959ab713`
+passed 72 queries across both syscalls, descriptor classes, offsets and
+lengths, checking preserved registers and flags. Reports and logs are in
+`~/Workspace/scratch/2026-12-30_codex_os_r30/`.

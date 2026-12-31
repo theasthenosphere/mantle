@@ -2435,6 +2435,13 @@ def _emit_linux_process_syscall(buf: bytearray, layout: _MaterializeLayout) -> N
     buf.extend((0x0F, 0x84))
     group_exit_fix = len(buf)
     buf.extend(b"\x00" * 4)
+    # Linux pread64/pwrite64 (17/18) cannot seek these streams.
+    buf.extend((0x48, 0x83, 0xF8, 0x11, 0x0F, 0x84))
+    pread_fix = len(buf)
+    buf.extend(b"\x00" * 4)
+    buf.extend((0x48, 0x83, 0xF8, 0x12, 0x0F, 0x84))
+    pwrite_fix = len(buf)
+    buf.extend(b"\x00" * 4)
     # Linux lseek (8) reports nonseekable profile descriptors.
     buf.extend((0x48, 0x83, 0xF8, 0x08, 0x0F, 0x84))
     lseek_fix = len(buf)
@@ -2561,6 +2568,31 @@ def _emit_linux_process_syscall(buf: bytearray, layout: _MaterializeLayout) -> N
     buf.extend((0x31, 0xC0, 0xE9))  # xor eax,eax; shared resume
     readv_resume_fix = len(buf)
     buf.extend(b"\x00" * 4)
+    positional_at = len(buf)
+    # Linux checks the signed offset before looking up the descriptor.
+    buf.extend((0x4D, 0x85, 0xD2, 0x0F, 0x88))  # test r10,r10; js EINVAL
+    positional_negative_fix = len(buf)
+    buf.extend(b"\x00" * 4)
+    buf.extend((0x48, 0x83, 0xFF, 0x02, 0x0F, 0x86))  # fd <= 2
+    positional_pipe_fix = len(buf)
+    buf.extend(b"\x00" * 4)
+    buf.extend((0x48, 0xC7, 0xC0))
+    buf.extend(struct.pack("<i", -9))  # -EBADF
+    buf.append(0xE9)
+    positional_badfd_resume_fix = len(buf)
+    buf.extend(b"\x00" * 4)
+    positional_negative_at = len(buf)
+    buf.extend((0x48, 0xC7, 0xC0))
+    buf.extend(struct.pack("<i", -22))  # -EINVAL
+    buf.append(0xE9)
+    positional_negative_resume_fix = len(buf)
+    buf.extend(b"\x00" * 4)
+    positional_pipe_at = len(buf)
+    buf.extend((0x48, 0xC7, 0xC0))
+    buf.extend(struct.pack("<i", -29))  # -ESPIPE
+    buf.append(0xE9)
+    positional_resume_fix = len(buf)
+    buf.extend(b"\x00" * 4)
     lseek_at = len(buf)
     buf.extend((0x48, 0x83, 0xFF, 0x02, 0x0F, 0x86))  # valid fd <= 2
     lseek_fd_fix = len(buf)
@@ -2639,7 +2671,12 @@ def _emit_linux_process_syscall(buf: bytearray, layout: _MaterializeLayout) -> N
     chunk_resume_fix = len(buf)
     buf.extend(b"\x00" * 4)
     done_at = len(buf)
-    for pos, target in [(lseek_fix, lseek_at), (lseek_fd_fix, lseek_valid_fd),
+    for pos, target in [(pread_fix, positional_at), (pwrite_fix, positional_at),
+                        (positional_negative_fix, positional_negative_at),
+                        (positional_pipe_fix, positional_pipe_at),
+                        (positional_badfd_resume_fix, write_resume_at),
+                        (positional_negative_resume_fix, write_resume_at),
+                        (positional_resume_fix, write_resume_at), (lseek_fix, lseek_at), (lseek_fd_fix, lseek_valid_fd),
                         (lseek_whence_fix, lseek_pipe),
                         (lseek_badfd_resume_fix, write_resume_at),
                         (lseek_badwhence_resume_fix, write_resume_at),
