@@ -27,7 +27,9 @@ def run(cmd, **kwargs):
 
 def exercise(work):
     original, stripped = work / 'fixture', work / 'fixture.stripped'
-    build = ['gcc', '-g', '-O2', '-fno-pie', '-no-pie', str(HERE / 'fixture.c'), '-o', str(original)]
+    build = ['gcc', '-g', '-O2', '-fno-pie', '-no-pie',
+             f'-fdebug-prefix-map={Path.cwd()}=/work', f'-ffile-prefix-map={ROOT}=/src',
+             str(HERE / 'fixture.c'), '-o', str(original)]
     run(build)
     cli = [sys.executable, str(ROOT / 'tools/elf_strip.py'), str(original), str(stripped)]
     metrics = json.loads(run(cli).stdout)

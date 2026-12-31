@@ -4,7 +4,7 @@
 03bc3994155fd665cf97ec226e2aedc9d344d938cec80544e9797c56c999e65f  ./CONTRIBUTING.md
 b366f90d0a27c9f06f36127d5a24eea2f429931620cedc2831a49fe00c84f874  ./LICENSE-REVIEW.md
 03a0dca74cab60faae6c5cc68dec184d7da67e91e045996c5b9192f589f7890d  ./README.md
-33673cee54719d8e38c4200bc16b75e05a8220442d12d3f8e895cb766c929f2a  ./RESULTS.json
+884bd84012bb6d9ed6416f48fa1b725081300e90531e6f87906b52db438237fc  ./RESULTS.json
 56c98454e36ebd775c5b14dbb45132c632dce9a40186e773c3300156b280aecc  ./RESULTS.md
 7570f0cd08a8cbf917443a7486f8b343c0b2a459683aaef1ba2bc05e9df05d0b  ./experiments/borrow-escape-appendix/manifest.json
 7eafea162f5dccecd011605c55a5b8c867c584fc22266f8806aeb3183e1f2c13  ./experiments/borrow-escape-appendix/run.py
@@ -44,7 +44,7 @@ dffb465e87d750dc9d1ebbd0b9abed424f9de5a33eb974693460e2b87e8daffa  ./experiments/
 cf6378eeb8a39b0dbb8e877797576bef603df64bd963f93869bca398d192e10b  ./experiments/elf-strip-debug/README.md
 c28d73a16c59b38c0440364b1a07382991af4ae4551304519203193d97f23afe  ./experiments/elf-strip-debug/fixture.c
 549822fc57b558e0da1a8599b8b154b27ba15a3865db19a31ee5fb98b04487cf  ./experiments/elf-strip-debug/manifest.json
-0616adc3ca3929bf1cb606dc88232915bd72b66f5f1a37520ac06c9c35c36b99  ./experiments/elf-strip-debug/run.py
+a4638a7bfe20b7c5aa5ff0a5b45d825ec53e82039ee650c2a7f730738d8c9a16  ./experiments/elf-strip-debug/run.py
 58a3612f9116bda85f8fbca9d9c85b5bc7a45eb0a36e4b1de27a600b47aaa768  ./experiments/elf-strip-debug/test_strip.py
 a296f423c0d30ce3581435e78e7e36c5fe73984a882d8720c72e713b4593588b  ./experiments/fzf-v1-native-differential/LICENSE
 899a6d4ad3dccb991ebb1ff4a9fafa29da076108a490bb73dbc3d45e2a5117a7  ./experiments/fzf-v1-native-differential/REPORT.md
@@ -423,7 +423,7 @@ b84e2556a1b11a4cd426b41a9b9c2f431d66b41ad5305299e1cf8c4dc7f29285  ./results/cuda
 bb819cf2249e8b2f0755d9c53c7343899e12b96237b27a989bd042bb03da7e0b  ./results/elf-strip-debug/20261231T025807Z-b13cbb680c33.json
 fe98240bd92f709ea30bcd7262c6012ef9fc7e322fa7e21ea40b83efd8bd4abc  ./results/elf-strip-debug/20261231T031558Z-1ae7cfd2ed3d.json
 5c208cb1411072958dc7678644d7def47be523d853440034bdfc88b698a3a84e  ./results/elf-strip-debug/20261231T080828Z-0bfe5d753c47.json
-10deb2070537ef8685adc31cac4436f3c4346b1b057c21779a3acdbb4b081d0e  ./results/elf-strip-debug/20261231T081001Z-87fab91a4166.json
+76bccae38ca2a1733ef65c443812af8c89a3e5475ba4f822079f042171e9bf2b  ./results/elf-strip-debug/20261231T081001Z-c5e773101b2a.json
 d2527916f0ae98abac3d8c4839346a4f5ac70751435dd112843a6354d6da25fa  ./results/fzf-v1-native-differential/20261229T041200Z-71dc7aab1ec1.json
 139aece992766c0ecdac2e44d286cf27f8154c897d6578c95f54d4074eaaca3e  ./results/inih-native-differential/20261229T041200Z-a4c59321b1cf.json
 2a95730fe7049c70366b8e4111dde3cff4e37448979a68bd2febef851e1cb453  ./results/jsmn-native-differential/20261229T041200Z-9d36ed311921.json

@@ -118,7 +118,7 @@
     "status": "expected-outcome-reproduced",
     "observations": 9,
     "unit": "Three input comparisons across three stripping modes, with smaller outputs.",
-    "receipt_canonical_sha256": "87fab91a4166ed5c68dcd3d283baf22ce98596155a22e3b5c71193f162a0a40c"
+    "receipt_canonical_sha256": "c5e773101b2a40cac7d881729465cf49f5369d8c8ffb3673a3fb3cbf457cd0cf"
   },
   {
     "schema": 1,
