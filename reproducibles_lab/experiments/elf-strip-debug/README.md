@@ -17,6 +17,7 @@ this tool. The default remains `strip-debug`.
 python3 tools/elf_strip.py ./app ./app.stripped
 python3 tools/elf_strip.py ./app ./app.stripped-all --mode strip-all
 python3 tools/elf_strip.py ./app ./app.sectionless --mode sectionless
+python3 tools/elf_strip.py ./app ./app.compact --mode compact-sectionless
 python3 -m unittest discover -s reproducibles_lab/experiments/elf-strip-debug -v
 python3 reproducibles_lab/lab.py run elf-strip-debug --mantle /path/to/pinned/checkout
 ```
@@ -24,7 +25,7 @@ python3 reproducibles_lab/lab.py run elf-strip-debug --mantle /path/to/pinned/ch
 The lab requires Python 3, GCC and GNU objcopy on x86-64 Linux. The lab builds
 and executes only its own C fixture. It compares stdout, stderr and exit status
 for three inputs, and prints a JSON receipt with sizes, hashes and tool versions. Temporary binaries are removed after
-the run. Both modes are compared against the original; a separate unit test
+the run. All modes are compared against the original; a separate unit test
 exercises dynamic symbol lookup. Use the lab command with `--receipt NEW_PATH` to
 retain a receipt. Compiler version, source path and build directory can affect
 debug information and hashes. `receipt-host-20261231.json` records one host run;
@@ -56,10 +57,11 @@ debugger compatibility, or acceptance by MantleOS. The lab measures one host
 fixture; it makes no runtime speed or general size savings claim. Debug data is
 removed, so source level debugging may require retaining the original.
 
-The lab verifies the current checkout's postprocessor against the SHA-256 in
-the manifest and records it in the raw receipt. The historical Mantle checkout
-pin verifies the reference seed; this experiment runs the postprocessor from
-the lab checkout.
+The lab pins the reference Mantle checkout and compiler seed separately from
+the lab checkout's postprocessor. It runs the latter and verifies its SHA-256
+against the manifest before and after replay, recording the hash in the receipt.
+The runner independently compares file-backed program segments for both
+sectionless outputs and runs the 19 focused tests, including rejection cases.
 
 ## Compact sectionless output
 

@@ -69,3 +69,12 @@ pairs and 66,304 lane coefficients across 259 synthetic complete blocks.
 Finite half-scale reconstruction also matched the C output. This covers
 host decoding only. The external DinnerBell source is supplied separately
 and remains subject to its noncommercial license.
+
+## Guarded compact sectionless ELF replay
+
+The ELF lab at compiler/seed pin `681e8d456daf4de7200c6076f4a8d7aadd2352cf`
+ran the separately hash-pinned lab postprocessor. Three inputs matched the
+original across four stripping modes. Both sectionless outputs preserved
+file-backed program segments, and all 19 focused tests passed. Compact mode
+reduced the fixture beyond ordinary section removal. This is host fixture
+evidence, with no general compatibility or runtime speed claim.

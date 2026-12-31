@@ -4,10 +4,10 @@
   "title": "Guarded ELF debug stripping",
   "category": "binary-optimization",
   "status": "runnable",
-  "claim": "Host executions agree after debug stripping, full symbol stripping and section removal, with decreasing fixture size.",
-  "limits": "One host fixture only; no runtime speedup or general binary compatibility claim.",
-  "expected": "Three input comparisons across three stripping modes, with smaller outputs.",
-  "expected_checks": 9,
+  "claim": "Host executions agree after debug stripping, full symbol stripping, section removal and guarded compact sectionless output. File-backed program segments are preserved.",
+  "limits": "One host fixture and focused rejection tests. Sectionless outputs omit section metadata. No runtime speedup or general binary compatibility claim.",
+  "expected": "Three input comparisons across four stripping modes, with smaller outputs; program segments preserved and focused rejection tests pass.",
+  "expected_checks": 12,
   "dependencies": [
     "python3",
     "git",
@@ -21,7 +21,7 @@
     }
   ],
   "mantle": {
-    "commit": "1f132276b8138f1977bb6f6b1e51fc125bcb8de3",
+    "commit": "681e8d456daf4de7200c6076f4a8d7aadd2352cf",
     "seed_path": "ubeloer_primitives/self_compiler/bootstrap/seeds/rc2.seed",
     "seed_sha256": "8496df30c6aee917f71a17cd4ddb761a73620c23d771c4fb118b001c862b0299"
   },

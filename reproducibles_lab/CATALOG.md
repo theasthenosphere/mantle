@@ -6,11 +6,11 @@ Generated from module manifests. Run `python3 lab.py render` to refresh.
 
 ### [Guarded ELF debug stripping](experiments/elf-strip-debug/manifest.json) — runnable
 
-Host executions agree after debug stripping, full symbol stripping and section removal, with decreasing fixture size.
+Host executions agree after debug stripping, full symbol stripping, section removal and guarded compact sectionless output. File-backed program segments are preserved.
 
-**Expected:** Three input comparisons across three stripping modes, with smaller outputs.
+**Expected:** Three input comparisons across four stripping modes, with smaller outputs; program segments preserved and focused rejection tests pass.
 
-**Limits:** One host fixture only; no runtime speedup or general binary compatibility claim.
+**Limits:** One host fixture and focused rejection tests. Sectionless outputs omit section metadata. No runtime speedup or general binary compatibility claim.
 
 ## conversion-host
 
