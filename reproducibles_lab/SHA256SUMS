@@ -41,11 +41,11 @@ f390854851c01ed40259736c3327d411ab22abc2e2d75bb7fbd68b0240a642ae  ./experiments/
 5d7f214cf1db755af3860943c4fdcc42f1ca30ad61b2e25dbe9397df9891e4d8  ./experiments/cuda-tiled-transpose-host/oracle.py
 dffb465e87d750dc9d1ebbd0b9abed424f9de5a33eb974693460e2b87e8daffa  ./experiments/cuda-tiled-transpose-host/run.py
 497db3cbcbdd22d4892a47334ab57b522b994379b9bec09f24456ced989e5750  ./experiments/cuda-tiled-transpose-host/transpose.sigil
-376461e6a2b8915cecab5e6ecb6a322985d6eef57975ce0aaa3f135c920a6bb8  ./experiments/elf-strip-debug/README.md
+1bc8921f17e22a46dba8be314192ac4d9bea665ed1689375c4a41ef6ab1fdeec  ./experiments/elf-strip-debug/README.md
 c28d73a16c59b38c0440364b1a07382991af4ae4551304519203193d97f23afe  ./experiments/elf-strip-debug/fixture.c
 45392a4c9f0d3615c92555dd44716f59a5f7667c15b751cc79949459c4b34d7c  ./experiments/elf-strip-debug/manifest.json
 4d35d40ad9b447ffff2c8a79df055bf78dd8aa39d16fc29ad2e8ffa11088aa30  ./experiments/elf-strip-debug/run.py
-190d03b8fe4da562265377af5b09e74ff731a778e6b9adcf7d59eb5a3b34bb40  ./experiments/elf-strip-debug/test_strip.py
+7a86b9a79d74c2424d2ed2ed0988315595e0d6cd58bb488cc9e077518298c589  ./experiments/elf-strip-debug/test_strip.py
 a296f423c0d30ce3581435e78e7e36c5fe73984a882d8720c72e713b4593588b  ./experiments/fzf-v1-native-differential/LICENSE
 899a6d4ad3dccb991ebb1ff4a9fafa29da076108a490bb73dbc3d45e2a5117a7  ./experiments/fzf-v1-native-differential/REPORT.md
 562b07f00d73f5e3c0b8df2f831fd81979ae60067975db5eeff31e9292dc34c3  ./experiments/fzf-v1-native-differential/cmd/cairn-oracle/main.go

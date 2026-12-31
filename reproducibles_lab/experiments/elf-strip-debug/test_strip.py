@@ -93,6 +93,17 @@ class StripTests(unittest.TestCase):
             elf.optimize(self.exe, self.work / 'unused', 'nonexistent-objcopy-tool')
         self.assertFalse((self.work / 'unused').exists())
 
+    def test_noop_tool_cannot_claim_debug_stripping(self):
+        def noop(argv, **kwargs):
+            Path(argv[-1]).write_bytes(Path(argv[-2]).read_bytes())
+            return subprocess.CompletedProcess(argv, 0, b'', b'')
+
+        out = self.work / 'unchanged'
+        with patch.object(elf.subprocess, 'run', side_effect=noop):
+            with self.assertRaisesRegex(ValueError, 'debug sections remain'):
+                elf.optimize(self.exe, out)
+        self.assertFalse(out.exists())
+
     def test_bad_tool_output_is_not_published(self):
         def corrupt(argv, **kwargs):
             data = bytearray(Path(argv[-2]).read_bytes())

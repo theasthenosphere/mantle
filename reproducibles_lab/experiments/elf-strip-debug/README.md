@@ -27,6 +27,10 @@ permissions are copied without special bits; ownership, ACLs, capabilities,
 extended attributes and signatures are not preserved. Do not use this tool to
 process privileged or untrusted binaries.
 
+The postprocessor rejects remaining debug, compressed-debug, stabs and GDB
+index sections. Ordinary symbols, strings or embedded source can remain,
+so stripping provides no privacy guarantee.
+
 The verifier requires the same ELF header fields (except section table
 location/count/name index), identical program headers, and identical bytes in
 each nonempty program segment, excluding those section table fields in the ELF

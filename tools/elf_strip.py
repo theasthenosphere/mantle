@@ -109,6 +109,9 @@ def optimize(source: Path, output: Path, objcopy: str = 'objcopy') -> dict:
             raise ValueError('objcopy failed: ' + proc.stderr.decode(errors='replace').strip())
         after = result.read_bytes()
         verify(before, after)
+        remaining = parse(after)['names']
+        if any(n.startswith(('.debug', '.zdebug', '.stab')) or n == '.gdb_index' for n in remaining):
+            raise ValueError('debug sections remain after stripping')
         if len(after) > len(before):
             raise ValueError('stripping increased file size')
         result.chmod(stat.S_IMODE(info.st_mode) & 0o777)
