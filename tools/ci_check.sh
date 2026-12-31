@@ -78,6 +78,8 @@ case "${1:-}" in
     python3 tools/test_mantleos_chain_fat_sequential_guest.py
     python3 tools/test_mantleos_mom_fat_source_abi.py
     python3 tools/test_mantle_intrinsic_aliases.py
+    python3 -m unittest mantle_primitives.self_compiler.mom.tests.test_native_fallthrough
+    python3 -m unittest mantle_primitives.self_compiler.mom.tests.test_native_start_constants
     python3 tools/test_mantleos_mom_fat_lifecycle.py
     python3 tools/test_mantleos_chain_fat_checkpoint_guest.py
     python3 tools/test_mantleos_i8_variable_guest.py
