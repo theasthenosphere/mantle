@@ -59,6 +59,22 @@ match native_inference::infer_top_k(&many, 256) {
 if native_inference::infer_top_k(&many, 257).is_some() { return false; }
 while i < 65537 { many.push(0.0); i = i + 1; }
 if native_inference::infer_top_k(&many, 1).is_some() { return false; }
+// Single selection must agree with argmax at finite extremes and ties.
+let mut huge: f64 = 1.0;
+let mut power: usize = 0;
+while power < 1023 { huge = huge * 2.0; power = power + 1; }
+let mut extreme: Vec<f64> = Vec::new();
+extreme.push(-huge); extreme.push(-0.0); extreme.push(0.0);
+extreme.push(huge); extreme.push(huge);
+match native_inference::infer_top_k(&extreme, 1) {
+    Some(ids) => { if ids.len() != 1 || ids[0] != 3 { return false; } },
+    None => { return false; },
+}
+extreme[3] = -huge; extreme[4] = -huge;
+match native_inference::infer_top_k(&extreme, 1) {
+    Some(ids) => { if ids.len() != 1 || ids[0] != 1 { return false; } },
+    None => { return false; },
+}
 // Independently rank each selected ID by counting all higher scores and
 // earlier equal scores. Exercise both sides of the insertion threshold.
 let mut pattern: usize = 0;

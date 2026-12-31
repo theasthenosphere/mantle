@@ -149,6 +149,7 @@ pub fn infer_argmax(x: &Vec<f64>) -> Option<usize> {
 // Bounds match the decoder vocabulary limit and cap insertion work per logit.
 pub fn infer_top_k(x: &Vec<f64>, k: usize) -> Option<Vec<usize>> {
     if k == 0 || k > 256 || x.len() > 65536 || k > x.len() { return None; }
+    if k == 1 { return infer_top_one(x); }
     let mut best: Vec<usize> = Vec::new();
     let mut cutoff: f64 = 0.0;
     let mut i: usize = 0;
@@ -191,6 +192,24 @@ pub fn infer_top_k(x: &Vec<f64>, k: usize) -> Option<Vec<usize>> {
         i = i + 1;
     }
     Some(best)
+}
+
+// Single-result selection needs no insertion or cutoff maintenance.
+// The caller has already established a nonempty, bounded input.
+fn infer_top_one(x: &Vec<f64>) -> Option<Vec<usize>> {
+    let mut winner: usize = 0;
+    let mut score: f64 = x[0];
+    if score - score != 0.0 { return None; }
+    let mut index: usize = 1;
+    while index < x.len() {
+        let value: f64 = x[index];
+        if value - value != 0.0 { return None; }
+        if value > score { winner = index; score = value; }
+        index = index + 1;
+    }
+    let mut single: Vec<usize> = Vec::new();
+    single.push(winner);
+    return Some(single);
 }
 
 // Two dense layers with a ReLU between them and softmax at the output.
