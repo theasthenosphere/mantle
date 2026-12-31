@@ -769,6 +769,17 @@ class Interpreter:
         #       and return the byte value at the given index.
         vec_ptr = _to_int(vec_val)
         if vec_ptr > 0:
+            # Vec and String pointers share the same heap address space. Check
+            # Vec provenance first; otherwise a Vec header can be decoded as a
+            # string length prefix, producing bogus elements or huge reads.
+            if vec_ptr in self.vec_heap._vec_meta:
+                try:
+                    val = self.vec_heap.vec_get_word(vec_ptr, idx)
+                    frame.write_reg(dest_reg, val)
+                    return None
+                except (ValueError, IndexError):
+                    frame.write_reg(dest_reg, 0)
+                    return None
             # What: Try string heap first -- string byte indexing.
             try:
                 text = self.string_heap.read(vec_ptr)
@@ -779,13 +790,6 @@ class Interpreter:
                     frame.write_reg(dest_reg, 0)
                 return None
             except (ValueError, KeyError):
-                pass
-            # What: Try vec heap.
-            try:
-                val = self.vec_heap.vec_get_word(vec_ptr, idx)
-                frame.write_reg(dest_reg, val)
-                return None
-            except (ValueError, IndexError):
                 pass
         frame.write_reg(dest_reg, 0)
         return None

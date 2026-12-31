@@ -23,7 +23,7 @@ from mantle_primitives.self_compiler.parser.ast import (
     Param, Stmt, Arm,
 )
 from mantle_primitives.self_compiler.mir.mir import (
-    Ty, IntTy, UIntTy, FloatTy, Mutability, Region,
+    Ty, IntTy, UIntTy, FloatTy, Mutability, Region, GenericArgs,
 )
 from mantle_primitives.self_compiler.mir.type_inference import (
     TypeContext, unify, infer_expr, infer_stmt, infer_pattern,
@@ -128,6 +128,29 @@ class TestMonomorphicInference:
         ty, err = infer_expr(expr, ctx)
         assert err is None
         assert ty == Ty.mk_bool()
+
+
+class TestGenericPathUnification:
+    """Generic path arguments must have matching arity before element unification."""
+
+    def test_generic_arity_mismatch_is_rejected(self):
+        ctx = TypeContext()
+        with_arg = Ty.mk_path(
+            "Vec", GenericArgs((Ty.mk_int(IntTy.I32),))
+        )
+        without_arg = Ty.mk_path("Vec", GenericArgs(()))
+
+        err = unify(with_arg, without_arg, ctx)
+
+        assert isinstance(err, TypeError)
+        assert "generic argument count mismatch" in str(err)
+
+    def test_matching_generic_arguments_still_unify(self):
+        ctx = TypeContext()
+        left = Ty.mk_path("Vec", GenericArgs((Ty.mk_int(IntTy.I32),)))
+        right = Ty.mk_path("Vec", GenericArgs((Ty.mk_int(IntTy.I32),)))
+
+        assert unify(left, right, ctx) is None
 
     def test_binary_logical(self):
         """What: Logical AND/OR produce bool."""
