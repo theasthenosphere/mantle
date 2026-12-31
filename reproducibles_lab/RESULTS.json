@@ -188,6 +188,17 @@
   },
   {
     "schema": 1,
+    "id": "jsmn-string-sigil",
+    "recorded_at": "20261231T102816Z",
+    "commit": "b08b9001b5fce1eb5269fdf3bcfd9b532265192d",
+    "seed_sha256": "8496df30c6aee917f71a17cd4ddb761a73620c23d771c4fb118b001c862b0299",
+    "status": "expected-outcome-reproduced",
+    "observations": 18432,
+    "unit": "18,432 trace rows match and two corrupted traces are rejected.",
+    "receipt_canonical_sha256": "be778bd3a2fe3c13f841601f9c357f6daa5d04eb32d484a94ba2e689c43231ef"
+  },
+  {
+    "schema": 1,
     "id": "luajit-char-differential",
     "recorded_at": "20261231T101515Z",
     "commit": "20d0460d7adba4a7f6c61e8d27c498e4a5d7cc42",
@@ -262,6 +273,17 @@
     "observations": 8,
     "unit": "Eight fixture configurations pass native parity, layout and default byte-parity checks.",
     "receipt_canonical_sha256": "03f9e54dd5cf10f05cc206434b929d688a52b8fa5c23ac617388666e536d42cc"
+  },
+  {
+    "schema": 1,
+    "id": "mom-function-layout",
+    "recorded_at": "20261231T102817Z",
+    "commit": "990d81f4634b0f114de317e546f0b9db374d8921",
+    "seed_sha256": "8496df30c6aee917f71a17cd4ddb761a73620c23d771c4fb118b001c862b0299",
+    "status": "expected-outcome-reproduced",
+    "observations": 8,
+    "unit": "Eight fixture configurations pass native parity, layout and default byte-parity checks.",
+    "receipt_canonical_sha256": "fa049374ee140a3fc85351abd2ea9a7d509d3bf0ca18871ef3a563f3aa43cc03"
   },
   {
     "schema": 1,

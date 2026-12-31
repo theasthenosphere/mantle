@@ -50,7 +50,7 @@ def main():
             raise ValueError(f"pin mismatch: {name}")
     with tempfile.TemporaryDirectory(prefix=".build-", dir=args.work) as tmp:
         tmp = Path(tmp)
-        subprocess.run(["cc", "-std=c11", "-O2", "-Wall", "-Wextra",
+        subprocess.run(["cc", "-std=c11", "-O2", "-Wall", "-Wextra", "-I", str(root),
                         str(HERE / "oracle.c"), "-o", str(tmp / "oracle")],
                        check=True, timeout=120)
         subprocess.run([sys.executable, str(root / "tools/anvil_compile.py"),

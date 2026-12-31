@@ -1,0 +1,11 @@
+{
+  "schema": 1,
+  "id": "jsmn-string-sigil",
+  "recorded_at": "20261231T102816Z",
+  "commit": "b08b9001b5fce1eb5269fdf3bcfd9b532265192d",
+  "seed_sha256": "8496df30c6aee917f71a17cd4ddb761a73620c23d771c4fb118b001c862b0299",
+  "status": "expected-outcome-reproduced",
+  "observations": 18432,
+  "unit": "18,432 trace rows match and two corrupted traces are rejected.",
+  "receipt_canonical_sha256": "be778bd3a2fe3c13f841601f9c357f6daa5d04eb32d484a94ba2e689c43231ef"
+}

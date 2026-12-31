@@ -2,7 +2,7 @@
 #include <stdio.h>
 #include <string.h>
 #define JSMN_PARENT_LINKS
-#include "../../reproducibles_lab/experiments/jsmn-native-differential/jsmn/jsmn.h"
+#include "reproducibles_lab/experiments/jsmn-native-differential/jsmn/jsmn.h"
 
 int main(void) {
     for (int family = 0; family < 4; ++family)

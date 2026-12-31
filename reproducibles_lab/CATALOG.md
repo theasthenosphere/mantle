@@ -274,6 +274,14 @@ Native tokenizer matches original MIT JSMN C token state and output under four p
 
 **Limits:** Finite 546 sequences per mode; tokenizer is not complete standards validator, no general C ABI or arbitrary fabricated parser state safety.
 
+### [JSMN string scanner in Sigil](experiments/jsmn-string-sigil/manifest.json) — runnable
+
+The Sigil string scanner matches the pinned JSMN C helper on bounded byte inputs.
+
+**Expected:** 18,432 trace rows match and two corrupted traces are rejected.
+
+**Limits:** Fixed parser initial state, bounded string cases and three token modes. No full JSON parser or performance claim.
+
 ### [LuaJIT byte character classification](experiments/luajit-char-differential/manifest.json) — runnable
 
 Sigil character classification and case conversion match the pinned LuaJIT C implementation.
