@@ -93,6 +93,41 @@ class StripTests(unittest.TestCase):
             elf.optimize(self.exe, self.work / 'unused', 'nonexistent-objcopy-tool')
         self.assertFalse((self.work / 'unused').exists())
 
+    def test_strip_all_and_dynamic_lookup(self):
+        source = self.work / 'lookup.c'
+        source.write_text('#include <dlfcn.h>\n#include <stdio.h>\n'
+                          'int exported(void) { return 42; }\n'
+                          'int main(void) { int (*fn)(void) = dlsym(RTLD_DEFAULT, "exported"); '
+                          'if (!fn) return 1; printf("%d\\n", fn()); return 0; }\n')
+        original, debug, stripped = (self.work / n for n in ('lookup', 'lookup.debug', 'lookup.all'))
+        subprocess.run(['gcc', '-g', '-O2', '-fno-pie', '-no-pie', '-rdynamic',
+                        str(source), '-ldl', '-o', str(original)], check=True, capture_output=True)
+        elf.optimize(original, debug)
+        report = elf.optimize(original, stripped, mode='strip-all')
+        self.assertLess(stripped.stat().st_size, debug.stat().st_size)
+        self.assertEqual(report['mode'], 'strip-all')
+        types = elf.parse(stripped.read_bytes())['section_types']
+        self.assertNotIn(2, types)  # SHT_SYMTAB
+        self.assertIn(11, types)  # SHT_DYNSYM
+        for binary in (original, debug, stripped):
+            p = subprocess.run([str(binary)], capture_output=True, check=True)
+            self.assertEqual((p.stdout, p.stderr), (b'42\n', b''))
+
+    def test_strip_all_rejects_debug_only_tool(self):
+        real_run = subprocess.run
+        def debug_only(argv, **kwargs):
+            return real_run([argv[0], '--strip-debug', *argv[2:]], **kwargs)
+
+        out = self.work / 'not-all'
+        with patch.object(elf.subprocess, 'run', side_effect=debug_only):
+            with self.assertRaisesRegex(ValueError, 'static symbol table remains'):
+                elf.optimize(self.exe, out, mode='strip-all')
+        self.assertFalse(out.exists())
+
+    def test_reject_unknown_mode(self):
+        with self.assertRaisesRegex(ValueError, 'unsupported strip mode'):
+            elf.optimize(self.exe, self.work / 'unknown', mode='other')
+
     def test_noop_tool_cannot_claim_debug_stripping(self):
         def noop(argv, **kwargs):
             Path(argv[-1]).write_bytes(Path(argv[-2]).read_bytes())

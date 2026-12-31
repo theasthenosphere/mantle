@@ -1,0 +1,11 @@
+{
+  "schema": 1,
+  "id": "elf-strip-debug",
+  "recorded_at": "20261231T031558Z",
+  "commit": "1f132276b8138f1977bb6f6b1e51fc125bcb8de3",
+  "seed_sha256": "8496df30c6aee917f71a17cd4ddb761a73620c23d771c4fb118b001c862b0299",
+  "status": "expected-outcome-reproduced",
+  "observations": 6,
+  "unit": "Three inputs compared across both stripping modes, with smaller outputs.",
+  "receipt_canonical_sha256": "1ae7cfd2ed3d1786e2c0a8d67da51d43bb1d472d19d9ff874adb3cd9e87f0c22"
+}

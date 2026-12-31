@@ -11,7 +11,7 @@ All 31 original runnable modules reproduced their declared expected outcomes in 
 | [cuda-prefix-scan-host](experiments/cuda-prefix-scan-host/manifest.json) | 2,979,840 | Expected outcome reproduced |
 | [cuda-tiled-matmul-host](experiments/cuda-tiled-matmul-host/manifest.json) | 113,016 | Expected outcome reproduced |
 | [cuda-tiled-transpose-host](experiments/cuda-tiled-transpose-host/manifest.json) | 437,040 | Expected outcome reproduced |
-| [elf-strip-debug](experiments/elf-strip-debug/manifest.json) | 3 | Expected outcome reproduced |
+| [elf-strip-debug](experiments/elf-strip-debug/manifest.json) | 6 (latest replay) | Expected outcome reproduced |
 | [fzf-v1-native-differential](experiments/fzf-v1-native-differential/manifest.json) | 2,304 | Expected outcome reproduced |
 | [inih-native-differential](experiments/inih-native-differential/manifest.json) | 3,800 | Expected outcome reproduced |
 | [jsmn-native-differential](experiments/jsmn-native-differential/manifest.json) | 2,184 | Expected outcome reproduced |
@@ -56,3 +56,5 @@ The OpenCode ISA/tail-call module reproduced 23 native/interpreter parity observ
 The new [native -O3 comparison](experiments/native-o3-compiler-comparison/REPORT.md) passed exact oracle checks for seven build configurations per panel. Mantle emitted 1,133 bytes across ten integer function bodies versus 1,251 in the previous historical run; GCC and Clang -O3 emitted 405 and 525 bytes. Mantle did not win any of the eleven generic -O3 median timed workload groups. The optional benchmark records timing separately from correctness. No extrapolation to whole-program or MOM-lift performance.
 
 | [onnx-isfinite-host](experiments/onnx-isfinite-host/manifest.json) | 48 | Expected outcome reproduced |
+
+The latest ELF strip replay compares three inputs in both debug and full-symbol stripping modes. The fixture shrank from 21,296 to 16,032 and 14,520 bytes respectively. This is size evidence for one host fixture.

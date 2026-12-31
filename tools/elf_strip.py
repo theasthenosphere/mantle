@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Opt-in ELF64 x86-64 debug stripping with strict image checks."""
+"""Opt-in ELF64 x86-64 stripping with strict image checks."""
 from __future__ import annotations
 
 import argparse
@@ -65,7 +65,8 @@ def parse(data: bytes) -> dict:
         if ptype == 1 and filesz > memsz:
             raise ValueError('load file size exceeds memory size')
     return dict(header=(ident, typ, machine, version, entry, phoff, flags, ehsize,
-                        phsize, phnum, shsize), segments=segments, names=section_names)
+                        phsize, phnum, shsize), segments=segments, names=section_names,
+                section_types=[s[1] for s in sections])
 
 
 def image_bytes(data: bytes, off: int, size: int) -> bytes:
@@ -88,7 +89,10 @@ def verify(before: bytes, after: bytes) -> None:
                 raise ValueError('program segment bytes changed')
 
 
-def optimize(source: Path, output: Path, objcopy: str = 'objcopy') -> dict:
+def optimize(source: Path, output: Path, objcopy: str = 'objcopy', *,
+             mode: str = 'strip-debug') -> dict:
+    if mode not in ('strip-debug', 'strip-all'):
+        raise ValueError('unsupported strip mode')
     info = source.stat()
     if not stat.S_ISREG(info.st_mode) or info.st_mode & (stat.S_ISUID | stat.S_ISGID):
         raise ValueError('input must be a regular file without set-ID bits')
@@ -103,15 +107,18 @@ def optimize(source: Path, output: Path, objcopy: str = 'objcopy') -> dict:
     with tempfile.TemporaryDirectory(dir=output.parent) as tmp:
         snapshot, result = Path(tmp) / 'input', Path(tmp) / 'output'
         snapshot.write_bytes(before)
-        proc = subprocess.run([tool, '--strip-debug', str(snapshot), str(result)],
+        proc = subprocess.run([tool, '--' + mode, str(snapshot), str(result)],
                               capture_output=True, timeout=120, check=False)
         if proc.returncode:
             raise ValueError('objcopy failed: ' + proc.stderr.decode(errors='replace').strip())
         after = result.read_bytes()
         verify(before, after)
-        remaining = parse(after)['names']
+        parsed_after = parse(after)
+        remaining = parsed_after['names']
         if any(n.startswith(('.debug', '.zdebug', '.stab')) or n == '.gdb_index' for n in remaining):
             raise ValueError('debug sections remain after stripping')
+        if mode == 'strip-all' and 2 in parsed_after['section_types']:  # SHT_SYMTAB
+            raise ValueError('static symbol table remains after stripping')
         if len(after) > len(before):
             raise ValueError('stripping increased file size')
         result.chmod(stat.S_IMODE(info.st_mode) & 0o777)
@@ -119,7 +126,7 @@ def optimize(source: Path, output: Path, objcopy: str = 'objcopy') -> dict:
     return dict(input_bytes=len(before), output_bytes=len(after),
                 saved_bytes=len(before) - len(after), input_sha256=sha(before),
                 output_sha256=sha(after), input_sections=len(parsed['names']),
-                output_sections=len(parse(after)['names']), mode='strip-debug',
+                output_sections=len(parsed_after['names']), mode=mode,
                 format='ELF64-LE-x86-64-ET_EXEC', verified=True)
 
 
@@ -128,9 +135,10 @@ def main() -> None:
     ap.add_argument('input', type=Path)
     ap.add_argument('output', type=Path)
     ap.add_argument('--objcopy', default='objcopy')
+    ap.add_argument('--mode', choices=('strip-debug', 'strip-all'), default='strip-debug')
     args = ap.parse_args()
     try:
-        print(json.dumps(optimize(args.input, args.output, args.objcopy), sort_keys=True))
+        print(json.dumps(optimize(args.input, args.output, args.objcopy, mode=args.mode), sort_keys=True))
     except (ValueError, OSError, subprocess.SubprocessError) as exc:
         ap.exit(1, f'elf_strip: {exc}\n')
 

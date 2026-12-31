@@ -4,8 +4,8 @@ a613eca613843999123f4ee48a122ad64f4130e3c9b3f9f2970127aea855f76b  ./CATALOG.json
 03bc3994155fd665cf97ec226e2aedc9d344d938cec80544e9797c56c999e65f  ./CONTRIBUTING.md
 b366f90d0a27c9f06f36127d5a24eea2f429931620cedc2831a49fe00c84f874  ./LICENSE-REVIEW.md
 03a0dca74cab60faae6c5cc68dec184d7da67e91e045996c5b9192f589f7890d  ./README.md
-6096a4df154b57ce2259f774ce2c1602dfcd26c897ed884f6ea5c46e4787deb2  ./RESULTS.json
-ea20517b98aca24ea980a368605ff9138f2ced2ea19e9ef1529beeb88523599d  ./RESULTS.md
+70b37edd283a5d670f2de049a926cb7405589cab65efd90fefe0ddfdb1c575a3  ./RESULTS.json
+2eeed4398eb2b4ce7d6757efa289b475e39f9b6ad98c7a4e60369e9b8adea4ca  ./RESULTS.md
 7570f0cd08a8cbf917443a7486f8b343c0b2a459683aaef1ba2bc05e9df05d0b  ./experiments/borrow-escape-appendix/manifest.json
 7eafea162f5dccecd011605c55a5b8c867c584fc22266f8806aeb3183e1f2c13  ./experiments/borrow-escape-appendix/run.py
 5fc1c830a6d6985b927f3558e3320a892d79ce6ebc118718010adbdfb6021592  ./experiments/checker-cache-20261228/manifest.json
@@ -41,11 +41,11 @@ f390854851c01ed40259736c3327d411ab22abc2e2d75bb7fbd68b0240a642ae  ./experiments/
 5d7f214cf1db755af3860943c4fdcc42f1ca30ad61b2e25dbe9397df9891e4d8  ./experiments/cuda-tiled-transpose-host/oracle.py
 dffb465e87d750dc9d1ebbd0b9abed424f9de5a33eb974693460e2b87e8daffa  ./experiments/cuda-tiled-transpose-host/run.py
 497db3cbcbdd22d4892a47334ab57b522b994379b9bec09f24456ced989e5750  ./experiments/cuda-tiled-transpose-host/transpose.sigil
-1bc8921f17e22a46dba8be314192ac4d9bea665ed1689375c4a41ef6ab1fdeec  ./experiments/elf-strip-debug/README.md
+0c90e9c92f72243354a968c12459bd63bac04fae960632a5932e295a4c869e77  ./experiments/elf-strip-debug/README.md
 c28d73a16c59b38c0440364b1a07382991af4ae4551304519203193d97f23afe  ./experiments/elf-strip-debug/fixture.c
-45392a4c9f0d3615c92555dd44716f59a5f7667c15b751cc79949459c4b34d7c  ./experiments/elf-strip-debug/manifest.json
-4d35d40ad9b447ffff2c8a79df055bf78dd8aa39d16fc29ad2e8ffa11088aa30  ./experiments/elf-strip-debug/run.py
-7a86b9a79d74c2424d2ed2ed0988315595e0d6cd58bb488cc9e077518298c589  ./experiments/elf-strip-debug/test_strip.py
+fdc05a46c23d3d1a984885aaa1d63d5f9b62279618d122f93587eabb882333d6  ./experiments/elf-strip-debug/manifest.json
+44ef9a9fb3504d48290e3656a3114403f557f33fe47f79a54d309ff184c43d45  ./experiments/elf-strip-debug/run.py
+1485b2b5e50e957b3764b0193c20a153d0e82126a960cda30c090380753693ae  ./experiments/elf-strip-debug/test_strip.py
 a296f423c0d30ce3581435e78e7e36c5fe73984a882d8720c72e713b4593588b  ./experiments/fzf-v1-native-differential/LICENSE
 899a6d4ad3dccb991ebb1ff4a9fafa29da076108a490bb73dbc3d45e2a5117a7  ./experiments/fzf-v1-native-differential/REPORT.md
 562b07f00d73f5e3c0b8df2f831fd81979ae60067975db5eeff31e9292dc34c3  ./experiments/fzf-v1-native-differential/cmd/cairn-oracle/main.go
@@ -421,6 +421,7 @@ d45def435a841e1259fe3bce6f5db722ba840e1bf5b6dc276e415682086f5dd2  ./results/borr
 b84e2556a1b11a4cd426b41a9b9c2f431d66b41ad5305299e1cf8c4dc7f29285  ./results/cuda-tiled-matmul-host/20261229T041200Z-65a84366f965.json
 3110882e33b13f305aec797ceb79784a3d8eb94c49d0bfff54238ddd3296bd10  ./results/cuda-tiled-transpose-host/20261229T041200Z-a83ec01845f5.json
 bb819cf2249e8b2f0755d9c53c7343899e12b96237b27a989bd042bb03da7e0b  ./results/elf-strip-debug/20261231T025807Z-b13cbb680c33.json
+fe98240bd92f709ea30bcd7262c6012ef9fc7e322fa7e21ea40b83efd8bd4abc  ./results/elf-strip-debug/20261231T031558Z-1ae7cfd2ed3d.json
 d2527916f0ae98abac3d8c4839346a4f5ac70751435dd112843a6354d6da25fa  ./results/fzf-v1-native-differential/20261229T041200Z-71dc7aab1ec1.json
 139aece992766c0ecdac2e44d286cf27f8154c897d6578c95f54d4074eaaca3e  ./results/inih-native-differential/20261229T041200Z-a4c59321b1cf.json
 2a95730fe7049c70366b8e4111dde3cff4e37448979a68bd2febef851e1cb453  ./results/jsmn-native-differential/20261229T041200Z-9d36ed311921.json

@@ -3,10 +3,14 @@
 `tools/elf_strip.py` is an opt-in postprocessor. It invokes GNU objcopy with
 `--strip-debug` on a snapshot, verifies the result, and creates a new output
 without replacing an existing file. The input is never rewritten. It preserves
-ordinary symbols; it does not use `--strip-all` or change compiler defaults.
+ordinary symbols by default and does not change compiler defaults.
+The separate `--mode strip-all` option also removes the static symbol table.
+It retains the same segment checks and rejects output containing a static
+symbol table. Dynamic symbols needed by the loader must remain in the image.
 
 ```sh
 python3 tools/elf_strip.py ./app ./app.stripped
+python3 tools/elf_strip.py ./app ./app.stripped-all --mode strip-all
 python3 -m unittest discover -s reproducibles_lab/experiments/elf-strip-debug -v
 python3 reproducibles_lab/lab.py run elf-strip-debug --mantle /path/to/pinned/checkout
 ```
@@ -14,8 +18,11 @@ python3 reproducibles_lab/lab.py run elf-strip-debug --mantle /path/to/pinned/ch
 The lab requires Python 3, GCC and GNU objcopy on x86-64 Linux. The lab builds
 and executes only its own C fixture. It compares stdout, stderr and exit status
 for three inputs, and prints a JSON receipt with sizes, hashes and tool versions. Temporary binaries are removed after
-the run. Use the lab command with `--receipt NEW_PATH` to retain a receipt. Compiler version, source path and
-build directory can affect debug information and hashes.
+the run. Both modes are compared against the original; a separate unit test
+exercises dynamic symbol lookup. Use the lab command with `--receipt NEW_PATH` to
+retain a receipt. Compiler version, source path and build directory can affect
+debug information and hashes. `receipt-host-20261231.json` records one host run;
+the lab verifies its pinned checkout and seed before running the local fixture.
 
 ## Contract and limits
 
@@ -30,6 +37,8 @@ process privileged or untrusted binaries.
 The postprocessor rejects remaining debug, compressed-debug, stabs and GDB
 index sections. Ordinary symbols, strings or embedded source can remain,
 so stripping provides no privacy guarantee.
+`strip-all` removes ordinary symbols used by debuggers and offline tools; use
+the default mode when those symbols are needed.
 
 The verifier requires the same ELF header fields (except section table
 location/count/name index), identical program headers, and identical bytes in

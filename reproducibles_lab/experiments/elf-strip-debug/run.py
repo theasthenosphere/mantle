@@ -23,23 +23,29 @@ def exercise(work):
     run(build)
     cli = [sys.executable, str(ROOT / 'tools/elf_strip.py'), str(original), str(stripped)]
     metrics = json.loads(run(cli).stdout)
+    all_binary = work / 'fixture.stripped-all'
+    all_cli = [sys.executable, str(ROOT / 'tools/elf_strip.py'), str(original),
+               str(all_binary), '--mode', 'strip-all']
+    all_metrics = json.loads(run(all_cli).stdout)
     cases = []
     for args, data in [([], b''), (['hello'], b'alpha\n'), (['two', 'fail'], b'beta\n')]:
         observations = []
-        for binary in (original, stripped):
+        for binary in (original, stripped, all_binary):
             p = subprocess.run([str(binary), *args], input=data, capture_output=True, timeout=5)
             observations.append((p.returncode, p.stdout, p.stderr))
-        if observations[0] != observations[1]:
+        if not all(observations[0] == observation for observation in observations[1:]):
             raise AssertionError(f'execution mismatch for {args}')
         code, out, err = observations[0]
         cases.append(dict(args=args, stdin=data.decode(), exit=code,
                           stdout=out.decode(), stderr=err.decode()))
     if metrics['saved_bytes'] <= 0:
         raise AssertionError('debug fixture did not shrink')
-    return dict(status='pass', metrics=metrics, cases=cases,
+    if all_metrics['output_bytes'] >= metrics['output_bytes']:
+        raise AssertionError('strip-all fixture did not shrink beyond debug stripping')
+    return dict(status='pass', metrics=metrics, all_metrics=all_metrics, cases=cases,
                 gcc=run(['gcc', '--version']).stdout.decode().splitlines()[0],
                 objcopy=run(['objcopy', '--version']).stdout.decode().splitlines()[0],
-                build_argv=build, strip_argv=cli)
+                build_argv=build, strip_argv=cli, strip_all_argv=all_cli)
 
 
 def main():
@@ -49,8 +55,9 @@ def main():
     args = ap.parse_args()
     with tempfile.TemporaryDirectory(dir=args.work) as tmp:
         result = exercise(Path(tmp))
-    receipt = dict(status="pass", checks=len(result["cases"]),
-                   metrics=result["metrics"], gcc=result["gcc"], objcopy=result["objcopy"])
+    receipt = dict(status="pass", checks=2 * len(result["cases"]),
+                   metrics=result["metrics"], all_metrics=result["all_metrics"],
+                   cases=result["cases"], gcc=result["gcc"], objcopy=result["objcopy"])
     args.receipt.write_text(json.dumps(receipt, indent=2) + "\n")
     print(json.dumps(receipt, sort_keys=True))
 
