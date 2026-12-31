@@ -1,0 +1,52 @@
+// Export only after a checkpoint and its signed successor validate.
+fn persist_export(cp: &Vec<u8>, cp_digest: &[u32; 8], records: &Vec<u8>,
+    registry: &Vec<u8>) -> Option<Vec<u8>> {
+    let mut head: [u32; 8] = [0u32; 8];
+    let mut balances: Vec<u64> = Vec::new();
+    let mut nonces: Vec<u64> = Vec::new();
+    let target: [u32; 8] = [4294967295u32; 8];
+    let meta = match native_chain::chain_checkpoint_replay_ed25519(cp, cp_digest, 77,
+        &target, registry, records, &mut head, &mut balances, &mut nonces) {
+        Some(m) => m, None => { return None; },
+    };
+    if meta[0] != 1 || meta[1] != 101 { return None; }
+    native_chain::chain_snapshot_encode(77, meta[0], meta[1], &head, &balances, &nonces, registry)
+}
+
+// The caller supplies the independently trusted snapshot digest. On rejection
+// the replay API must leave all caller-owned outputs unchanged.
+fn persist_resume(snapshot: &Vec<u8>, digest: &[u32; 8], record: &Vec<u8>,
+    expected: &[u32; 8], bad: u64) -> bool {
+    let mut head: [u32; 8] = [123u32; 8];
+    let sentinel: [u32; 8] = [123u32; 8];
+    let mut balances: Vec<u64> = Vec::new();
+    let mut nonces: Vec<u64> = Vec::new();
+    let mut registry: Vec<u8> = Vec::new();
+    let target: [u32; 8] = [4294967295u32; 8];
+    match native_chain::chain_snapshot_replay_ed25519_supply_policy(snapshot, digest, 77,
+        &target, record, 100, 200, 10, &mut head, &mut balances, &mut nonces, &mut registry) {
+        Some(meta) => {
+            bad == 0 && meta[0] == 2 && meta[1] == 102 && balances.len() == 3 &&
+            nonces.len() == 3 && registry.len() == 96 && balances[0] == 75 &&
+            balances[1] == 15 && balances[2] == 10 && nonces[0] == 1 &&
+            nonces[1] == 1 && nonces[2] == 0 && native_ledger::ledger_equal(&head, expected)
+        },
+        None => {
+            bad != 0 && balances.len() == 0 && nonces.len() == 0 && registry.len() == 0 &&
+            native_ledger::ledger_equal(&head, &sentinel)
+        },
+    }
+}
+
+fn persist_hex(snapshot: &Vec<u8>) -> Vec<u8> {
+    let mut out: Vec<u8> = Vec::new();
+    let mut i: usize = 0;
+    while i < snapshot.len() {
+        let hi = snapshot[i] >> 4;
+        let lo = snapshot[i] & 15u8;
+        if hi < 10u8 { out.push(48u8 + hi); } else { out.push(87u8 + hi); }
+        if lo < 10u8 { out.push(48u8 + lo); } else { out.push(87u8 + lo); }
+        i = i + 1;
+    }
+    out
+}
