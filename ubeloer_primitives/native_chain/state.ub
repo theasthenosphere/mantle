@@ -300,6 +300,28 @@ fn chain_replay_words(data: &Vec<u8>, offset: usize) -> [u32; 8] {
     words
 }
 
+// Cheap structural preflight for a replay range. This checks only framing,
+// consecutive heights and increasing timestamps. It does not authenticate
+// records, validate work, or establish ancestry. The legacy replay permits
+// a terminal u64::MAX timestamp; the time-policy API imposes stricter bounds.
+pub fn chain_replay_headers_valid(records: &Vec<u8>, previous_height: u64,
+    previous_timestamp: u64) -> bool {
+    if records.len() < 216 || records.len() > 216 * 64 || records.len() % 216 != 0 {
+        return false;
+    }
+    let mut height = previous_height;
+    let mut timestamp = previous_timestamp;
+    let mut offset: usize = 0;
+    while offset < records.len() {
+        let next_height = chain_read_u64(records, offset);
+        let next_timestamp = chain_read_u64(records, offset + 8);
+        if height == 18446744073709551615u64 || next_height != height + 1 ||
+           next_timestamp <= timestamp { return false; }
+        height = next_height; timestamp = next_timestamp; offset = offset + 216;
+    }
+    true
+}
+
 // Replay 1..64 fixed-size Ed25519 records atomically. Each 216-byte record
 // contains height, timestamp, work nonce (u64 big endian), parent and root
 // (32 bytes each), sender, recipient, transfer nonce and amount (u64 big
@@ -311,8 +333,8 @@ pub fn chain_replay_ed25519(balances: &mut Vec<u64>, nonces: &mut Vec<u64>,
     head: &mut [u32; 8], chain_id: u64, previous_height: u64, previous_timestamp: u64,
     target: &[u32; 8], registry: &Vec<u8>, records: &Vec<u8>) -> Option<[u64; 2]> {
     if balances.len() > 65536 || balances.len() != nonces.len() ||
-       registry.len() != balances.len() * 32 || records.len() < 216 ||
-       records.len() > 216 * 64 || records.len() % 216 != 0 { return None; }
+       registry.len() != balances.len() * 32 ||
+       !chain_replay_headers_valid(records, previous_height, previous_timestamp) { return None; }
     let mut staged_b: Vec<u64> = Vec::new();
     let mut staged_n: Vec<u64> = Vec::new();
     let mut i: usize = 0;
