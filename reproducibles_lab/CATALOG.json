@@ -502,7 +502,7 @@
       "git"
     ],
     "mantle": {
-      "commit": "edda40b440d27c96aa997128efceee47b0543c15",
+      "commit": "517da6beb37a5586525f35b5c7966ea5081f10a1",
       "seed_path": "mantle_primitives/self_compiler/bootstrap/seeds/rc2.seed",
       "seed_sha256": "8496df30c6aee917f71a17cd4ddb761a73620c23d771c4fb118b001c862b0299"
     },
@@ -514,7 +514,7 @@
     ],
     "implementation": {
       "path": "mantle_primitives/self_compiler/mom/native_materialize.py",
-      "sha256": "3553fd6b6cee37d1cd3e52dc7d26e8cde10f43890a6b9f187818d5a4d2cdb200"
+      "sha256": "1a4b3b4bcd328cc6335a98c556c5196beaa7c568941561f4ccea1cd52fbe4a8a"
     }
   },
   {
@@ -1204,6 +1204,41 @@
       {
         "upstream_commit": "04c922b2de6812b2fb61098dd92f2ec36e8adb47",
         "license": "Owner review required; no upstream Python redistributed"
+      }
+    ]
+  },
+  {
+    "schema": 1,
+    "id": "tinyexpr-gcd-sigil",
+    "title": "TinyExpr unsigned GCD in Sigil",
+    "category": "native-ports",
+    "claim": "Sigil GCD matches the pinned TinyExpr C function for byte pairs and selected full-width boundaries.",
+    "limits": "Unsigned 64-bit GCD only, without exhaustive full-width coverage or parser integration.",
+    "status": "runnable",
+    "expected": "65,732 cases match and two corruptions are rejected.",
+    "expected_checks": 65732,
+    "dependencies": [
+      "git",
+      "cc",
+      "python3"
+    ],
+    "mantle": {
+      "commit": "d2c0bd8ef018bf8c5f3d9ad7af65d27d98a74a8e",
+      "seed_path": "mantle_primitives/self_compiler/bootstrap/seeds/rc2.seed",
+      "seed_sha256": "8496df30c6aee917f71a17cd4ddb761a73620c23d771c4fb118b001c862b0299"
+    },
+    "provenance": [
+      {
+        "project": "TinyExpr",
+        "commit": "ba2e32bbcc2d1e644a7e132d24c2f542821cabe0",
+        "url": "https://github.com/codeplea/tinyexpr/tree/ba2e32bbcc2d1e644a7e132d24c2f542821cabe0",
+        "function": "gcd",
+        "source": "reproducibles_lab/experiments/tinyexpr-native-differential/tinyexpr.c",
+        "source_sha256": "d98452135db9fbd7c233b23e66103450d785df5251067799ddf3cc6bbd96611a",
+        "license": "zlib",
+        "license_path": "reproducibles_lab/experiments/tinyexpr-native-differential/LICENSE",
+        "license_sha256": "773b6e9e22a9bde899f0c0bc4811528af95b94c7ad7820e47425e8bea222fd2d",
+        "provenance": "Upstream revision as recorded by the existing vendored TinyExpr experiment; source and license are pinned by content here."
       }
     ]
   },

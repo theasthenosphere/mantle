@@ -330,6 +330,14 @@ Native temporal interval fixtures match old/new reference contracts, distinguish
 
 **Limits:** Frozen original temporal/frontmatter expected values; independent numeric oracle recomputed from synthetic vectors. No full memory service, embeddings, live data, file persistence or general model ranking.
 
+### [TinyExpr unsigned GCD in Sigil](experiments/tinyexpr-gcd-sigil/manifest.json) — runnable
+
+Sigil GCD matches the pinned TinyExpr C function for byte pairs and selected full-width boundaries.
+
+**Expected:** 65,732 cases match and two corruptions are rejected.
+
+**Limits:** Unsigned 64-bit GCD only, without exhaustive full-width coverage or parser integration.
+
 ### [TinyExpr numeric-expression port differential](experiments/tinyexpr-native-differential/manifest.json) — runnable
 
 Native TinyExpr translation and software-exp workaround both match pinned original C expressions on 826 cases each at b814, with numeric tolerance.

@@ -298,6 +298,17 @@
   },
   {
     "schema": 1,
+    "id": "mom-function-layout",
+    "recorded_at": "20261231T105804Z",
+    "commit": "517da6beb37a5586525f35b5c7966ea5081f10a1",
+    "seed_sha256": "8496df30c6aee917f71a17cd4ddb761a73620c23d771c4fb118b001c862b0299",
+    "status": "expected-outcome-reproduced",
+    "observations": 8,
+    "unit": "Eight fixture configurations pass native parity, layout and default byte-parity checks.",
+    "receipt_canonical_sha256": "0be097af2b0640a07271bf49d22e23441c8da9f70a4bc45dd4cb85c085e39ec4"
+  },
+  {
+    "schema": 1,
     "id": "mom-native-lift-overlap",
     "recorded_at": "20261229T041200Z",
     "commit": "11091c357bd4d8c6252a66b8469199e54676438a",
@@ -559,6 +570,17 @@
     "observations": 866,
     "unit": "256 old and 256 current temporal assertions; intentional 8/256 disagreement applying new oracle to old contract; 80/80 ranks and score tolerance; 16 frontmatter cases and two retrieval/supersession fixtures.",
     "receipt_file_sha256": "95cb2881b577a03329ccadbea067cbab4b7807b72573e4c35078ac195be6923b"
+  },
+  {
+    "schema": 1,
+    "id": "tinyexpr-gcd-sigil",
+    "recorded_at": "20261231T105803Z",
+    "commit": "d2c0bd8ef018bf8c5f3d9ad7af65d27d98a74a8e",
+    "seed_sha256": "8496df30c6aee917f71a17cd4ddb761a73620c23d771c4fb118b001c862b0299",
+    "status": "expected-outcome-reproduced",
+    "observations": 65732,
+    "unit": "65,732 cases match and two corruptions are rejected.",
+    "receipt_canonical_sha256": "9ea5d176278bdc6537baad270c052bb9fafe0433c24ea25c6604034139411569"
   },
   {
     "schema": 1,

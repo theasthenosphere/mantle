@@ -1,0 +1,11 @@
+{
+  "schema": 1,
+  "id": "tinyexpr-gcd-sigil",
+  "recorded_at": "20261231T105803Z",
+  "commit": "d2c0bd8ef018bf8c5f3d9ad7af65d27d98a74a8e",
+  "seed_sha256": "8496df30c6aee917f71a17cd4ddb761a73620c23d771c4fb118b001c862b0299",
+  "status": "expected-outcome-reproduced",
+  "observations": 65732,
+  "unit": "65,732 cases match and two corruptions are rejected.",
+  "receipt_canonical_sha256": "9ea5d176278bdc6537baad270c052bb9fafe0433c24ea25c6604034139411569"
+}

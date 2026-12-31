@@ -12,4 +12,5 @@ if __name__ == "__main__":
         "mantle_primitives.self_compiler.mom.tests.test_native_fallthrough",
         "mantle_primitives.self_compiler.mom.tests.test_native_start_constants",
         "mantle_primitives.self_compiler.mom.tests.test_xadd_register_lift",
+        "mantle_primitives.self_compiler.mom.tests.test_native_virtual_load_reuse",
     ])
