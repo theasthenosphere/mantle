@@ -10,7 +10,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from tools.probe_mantleos_compiled_console_guest import digest
 from tools.build_mantleos_pinned_kernel import COMPILER_SHA256, KERNEL_SHA256
-from ubeloer_primitives.self_compiler.mom.elf_lifter import parse_elf64
+from mantle_primitives.self_compiler.mom.elf_lifter import parse_elf64
 
 SOURCE = ROOT / "tools/fixtures/mantleos_fixed_dot.ub"
 SEED = ROOT / "ubeloer_primitives/self_compiler/bootstrap/seeds/rc2.seed"

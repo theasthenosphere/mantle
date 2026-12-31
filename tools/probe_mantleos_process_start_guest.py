@@ -14,8 +14,8 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from ubeloer_primitives.self_compiler.mom.elf_lifter import lift_elf64_to_mom, parse_elf64
-from ubeloer_primitives.self_compiler.mom.native_materialize import materialize_crate_to_elf64
+from mantle_primitives.self_compiler.mom.elf_lifter import lift_elf64_to_mom, parse_elf64
+from mantle_primitives.self_compiler.mom.native_materialize import materialize_crate_to_elf64
 
 SOURCE = """.global _start
 .type _start,@function

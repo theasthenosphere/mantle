@@ -400,8 +400,8 @@
       "git"
     ],
     "mantle": {
-      "commit": "9153ef1d56006df14352703404f9eed554789569",
-      "seed_path": "ubeloer_primitives/self_compiler/bootstrap/seeds/rc2.seed",
+      "commit": "268e8a79a582e04d525017193f6a663853723357",
+      "seed_path": "mantle_primitives/self_compiler/bootstrap/seeds/rc2.seed",
       "seed_sha256": "8496df30c6aee917f71a17cd4ddb761a73620c23d771c4fb118b001c862b0299"
     },
     "provenance": [
@@ -411,8 +411,8 @@
       }
     ],
     "implementation": {
-      "path": "ubeloer_primitives/self_compiler/mom/native_materialize.py",
-      "sha256": "99e9c199823e4a8a386c7ae2b981bc5b58adcf59d0d5be2b340bcc53c3fbf924"
+      "path": "mantle_primitives/self_compiler/mom/native_materialize.py",
+      "sha256": "0675e94b31bbccd34075411f8ddc1f049a52390c6e7e86927896aedf3bda7cf3"
     }
   },
   {
@@ -775,6 +775,37 @@
         "archive": "2026-12-23_cr02_b814a7f-regression.tar.xz",
         "sha256": "bbfcc6a9b3124ab921747b2f0a51ec533de35a383a7dc76056ea811ba6bee526",
         "kind": "Authored synthetic native fixtures; embedded mem.ub is source from owner project, retain upstream license review"
+      }
+    ]
+  },
+  {
+    "schema": 1,
+    "id": "onnx-fp16-classify",
+    "title": "ONNX Runtime binary16 classification",
+    "category": "native-ports",
+    "status": "runnable",
+    "claim": "Sigil classification, absolute value and negation match the upstream Float16Impl for every binary16 bit pattern.",
+    "limits": "Host bit operations only. Float conversion, comparisons, BFloat16 and device execution are outside this port.",
+    "expected": "65536 patterns with three matching output fields each.",
+    "expected_checks": 196608,
+    "mantle": {
+      "commit": "268e8a79a582e04d525017193f6a663853723357",
+      "seed_path": "mantle_primitives/self_compiler/bootstrap/seeds/rc2.seed",
+      "seed_sha256": "8496df30c6aee917f71a17cd4ddb761a73620c23d771c4fb118b001c862b0299"
+    },
+    "dependencies": [
+      "git",
+      "c++"
+    ],
+    "inputs": {
+      "onnx_source": "Clean or dirty Git checkout of microsoft/onnxruntime at the pinned commit; header read from Git objects."
+    },
+    "provenance": [
+      {
+        "upstream": "https://github.com/microsoft/onnxruntime/tree/2d924974ef147392ced8409d36bd6d2e7fcc8a74",
+        "file": "include/onnxruntime/core/session/onnxruntime_float16.h",
+        "sha256": "88b242845d25981633a0bbd1c148e273cf8bfb016ea3f57c4af41a06530f72b0",
+        "license": "MIT for the adapted classification methods; upstream header contains additional third-party conversion licenses."
       }
     ]
   },

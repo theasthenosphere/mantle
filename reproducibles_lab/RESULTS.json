@@ -199,6 +199,17 @@
   },
   {
     "schema": 1,
+    "id": "mom-function-layout",
+    "recorded_at": "20261231T093151Z",
+    "commit": "268e8a79a582e04d525017193f6a663853723357",
+    "seed_sha256": "8496df30c6aee917f71a17cd4ddb761a73620c23d771c4fb118b001c862b0299",
+    "status": "expected-outcome-reproduced",
+    "observations": 8,
+    "unit": "Eight fixture configurations pass native parity, layout and default byte-parity checks.",
+    "receipt_canonical_sha256": "015f2f7d9041aad7b69a9fb0a33d9f390aad06c5e0cdf58739c12c7531b23f57"
+  },
+  {
+    "schema": 1,
     "id": "mom-native-lift-overlap",
     "recorded_at": "20261229T041200Z",
     "commit": "11091c357bd4d8c6252a66b8469199e54676438a",
@@ -339,6 +350,17 @@
     "observations": 25,
     "unit": "24 compile/run rows match status and stdout, 1 unresolved bare memcpy 91. Original narrative improperly counted 24 total; archived CSV has 25.",
     "receipt_file_sha256": "2ca8dd2cc5eba6c9ced9b655d767f7ea5fc3c4968358f17f51cc0d18f4cc530c"
+  },
+  {
+    "schema": 1,
+    "id": "onnx-fp16-classify",
+    "recorded_at": "20261231T093150Z",
+    "commit": "268e8a79a582e04d525017193f6a663853723357",
+    "seed_sha256": "8496df30c6aee917f71a17cd4ddb761a73620c23d771c4fb118b001c862b0299",
+    "status": "expected-outcome-reproduced",
+    "observations": 196608,
+    "unit": "65536 patterns with three matching output fields each.",
+    "receipt_canonical_sha256": "fb7af1dd00089ac46f9662e89f4c108dad477bfa1f4b99b4c11f8022be0dbf51"
   },
   {
     "schema": 1,

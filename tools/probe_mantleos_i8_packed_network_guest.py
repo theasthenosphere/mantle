@@ -11,7 +11,7 @@ sys.path.insert(0, str(ROOT))
 from tools.build_mantleos_pinned_kernel import COMPILER_SHA256, KERNEL_SHA256
 from tools.probe_mantleos_compiled_console_guest import digest
 from tools.probe_mantleos_writev_guest import observed_chunks
-from ubeloer_primitives.self_compiler.mom.elf_lifter import parse_elf64
+from mantle_primitives.self_compiler.mom.elf_lifter import parse_elf64
 
 NATIVE = ROOT / "ubeloer_primitives/native_inference/inference.ub"
 SOURCE = ROOT / "tools/fixtures/mantleos_i8_packed_network.ub"

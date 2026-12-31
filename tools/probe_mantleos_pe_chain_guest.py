@@ -14,7 +14,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from ubeloer_primitives.self_compiler.mom.pe_lifter import build_minimal_pe32plus, parse_pe32plus
+from mantle_primitives.self_compiler.mom.pe_lifter import build_minimal_pe32plus, parse_pe32plus
 
 CASES = (0, 25, -20, 100)
 DATA_BASE = 0x04100000

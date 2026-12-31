@@ -12,7 +12,7 @@ import time
 # expansions, redirects, pipelines, arbitrary arguments and non-test commands.
 PROOF_COMMAND = re.compile(
     r"python3 (tools/test_[a-z0-9_]+\.py)"
-    r"( --compiler ubeloer_primitives/self_compiler/bootstrap/seeds/rc2\.seed)?"
+    r"( --compiler (?:mantle|ubeloer)_primitives/self_compiler/bootstrap/seeds/rc2\.seed)?"
 )
 
 
@@ -33,7 +33,7 @@ def proof_commands(text):
             raise ValueError(f"unsupported proof command: {line!r}")
         command = ["python3", match.group(1)]
         if match.group(2):
-            command.extend(["--compiler", "ubeloer_primitives/self_compiler/bootstrap/seeds/rc2.seed"])
+            command.extend(match.group(2).split())
         commands.append(command)
     raise ValueError("unterminated proof block")
 

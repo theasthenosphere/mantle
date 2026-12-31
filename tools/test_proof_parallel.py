@@ -36,6 +36,12 @@ class ProofParallelTests(unittest.TestCase):
         self.assertTrue(expected)
         self.assertEqual(actual, expected)
 
+    def test_parser_preserves_both_seed_paths(self):
+        for prefix in ("mantle", "ubeloer"):
+            path = f"{prefix}_primitives/self_compiler/bootstrap/seeds/rc2.seed"
+            self.assertEqual(proof_commands(f"proof)\npython3 tools/test_a.py --compiler {path}\n;;"),
+                             [["python3", "tools/test_a.py", "--compiler", path]])
+
     def test_parser_rejects_shell_and_ambiguous_blocks(self):
         for text in (
             "", "proof)\n;;", "proof)\npython3 tools/test_a.py",

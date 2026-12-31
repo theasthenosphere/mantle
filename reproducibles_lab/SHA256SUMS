@@ -1,11 +1,11 @@
 00fb65625cbd29eb624f7935b08bc5ba4d295886b72ee5c24952c40ae34dd92a  ./.gitignore
-6df7ee8374c341672e34171d0680fc371561382eae01304280d3f718fe5f69ce  ./CATALOG.json
-c8085555f22b912e265ebefdec907421b0ed0bb794b0b3d57d46aaccc49e3d6c  ./CATALOG.md
+7e3849f27766e1ecae43b9ff34ecd38adecbfe0d6535d0eaadce7953178fe5cb  ./CATALOG.json
+d1dd1aaecbf6e7efeda549e342a0ad5f4782e4aa8c7a719491a92c0cd8317435  ./CATALOG.md
 03bc3994155fd665cf97ec226e2aedc9d344d938cec80544e9797c56c999e65f  ./CONTRIBUTING.md
 b366f90d0a27c9f06f36127d5a24eea2f429931620cedc2831a49fe00c84f874  ./LICENSE-REVIEW.md
 03a0dca74cab60faae6c5cc68dec184d7da67e91e045996c5b9192f589f7890d  ./README.md
-00136e0f913339a568a54e76be98ad034e947a3fa6097b52049ae87f72949f6a  ./RESULTS.json
-f51a7c7a9cb4d79b118529bafc8c1f2474b7edb3cb7ae66ec0da3ca8269b5ba9  ./RESULTS.md
+1e3a45e7a27e1343c25f9fc288b1e6207514a48eadb8ffefda88b3f1e43df291  ./RESULTS.json
+38b465b971a278893b5c57639d1e8de4622d711a7a619d1e64f89cf913fe224c  ./RESULTS.md
 7570f0cd08a8cbf917443a7486f8b343c0b2a459683aaef1ba2bc05e9df05d0b  ./experiments/borrow-escape-appendix/manifest.json
 7eafea162f5dccecd011605c55a5b8c867c584fc22266f8806aeb3183e1f2c13  ./experiments/borrow-escape-appendix/run.py
 5fc1c830a6d6985b927f3558e3320a892d79ce6ebc118718010adbdfb6021592  ./experiments/checker-cache-20261228/manifest.json
@@ -86,7 +86,7 @@ e2980cc35031c20eb230c7ab73561ae9deb41bfff19e4089aed1738d69efc48b  ./experiments/
 a4b109c3464498b328bc95bfba41daba7a5c0b9bd41d05687b6a340043966ae9  ./experiments/mom-function-layout/README.md
 86d7499af78d8852ad3c9515ec236d1364c93e404d1c51503143ac9bc5eede63  ./experiments/mom-function-layout/base_parity.log
 6967bf42ea3112c3d10b35534d39cbf93f012c91e71bdcc9402d30bb2e91c226  ./experiments/mom-function-layout/base_parity.py
-22c203505202f61f95fb100d2784b4a61660652ccaa5abd0e461442e831b54c4  ./experiments/mom-function-layout/manifest.json
+6296e8fc18f5e81d7f6f4fc6869fdc93623f4c9a9b4b092f67c98a9b11859fac  ./experiments/mom-function-layout/manifest.json
 a37980f15214c0a884ff18e15b1451237fb1f8aada5544a46aae0895f27252d1  ./experiments/mom-function-layout/measure.log
 6c9632472f6e6a2b0e229c422627f7e4da1ee70cf1b0ea3a2f0389ea31447d43  ./experiments/mom-function-layout/measure.py
 f43040973a7b239ca66beec29cd4c42753e555ed8eb98e476eec417a99b3e3fb  ./experiments/mom-function-layout/run.py
@@ -231,6 +231,11 @@ e8eda98f33099654b298d3f3df235ce65066236344eb946e0bb31bf4810919f4  ./experiments/
 90bd2c9517747eab46c260d835e3c23a559898a75f338834290c873ef3f21bcb  ./experiments/native-pointer-memory-boundaries/probes/struct_layout.ub
 c0e2e6e6df1adc166a29e7765109871c6b2f94446b87a11e671491aa5aeb46f6  ./experiments/native-pointer-memory-boundaries/probes/zero.ub
 2ac2033ad816641a91fc1c93ceba817dcef19f5cfa023bd22be4cffaeeb5b768  ./experiments/native-pointer-memory-boundaries/run.py
+442fa67149ee124324ff32c3ee499205d1752eee4c8d21b36d39194494b20ddb  ./experiments/onnx-fp16-classify/README.md
+7491476fb4735989bcb357fc6808328694d7851ab4a965a687c8a4101ed6ac32  ./experiments/onnx-fp16-classify/classify.sigil
+29341d20158f8059ae4fd54d013cc8233fc7b2e1c80e519c063cc23cf75db57f  ./experiments/onnx-fp16-classify/manifest.json
+71ebc65d8907f5b1a00ff1d670993d27f07813f062678ca4f57891ee6b6410d1  ./experiments/onnx-fp16-classify/oracle.cc
+1f88032029c71f5400e822ddd92c0df070bea382c0af98ef71306b8ae66faeba  ./experiments/onnx-fp16-classify/run.py
 41e71230e865f6489710ca67c4f245f3dc4edd4f82b0ffa20cd8af1addc5f9cc  ./experiments/onnx-isfinite-host/README.md
 5c0319e65de647606342e42eb150af31a647b928b73b5d452ad618c45cca60cd  ./experiments/onnx-isfinite-host/check.py
 3b12a250fe80b7720b02a120ead202c0f86b73f2d3b4957037642b56aa6086fa  ./experiments/onnx-isfinite-host/finite.sigil
@@ -452,6 +457,7 @@ d2527916f0ae98abac3d8c4839346a4f5ac70751435dd112843a6354d6da25fa  ./results/fzf-
 2a95730fe7049c70366b8e4111dde3cff4e37448979a68bd2febef851e1cb453  ./results/jsmn-native-differential/20261229T041200Z-9d36ed311921.json
 9b9575b51b65da1b6de2425e5d066d6dac4fb50cd9e861e2f32e4fab71d37c73  ./results/mom-elf-pe-native-dropin/20261229T041200Z-d3e5a238adaf.json
 9abc0bc44d24d025f75db72c3d74c52150743e388600169635625583ec1f3fc0  ./results/mom-function-layout/20261231T091449Z-6bafb512f7be.json
+5c80566ee17ca21b5abcc284c523697b7322eb3657067b353b8c694ed31dbc1e  ./results/mom-function-layout/20261231T093151Z-015f2f7d9041.json
 28ac6e9f079461810bd7a8421128b59e90501a4764420ce8ed62b2d5dbe61bb0  ./results/mom-native-lift-overlap/20261229T041200Z-baaaee315aba.json
 5a8b4fb0c3d11e40683bb6297a3ce1dcfe1374e7f59f97ba2871a92a091706c4  ./results/mom-original-scan-memory-parity/20261229T041200Z-dd41d819b099.json
 de6c610d6d2b7c83e74ec6bfb4fcbbdc746cd318abc5844ce1d544c91015bb70  ./results/mom-pe32plus-and-dropin-cli/20261229T052800Z-f60ae2fdecc6.json
@@ -465,6 +471,7 @@ bf25c28e1956310c59708ec5b6884dd8436903b2b9d801f706a102f239e9a788  ./results/nati
 1dbc8ade9c3fcd05c0097087e835c713095c2a062f0caeed6bd92dc6f04b0fd0  ./results/native-module-capability-oracles/20261229T041200Z-da512bf4f3af.json
 ea23dd5de0293801a320d723d68af8097a869dff9e4421e54d947e131cfeee25  ./results/native-o3-compiler-comparison/20261229T190348Z-4bdf127b95ba.json
 01d12eb1bd51294b6385286d0e05b90abdb2275570ecbd11c647593c48fd3fda  ./results/native-pointer-memory-boundaries/20261229T041200Z-2ca8dd2cc5eb.json
+5ac11b39eb0b63647a233b336e1c91887aac763f07c782b7b219a5250881e544  ./results/onnx-fp16-classify/20261231T093150Z-fb7af1dd0008.json
 1f48629aa7f57c7268a25d9fa3bd82dc1099af469003024622f36a61b365a83e  ./results/onnx-isfinite-host/20261231T023939Z-22b510b7b22e.json
 f3d9148ce5520cdcf70a021a49d23331ad61bf977e7d9795b14b1517324245cf  ./results/opencode-anvil-check-current-vs-historical/20261229T104131Z-aaca635a8643.json
 01642012a81d5acd066df230ccd2c8f09d951644ffee52ef66ff58c29775d297  ./results/opencode-elf64-isa-tailcall-parity/20261229T104132Z-0aa214176c17.json

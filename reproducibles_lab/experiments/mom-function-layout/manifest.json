@@ -13,8 +13,8 @@
     "git"
   ],
   "mantle": {
-    "commit": "9153ef1d56006df14352703404f9eed554789569",
-    "seed_path": "ubeloer_primitives/self_compiler/bootstrap/seeds/rc2.seed",
+    "commit": "268e8a79a582e04d525017193f6a663853723357",
+    "seed_path": "mantle_primitives/self_compiler/bootstrap/seeds/rc2.seed",
     "seed_sha256": "8496df30c6aee917f71a17cd4ddb761a73620c23d771c4fb118b001c862b0299"
   },
   "provenance": [
@@ -24,7 +24,7 @@
     }
   ],
   "implementation": {
-    "path": "ubeloer_primitives/self_compiler/mom/native_materialize.py",
-    "sha256": "99e9c199823e4a8a386c7ae2b981bc5b58adcf59d0d5be2b340bcc53c3fbf924"
+    "path": "mantle_primitives/self_compiler/mom/native_materialize.py",
+    "sha256": "0675e94b31bbccd34075411f8ddc1f049a52390c6e7e86927896aedf3bda7cf3"
   }
 }

@@ -16,7 +16,7 @@ from build_mantleos_pinned_kernel import COMPILER_SHA256, KERNEL_SHA256
 from test_chain_finality_certificate import key, sign
 from test_native_modules import words
 from test_mantleos_binary_vertical import validate_elf_admission
-from ubeloer_primitives.self_compiler.mom.elf_lifter import parse_elf64
+from mantle_primitives.self_compiler.mom.elf_lifter import parse_elf64
 
 SOURCE = ROOT / "tools/fixtures/mantleos_chain_signed_guest.ub"
 SEED = ROOT / "ubeloer_primitives/self_compiler/bootstrap/seeds/rc2.seed"

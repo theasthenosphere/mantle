@@ -72,6 +72,7 @@ case "${1:-}" in
     python3 tools/test_elf_strip.py
     python3 tools/test_mantleos_dropin_guest.py
     python3 tools/test_mantleos_fat_exec.py
+    python3 tools/test_mantleos_chain_signed_guest.py
     python3 tools/test_mantleos_exit_group.py
     python3 tools/test_mantleos_write_sequence.py
     python3 tools/test_mantleos_writev.py

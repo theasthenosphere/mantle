@@ -15,7 +15,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from ubeloer_primitives.self_compiler.mom.elf_lifter import parse_elf64
+from mantle_primitives.self_compiler.mom.elf_lifter import parse_elf64
 
 SOURCE = """#include <stdint.h>
 int64_t os_dispatch(int64_t op, int64_t a, int64_t b) {

@@ -15,8 +15,8 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from ubeloer_primitives.self_compiler.mom.tests.test_dropin_runner import _compile_linux_elf_obj
-from ubeloer_primitives.self_compiler.mom.tests.test_pe_lifter import _compile_win64_c_to_pe
+from mantle_primitives.self_compiler.mom.tests.test_dropin_runner import _compile_linux_elf_obj
+from mantle_primitives.self_compiler.mom.tests.test_pe_lifter import _compile_win64_c_to_pe
 
 SOURCE = """#include <stdint.h>
 uint64_t signed_divrem(int64_t n, int64_t d) {

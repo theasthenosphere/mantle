@@ -266,6 +266,14 @@ Native tokenizer matches original MIT JSMN C token state and output under four p
 
 **Limits:** Finite 546 sequences per mode; tokenizer is not complete standards validator, no general C ABI or arbitrary fabricated parser state safety.
 
+### [ONNX Runtime binary16 classification](experiments/onnx-fp16-classify/manifest.json) — runnable
+
+Sigil classification, absolute value and negation match the upstream Float16Impl for every binary16 bit pattern.
+
+**Expected:** 65536 patterns with three matching output fields each.
+
+**Limits:** Host bit operations only. Float conversion, comparisons, BFloat16 and device execution are outside this port.
+
 ### [Native OpenCode-style JSON responses](experiments/opencode-native-json-responses/manifest.json) — runnable
 
 135 synthetic projected response JSON objects tokenize against original C JSMN and native eight-field extraction matches independent Python JSON.

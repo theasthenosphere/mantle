@@ -14,7 +14,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from ubeloer_primitives.self_compiler.mom.elf_lifter import parse_elf64
+from mantle_primitives.self_compiler.mom.elf_lifter import parse_elf64
 
 ARGV = [f"ARG{i}" + "a" * 56 + f"A{i:03}" for i in range(8)]
 ENV = [f"E{i}=x" + "b" * 56 + f"E{i:03}" for i in range(8)]

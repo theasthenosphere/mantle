@@ -9,7 +9,7 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from ubeloer_primitives.self_compiler.mom.elf_lifter import parse_elf64
+from mantle_primitives.self_compiler.mom.elf_lifter import parse_elf64
 from tools.probe_mantleos_compiled_console_guest import digest
 from tools.probe_mantleos_writev_guest import observed_chunks
 from tools.build_mantleos_pinned_kernel import build as rebuild_kernel

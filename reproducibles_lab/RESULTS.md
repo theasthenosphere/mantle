@@ -85,3 +85,11 @@ The pinned rMox C decoder and the Sigil port agree on all 256 byte inputs.
 Both deliberately corrupted outputs are rejected. The Linux MOM layout replay
 passed eight synthetic configurations, including default byte parity.
 Unaligned layout can reduce code padding. Runtime speed was not measured.
+
+
+## 2026-12-31 CT follow-up
+
+| Module | Observations | Status |
+|---|---:|---|
+| [onnx-fp16-classify](experiments/onnx-fp16-classify/manifest.json) | 196,608 fields over 65,536 patterns | Pinned upstream C++ differential passed |
+| [mom-function-layout](experiments/mom-function-layout/manifest.json) | 8 configurations | Native and default-byte parity passed on the current materializer |

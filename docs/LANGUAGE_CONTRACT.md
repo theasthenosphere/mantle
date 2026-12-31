@@ -7,8 +7,8 @@ The inventory gate checks the selected seed checksum, executable mode and ELF
 format against the supported contract.
 
 Contract version 1 covers the Linux x86-64 native seed selected by
-`ubeloer_primitives/self_compiler/tools/CURRENT_SEED`. The seed checksum is
-recorded beside the binary. The [language reference](../ubeloer_primitives/self_compiler/docs/LANGUAGE_REFERENCE.md)
+`mantle_primitives/self_compiler/tools/CURRENT_SEED`. The seed checksum is
+recorded beside the binary. The [language reference](../mantle_primitives/self_compiler/docs/LANGUAGE_REFERENCE.md)
 contains the detailed syntax and operator behavior.
 
 ## Values and comparisons

@@ -9,16 +9,23 @@
   "expected": "65536 patterns with three matching output fields each.",
   "expected_checks": 196608,
   "mantle": {
-    "commit": "1db09f51320929f6e189cbad716ac92b194e3a2e",
-    "seed_path": "ubeloer_primitives/self_compiler/bootstrap/seeds/rc2.seed",
+    "commit": "268e8a79a582e04d525017193f6a663853723357",
+    "seed_path": "mantle_primitives/self_compiler/bootstrap/seeds/rc2.seed",
     "seed_sha256": "8496df30c6aee917f71a17cd4ddb761a73620c23d771c4fb118b001c862b0299"
   },
-  "dependencies": ["git", "c++"],
-  "inputs": {"onnx_source": "Clean or dirty Git checkout of microsoft/onnxruntime at the pinned commit; header read from Git objects."},
-  "provenance": [{
-    "upstream": "https://github.com/microsoft/onnxruntime/tree/2d924974ef147392ced8409d36bd6d2e7fcc8a74",
-    "file": "include/onnxruntime/core/session/onnxruntime_float16.h",
-    "sha256": "88b242845d25981633a0bbd1c148e273cf8bfb016ea3f57c4af41a06530f72b0",
-    "license": "MIT for the adapted classification methods; upstream header contains additional third-party conversion licenses."
-  }]
+  "dependencies": [
+    "git",
+    "c++"
+  ],
+  "inputs": {
+    "onnx_source": "Clean or dirty Git checkout of microsoft/onnxruntime at the pinned commit; header read from Git objects."
+  },
+  "provenance": [
+    {
+      "upstream": "https://github.com/microsoft/onnxruntime/tree/2d924974ef147392ced8409d36bd6d2e7fcc8a74",
+      "file": "include/onnxruntime/core/session/onnxruntime_float16.h",
+      "sha256": "88b242845d25981633a0bbd1c148e273cf8bfb016ea3f57c4af41a06530f72b0",
+      "license": "MIT for the adapted classification methods; upstream header contains additional third-party conversion licenses."
+    }
+  ]
 }

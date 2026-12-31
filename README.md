@@ -109,7 +109,7 @@ The optional Python bootstrap lane is frozen.
 
 ## License
 
-UBELoER project code and documentation use Apache License 2.0.
+Mantle project code and documentation use Apache License 2.0.
 See LICENSE and NOTICE. Third-party material retains its own terms.
 
 ## Native and corpus checks

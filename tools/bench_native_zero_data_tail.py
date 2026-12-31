@@ -3,8 +3,8 @@ import hashlib
 import platform
 import sys
 
-from ubeloer_primitives.self_compiler.mom.native_materialize import materialize_crate_to_elf64
-from ubeloer_primitives.self_compiler.mom.tests.test_native_zero_data_tail import execute, loads, program
+from mantle_primitives.self_compiler.mom.native_materialize import materialize_crate_to_elf64
+from mantle_primitives.self_compiler.mom.tests.test_native_zero_data_tail import execute, loads, program
 
 
 def main():

@@ -40,7 +40,7 @@ megabytes of binary churn to every commit.
 
 ## Why this preserves default development and CI
 
-`tools/ubeloer_compile.py` selects `CURRENT_SEED` and verifies it against
+`tools/mantle_compile.py` selects `CURRENT_SEED` and verifies it against
 `SHA256SUMS`; it does not change. Because every published commit either keeps
 semantics unchanged or carries its matching milestone seed, the default
 `pytest tools ...`, `ci_check.sh inventory`, and `ci_check.sh proof` flows keep

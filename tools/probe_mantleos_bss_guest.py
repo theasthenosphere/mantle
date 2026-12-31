@@ -15,9 +15,9 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from ubeloer_primitives.self_compiler.mom.tests.test_dropin_runner import _compile_linux_elf_obj
-from ubeloer_primitives.self_compiler.mom.elf_lifter import parse_elf64
-from ubeloer_primitives.self_compiler.mom.pe_lifter import build_minimal_pe32plus, parse_pe32plus
+from mantle_primitives.self_compiler.mom.tests.test_dropin_runner import _compile_linux_elf_obj
+from mantle_primitives.self_compiler.mom.elf_lifter import parse_elf64
+from mantle_primitives.self_compiler.mom.pe_lifter import build_minimal_pe32plus, parse_pe32plus
 
 SOURCE = """#include <stdint.h>
 static volatile int64_t zero_cell;

@@ -5,7 +5,7 @@ from pathlib import Path
 import os
 import sys
 
-from ubeloer_compile import default_compiler, validate_linux_elf
+from mantle_compile import default_compiler, validate_linux_elf
 
 ROOT = Path(__file__).resolve().parents[1]
 

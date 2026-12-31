@@ -18,7 +18,7 @@ else:
     from probe_mantleos_write_bound_guest import validate_input
     from probe_mantleos_write_rejection_guest import bytes_at_va
 
-from ubeloer_primitives.self_compiler.mom.linux_writev import WRITEV_BODY
+from mantle_primitives.self_compiler.mom.linux_writev import WRITEV_BODY
 
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = """.global _start

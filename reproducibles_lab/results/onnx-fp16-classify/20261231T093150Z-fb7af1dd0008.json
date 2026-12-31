@@ -1,0 +1,11 @@
+{
+  "schema": 1,
+  "id": "onnx-fp16-classify",
+  "recorded_at": "20261231T093150Z",
+  "commit": "268e8a79a582e04d525017193f6a663853723357",
+  "seed_sha256": "8496df30c6aee917f71a17cd4ddb761a73620c23d771c4fb118b001c862b0299",
+  "status": "expected-outcome-reproduced",
+  "observations": 196608,
+  "unit": "65536 patterns with three matching output fields each.",
+  "receipt_canonical_sha256": "fb7af1dd00089ac46f9662e89f4c108dad477bfa1f4b99b4c11f8022be0dbf51"
+}

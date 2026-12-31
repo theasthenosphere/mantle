@@ -48,15 +48,15 @@ for _p in (str(REPO_ROOT), str(TOOLS_DIR)):
     if _p not in sys.path:
         sys.path.insert(0, _p)
 
-from ubeloer_compile import validate_linux_elf
-from ubeloer_primitives.self_compiler.mom.dropin_runner import (
+from mantle_compile import validate_linux_elf
+from mantle_primitives.self_compiler.mom.dropin_runner import (
     DropinError,
     detect_binary_format,
     lift_dropin_binary,
     run_dropin_binary,
 )
-from ubeloer_primitives.self_compiler.mom.native_dropin import materialize_dropin_binary
-from ubeloer_primitives.self_compiler.mom.native_materialize import (
+from mantle_primitives.self_compiler.mom.native_dropin import materialize_dropin_binary
+from mantle_primitives.self_compiler.mom.native_materialize import (
     MANTLEOS_CODE_VADDR,
     MANTLEOS_LOAD_LIMIT,
     MANTLEOS_UBMETA_NOTE,

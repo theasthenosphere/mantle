@@ -24,7 +24,7 @@ from tools.test_mantleos_binary_vertical import (
     QMP, evaluate_guest_evidence, guest_run_done, shell_liveness_challenge,
     validate_elf_admission, verify_os_inputs, wait_for, wait_for_kernel_resume,
 )
-from ubeloer_primitives.self_compiler.mom.elf_lifter import parse_elf64
+from mantle_primitives.self_compiler.mom.elf_lifter import parse_elf64
 
 SEED = ROOT / "ubeloer_primitives/self_compiler/bootstrap/seeds/rc2.seed"
 SOURCE = ROOT / "ubeloer_primitives/native_inference/inference.ub"

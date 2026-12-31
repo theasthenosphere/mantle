@@ -29,8 +29,8 @@ if str(ROOT) not in sys.path:
 if str(Path(__file__).resolve().parent) not in sys.path:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from ubeloer_compile import default_compiler
-from ubeloer_primitives.self_compiler.mom import MicroopInterpreter, lift_elf64_to_mom
+from mantle_compile import default_compiler
+from mantle_primitives.self_compiler.mom import MicroopInterpreter, lift_elf64_to_mom
 
 
 def _elf_text_size(obj_bytes: bytes) -> int:

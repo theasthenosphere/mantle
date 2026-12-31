@@ -41,7 +41,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(Path(__file__).resolve().parent) not in sys.path:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from ubeloer_compile import default_compiler
+from mantle_compile import default_compiler
 
 CACHE_SCHEMA_VERSION = 3
 DEFAULT_CACHE_DIR = ROOT / ".anvil_cache"
@@ -807,7 +807,7 @@ def check_sources(
 
     if bundle_mode:
         if dirty_files:
-            from ubeloer_primitives.self_compiler.tools.bundle_sources import collect_bundle
+            from mantle_primitives.self_compiler.tools.bundle_sources import collect_bundle
             with tempfile.TemporaryDirectory(prefix="anvil-check-self-") as td:
                 bundle_out = Path(td) / "compiler_check.ub"
                 subprocess.run(
@@ -903,7 +903,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     compiler = args.compiler.resolve() if args.compiler else default_compiler()
     if args.self_compiler:
         sys.path.insert(0, str(ROOT))
-        from ubeloer_primitives.self_compiler.tools.bundle_sources import collect_bundle
+        from mantle_primitives.self_compiler.tools.bundle_sources import collect_bundle
         sources = collect_bundle()
         cache_file = args.cache_dir / "self_compiler_check_cache.json"
         rel_root = ROOT

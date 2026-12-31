@@ -52,6 +52,20 @@ assert importlib.import_module('ubeloer_primitives') is importlib.import_module(
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertIn("--relocatable", result.stdout)
 
+    def test_compiler_and_build_entry_points(self):
+        for name in ("compile", "build"):
+            for prefix in ("mantle", "anvil", "ubeloer"):
+                with self.subTest(name=name, prefix=prefix):
+                    result = self.run_python(ROOT / "tools" / f"{prefix}_{name}.py", "--help")
+                    self.assertEqual(result.returncode, 0, result.stderr)
+        result = self.run_python("-c", """
+import tools.mantle_compile as compiler, tools.ubeloer_compile as legacy_compiler
+import tools.mantle_build as builder, tools.ubeloer_build as legacy_builder
+assert compiler is legacy_compiler and builder is legacy_builder
+assert builder.mantle_compile is compiler
+""")
+        self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_non_python_assets_have_legacy_paths(self):
         relative = Path("self_compiler/bootstrap/seeds/rc2.seed")
         self.assertEqual(

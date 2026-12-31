@@ -13,7 +13,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from ubeloer_primitives.self_compiler.mom.pe_lifter import parse_pe32plus
+from mantle_primitives.self_compiler.mom.pe_lifter import parse_pe32plus
 
 SOURCE = """typedef long long i64;
 i64 named_add(i64 a, i64 b) { return a + b; }
