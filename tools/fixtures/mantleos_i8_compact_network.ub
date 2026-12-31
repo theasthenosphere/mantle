@@ -1,0 +1,56 @@
+// 4-3-3 compact model, 32 bytes: version A2, FNV-1a-32, three
+// 4-weight+bias rows, then three 3-weight+bias rows.
+fn i8_compact_row(row: u64, w0: u64, w1: u64, w2: u64, w3: u64) -> u64 {
+    let mut out: u64 = 0u64;
+    let mut j: u64 = 0u64;
+    while j < 5u64 {
+        if row < 3u64 {
+            let b = i8_blob_byte(5u64 + row * 5u64 + j, w0, w1, w2, w3, 0u64);
+            out = out | (b << (j * 8u64));
+        } else {
+            if j < 4u64 {
+                let b = i8_blob_byte(20u64 + (row - 3u64) * 4u64 + j, w0, w1, w2, w3, 0u64);
+                if j == 3u64 { out = out | (b << 32u64); }
+                else { out = out | (b << (j * 8u64)); }
+            }
+        }
+        j = j + 1u64;
+    }
+    out
+}
+
+pub fn infer_i8_compact_network4(features: u64, w0: u64, w1: u64, w2: u64, w3: u64, w4: u64) -> i64 {
+    if w4 != 0u64 || (w0 & 255u64) != 162u64 || features > 4294967295u64 { return 255; }
+    let expected: u64 = (w0 >> 8u64) & 4294967295u64;
+    let mut hash: u64 = 2166136261u64;
+    let mut i: u64 = 5u64;
+    while i < 32u64 {
+        hash = ((hash ^ i8_blob_byte(i, w0, w1, w2, w3, 0u64)) * 16777619u64) & 4294967295u64;
+        i = i + 1u64;
+    }
+    if hash != expected { return 255; }
+    let a: i64 = i8_model_feature(features, 0u64);
+    let b: i64 = i8_model_feature(features, 1u64);
+    let c: i64 = i8_model_feature(features, 2u64);
+    let d: i64 = i8_model_feature(features, 3u64);
+    if a < -15 || a > 15 || b < -15 || b > 15 ||
+       c < -15 || c > 15 || d < -15 || d > 15 { return 255; }
+    let mut h0: i64 = i8_model_eval(a, b, c, d, i8_compact_row(0u64, w0, w1, w2, w3));
+    let mut h1: i64 = i8_model_eval(a, b, c, d, i8_compact_row(1u64, w0, w1, w2, w3));
+    let mut h2: i64 = i8_model_eval(a, b, c, d, i8_compact_row(2u64, w0, w1, w2, w3));
+    if h0 < 0 { h0 = 0; }
+    if h1 < 0 { h1 = 0; }
+    if h2 < 0 { h2 = 0; }
+    h0 = h0 / 2; h1 = h1 / 2; h2 = h2 / 2;
+    if h0 > 31 { h0 = 31; }
+    if h1 > 31 { h1 = 31; }
+    if h2 > 31 { h2 = 31; }
+    let s0: i64 = i8_model_eval(h0, h1, h2, 0, i8_compact_row(3u64, w0, w1, w2, w3));
+    let s1: i64 = i8_model_eval(h0, h1, h2, 0, i8_compact_row(4u64, w0, w1, w2, w3));
+    let s2: i64 = i8_model_eval(h0, h1, h2, 0, i8_compact_row(5u64, w0, w1, w2, w3));
+    let mut winner: i64 = 0;
+    let mut best: i64 = s0;
+    if s1 > best { winner = 1; best = s1; }
+    if s2 > best { winner = 2; }
+    winner + 4 * (s0 + 16384) + 131072 * (s1 + 16384) + 4294967296 * (s2 + 16384)
+}
