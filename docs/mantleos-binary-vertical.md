@@ -2391,3 +2391,27 @@ The native test checks all 2,401 bounded inputs against a pairwise-difference
 oracle. Guest boots cover selected correlations and rejections. This returns
 exact terms for three paired observations, without computing a floating-point
 square root or supporting arbitrary window lengths.
+
+### Executing files from the guest FAT32 disk
+
+`tools/probe_mantleos_fat_exec_guest.py` compiles the Mantle signal statistics
+fixture with the pinned Anvil seed and materializes two ELF executables with
+different bounded inputs. It places both files on a FAT32 disk and reads them
+back to verify their hashes. QEMU boots the pinned v22k kernel with the disk
+attached and no SIDE initrd. The guest shell mounts it with `fatinit` and
+launches each file with `run <8.3 name>` in the same boot.
+
+Each launch requires the named shell command, the exact eight output bytes
+from the independent host oracle, the admitted entry and expected exit code,
+a return to kernel privilege, and a fresh shell challenge. The probe records
+the disk, ELF, source, compiler and kernel hashes and serial evidence. Keyboard
+IRQ diagnostics and heartbeat characters are accepted only outside the raw
+payload. A guest fault fails the probe.
+
+Run `python3 tools/probe_mantleos_fat_exec_guest.py --os-root <os> --kernel
+<kernel.elf> --out <new-directory>`. The external kernel must match the pinned
+hash documented by `tools/build_mantleos_pinned_kernel.py`. The host needs
+QEMU, `mkfs.vfat`, `mcopy` and `objcopy`. This exercises the existing
+read and launch path for root directory 8.3 files. It does not establish
+general filesystem write support, argument passing through the shell, process
+concurrency, or a new kernel build.

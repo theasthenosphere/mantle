@@ -1,0 +1,195 @@
+#!/usr/bin/env python3
+"""Load and execute two compiled Mantle programs from a guest FAT32 disk."""
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import signal
+import subprocess
+import sys
+import time
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+from tools.build_mantleos_pinned_kernel import COMPILER_SHA256, KERNEL_SHA256
+from tools.probe_mantleos_signal_stats_guest import SOURCE, SEED, check_extracted, oracle
+from tools.probe_mantleos_respawn_guest import validate_output_path
+from tools.probe_mantleos_compiled_console_guest import digest
+from tools.test_mantleos_binary_vertical import (
+    QMP, evaluate_guest_evidence, guest_run_done, materialize_guest_input,
+    shell_liveness_challenge, validate_elf_admission, verify_os_inputs,
+    wait_for, wait_for_kernel_resume,
+)
+
+CASES = (("app.elf", (1, -2, 3, 0)), ("alt.elf", (-3, 3, -2, 2)))
+
+
+def launch_evidence(tail, filename, payload, entry):
+    """Attribute exactly one fresh exit and exact payload to the named run."""
+    launch = b"\n> run " + filename.encode("ascii") + b"\n"
+    if tail.count(launch) != 1:
+        return False
+    _, _, rest = tail.partition(launch)
+    output, marker, _ = rest.partition(b"SP E=")
+    if not marker or re.fullmatch(rb"[.!]*" + re.escape(payload) + rb"[.!]*", output) is None:
+        return False
+    flat = tail.replace(b".", b"").replace(b"!", b"")
+    if len(re.findall(rb"SP E=[0-9A-Fa-f]+ X=[0-9A-Fa-f]+ K=1", flat)) != 1:
+        return False
+    result = evaluate_guest_evidence(b"", tail, payload, int.from_bytes(payload, "little") & 0xffffffff, entry)
+    return bool(result["passed"])
+
+
+def wait_for_shell(proc, serial):
+    # The pinned kernel runs boot diagnostics before entering its interactive
+    # shell when no SIDE initrd is supplied. Wait for its prompt to settle.
+    last = b""
+    changed = time.monotonic()
+
+    def ready(data):
+        nonlocal last, changed
+        meaningful = data.translate(None, b".! ")
+        if meaningful != last:
+            last, changed = meaningful, time.monotonic()
+        return (len(data) > 1500 and b"RDY>" in meaningful
+                and meaningful.rfind(b"RDY>") > meaningful.rfind(b"\n> ")
+                and time.monotonic() - changed >= 2)
+
+    return wait_for(proc, serial, ready, 90, "interactive kernel shell")
+
+
+def run(out, os_root, kernel):
+    validate_output_path(out)
+    out.mkdir(parents=True, exist_ok=False)
+    report = {"passed": False, "commands": [], "launches": []}
+    proc = client = err = None
+    try:
+        report.update(kernel_sha256=digest(kernel), compiler_sha256=digest(SEED), source_sha256=digest(SOURCE))
+        if report["kernel_sha256"] != KERNEL_SHA256 or report["compiler_sha256"] != COMPILER_SHA256:
+            raise ValueError("kernel or compiler differs from pinned build")
+        report["kernel_inputs_manifest"], _ = verify_os_inputs(os_root)
+
+        def command(argv, name):
+            report["commands"].append(argv)
+            with (out / name).open("wb") as log:
+                subprocess.run(argv, cwd=ROOT, stdout=log, stderr=subprocess.STDOUT, check=True, timeout=180)
+
+        compiled, extracted = out / "compiled.elf", out / "signal_stats4.elf"
+        command([sys.executable, "tools/anvil_compile.py", str(SOURCE), "-o", str(compiled),
+                 "--compiler", str(SEED)], "compile.log")
+        command(["objcopy", "--only-section=.text", "--strip-symbol=_start",
+                 "--strip-symbol=main", str(compiled), str(extracted)], "extract.log")
+        check_extracted(extracted)
+        report.update(compiled_sha256=digest(compiled), extracted_sha256=digest(extracted))
+        image = out / "disk.img"
+        with image.open("xb") as f:
+            f.truncate(64 * 1024 * 1024)
+        command(["mkfs.vfat", "-F", "32", str(image)], "mkfs.log")
+        prepared = []
+        for filename, values in CASES:
+            directory = out / filename.split(".")[0]
+            directory.mkdir()
+            artifact, provenance = materialize_guest_input(
+                extracted, "signal_stats4", [str(v) for v in values], "0x04100000", directory)
+            if artifact is None or provenance["input_sha256"] != report["extracted_sha256"]:
+                raise ValueError("materialization failed or input changed")
+            entry = validate_elf_admission(artifact.read_bytes())["entry"]
+            command(["mcopy", "-i", str(image), str(artifact), "::" + filename.upper()],
+                    filename + "-copy.log")
+            copied = directory / "readback.elf"
+            command(["mcopy", "-i", str(image), "::" + filename.upper(), str(copied)],
+                    filename + "-readback.log")
+            if digest(copied) != digest(artifact):
+                raise ValueError("FAT file differs from materialized ELF")
+            prepared.append((filename, values, artifact, copied, int(entry)))
+        report["disk_sha256"] = digest(image)
+        serial, sock = out / "serial.log", out / "q.sock"
+        kvm = os.access("/dev/kvm", os.W_OK)
+        cmd = ["qemu-system-x86_64", "-machine", "q35", "-accel", "kvm" if kvm else "tcg",
+               "-cpu", "Skylake-Client" if kvm else "qemu64", "-m", "512", "-display", "none",
+               "-vga", "std", "-no-reboot", "-kernel", str(kernel),
+               "-drive", f"id=d0,file={image},if=none,format=raw",
+               "-device", "ide-hd,drive=d0,bus=ide.0", "-serial", f"file:{serial}",
+               "-qmp", f"unix:{sock},server=on,wait=off"]
+        report["qemu_command"] = cmd
+        err = (out / "qemu.err").open("wb")
+        proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=err, start_new_session=True)
+        wait_for_shell(proc, serial)
+        client = QMP(sock)
+        client.key("f9")
+        ok, nonce, _, _ = shell_liveness_challenge(client, serial, 20)
+        if not ok:
+            raise ValueError("initial shell challenge failed")
+        before = serial.stat().st_size
+        client.type_text("fatinit")
+        data = wait_for(proc, serial, lambda b: b"FA OK" in b[before:] or b"FA ER" in b[before:],
+                        30, "FAT mount")
+        if b"\n> fatinit\n" not in data[before:] or b"FA OK" not in data[before:]:
+            raise ValueError("FAT mount failed")
+        report["mount_challenge_nonce"] = nonce
+        for filename, values, artifact, copied, entry in prepared:
+            ok, _, _, _ = shell_liveness_challenge(client, serial, 20)
+            if not ok:
+                raise ValueError("shell challenge after mount or previous launch failed")
+            before = serial.stat().st_size
+            client.type_text("run " + filename)
+            data = wait_for(proc, serial, lambda b: guest_run_done(b[before:]), 30, "disk guest exit")
+            payload = oracle(values).to_bytes(8, "little")
+            if not launch_evidence(data[before:], filename, payload, entry):
+                raise ValueError(f"disk guest evidence failed for {filename}")
+            resumed, state, error = wait_for_kernel_resume(client, 5)
+            if not resumed:
+                raise ValueError(f"kernel did not resume: {error}")
+            ok, nonce, _, challenge = shell_liveness_challenge(client, serial, 20)
+            if not ok:
+                raise ValueError("shell challenge after guest failed")
+            final = serial.read_bytes()[before:]
+            if not launch_evidence(final, filename, payload, entry):
+                raise ValueError("late guest evidence mismatch")
+            report["launches"].append({"file": filename, "inputs": values, "entry": entry,
+                                       "payload_hex": payload.hex(), "elf_sha256": digest(artifact),
+                                       "readback_sha256": digest(copied), "serial_before": before,
+                                       "serial_sha256": hashlib.sha256(final).hexdigest(),
+                                       "kernel_state": state, "challenge_nonce": nonce,
+                                       "challenge_state": challenge})
+        if b"F V=" in serial.read_bytes():
+            raise ValueError("kernel fault observed during boot or execution")
+        if digest(image) != report["disk_sha256"] or digest(kernel) != KERNEL_SHA256:
+            raise ValueError("disk or kernel changed during execution")
+        if digest(SOURCE) != report["source_sha256"] or digest(SEED) != COMPILER_SHA256:
+            raise ValueError("compiler inputs changed during execution")
+        report["passed"] = True
+    except (OSError, ValueError, KeyError, RuntimeError, subprocess.SubprocessError) as exc:
+        report["error"] = str(exc)
+    finally:
+        if client is not None:
+            client.close()
+        if proc is not None and proc.poll() is None:
+            try:
+                os.killpg(proc.pid, signal.SIGTERM)
+                proc.wait(timeout=5)
+            except ProcessLookupError:
+                pass
+            except subprocess.TimeoutExpired:
+                os.killpg(proc.pid, signal.SIGKILL)
+                proc.wait(timeout=5)
+        if err is not None:
+            err.close()
+        (out / "probe-report.json").write_text(json.dumps(report, indent=2, sort_keys=True) + "\n")
+    return report
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    for name in ("os-root", "kernel", "out"):
+        parser.add_argument("--" + name, required=True, type=Path)
+    args = parser.parse_args()
+    report = run(args.out.resolve(), args.os_root.resolve(), args.kernel.resolve())
+    print(json.dumps({"passed": report["passed"], "error": report.get("error")}, indent=2))
+    return 0 if report["passed"] else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
