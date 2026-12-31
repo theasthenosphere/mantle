@@ -65,6 +65,7 @@ case "${1:-}" in
     python3 tools/test_mom_string_pool.py
     python3 tools/test_mom_movbe.py
     python3 tools/test_mom_crc32.py
+    python3 tools/test_mom_neg_flags.py
     python3 tools/test_mom_cbw_cwd.py
     python3 tools/test_mom_popcnt16.py
     python3 tools/test_elf_strip.py
