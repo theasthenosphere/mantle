@@ -1281,3 +1281,20 @@ pub fn infer_i8_blob_network4(features: u64, blob: &Vec<u8>) -> i64 {
     infer_i8_checked_network4(features, w0, w1, w2, w3, w4)
 }
 // End byte-vector model loader.
+
+// Verify the complete 40-byte model against a caller-trusted SHA-256 digest
+// before decoding or executing it. Digest words use SHA-256's big-endian
+// order. Trust in the expected digest must be established by the caller.
+pub fn infer_i8_trusted_network4(features: u64, blob: &Vec<u8>, trusted: &[u32; 8]) -> i64 {
+    if blob.len() != 40 { return 255; }
+    let actual: [u32; 8] = native_ledger::sha256(blob);
+    let mut difference: u32 = 0u32;
+    let mut i: usize = 0;
+    while i < 8 {
+        difference = difference | (actual[i] ^ trusted[i]);
+        i = i + 1;
+    }
+    if difference != 0u32 { return 255; }
+    infer_i8_blob_network4(features, blob)
+}
+// End caller-trusted model verification.
