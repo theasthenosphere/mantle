@@ -1,0 +1,28 @@
+// Replay the bytes read from FAT, checking the complete caller-visible state.
+fn chain_fat_guest(bad: u64, wire: &Vec<u8>, registry: &Vec<u8>,
+                   initial: &[u32; 8], expected: &[u32; 8]) -> bool {
+    let mut balances: Vec<u64> = Vec::new();
+    balances.push(100); balances.push(0); balances.push(0);
+    let mut nonces: Vec<u64> = Vec::new();
+    nonces.push(0); nonces.push(0); nonces.push(0);
+    let mut head: [u32; 8] = [0u32; 8];
+    let mut i: usize = 0;
+    while i < 8 { head[i] = initial[i]; i = i + 1; }
+    let target: [u32; 8] = [4294967295u32; 8];
+    match native_chain::chain_replay_ed25519(&mut balances, &mut nonces, &mut head,
+        77, 0, 100, &target, registry, wire) {
+        Some(meta) => {
+            bad == 0 && meta[0] == 1 && meta[1] == 101 &&
+            balances.len() == 3 && nonces.len() == 3 &&
+            balances[0] == 75 && balances[1] == 25 && balances[2] == 0 &&
+            nonces[0] == 1 && nonces[1] == 0 && nonces[2] == 0 &&
+            native_ledger::ledger_equal(&head, expected)
+        },
+        None => {
+            bad != 0 && balances.len() == 3 && nonces.len() == 3 &&
+            balances[0] == 100 && balances[1] == 0 && balances[2] == 0 &&
+            nonces[0] == 0 && nonces[1] == 0 && nonces[2] == 0 &&
+            native_ledger::ledger_equal(&head, initial)
+        },
+    }
+}
