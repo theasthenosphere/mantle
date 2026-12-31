@@ -1,0 +1,11 @@
+{
+  "schema": 1,
+  "id": "mom-function-layout",
+  "recorded_at": "20261231T105959Z",
+  "commit": "9624e3d618f5b08c1314dd4119500e608a681f22",
+  "seed_sha256": "8496df30c6aee917f71a17cd4ddb761a73620c23d771c4fb118b001c862b0299",
+  "status": "expected-outcome-reproduced",
+  "observations": 8,
+  "unit": "Eight fixture configurations pass native parity, layout and default byte-parity checks.",
+  "receipt_canonical_sha256": "eea20cade468344e0a0b25284fc0d84fef8b3052e6b71539dbfd6dd29f1ad035"
+}

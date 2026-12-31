@@ -13,7 +13,7 @@
     "git"
   ],
   "mantle": {
-    "commit": "517da6beb37a5586525f35b5c7966ea5081f10a1",
+    "commit": "9624e3d618f5b08c1314dd4119500e608a681f22",
     "seed_path": "mantle_primitives/self_compiler/bootstrap/seeds/rc2.seed",
     "seed_sha256": "8496df30c6aee917f71a17cd4ddb761a73620c23d771c4fb118b001c862b0299"
   },
@@ -25,6 +25,6 @@
   ],
   "implementation": {
     "path": "mantle_primitives/self_compiler/mom/native_materialize.py",
-    "sha256": "1a4b3b4bcd328cc6335a98c556c5196beaa7c568941561f4ccea1cd52fbe4a8a"
+    "sha256": "db3305d2ad2469af7638f46a1a9e7e594a70c71c5d6e8c551f885180faaeb16a"
   }
 }
