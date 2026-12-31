@@ -3261,7 +3261,7 @@ uint64_t atomic_ops_kernel(uint64_t init64, uint64_t delta64, uint64_t exp64, ui
             ("non_gpr_src", [Microop(MicroopKind.ATOMIC_STORE, [mem0, Operand.imm(1), Operand.imm(8)]), Microop(MicroopKind.RET, [])], "Expected GPR operand"),
             ("non_imm_width", [Microop(MicroopKind.ATOMIC_FADD, [mem0, rsi, rax]), Microop(MicroopKind.RET, [])], "width operand must be imm"),
             ("width_1", [Microop(MicroopKind.ATOMIC_STORE, [mem0, rsi, Operand.imm(1)]), Microop(MicroopKind.RET, [])], "unsupported ATOMIC_STORE width"),
-            ("width_2", [Microop(MicroopKind.ATOMIC_FADD, [mem0, rsi, Operand.imm(2)]), Microop(MicroopKind.RET, [])], "unsupported ATOMIC_FADD width"),
+            ("width_3", [Microop(MicroopKind.ATOMIC_FADD, [mem0, rsi, Operand.imm(3)]), Microop(MicroopKind.RET, [])], "unsupported ATOMIC_FADD width"),
             ("width_16", [Microop(MicroopKind.ATOMIC_CAS, [mem0, rsi, Operand.imm(16)]), Microop(MicroopKind.RET, [])], "unsupported ATOMIC_CAS width"),
             ("disp_oob", [Microop(MicroopKind.ATOMIC_CAS, [Operand.mem(PhysReg(RegClass.GPR, 7), 1 << 32), rsi, Operand.imm(8)]), Microop(MicroopKind.RET, [])], "out of 32-bit signed range"),
         ]

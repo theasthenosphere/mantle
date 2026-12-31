@@ -482,13 +482,12 @@ class MicroopInterpreter:
                 src = self._resolve_reg(ops[1])
                 width_bytes = ops[2].value if len(ops) >= 3 and ops[2].tag == "imm" else 8
                 src_val = self._read_gpr(src)
-                if width_bytes == 4:
-                    old = self._read_mem32(addr)
-                    self._write_mem32(addr, src_val)
+                old = self._read_mem_width(addr, width_bytes)
+                self._write_mem_width(addr, width_bytes, src_val)
+                if width_bytes == 2:
+                    self._write_gpr(src, (src_val & ~0xFFFF) | old)
                 else:
-                    old = self._read_mem(addr)
-                    self._write_mem(addr, src_val)
-                self._write_gpr(src, old)
+                    self._write_gpr(src, old)
             return None
 
         # What: Atomic fetch-add (`xadd [mem], src`): mem += src, old memory -> src.
@@ -502,16 +501,15 @@ class MicroopInterpreter:
                 mask = (1 << bits) - 1
                 sign_bit = 1 << (bits - 1)
                 src_val = self._read_gpr(src)
-                old = (self._read_mem32(addr) if width_bytes == 4
-                       else self._read_mem(addr)) & mask
+                old = self._read_mem_width(addr, width_bytes) & mask
                 addend = src_val & mask
                 full = old + addend
                 result = full & mask
-                if width_bytes == 4:
-                    self._write_mem32(addr, result)
+                self._write_mem_width(addr, width_bytes, result)
+                if width_bytes == 2:
+                    self._write_gpr(src, (src_val & ~mask) | old)
                 else:
-                    self._write_mem(addr, result)
-                self._write_gpr(src, old)
+                    self._write_gpr(src, old)
                 # XADD sets the same arithmetic flags as ADD at the operand width.
                 sign = (result & sign_bit) != 0
                 overflow = ((~(old ^ addend) & (old ^ result) & sign_bit) != 0)
@@ -533,15 +531,9 @@ class MicroopInterpreter:
                 mask = (1 << bits) - 1
                 sign_bit = 1 << (bits - 1)
                 expected = self._read_gpr(RAX) & mask
-                if width == 4:
-                    old = self._read_mem32(addr)
-                else:
-                    old = self._read_mem(addr) & mask
+                old = self._read_mem_width(addr, width) & mask
                 if expected == old:
-                    if width == 4:
-                        self._write_mem32(addr, self._read_gpr(src))
-                    else:
-                        self._write_mem(addr, self._read_gpr(src))
+                    self._write_mem_width(addr, width, self._read_gpr(src))
                     self._flags_zero = True
                     self._flags_sign = False
                     self._flags_less = False
@@ -549,7 +541,10 @@ class MicroopInterpreter:
                 else:
                     # Failure loads memory into RAX (zero-extended for 32-bit) and
                     # sets flags from the expected - memory subtraction.
-                    self._write_gpr(RAX, old)
+                    if width == 2:
+                        self._write_gpr(RAX, (self._read_gpr(RAX) & ~mask) | old)
+                    else:
+                        self._write_gpr(RAX, old)
                     ea = expected - (1 << bits) if expected >= sign_bit else expected
                     eb = old - (1 << bits) if old >= sign_bit else old
                     self._flags_zero = False

@@ -2524,6 +2524,32 @@ def lift_function_bytes(
                 f"{fn_name}+0x{insn_off:x}: unsupported prefix on Win64 66 0xA9 TEST AX fail-closed"
             )
 
+        # Word-sized memory atomics. Register forms and other prefixes remain
+        # outside this bounded decoder.
+        word_atomic = (op == 0x87 or
+                       (op == 0x0F and pos < n and code[pos] in (0xB1, 0xC1)))
+        if has_66 and word_atomic:
+            if (target is not Target.X86_64Linux or n_66 != 1 or rex_w or has_2e
+                    or has_fs or has_gs or has_f2 or has_f3):
+                raise ElfLiftError(f"{fn_name}+0x{insn_off:x}: unsupported word atomic prefix/target fail-closed")
+            kind = MicroopKind.ATOMIC_STORE
+            if op == 0x0F:
+                kind = MicroopKind.ATOMIC_CAS if code[pos] == 0xB1 else MicroopKind.ATOMIC_FADD
+                pos += 1
+            if pos >= n:
+                raise ElfLiftError(f"{fn_name}+0x{insn_off:x}: truncated word atomic ModRM")
+            modrm = code[pos]
+            pos += 1
+            mod, reg_f, rm = (modrm >> 6) & 3, (modrm >> 3) & 7, modrm & 7
+            if mod == 3:
+                raise ElfLiftError(f"{fn_name}+0x{insn_off:x}: word atomic requires memory fail-closed")
+            base, index, scale, disp, pos = _decode_mem(pos, mod, rm, rex_b, rex_x, insn_off)
+            eff_base, eff_disp = _emit_mem_addr_begin(mops, base, index, scale, disp)
+            mops.append(Microop(kind, [
+                Operand.mem(eff_base, eff_disp), Operand.reg(_GPRS[reg_f | (rex_r << 3)]), Operand.imm(2),
+            ]))
+            continue
+
         if has_66 and op not in _STRING_OPCODES:
             _WORD_ALU_RM_R = {
                 0x01: MicroopKind.ADD_R,
