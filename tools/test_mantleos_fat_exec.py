@@ -5,7 +5,7 @@ import sys
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from tools.probe_mantleos_fat_exec_guest import CASES, launch_evidence, oracle
+from tools.probe_mantleos_fat_exec_guest import CASES, launch_evidence, oracle, rejection_evidence
 
 
 class FatExecTests(unittest.TestCase):
@@ -27,6 +27,17 @@ class FatExecTests(unittest.TestCase):
                     good + good, good + b"F V=06\n", prefix + payload + b"\n" + exit_line,
                     prefix + b"bad" + payload + exit_line):
             self.assertFalse(launch_evidence(bad, "app.elf", payload, entry))
+
+    def test_rejection_requires_fresh_failure_and_recovered_shell(self):
+        good = b"\n> run bad.elf\nELBAD\n? run bad.elf\n\nRDY>"
+        self.assertTrue(rejection_evidence(good, "bad.elf"))
+        for bad in (good.replace(b"bad.elf", b"app.elf"),
+                    good.replace(b"ELBAD", b"NUB"),
+                    good.replace(b"ELBAD", b"fakeELBAD"),
+                    good.replace(b"RDY>", b""),
+                    good.replace(b"ELBAD", b"SP E=04000110 X=00000000 K=1\nELBAD"),
+                    good + b"F V=06\n", good + good, b"ELBAD\nRDY>" + good.split(b"ELBAD")[0]):
+            self.assertFalse(rejection_evidence(bad, "bad.elf"))
 
     def test_cases_produce_different_valid_results(self):
         results = [oracle(values) for _, values in CASES]

@@ -8,7 +8,7 @@ import tempfile
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from tools.build_mantleos_pinned_kernel import EDITS, build, correct_source, pinned_bytes
+from tools.build_mantleos_pinned_kernel import EDITS, build, correct_rejection_recovery, correct_source, pinned_bytes
 
 
 class KernelProvenanceTests(unittest.TestCase):
@@ -28,6 +28,17 @@ class KernelProvenanceTests(unittest.TestCase):
         for bad in ("", original + EDITS[0][0], original.replace(EDITS[1][0], "")):
             with self.assertRaisesRegex(ValueError, "exactly one"):
                 correct_source(bad)
+
+    def test_recovery_edit_requires_one_rejection_branch(self):
+        branch = ("    {else}\n      {flow: stmt}\n        !kind : if\n"
+                  "        !cond : (eq admission 1)")
+        corrected = correct_rejection_recovery("before" + branch + "after")
+        self.assertIn("!do : (fcall __ubeloer_volatile_write32 3147852 0)", corrected)
+        self.assertTrue(corrected.startswith("before"))
+        self.assertTrue(corrected.endswith("after"))
+        for bad in ("", branch + branch, corrected):
+            with self.assertRaisesRegex(ValueError, "exactly one"):
+                correct_rejection_recovery(bad)
 
     def test_unpinned_manifest_cannot_build(self):
         with tempfile.TemporaryDirectory() as tmp:

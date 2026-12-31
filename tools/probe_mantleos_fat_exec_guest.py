@@ -13,7 +13,7 @@ import time
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from tools.build_mantleos_pinned_kernel import COMPILER_SHA256, KERNEL_SHA256
+from tools.build_mantleos_pinned_kernel import COMPILER_SHA256, RECOVERY_KERNEL_SHA256
 from tools.probe_mantleos_signal_stats_guest import SOURCE, SEED, check_extracted, oracle
 from tools.probe_mantleos_respawn_guest import validate_output_path
 from tools.probe_mantleos_compiled_console_guest import digest
@@ -42,6 +42,18 @@ def launch_evidence(tail, filename, payload, entry):
     return bool(result["passed"])
 
 
+def rejection_evidence(tail, filename):
+    """Require a fresh admission rejection and a subsequent shell prompt."""
+    launch = b"\n> run " + filename.encode("ascii") + b"\n"
+    if tail.count(launch) != 1 or b"F V=" in tail:
+        return False
+    rest = tail.partition(launch)[2]
+    flat = rest.translate(None, b".!")
+    return (flat.startswith(b"ELBAD\n") and flat.count(b"ELBAD\n") == 1 and b"NUB" not in flat
+            and b"SP E=" not in flat
+            and b"RDY>" in flat.partition(b"ELBAD\n")[2])
+
+
 def wait_for_shell(proc, serial):
     # The pinned kernel runs boot diagnostics before entering its interactive
     # shell when no SIDE initrd is supplied. Wait for its prompt to settle.
@@ -67,7 +79,7 @@ def run(out, os_root, kernel):
     proc = client = err = None
     try:
         report.update(kernel_sha256=digest(kernel), compiler_sha256=digest(SEED), source_sha256=digest(SOURCE))
-        if report["kernel_sha256"] != KERNEL_SHA256 or report["compiler_sha256"] != COMPILER_SHA256:
+        if report["kernel_sha256"] != RECOVERY_KERNEL_SHA256 or report["compiler_sha256"] != COMPILER_SHA256:
             raise ValueError("kernel or compiler differs from pinned build")
         report["kernel_inputs_manifest"], _ = verify_os_inputs(os_root)
 
@@ -104,6 +116,14 @@ def run(out, os_root, kernel):
             if digest(copied) != digest(artifact):
                 raise ValueError("FAT file differs from materialized ELF")
             prepared.append((filename, values, artifact, copied, int(entry)))
+        bad = out / "bad.elf"
+        bad.write_bytes(bytes(64))
+        command(["mcopy", "-i", str(image), str(bad), "::BAD.ELF"], "bad-copy.log")
+        bad_readback = out / "bad-readback.elf"
+        command(["mcopy", "-i", str(image), "::BAD.ELF", str(bad_readback)], "bad-readback.log")
+        if digest(bad_readback) != digest(bad):
+            raise ValueError("malformed FAT file differs from source")
+        report["rejected_file_sha256"] = digest(bad)
         report["disk_sha256"] = digest(image)
         serial, sock = out / "serial.log", out / "q.sock"
         kvm = os.access("/dev/kvm", os.W_OK)
@@ -129,7 +149,7 @@ def run(out, os_root, kernel):
         if b"\n> fatinit\n" not in data[before:] or b"FA OK" not in data[before:]:
             raise ValueError("FAT mount failed")
         report["mount_challenge_nonce"] = nonce
-        for filename, values, artifact, copied, entry in prepared:
+        for index, (filename, values, artifact, copied, entry) in enumerate(prepared):
             ok, _, _, _ = shell_liveness_challenge(client, serial, 20)
             if not ok:
                 raise ValueError("shell challenge after mount or previous launch failed")
@@ -154,9 +174,28 @@ def run(out, os_root, kernel):
                                        "serial_sha256": hashlib.sha256(final).hexdigest(),
                                        "kernel_state": state, "challenge_nonce": nonce,
                                        "challenge_state": challenge})
+            if index == 0:
+                before = serial.stat().st_size
+                client.type_text("run bad.elf")
+                data = wait_for(proc, serial, lambda b: (
+                    b"ELBAD" in b[before:] and b"RDY>" in b[before:].partition(b"ELBAD")[2]
+                ), 30, "malformed ELF rejection")
+                if not rejection_evidence(data[before:], "bad.elf"):
+                    raise ValueError("malformed ELF rejection evidence failed")
+                resumed, state, error = wait_for_kernel_resume(client, 5)
+                if not resumed:
+                    raise ValueError(f"kernel did not resume after rejection: {error}")
+                ok, nonce, _, challenge = shell_liveness_challenge(client, serial, 20)
+                if not ok or not rejection_evidence(serial.read_bytes()[before:], "bad.elf"):
+                    raise ValueError("shell recovery after rejection failed")
+                report["rejection"] = {
+                    "file": "bad.elf", "sha256": digest(bad), "serial_before": before,
+                    "kernel_state": state, "challenge_nonce": nonce, "challenge_state": challenge,
+                    "serial_sha256": hashlib.sha256(serial.read_bytes()[before:]).hexdigest(),
+                }
         if b"F V=" in serial.read_bytes():
             raise ValueError("kernel fault observed during boot or execution")
-        if digest(image) != report["disk_sha256"] or digest(kernel) != KERNEL_SHA256:
+        if digest(image) != report["disk_sha256"] or digest(kernel) != RECOVERY_KERNEL_SHA256:
             raise ValueError("disk or kernel changed during execution")
         if digest(SOURCE) != report["source_sha256"] or digest(SEED) != COMPILER_SHA256:
             raise ValueError("compiler inputs changed during execution")

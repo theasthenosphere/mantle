@@ -13,6 +13,8 @@ COMPILER_SHA256 = "8496df30c6aee917f71a17cd4ddb761a73620c23d771c4fb118b001c862b0
 SOURCE_SHA256 = "a5a905d141359a61eda048a75bf1ce86b7a34b230e409a3695364571a204b3ac"
 ASM_SHA256 = "abea008cf676d12335e3471496307d9183e786dea825d92f982e78c39dfe170e"
 KERNEL_SHA256 = "c52fbda1bab8003bcf389c41bc85ca051fff732f8a205a4beef6fa51959ab713"
+RECOVERY_SOURCE_SHA256 = "903ab0894debbb6e4e4ad516c1844647ea7b3a0e80e350d893358bbf111f1b0a"
+RECOVERY_KERNEL_SHA256 = "dd96bf7842df972ceb982bfe4d683be5467d2619bf54ca00241632f1eb452969"
 EDITS = (
     ("!cond : (bitand pP 1)", "!cond : (ne (bitand pP 1) 0)"),
     ("@ok :: usize : (eq (bitand b0 192) 0)",
@@ -40,7 +42,18 @@ def correct_source(text):
     return text
 
 
-def build(os_root, compiler, out, compare=None):
+def correct_rejection_recovery(text):
+    """Clear the live flag when admission fails before entering ring 3."""
+    old = ("    {else}\n      {flow: stmt}\n        !kind : if\n"
+           "        !cond : (eq admission 1)")
+    new = ("    {else}\n      !do : (fcall __ubeloer_volatile_write32 3147852 0)\n"
+           "      {flow: stmt}\n        !kind : if\n        !cond : (eq admission 1)")
+    if text.count(old) != 1:
+        raise ValueError("expected exactly one spawn rejection branch")
+    return text.replace(old, new)
+
+
+def build(os_root, compiler, out, compare=None, rejection_recovery=False):
     """Create a new directory. Return a receipt only after a complete build."""
     out.mkdir(parents=True, exist_ok=False)
     report = {"verified": False, "commands": [], "corrections": list(EDITS)}
@@ -74,6 +87,9 @@ def build(os_root, compiler, out, compare=None):
             source = kernel_dir / "kernel_sigil_v22k_d13.ub"
             source.write_text(correct_source(source.read_text()))
             pinned_bytes(source, SOURCE_SHA256)
+            if rejection_recovery:
+                source.write_text(correct_rejection_recovery(source.read_text()))
+                pinned_bytes(source, RECOVERY_SOURCE_SHA256)
             pinned_bytes(kernel_dir / "ring0_v22k13.s", ASM_SHA256)
             run(str(seed.resolve()), source.name, "kernel.o")
             run("as", "--64", "ring0_v22k13.s", "-o", "ring0.o")
@@ -81,9 +97,11 @@ def build(os_root, compiler, out, compare=None):
                 "ring0.o", "kernel.o", "build_inputs/krt_v3.obj")
             run("objcopy", "-O", "elf32-i386", "kernel.full.elf", "kernel.elf")
         actual = sha((kernel_dir / "kernel.elf").read_bytes())
-        report.update(generated_source_sha256=SOURCE_SHA256, generated_asm_sha256=ASM_SHA256,
+        expected_kernel = RECOVERY_KERNEL_SHA256 if rejection_recovery else KERNEL_SHA256
+        report.update(generated_source_sha256=RECOVERY_SOURCE_SHA256 if rejection_recovery else SOURCE_SHA256,
+                      generated_asm_sha256=ASM_SHA256, rejection_recovery=rejection_recovery,
                       kernel_sha256=actual)
-        if actual != KERNEL_SHA256:
+        if actual != expected_kernel:
             raise ValueError(f"rebuilt kernel differs from pinned hash: {actual}")
         if compare is not None:
             compared = sha(compare.read_bytes())
@@ -103,9 +121,11 @@ def main():
     for name in ("os-root", "compiler", "out"):
         p.add_argument("--" + name, type=Path, required=True)
     p.add_argument("--compare-kernel", type=Path)
+    p.add_argument("--rejection-recovery", action="store_true",
+                   help="build the pinned kernel variant that restores shell input after rejection")
     args = p.parse_args()
     report = build(args.os_root.resolve(), args.compiler.resolve(), args.out.resolve(),
-                   args.compare_kernel.resolve() if args.compare_kernel else None)
+                   args.compare_kernel.resolve() if args.compare_kernel else None, args.rejection_recovery)
     print(json.dumps({"verified": report["verified"], "kernel_sha256": report.get("kernel_sha256"),
                       "error": report.get("error")}, indent=2))
     return 0 if report["verified"] else 1

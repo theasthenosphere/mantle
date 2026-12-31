@@ -2399,7 +2399,10 @@ fixture with the pinned Anvil seed and materializes two ELF executables with
 different bounded inputs. It places both files on a FAT32 disk and reads them
 back to verify their hashes. QEMU boots the pinned v22k kernel with the disk
 attached and no SIDE initrd. The guest shell mounts it with `fatinit` and
-launches each file with `run <8.3 name>` in the same boot.
+launches each file with `run <8.3 name>` in the same boot. Between the
+valid launches it attempts to execute a 64-byte invalid ELF from the same
+disk, requires the kernel's `ELBAD` rejection and shell recovery, then
+checks that the second valid executable still runs.
 
 Each launch requires the named shell command, the exact eight output bytes
 from the independent host oracle, the admitted entry and expected exit code,
@@ -2408,13 +2411,21 @@ the disk, ELF, source, compiler and kernel hashes and serial evidence. Keyboard
 IRQ diagnostics and heartbeat characters are accepted only outside the raw
 payload. A guest fault fails the probe.
 
+The original pinned kernel leaves its `ring3_live` flag set when
+`arm16` prepares the user window and ELF admission rejects the image before
+ring 3 starts. The recovery variant clears the flag on this rejection path.
+Build it with `python3 tools/build_mantleos_pinned_kernel.py --os-root <os>
+--compiler <rc2.seed> --rejection-recovery --out <new-kernel-directory>`.
+The builder checks the original inputs and generated source, the corrected
+source hash, and the resulting kernel hash. The default kernel build retains
+its original pin.
+
 Run `python3 tools/probe_mantleos_fat_exec_guest.py --os-root <os> --kernel
-<kernel.elf> --out <new-directory>`. The external kernel must match the pinned
-hash documented by `tools/build_mantleos_pinned_kernel.py`. The host needs
-QEMU, `mkfs.vfat`, `mcopy` and `objcopy`. This exercises the existing
-read and launch path for root directory 8.3 files. It does not establish
-general filesystem write support, argument passing through the shell, process
-concurrency, or a new kernel build.
+<kernel.elf> --out <new-directory>` with the recovery variant's kernel.
+The host needs QEMU, `mkfs.vfat`, `mcopy` and `objcopy`. This covers
+root directory 8.3 files and recovery from an invalid ELF admission.
+It does not establish general filesystem write support, shell argument
+passing, process concurrency or recovery from disk I/O failures.
 
 ### Native signed-byte projection in MantleOS
 
