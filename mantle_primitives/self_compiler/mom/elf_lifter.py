@@ -2690,6 +2690,30 @@ def lift_function_bytes(
             mops.append(Microop(MicroopKind.POPCNT_R, [Operand.reg(tmp), Operand.reg(tmp), Operand.imm(4)]))
             _emit_set_low_word_reg(mops, dst, tmp)
             continue
+        # MOVZX r16, r/m8 writes only the low word. Read into a scratch
+        # register first so high-byte sources and destination aliases work.
+        if has_66 and op == 0x0F and pos < n and code[pos] == 0xB6:
+            if (n_66 != 1 or rex_w or has_f2 or has_f3 or has_lock
+                    or has_fs or has_gs or target is not Target.X86_64Linux):
+                raise ElfLiftError(f"{fn_name}+0x{insn_off:x}: unsupported MOVZX16 prefix or target")
+            pos += 1
+            if pos >= n:
+                raise ElfLiftError(f"{fn_name}+0x{insn_off:x}: truncated MOVZX16 ModRM")
+            modrm = code[pos]
+            pos += 1
+            mod, reg_f, rm = (modrm >> 6) & 3, (modrm >> 3) & 7, modrm & 7
+            dst = _GPRS[reg_f | (rex_r << 3)]
+            tmp = _SCRATCH_TMP1
+            if mod == 3:
+                src, high = _decode_byte_reg(rm, has_rex, rex_b)
+                _emit_read_byte_reg(mops, tmp, src, high)
+                mops.append(Microop(MicroopKind.AND_R, [Operand.reg(tmp), Operand.imm(0xff)]))
+            else:
+                base, index, scale, disp, pos = _decode_mem(pos, mod, rm, rex_b, rex_x, insn_off)
+                eff_base, eff_disp = _emit_mem_addr_begin(mops, base, index, scale, disp)
+                mops.append(Microop(MicroopKind.LOAD_BYTE_R, [Operand.reg(tmp), Operand.mem(eff_base, eff_disp)]))
+            _emit_set_low_word_reg(mops, dst, tmp)
+            continue
         if has_66 and op not in _STRING_OPCODES:
             _WORD_ALU_RM_R = {
                 0x01: MicroopKind.ADD_R,
