@@ -122,16 +122,46 @@ def remove_section_headers(data: bytes) -> bytes:
     return result
 
 
+def compact_sectionless(data: bytes) -> bytes:
+    """Remove only terminal section names and padding beyond the program image."""
+    parsed = parse(data)
+    fields = EH.unpack_from(data)
+    phoff, shoff, phnum, shnum, shstr = fields[5], fields[6], fields[10], fields[12], fields[13]
+    # Reuse the sectionless checks before considering any additional truncation.
+    result = remove_section_headers(data)
+    image_end = max(EH.size, phoff + phnum * PH.size,
+                    *(off + size for typ, _, off, _, _, size, _, _ in parsed['segments']
+                      if typ and size))
+    if image_end > shoff:
+        raise ValueError('program image overlaps section table')
+    names = SH.unpack_from(data, shoff + shstr * SH.size)
+    name_off, name_size = names[4:6]
+    if name_off < image_end or name_off + name_size > shoff:
+        raise ValueError('section names must follow the program image')
+    for i in range(1, shnum):
+        section = SH.unpack_from(data, shoff + i * SH.size)
+        typ, size = section[1], section[5]
+        if i != shstr and typ != 8 and size and section[4] + size > image_end:
+            raise ValueError('additional section data follows the program image')
+    if any(data[image_end:name_off]) or any(data[name_off + name_size:shoff]):
+        raise ValueError('nonzero data outside section names follows program image')
+    compact = result[:image_end]
+    for typ, _, off, _, _, size, _, _ in parsed['segments']:
+        if typ and size and image_bytes(data, off, size) != image_bytes(compact, off, size):
+            raise ValueError('compaction changed program segment bytes')
+    return compact
+
+
 def optimize(source: Path, output: Path, objcopy: str = 'objcopy', *,
              mode: str = 'strip-debug') -> dict:
-    if mode not in ('strip-debug', 'strip-all', 'sectionless'):
+    if mode not in ('strip-debug', 'strip-all', 'sectionless', 'compact-sectionless'):
         raise ValueError('unsupported strip mode')
     info = source.stat()
     if not stat.S_ISREG(info.st_mode) or info.st_mode & (stat.S_ISUID | stat.S_ISGID):
         raise ValueError('input must be a regular file without set-ID bits')
     before = source.read_bytes()
     parsed = parse(before)
-    if mode == 'sectionless':
+    if mode in ('sectionless', 'compact-sectionless'):
         shoff = struct.unpack_from('<Q', before, 40)[0]
         phoff = struct.unpack_from('<Q', before, 32)[0]
         phnum = struct.unpack_from('<H', before, 56)[0]
@@ -149,7 +179,10 @@ def optimize(source: Path, output: Path, objcopy: str = 'objcopy', *,
     with tempfile.TemporaryDirectory(dir=output.parent) as tmp:
         snapshot, result = Path(tmp) / 'input', Path(tmp) / 'output'
         snapshot.write_bytes(before)
-        proc = subprocess.run([tool, '--' + ('strip-all' if mode == 'sectionless' else mode), str(snapshot), str(result)],
+        flags = ['--' + ('strip-all' if mode in ('sectionless', 'compact-sectionless') else mode)]
+        if mode == 'compact-sectionless':
+            flags.append('--remove-section=.comment')
+        proc = subprocess.run([tool, *flags, str(snapshot), str(result)],
                               capture_output=True, timeout=120, check=False)
         if proc.returncode:
             raise ValueError('objcopy failed: ' + proc.stderr.decode(errors='replace').strip())
@@ -159,19 +192,20 @@ def optimize(source: Path, output: Path, objcopy: str = 'objcopy', *,
         remaining = parsed_after['names']
         if any(n.startswith(('.debug', '.zdebug', '.stab')) or n == '.gdb_index' for n in remaining):
             raise ValueError('debug sections remain after stripping')
-        if mode in ('strip-all', 'sectionless') and 2 in parsed_after['section_types']:  # SHT_SYMTAB
+        if mode in ('strip-all', 'sectionless', 'compact-sectionless') and 2 in parsed_after['section_types']:  # SHT_SYMTAB
             raise ValueError('static symbol table remains after stripping')
         if len(after) > len(before):
             raise ValueError('stripping increased file size')
-        if mode == 'sectionless':
-            after = remove_section_headers(after)
+        if mode in ('sectionless', 'compact-sectionless'):
+            after = (compact_sectionless(after) if mode == 'compact-sectionless'
+                     else remove_section_headers(after))
             result.write_bytes(after)
         result.chmod(stat.S_IMODE(info.st_mode) & 0o777)
         os.link(result, output)  # Atomic creation; never overwrite an existing path.
     return dict(input_bytes=len(before), output_bytes=len(after),
                 saved_bytes=len(before) - len(after), input_sha256=sha(before),
                 output_sha256=sha(after), input_sections=len(parsed['names']),
-                output_sections=0 if mode == 'sectionless' else len(parsed_after['names']), mode=mode,
+                output_sections=0 if mode in ('sectionless', 'compact-sectionless') else len(parsed_after['names']), mode=mode,
                 format='ELF64-LE-x86-64-ET_EXEC', verified=True)
 
 
@@ -180,7 +214,7 @@ def main() -> None:
     ap.add_argument('input', type=Path)
     ap.add_argument('output', type=Path)
     ap.add_argument('--objcopy', default='objcopy')
-    ap.add_argument('--mode', choices=('strip-debug', 'strip-all', 'sectionless'), default='strip-debug')
+    ap.add_argument('--mode', choices=('strip-debug', 'strip-all', 'sectionless', 'compact-sectionless'), default='strip-debug')
     args = ap.parse_args()
     try:
         print(json.dumps(optimize(args.input, args.output, args.objcopy, mode=args.mode), sort_keys=True))

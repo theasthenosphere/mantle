@@ -170,6 +170,39 @@ class StripTests(unittest.TestCase):
             else:
                 self.assertEqual((p.returncode, p.stdout, p.stderr), expected)
 
+    def test_compact_sectionless(self):
+        plain, compact = (self.work / n for n in ('plain-sectionless', 'compact-sectionless'))
+        elf.optimize(self.exe, plain, mode='sectionless')
+        report = elf.optimize(self.exe, compact, mode='compact-sectionless')
+        self.assertLess(report['output_bytes'], plain.stat().st_size)
+        data = compact.read_bytes()
+        self.assertEqual(struct.unpack_from('<Q', data, 40)[0], 0)
+        self.assertEqual(struct.unpack_from('<HHH', data, 58), (0, 0, 0))
+        for binary in (self.exe, plain, compact):
+            p = subprocess.run([str(binary), 'hello'], input=b'alpha\\n', capture_output=True)
+            observation = (p.returncode, p.stdout, p.stderr)
+            if binary == self.exe:
+                expected = observation
+            else:
+                self.assertEqual(observation, expected)
+
+    def test_compaction_rejects_unclassified_tail(self):
+        stripped = self.work / 'all-for-compact'
+        elf.optimize(self.exe, stripped, mode='strip-all')
+        with self.assertRaisesRegex(ValueError, 'additional section data'):
+            elf.compact_sectionless(stripped.read_bytes())  # .comment remains
+        raw = self.work / 'without-comment'
+        subprocess.run(['objcopy', '--strip-all', '--remove-section=.comment',
+                        str(self.exe), str(raw)], check=True)
+        data = bytearray(raw.read_bytes())
+        fields = elf.EH.unpack_from(data)
+        section = elf.SH.unpack_from(data, fields[6] + fields[13] * elf.SH.size)
+        end = section[4] + section[5]
+        if end < fields[6]:
+            data[end] = 1
+            with self.assertRaisesRegex(ValueError, 'nonzero data'):
+                elf.compact_sectionless(bytes(data))
+
     def test_section_removal_rejects_overlay_and_nonterminal_table(self):
         stripped = self.work / 'all-for-overlay'
         elf.optimize(self.exe, stripped, mode='strip-all')

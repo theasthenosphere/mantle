@@ -60,3 +60,16 @@ The lab verifies the current checkout's postprocessor against the SHA-256 in
 the manifest and records it in the raw receipt. The historical Mantle checkout
 pin verifies the reference seed; this experiment runs the postprocessor from
 the lab checkout.
+
+## Compact sectionless output
+
+The opt-in `--mode compact-sectionless` also removes .comment and trims
+section-name data and zero padding after the last file-backed program segment.
+It rejects additional trailing sections and nonzero padding. Segment bytes
+are preserved with the same ELF header normalization as sectionless mode.
+Section inspection is unavailable. The mode can reject otherwise valid ELFs.
+
+Run `python3 tools/bench_elf_compact.py` to compare the trusted local fixture
+with strip-all-no-comment and the existing sectionless mode. The benchmark
+checks stdout, stderr and exit status for three inputs and verifies program
+segments. It makes no runtime performance or general compatibility claim.
