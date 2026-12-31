@@ -34,7 +34,7 @@ class BufferInterpreter(MicroopInterpreter):
 class MovbeLiftTests(unittest.TestCase):
     def test_rejects_unsupported_encodings(self):
         for raw in ("0f 38", "0f 38 f0", "0f 38 f0 c0", "0f 38 f1 c0",
-                    "66 0f 38 f0 07", "f2 0f 38 f0 07", "f3 0f 38 f0 07",
+                    "66 0f 38 f0 07", "f2 f2 0f 38 f0 07", "f3 0f 38 f0 07",
                     "f0 0f 38 f1 07", "64 0f 38 f0 07", "65 0f 38 f1 07",
                     "0f 38 f2 07", "0f 38 f0 44"):
             with self.subTest(raw=raw), self.assertRaises(ElfLiftError):
