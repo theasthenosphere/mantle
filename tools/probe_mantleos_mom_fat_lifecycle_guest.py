@@ -184,6 +184,9 @@ def run(out, os_root, kernel):
         reject("alt.elf", b"IOERR")
         # The injected fault is one-shot. The exact same ELF must now run.
         execute("alt.elf")
+        # A recovered shell must also support a second clean execution of an
+        # already admitted image; this catches stale loader/scratch state.
+        execute("ok.elf")
         if digest(disk) != report["disk_sha256"] or digest(kernel) != FAT_SYSCALL_KERNEL_SHA256:
             raise ValueError("disk or kernel changed")
         if digest(config) != report["fault_config_sha256"] or any(

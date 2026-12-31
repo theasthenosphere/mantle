@@ -5,7 +5,9 @@ on a FAT32 disk. The first reads and checks a real model file through the
 explicit MantleOS FAT ABI. A malformed copy is rejected by the kernel. A
 one-shot block read fault then prevents loading the second executable. The
 same second executable must run after the fault, return the expected
-missing-file result, and leave the shell responsive.
+missing-file result, and leave the shell responsive. A final clean launch of
+the first executable checks that recovery did not leave stale loader or scratch
+state behind.
 
 Run `python3 tools/test_mantleos_mom_fat_lifecycle.py` for host checks.
 Run `python3 tools/probe_mantleos_mom_fat_lifecycle_guest.py` with
