@@ -1268,7 +1268,7 @@ def _emit_byte_alu_mem_src(
 
 def _emit_bit_scan(
     mops: List[Microop], dst: PhysReg, src: PhysReg, width: int,
-    trailing: bool, bsr_style: bool,
+    trailing: bool, bsr_style: bool, count_flags: bool,
 ) -> None:
     """Emit BSF/BSR/TZCNT/LZCNT (src already loaded/masked; dst gets bit index)."""
     t1, t2 = src, _SCRATCH_TMP2
@@ -1302,6 +1302,35 @@ def _emit_bit_scan(
         mops.append(Microop(MicroopKind.MOV_R, [Operand.reg(dst), Operand.reg(t2)]))
     if width == 32:
         _emit_zext32(mops, dst)
+    # The loop changes flags. Restore the flags defined by the instruction.
+    # For BSF/BSR only ZF is defined, and the count equals width on zero input.
+    if not count_flags:
+        mops.append(Microop(MicroopKind.CMP_R, [
+            Operand.reg(t2), Operand.imm(width), Operand.imm(64),
+        ]))
+        return
+    # TZCNT/LZCNT define CF for zero input and ZF for a zero result.
+    # Encode those two flags with comparisons on a scratch register.
+    mops.append(Microop(MicroopKind.CMP_R, [Operand.reg(t2), Operand.imm(width), Operand.imm(64)]))
+    zero_input = len(mops)
+    mops.append(Microop(MicroopKind.BR_IF, [Operand.label(0), Operand.cond(CC_EQ)]))
+    mops.append(Microop(MicroopKind.CMP_R, [Operand.reg(t2), Operand.imm(0), Operand.imm(64)]))
+    zero_result = len(mops)
+    mops.append(Microop(MicroopKind.BR_IF, [Operand.label(0), Operand.cond(CC_EQ)]))
+    mops.append(Microop(MicroopKind.LOAD_IMM, [Operand.reg(t1), Operand.imm(1)]))
+    mops.append(Microop(MicroopKind.CMP_R, [Operand.reg(t1), Operand.imm(0), Operand.imm(64)]))
+    done = len(mops)
+    mops.append(Microop(MicroopKind.BR, [Operand.label(0)]))
+    mops[zero_result].operands[0] = Operand.label(len(mops))
+    mops.append(Microop(MicroopKind.LOAD_IMM, [Operand.reg(t1), Operand.imm(0)]))
+    mops.append(Microop(MicroopKind.CMP_R, [Operand.reg(t1), Operand.imm(0), Operand.imm(64)]))
+    result_done = len(mops)
+    mops.append(Microop(MicroopKind.BR, [Operand.label(0)]))
+    mops[zero_input].operands[0] = Operand.label(len(mops))
+    mops.append(Microop(MicroopKind.LOAD_IMM, [Operand.reg(t1), Operand.imm(0)]))
+    mops.append(Microop(MicroopKind.CMP_R, [Operand.reg(t1), Operand.imm(1), Operand.imm(64)]))
+    mops[done].operands[0] = Operand.label(len(mops))
+    mops[result_done].operands[0] = Operand.label(len(mops))
 
 
 def _emit_bswap(mops: List[Microop], dst: PhysReg, width: int) -> None:
@@ -3314,12 +3343,12 @@ def lift_function_bytes(
                 if width == 32:
                     mops.append(Microop(MicroopKind.AND_R, [Operand.reg(t1), Operand.imm(0xFFFFFFFF)]))
                 if op2 == 0xBC:
-                    _emit_bit_scan(mops, dst, t1, width, trailing=True, bsr_style=False)
+                    _emit_bit_scan(mops, dst, t1, width, trailing=True, bsr_style=False, count_flags=has_f3)
                 else:
                     if has_f3:
-                        _emit_bit_scan(mops, dst, t1, width, trailing=False, bsr_style=False)
+                        _emit_bit_scan(mops, dst, t1, width, trailing=False, bsr_style=False, count_flags=True)
                     else:
-                        _emit_bit_scan(mops, dst, t1, width, trailing=False, bsr_style=True)
+                        _emit_bit_scan(mops, dst, t1, width, trailing=False, bsr_style=True, count_flags=False)
                 continue
             # Bit test/modify: BT/BTS/BTR/BTC r/m, r (0F A3/AB/B3/BB) and imm8 forms (0F BA /4../7).
             if op2 in (0xA3, 0xAB, 0xB3, 0xBB):
