@@ -1943,3 +1943,181 @@ pub fn chain_validator_rotation_verify(
     }
     Some(new_digest)
 }
+
+// Validator state is a canonical, hash-authenticated value. Active state is
+// 112 bytes; scheduled state is 200 bytes. The caller must persist its digest
+// with compare-and-swap semantics to prevent rollback or conflicting updates.
+fn chain_validator_state_prefix(out: &mut Vec<u8>) {
+    // UBEL-VSTATE-v1 followed by a zero byte.
+    out.push(85); out.push(66); out.push(69); out.push(76); out.push(45);
+    out.push(86); out.push(83); out.push(84); out.push(65); out.push(84);
+    out.push(69); out.push(45); out.push(118); out.push(49); out.push(0);
+}
+
+fn chain_validator_state_active(chain_id: u64, epoch: u64, activation: u64,
+    digest: &[u32; 8], anchor_height: u64, anchor_digest: &[u32; 8]) -> Vec<u8> {
+    let mut out: Vec<u8> = Vec::new();
+    chain_validator_state_prefix(&mut out);
+    chain_u64(&mut out, chain_id); chain_u64(&mut out, epoch); chain_u64(&mut out, activation);
+    let mut i: usize = 0;
+    while i < 8 { chain_finality_word(&mut out, digest[i]); i = i + 1; }
+    out.push(0); chain_u64(&mut out, anchor_height);
+    i = 0;
+    while i < 8 { chain_finality_word(&mut out, anchor_digest[i]); i = i + 1; }
+    out
+}
+
+fn chain_validator_state_valid(state: &Vec<u8>, trusted: &[u32; 8], chain_id: u64) -> bool {
+    if state.len() != 112 && state.len() != 200 { return false; }
+    let mut prefix: Vec<u8> = Vec::new();
+    chain_validator_state_prefix(&mut prefix);
+    let mut i: usize = 0;
+    while i < 15 { if state[i] != prefix[i] { return false; } i = i + 1; }
+    if chain_read_u64(state, 15) != chain_id ||
+       !native_ledger::ledger_equal(&native_ledger::sha256(state), trusted) { return false; }
+    let activation = chain_read_u64(state, 31);
+    let anchor_height = chain_read_u64(state, 72);
+    if anchor_height < activation { return false; }
+    if state.len() == 112 { return state[71] == 0; }
+    if state[71] != 1 { return false; }
+    let epoch = chain_read_u64(state, 23);
+    let next_epoch = chain_read_u64(state, 112);
+    let next_activation = chain_read_u64(state, 120);
+    let authorized_height = chain_read_u64(state, 160);
+    if epoch == 18446744073709551615u64 || next_epoch != epoch + 1 ||
+       authorized_height < anchor_height || authorized_height - anchor_height > 256 ||
+       next_activation <= authorized_height { return false; }
+    next_activation - authorized_height <= 256
+}
+
+// Initialize a caller-trusted validator state and checkpoint. The caller
+// authenticates the anchor and persists the resulting initial state digest.
+pub fn chain_validator_state_initialize(chain_id: u64, epoch: u64, activation: u64,
+    validators: &Vec<u8>, anchor_height: u64, anchor_digest: &[u32; 8]) -> Option<Vec<u8>> {
+    if anchor_height < activation { return None; }
+    let digest = match chain_finality_validator_digest(chain_id, validators) {
+        Some(h) => h, None => { return None; },
+    };
+    let mut i: usize = 0;
+    while i < validators.len() {
+        let mut key: Vec<u8> = Vec::new();
+        let mut j: usize = 0;
+        while j < 32 { key.push(validators[i + j]); j = j + 1; }
+        if !native_crypto::ed25519_public_key_prime_order(&key) { return None; }
+        i = i + 32;
+    }
+    Some(chain_validator_state_active(chain_id, epoch, activation, &digest, anchor_height, anchor_digest))
+}
+
+// Schedule one authenticated rotation. Authorization must descend from the
+// active anchor, and a pending schedule cannot be replaced. Both ancestry
+// paths are bounded to 256 blocks. Policy parameters are caller-authenticated.
+pub fn chain_validator_state_schedule(state: &Vec<u8>, trusted_state_digest: &[u32; 8],
+    chain_id: u64, old_validators: &Vec<u8>, anchor: &Vec<u8>, authorization: &Vec<u8>,
+    authorization_digest: &[u32; 8], authorization_records: &Vec<u8>,
+    target: &[u32; 8], expected_supply: u64, max_timestamp: u64, max_step: u64,
+    finality: &Vec<u8>, new_epoch: u64, new_activation: u64,
+    new_validators: &Vec<u8>, rotation: &Vec<u8>) -> Option<Vec<u8>> {
+    if max_step == 0 || !chain_validator_state_valid(state, trusted_state_digest, chain_id) ||
+       state.len() != 112 { return None; }
+    let epoch = chain_read_u64(state, 23);
+    let activation = chain_read_u64(state, 31);
+    let old_digest = chain_replay_words(state, 39);
+    let anchor_height = chain_read_u64(state, 72);
+    let anchor_digest = chain_replay_words(state, 80);
+    let mut head: [u32; 8] = [0u32; 8];
+    let mut balances: Vec<u64> = Vec::new();
+    let mut nonces: Vec<u64> = Vec::new();
+    let mut registry: Vec<u8> = Vec::new();
+    let meta = match chain_snapshot_load(authorization, chain_id, authorization_digest, &mut head,
+        &mut balances, &mut nonces, &mut registry) {
+        Some(m) => m, None => { return None; },
+    };
+    if meta[0] < anchor_height || meta[0] - anchor_height > 256 ||
+       meta[1] > max_timestamp || new_activation <= meta[0] || new_activation - meta[0] > 256 ||
+       !chain_supply_matches(&balances, expected_supply) { return None; }
+    let mut anchor_head: [u32; 8] = [0u32; 8];
+    let mut anchor_b: Vec<u64> = Vec::new();
+    let mut anchor_n: Vec<u64> = Vec::new();
+    let mut anchor_r: Vec<u8> = Vec::new();
+    let base = match chain_snapshot_load(anchor, chain_id, &anchor_digest, &mut anchor_head,
+        &mut anchor_b, &mut anchor_n, &mut anchor_r) {
+        Some(m) => m, None => { return None; },
+    };
+    if base[0] != anchor_height || !chain_supply_matches(&anchor_b, expected_supply) { return None; }
+    let same = native_ledger::ledger_equal(&anchor_digest, authorization_digest);
+    if same {
+        if authorization_records.len() != 0 || meta[0] != anchor_height { return None; }
+    } else if !chain_segmented_endpoint_valid(authorization_records, base, meta,
+        max_timestamp, max_step) { return None; }
+    let next_digest = match chain_validator_rotation_verify(authorization, authorization_digest,
+        chain_id, epoch, activation, old_validators, &old_digest, finality, new_epoch,
+        new_activation, new_validators, rotation) {
+        Some(h) => h, None => { return None; },
+    };
+    if !same && !chain_verify_snapshot_range_segmented_supply_policy_ed25519(anchor,
+        &anchor_digest, authorization_digest, chain_id, target, authorization_records,
+        expected_supply, max_timestamp, max_step) { return None; }
+    let mut out = chain_validator_state_active(chain_id, epoch, activation, &old_digest,
+        anchor_height, &anchor_digest);
+    out[71] = 1;
+    chain_u64(&mut out, new_epoch); chain_u64(&mut out, new_activation);
+    let mut i: usize = 0;
+    while i < 8 { chain_finality_word(&mut out, next_digest[i]); i = i + 1; }
+    chain_u64(&mut out, meta[0]);
+    i = 0;
+    while i < 8 { chain_finality_word(&mut out, authorization_digest[i]); i = i + 1; }
+    Some(out)
+}
+
+// Consume a scheduled rotation exactly at the new activation height. The new
+// set certifies the activation snapshot; signed replay must connect it to the
+// stored authorization snapshot. The new active state retains that checkpoint
+// for subsequent rotations. The caller must atomically replace the trusted
+// state digest, rejecting stale writes and rollback.
+pub fn chain_validator_state_activate(state: &Vec<u8>, trusted_state_digest: &[u32; 8],
+    chain_id: u64, authorization: &Vec<u8>, activation_snapshot: &Vec<u8>,
+    activation_digest: &[u32; 8], new_validators: &Vec<u8>, finality: &Vec<u8>,
+    records: &Vec<u8>, target: &[u32; 8], expected_supply: u64,
+    max_timestamp: u64, max_step: u64) -> Option<Vec<u8>> {
+    if !chain_validator_state_valid(state, trusted_state_digest, chain_id) ||
+       state.len() != 200 { return None; }
+    let epoch = chain_read_u64(state, 112);
+    let activation = chain_read_u64(state, 120);
+    let next_digest = chain_replay_words(state, 128);
+    let authorized_height = chain_read_u64(state, 160);
+    let authorized_digest = chain_replay_words(state, 168);
+    let actual = match chain_finality_validator_digest(chain_id, new_validators) {
+        Some(h) => h, None => { return None; },
+    };
+    if !native_ledger::ledger_equal(&actual, &next_digest) { return None; }
+    let mut head: [u32; 8] = [0u32; 8];
+    let mut balances: Vec<u64> = Vec::new();
+    let mut nonces: Vec<u64> = Vec::new();
+    let mut registry: Vec<u8> = Vec::new();
+    let start = match chain_snapshot_load(authorization, chain_id, &authorized_digest, &mut head,
+        &mut balances, &mut nonces, &mut registry) {
+        Some(m) => m, None => { return None; },
+    };
+    if start[0] != authorized_height || records.len() < 216 ||
+       records.len() > 216 * 256 || records.len() % 216 != 0 || max_step == 0 {
+        return None;
+    }
+    let mut end_head: [u32; 8] = [0u32; 8];
+    let mut end_b: Vec<u64> = Vec::new();
+    let mut end_n: Vec<u64> = Vec::new();
+    let mut end_r: Vec<u8> = Vec::new();
+    let end = match chain_snapshot_load(activation_snapshot, chain_id, activation_digest, &mut end_head,
+        &mut end_b, &mut end_n, &mut end_r) {
+        Some(m) => m, None => { return None; },
+    };
+    if end[0] != activation || !chain_segmented_endpoint_valid(records, start, end,
+        max_timestamp, max_step) { return None; }
+    if !chain_snapshot_finality_certificate_valid(activation_snapshot, activation_digest,
+        chain_id, new_validators, &next_digest, finality) { return None; }
+    if !chain_verify_snapshot_range_segmented_supply_policy_ed25519(authorization,
+        &authorized_digest, activation_digest, chain_id, target, records, expected_supply,
+        max_timestamp, max_step) { return None; }
+    Some(chain_validator_state_active(chain_id, epoch, activation, &next_digest, activation,
+        activation_digest))
+}
