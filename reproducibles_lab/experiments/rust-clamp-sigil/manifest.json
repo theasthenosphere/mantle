@@ -1,7 +1,0 @@
-{
-  "upstream": "Rust core::cmp::clamp (function semantics)",
-  "upstream_version": "1.85.0",
-  "license": "MIT OR Apache-2.0",
-  "source_url": "https://doc.rust-lang.org/std/cmp/fn.clamp.html",
-  "adaptation": "The Sigil function below is an independent spelling of the documented inclusive clamp semantics; no Rust source was copied."
-}
