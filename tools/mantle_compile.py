@@ -197,6 +197,11 @@ def _extract_span(stderr):
     return None
 
 
+def _human_compiler_output(text):
+    """Present legacy seed diagnostics under the compiler's current name."""
+    return re.sub(r"(?m)^ubeloer:(?= (?:error|warning|note)\b)", "anvil:", text)
+
+
 def _classify_compiler_failure(stderr, returncode, phase):
     match = re.search(r"\bE\d{4}\b", stderr)
     code = match.group(0) if match else "U2001"
@@ -657,11 +662,11 @@ def main():
     if a.diagnostics_format == "json":
         print(json.dumps(report, ensure_ascii=True))
     else:
-        print(compiler_output["stdout"], end="", file=sys.stdout)
-        print(compiler_output["stderr"], end="", file=sys.stderr)
+        print(_human_compiler_output(compiler_output["stdout"]), end="", file=sys.stdout)
+        print(_human_compiler_output(compiler_output["stderr"]), end="", file=sys.stderr)
         if exit_code:
             for diagnostic in report["diagnostics"]:
-                print(f"mantle-compile: {diagnostic['message']}", file=sys.stderr)
+                print(f"mantle-compile: {_human_compiler_output(diagnostic['message'])}", file=sys.stderr)
         else:
             print(report["output"])
     return exit_code

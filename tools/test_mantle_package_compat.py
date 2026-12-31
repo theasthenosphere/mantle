@@ -20,6 +20,23 @@ class PackageCompatibilityTests(unittest.TestCase):
             text=True, capture_output=True, timeout=30,
         )
 
+    def test_human_diagnostics_use_anvil_name_without_changing_raw_output(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source = root / "main.sigil"
+            source.write_text("fn main() -> i32 { 0 }")
+            compiler = root / "compiler"
+            compiler.write_text("#!/usr/bin/env python3\nimport sys\nprint('ubeloer: error: invalid module', file=sys.stderr)\nprint('literal ubeloer: error: text')\nsys.exit(1)\n")
+            compiler.chmod(0o755)
+            args = (ROOT / "tools/mantle_compile.py", source, "--check", "--compiler", compiler)
+            human = self.run_python(*args)
+            self.assertNotEqual(human.returncode, 0)
+            self.assertIn("anvil: error: invalid module", human.stderr)
+            self.assertIn("literal ubeloer: error: text", human.stdout)
+            raw = self.run_python(*args, "--diagnostics-format", "json")
+            import json
+            self.assertIn("ubeloer: error: invalid module", json.loads(raw.stdout)["compiler_output"]["stderr"])
+
     def test_import_orders_share_modules_and_types(self):
         for first, second in (
             ("ubeloer_primitives", "mantle_primitives"),
