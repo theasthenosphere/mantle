@@ -2075,3 +2075,25 @@ public-seed kernel
 `c52fbda1bab8003bcf389c41bc85ca051fff732f8a205a4beef6fa51959ab713`
 passed eight queries with preserved registers and flags. Reports and logs
 are in `~/Workspace/scratch/2026-12-30_codex_os_r31/`.
+
+### Compiled freestanding console session
+
+A freestanding C guest exercises the dropped-in process path as one session.
+It checks zero-initialized BSS, copies initialized data into it, queries stdin
+EOF, descriptor flags and seekability, writes two stdout vectors, and writes
+a final byte through the shared stderr console. Its exit code is 42 only
+when each check succeeds.
+
+Run `python3 tools/probe_mantleos_compiled_console_guest.py --os-root <os>
+--kernel <kernel.elf> --out <new-dir>` with clang and ld. The probe compiles
+the C fixture without libc, links two fixed-address loads, checks ELF
+layout and seed bytes, and checks the complete serial payload and guest
+resume evidence. The 2026-12-31 QEMU/KVM replay on scratch-corrected
+public-seed kernel
+`c52fbda1bab8003bcf389c41bc85ca051fff732f8a205a4beef6fa51959ab713`
+exited 42 with zero faults and a successful shell challenge. Reports and
+logs are in `~/Workspace/scratch/2026-12-31_codex_os_r32/probe-verified/`.
+
+This covers a statically linked freestanding C fixture with the bounded
+process ABI. It does not establish general libc, dynamic linking, or
+interactive stdin support.
