@@ -3244,12 +3244,6 @@ def test_subword_shift_parity() -> None:
         ("byte_shift_mem", bytes.fromhex("c0 27 03 c3")),
         ("word_shift_mem", bytes.fromhex("66 c1 27 03 c3")),
         ("byte_shift_bad_subop", bytes.fromhex("c0 f0 03 c3")),
-        # No-REX rm=4..7 byte shifts encode AH/CH/DH/BH high-byte forms.
-        ("shl_ah_no_rex", bytes.fromhex("d0 e4 c3")),
-        ("shr_ch_no_rex", bytes.fromhex("d0 ed c3")),
-        ("sar_dh_no_rex", bytes.fromhex("d0 fe c3")),
-        ("shl_bh_no_rex", bytes.fromhex("c0 e7 03 c3")),
-        ("cl_shl_ch_no_rex", bytes.fromhex("d2 e5 c3")),
     ):
         try:
             lift_function_bytes(label, raw, 0, {}, {}, {})
@@ -4468,18 +4462,16 @@ test_mem_ah_setz:
             got = struct.unpack("<q", proc.stdout)[0] & 0xffffffff
             assert got == want, f"{fname} native-materialized MOM={got:#x} cpu={want:#x}"
 
-        # Byte shifts/rotates on no-REX high-byte registers stay explicitly fail-closed.
-        for raw in (bytes.fromhex("d0 e4 c3"), bytes.fromhex("d0 ed c3"),
-                    bytes.fromhex("d0 fe c3"), bytes.fromhex("c0 e7 03 c3"),
-                    bytes.fromhex("d2 e5 c3"), bytes.fromhex("d0 c4 c3")):
+        # High-byte rotates remain fail-closed. Shifts have separate differential coverage.
+        for raw in (bytes.fromhex("d0 c4 c3"), bytes.fromhex("d2 cc c3")):
             try:
                 lift_function_bytes("high_shift", raw, 0, {}, {}, {})
             except ElfLiftError as exc:
-                assert "no-REX high-byte" in str(exc), str(exc)
+                assert "high-byte shift/rotate" in str(exc), str(exc)
             else:
                 raise AssertionError(f"expected fail-closed high-byte shift {raw.hex()}")
 
-    print("no_rex_high_byte_register_parity: PASS (AH/CH/DH/BH class-wide + native materialization + shift fail-closed)")
+    print("no_rex_high_byte_register_parity: PASS (AH/CH/DH/BH + native materialization + rotate fail-closed)")
 
 
 def test_dead_flag_pruning_shared_tail_is_linear() -> None:

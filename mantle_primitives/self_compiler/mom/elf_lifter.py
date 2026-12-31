@@ -4412,10 +4412,6 @@ def lift_function_bytes(
                 base, index, scale, disp, pos = _decode_mem(
                     pos, mod, rm, rex_b, rex_x, insn_off, 1 if op == 0xC0 else 0,
                 )
-            if mod == 3 and not has_rex and rm >= 4:
-                raise ElfLiftError(
-                    f"{fn_name}+0x{insn_off:x}: no-REX high-byte shift rm={rm} (AH/CH/DH/BH) unsupported"
-                )
             count_reg = RCX if op == 0xD2 else None
             count_imm = 1 if op == 0xD0 else None
             if op == 0xC0:
@@ -4425,6 +4421,21 @@ def lift_function_bytes(
                 pos += 1
             count_op = Operand.reg(count_reg) if count_reg is not None else Operand.imm(count_imm or 0)
             if mod == 3:
+                if not has_rex and rm >= 4:
+                    shift_map = {4: MicroopKind.SHL_R, 5: MicroopKind.SHR_R, 7: MicroopKind.SAR_R}
+                    if target is not Target.X86_64Linux or subop not in shift_map:
+                        raise ElfLiftError(
+                            f"{fn_name}+0x{insn_off:x}: unsupported high-byte shift/rotate fail-closed"
+                        )
+                    dst, high = _decode_byte_reg(rm, has_rex, rex_b)
+                    tmp = _SCRATCH_TMP1
+                    # Extraction and merge use flag-inert MOM operations. The
+                    # width-aware shift alone supplies the architectural flags,
+                    # including preservation when the masked count is zero.
+                    _emit_read_byte_reg(mops, tmp, dst, high)
+                    mops.append(Microop(shift_map[subop], [Operand.reg(tmp), count_op, Operand.imm(1)]))
+                    _emit_write_byte_reg(mops, dst, high, tmp)
+                    continue
                 dst = _GPRS[rm | (rex_b << 3)]
                 if subop in (0, 1):
                     rot_kind = MicroopKind.ROL_R if subop == 0 else MicroopKind.ROR_R
