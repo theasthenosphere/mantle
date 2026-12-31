@@ -96,3 +96,34 @@ extracted directory and require no system installation. To use them from
 another project, invoke the absolute path to `anvil` or `mantle-build`.
 Use trusted source and artifacts only. The bundle does not provide Windows
 or macOS native execution.
+
+## Release promotion checklist
+
+The preview workflow produces `VERIFY.json` alongside the archive and
+`SHA256SUMS`. The receipt identifies the exact source commit, archive digest,
+target and extracted smoke result. It is an unsigned test receipt. Verify the
+publisher and checksum through a trusted channel before running a bundle.
+
+Before proposing an official release:
+
+- Select a version and exact green main commit. Confirm both CI systems and
+  review the source, license notices, bundled seed provenance and known limits.
+- Build the bundle from the reviewed tag and retain the checksum and receipt.
+  Test a clean download and install on a separate supported Linux x86-64 host.
+- Check the install instructions with a fresh directory and Python 3.11 or
+  newer. Test both the single-file and module launchers.
+- Decide the supported targets and stability promises explicitly. The current
+  bundle is experimental Linux x86-64. It does not provide a stable ABI,
+  general OS support or a security guarantee.
+- Obtain owner approval for the version, release notes and publication.
+  The current workflow creates drafts of preview prereleases only.
+
+The release verifier can replay the bundle check locally:
+
+```sh
+python3 tools/verify_test_release.py --bundle-dir /path/to/assets \
+  --commit FULL_COMMIT_SHA --receipt /path/to/new-VERIFY.json
+```
+
+This runs the extracted smoke test. Use only trusted bundles. The receipt
+path must not already exist.

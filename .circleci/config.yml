@@ -12,6 +12,7 @@ jobs:
             sudo apt-get install -y --no-install-recommends clang
       - run: "python3 -m pip install --require-hashes --only-binary=:all: -r tools/ci-requirements.txt"
       - run: bash tools/ci_check.sh inventory
+      - run: python3 tools/test_verify_test_release.py
       - run: bash tools/ci_check.sh proof
 workflows:
   verify:
