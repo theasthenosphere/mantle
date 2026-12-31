@@ -2881,7 +2881,7 @@ def lift_function_bytes(
             )
         if has_f3 and op != 0x0F and op not in _STRING_OPCODES:
             raise ElfLiftError(f"{fn_name}+0x{insn_off:x}: unsupported 0xf3 prefix before opcode 0x{op:02x}")
-        if has_f2 and op not in _STRING_OPCODES:
+        if has_f2 and op not in _STRING_OPCODES and not (op == 0x0F and pos < n and code[pos] == 0x38):
             raise ElfLiftError(f"{fn_name}+0x{insn_off:x}: unsupported 0xf2 prefix before opcode 0x{op:02x}")
         if has_lock:
             if op == 0x0F:
@@ -3137,6 +3137,41 @@ def lift_function_bytes(
             # SYSCALL (0F 05): Linux x86-64 syscall; interpreter simulates common calls.
             if op2 == 0x05:
                 mops.append(Microop(MicroopKind.SYSCALL, []))
+                continue
+            # CRC32 r32/r64, r/m32/r/m64 (F2 0F 38 F1).
+            # Keep the source intact until the accumulator is committed (including
+            # when the destination participates in the source address).
+            if op2 == 0x38 and has_f2:
+                if (pos >= n or code[pos] != 0xF1 or target is not Target.X86_64Linux
+                        or has_66 or has_f3 or has_lock or has_fs or has_gs):
+                    raise ElfLiftError(f"{fn_name}+0x{insn_off:x}: unsupported CRC32 encoding")
+                pos += 1
+                if pos >= n:
+                    raise ElfLiftError(f"{fn_name}+0x{insn_off:x}: truncated CRC32 ModRM")
+                modrm = code[pos]
+                pos += 1
+                mod, reg_f, rm = (modrm >> 6) & 3, (modrm >> 3) & 7, modrm & 7
+                dst = _GPRS[reg_f | (rex_r << 3)]
+                src, acc, bit = _SCRATCH_VAL, _SCRATCH_TMP1, _SCRATCH_TMP2
+                if mod == 3:
+                    mops.append(Microop(MicroopKind.MOV_R, [Operand.reg(src), Operand.reg(_GPRS[rm | (rex_b << 3)])]))
+                else:
+                    base, index, scale, disp, pos = _decode_mem(pos, mod, rm, rex_b, rex_x, insn_off)
+                    eff_base, eff_disp = _emit_mem_addr_begin(mops, base, index, scale, disp)
+                    mops.append(Microop(MicroopKind.LOAD_R, _load_mem_ops(src, eff_base, eff_disp, 8 if rex_w else 4)))
+                mops.append(Microop(MicroopKind.MOV_R, [Operand.reg(acc), Operand.reg(dst)]))
+                mops.append(Microop(MicroopKind.AND_R, [Operand.reg(acc), Operand.imm(0xFFFFFFFF)]))
+                # Reflected Castagnoli polynomial, least significant bit first.
+                for _ in range(64 if rex_w else 32):
+                    mops.append(Microop(MicroopKind.MOV_R, [Operand.reg(bit), Operand.reg(acc)]))
+                    mops.append(Microop(MicroopKind.XOR_R, [Operand.reg(bit), Operand.reg(src)]))
+                    mops.append(Microop(MicroopKind.AND_R, [Operand.reg(bit), Operand.imm(1)]))
+                    mops.append(Microop(MicroopKind.SHR_R, [Operand.reg(acc), Operand.imm(1)]))
+                    mops.append(Microop(MicroopKind.MUL_R, [Operand.reg(bit), Operand.imm(0x82F63B78 - (1 << 32))]))
+                    mops.append(Microop(MicroopKind.AND_R, [Operand.reg(bit), Operand.imm(0xFFFFFFFF)]))
+                    mops.append(Microop(MicroopKind.XOR_R, [Operand.reg(acc), Operand.reg(bit)]))
+                    mops.append(Microop(MicroopKind.SHR_R, [Operand.reg(src), Operand.imm(1)]))
+                mops.append(Microop(MicroopKind.MOV_R, [Operand.reg(dst), Operand.reg(acc)]))
                 continue
             # MOVBE r32/r64, m32/m64 and m32/m64, r32/r64.
             # Only the unprefixed SysV memory forms are in this subset.
