@@ -122,6 +122,7 @@ case "${1:-}" in
     python3 tools/test_chain_anchored_fork.py --compiler ubeloer_primitives/self_compiler/bootstrap/seeds/rc2.seed
     python3 tools/test_chain_proven_fork.py --compiler ubeloer_primitives/self_compiler/bootstrap/seeds/rc2.seed
     python3 tools/test_chain_checkpoint_finality.py --compiler ubeloer_primitives/self_compiler/bootstrap/seeds/rc2.seed
+    python3 tools/test_chain_segmented_range.py --compiler ubeloer_primitives/self_compiler/bootstrap/seeds/rc2.seed
     python3 tools/test_top_p_stability.py --compiler ubeloer_primitives/self_compiler/bootstrap/seeds/rc2.seed
     python3 tools/test_chain_proposal_batch.py --compiler ubeloer_primitives/self_compiler/bootstrap/seeds/rc2.seed
     python3 tools/test_chain_proposal_preflight.py --compiler ubeloer_primitives/self_compiler/bootstrap/seeds/rc2.seed

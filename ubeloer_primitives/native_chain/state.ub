@@ -1118,6 +1118,48 @@ pub fn chain_snapshot_replay_ed25519_supply_policy(snapshot: &Vec<u8>, digest: &
     Some(result)
 }
 
+// Verify up to 256 consecutive signed blocks in bounded 64-record batches.
+// No intermediate snapshot is trusted or supplied. State, head, height and
+// timestamp carry across batch boundaries. The caller authenticates the start
+// and end digests, target, issuance and time policy. Registry changes remain
+// unsupported. A malformed or incomplete batch rejects the entire range.
+pub fn chain_verify_snapshot_range_segmented_supply_policy_ed25519(start: &Vec<u8>,
+    start_digest: &[u32; 8], end_digest: &[u32; 8], chain_id: u64, target: &[u32; 8],
+    records: &Vec<u8>, expected_supply: u64, max_timestamp: u64, max_step: u64) -> bool {
+    if max_step == 0 || records.len() < 216 || records.len() > 216 * 256 ||
+       records.len() % 216 != 0 { return false; }
+    let mut head: [u32; 8] = [0u32; 8];
+    let mut balances: Vec<u64> = Vec::new();
+    let mut nonces: Vec<u64> = Vec::new();
+    let mut registry: Vec<u8> = Vec::new();
+    let mut meta = match chain_snapshot_load(start, chain_id, start_digest, &mut head,
+        &mut balances, &mut nonces, &mut registry) {
+        Some(m) => m, None => { return false; },
+    };
+    if !chain_supply_matches(&balances, expected_supply) { return false; }
+    let mut offset: usize = 0;
+    while offset < records.len() {
+        let mut batch: Vec<u8> = Vec::new();
+        let mut count: usize = 0;
+        while count < 216 * 64 && offset < records.len() {
+            batch.push(records[offset]);
+            offset = offset + 1;
+            count = count + 1;
+        }
+        meta = match chain_replay_ed25519_supply_policy(&mut balances, &mut nonces, &mut head,
+            chain_id, meta[0], meta[1], target, &registry, &batch, expected_supply,
+            max_timestamp, max_step) {
+            Some(m) => m, None => { return false; },
+        };
+    }
+    let end = match chain_snapshot_encode(chain_id, meta[0], meta[1], &head,
+        &balances, &nonces, &registry) {
+        Some(s) => s, None => { return false; },
+    };
+    let actual = native_ledger::sha256(&end);
+    native_ledger::ledger_equal(&actual, end_digest)
+}
+
 // Verify a range against authenticated snapshots under fixed issuance and
 // time policies. Replay checks the starting and resulting supply. The caller
 // authenticates both digests, chain ID, target, issuance and time bounds.
