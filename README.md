@@ -40,6 +40,11 @@ A direct compiler invocation remains single-file for canonical aliases.
 Direct compile caching rejects external modules because it cannot fingerprint
 their dependencies.
 
+## Experimental tester release
+
+See the [tester release guide](docs/TEST_RELEASE.md) for building a pinned,
+relocatable Linux x86-64 bundle, checksum verification and a clean smoke test.
+
 ## Bootstrap
 
 Verify the Linux x86-64 RC2 seed from its directory.
