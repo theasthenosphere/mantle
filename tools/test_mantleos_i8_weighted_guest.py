@@ -25,6 +25,41 @@ def packed(scores, outputs):
 
 
 class WeightedEnsembleTests(unittest.TestCase):
+    def test_sixteen_vector_independent_oracle_and_negative_controls(self):
+        """Recompute the authenticated 16-vector result without wire helpers."""
+        data = cases()[3]  # weight 128, authenticated FAT-shaped payload
+        model_a, trust_a, model_b, trust_b, batch = data
+        features = [x[0] for x in struct.iter_unpack("<I", batch[3:])]
+        weight = struct.unpack_from("<H", batch)[0]
+        self.assertEqual(len(features), 16)
+        expected = []
+        for feature in features:
+            left = oracle(feature, model_a)
+            right = oracle(feature, model_b)
+            self.assertNotEqual(left, 255)
+            self.assertNotEqual(right, 255)
+            scores = [
+                (weight * (((left >> (2 + 15*i)) & 32767) - 16384) +
+                 (256 - weight) * (((right >> (2 + 15*i)) & 32767) - 16384)) // 256
+                for i in range(3)
+            ]
+            winner = max(range(3), key=lambda i: (scores[i], -i))
+            expected.append(winner + sum((s + 16384) << (2 + 15*i)
+                                         for i, s in enumerate(scores)))
+        actual = evaluate_weighted(*data)
+        self.assertEqual(actual[5:7], (0, 16))
+        self.assertEqual(actual[7:23], tuple(expected))
+        # Each negative control must prevent execution, including a zero-weight
+        # model, because authentication precedes coefficient application.
+        tampered_model = model_b[:-1] + bytes([model_b[-1] ^ 1])
+        self.assertEqual(evaluate_weighted(model_a, trust_a, tampered_model,
+                                           trust_b, batch)[3], 0)
+        self.assertEqual(evaluate_weighted(model_a, trust_a,
+                                           model_b, bytes([trust_b[0] ^ 1]) + trust_b[1:],
+                                           encode_weighted_batch(0, features))[3], 0)
+        self.assertEqual(evaluate_weighted(model_a, trust_a, model_b, trust_b,
+                                           batch[:-1])[5], 1)
+
     def test_fixed_point_arithmetic(self):
         rng = random.Random(58)
         boundaries = [(-16384, 16383, 0), (-1, 0, 1), (0, 0, 0), (16383, 16383, 16383)]
