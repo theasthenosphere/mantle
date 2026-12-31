@@ -1812,3 +1812,36 @@ pub fn chain_snapshot_finality_certificate_valid(snapshot: &Vec<u8>, snapshot_di
     }
     true
 }
+
+// Adopt a preferred fork rooted in a certified finalized snapshot. The same
+// snapshot bytes and digest are used for certificate verification and for
+// the finalized-to-ancestor replay. The caller authenticates the validator
+// set digest and consensus parameters. All replay paths retain the separate
+// 256-block bound and no caller state changes on rejection.
+pub fn chain_snapshot_adopt_fork_certified_ed25519(
+    finalized: &Vec<u8>, finalized_digest: &[u32; 8],
+    validators: &Vec<u8>, trusted_validator_digest: &[u32; 8], certificate: &Vec<u8>,
+    finalized_records: &Vec<u8>, ancestor: &Vec<u8>, ancestor_digest: &[u32; 8],
+    current: &Vec<u8>, current_digest: &[u32; 8], chain_id: u64, target: &[u32; 8],
+    current_records: &Vec<u8>, candidate_records: &Vec<u8>, expected_supply: u64,
+    max_timestamp: u64, max_step: u64, max_depth: u64) -> Option<Vec<u8>> {
+    // Reject malformed proof framing before performing validator checks.
+    if max_step == 0 || candidate_records.len() < 216 ||
+       candidate_records.len() > 216 * 256 || candidate_records.len() % 216 != 0 {
+        return None;
+    }
+    if native_ledger::ledger_equal(finalized_digest, ancestor_digest) {
+        if finalized_records.len() != 0 { return None; }
+    } else if finalized_records.len() < 216 || finalized_records.len() > 216 * 256 ||
+        finalized_records.len() % 216 != 0 { return None; }
+    if native_ledger::ledger_equal(ancestor_digest, current_digest) {
+        if current_records.len() != 0 { return None; }
+    } else if current_records.len() < 216 || current_records.len() > 216 * 256 ||
+        current_records.len() % 216 != 0 { return None; }
+    if !chain_snapshot_finality_certificate_valid(finalized, finalized_digest, chain_id,
+        validators, trusted_validator_digest, certificate) { return None; }
+    chain_snapshot_adopt_fork_segmented_paths_ed25519(finalized, finalized_digest,
+        finalized_records, ancestor, ancestor_digest, current, current_digest, chain_id,
+        target, current_records, candidate_records, expected_supply, max_timestamp,
+        max_step, max_depth)
+}
