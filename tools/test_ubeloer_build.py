@@ -130,6 +130,14 @@ class BuildContracts(unittest.TestCase):
         self.assertNotEqual(bad_cli.returncode, 0)
         self.assertIn("--verify cannot be combined", bad_cli.stderr)
 
+    def test_verify_rejects_noncanonical_compiler_digest(self):
+        out = build(self.manifest, self.root / "out_digest")
+        record = json.loads((out / "build.json").read_text())
+        record["compiler_sha256"] += "\n"
+        (out / "build.json").write_text(json.dumps(record))
+        with self.assertRaisesRegex(ValueError, "Invalid SHA-256"):
+            verify(out)
+
     def test_cache_dir_cold_warm_parity_and_skips_compiler_on_hit(self):
         cache_dir = self.root / "cache"
         cold = build(self.manifest, self.root / "cold", cache_dir=cache_dir)

@@ -335,7 +335,7 @@ def build(manifest, output, cache_dir=None):
 
 
 def _is_sha256(value):
-    return isinstance(value, str) and bool(_SHA256_RE.match(value))
+    return isinstance(value, str) and bool(_SHA256_RE.fullmatch(value))
 
 
 def _is_safe_relpath(name):
