@@ -484,13 +484,37 @@ pub fn infer_last_logits(hidden: &Vec<f64>, head: &Vec<f64>, dim: usize) -> Opti
     }
     let start: usize = hidden.len() - dim;
     let vocab: usize = head.len() / dim;
-    let mut last: Vec<f64> = Vec::new();
-    let mut c: usize = 0;
-    while c < dim { last.push(hidden[start + c]); c = c + 1; }
-    let mut bias: Vec<f64> = Vec::new();
+    // Validate only the participating row. Read it directly without
+    // allocating a copy or a vocabulary-sized vector of zero biases.
+    let mut c0: usize = 0;
+    while c0 < dim {
+        if hidden[start + c0] - hidden[start + c0] != 0.0 { return None; }
+        c0 = c0 + 1;
+    }
+    let mut out: Vec<f64> = Vec::new();
     let mut r: usize = 0;
-    while r < vocab { bias.push(0.0); r = r + 1; }
-    infer_dense(&last, head, &bias)
+    while r < vocab {
+        let mut sum: f64 = 0.0;
+        let mut correction: f64 = 0.0;
+        let row: usize = r * dim;
+        let mut c: usize = 0;
+        while c < dim {
+            let term: f64 = head[row + c] * hidden[start + c];
+            let next: f64 = sum + term;
+            let abs_sum: f64 = if sum < 0.0 { -sum } else { sum };
+            let abs_term: f64 = if term < 0.0 { -term } else { term };
+            let residual: f64 = if abs_sum >= abs_term { (sum - next) + term }
+                                else { (term - next) + sum };
+            correction = correction + residual;
+            sum = next;
+            c = c + 1;
+        }
+        sum = sum + correction;
+        if sum - sum != 0.0 { return None; }
+        out.push(sum);
+        r = r + 1;
+    }
+    Some(out)
 }
 
 // Multi-head causal attention. Q/K/V are row-major [tokens, dim], with

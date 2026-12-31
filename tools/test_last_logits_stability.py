@@ -25,8 +25,16 @@ def source():
     for dim, vocab in [(2, 4), (7, 3), (16, 5)]:
         cases.append(([rng.randrange(-16, 17) / 8 for _ in range(dim)],
                       [rng.randrange(-16, 17) / 8 for _ in range(dim * vocab)]))
+    # Powers-of-two inputs keep products exact while exercising mixed
+    # magnitudes and cancellation against an independent fsum oracle.
+    for dim, vocab in [(1, 7), (3, 6), (5, 4), (9, 3), (11, 2)]:
+        last = [math.ldexp(rng.choice((-3, -1, 0, 1, 3)), rng.randrange(-8, 9))
+                for _ in range(dim)]
+        head = [math.ldexp(rng.choice((-3, -1, 0, 1, 3)), rng.randrange(-8, 9))
+                for _ in range(dim * vocab)]
+        cases.append((last, head))
     checks = []
-    for last, head in cases:
+    for case_index, (last, head) in enumerate(cases):
         dim = len(last)
         expected = [math.fsum(last[c] * head[r * dim + c] for c in range(dim))
                     for r in range(len(head) // dim)]
@@ -35,7 +43,13 @@ def source():
                 f"match native_inference::infer_last_logits(&h, &w, {dim}) {{",
                 f"Some(out) => {{ if out.len() != {len(expected)} {{ return false; }}"]
         for i, value in enumerate(expected):
-            body.append(f"if out[{i}] != {literal(value)} {{ return false; }}")
+            if case_index < 4:
+                body.append(f"if out[{i}] != {literal(value)} {{ return false; }}")
+            else:
+                # Decimal literal parsing can round the expected value by
+                # one ulp. Bound the comparison tightly around the oracle.
+                tolerance = max(abs(value) * 2e-15, 1e-15)
+                body.append(f"if out[{i}] < {literal(value - tolerance)} || out[{i}] > {literal(value + tolerance)} {{ return false; }}")
         body += ["}, None => { return false; }, }", "}"]
         checks.append("\n".join(body))
     return """
