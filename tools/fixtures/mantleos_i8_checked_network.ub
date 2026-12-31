@@ -1,0 +1,4 @@
+pub fn i8_checked_network(features: u64, w0: u64, w1: u64, w2: u64, w3: u64, w4: u64) -> i64 {
+    native_inference::infer_i8_checked_network4(features, w0, w1, w2, w3, w4)
+}
+fn main() -> i32 { 0 }

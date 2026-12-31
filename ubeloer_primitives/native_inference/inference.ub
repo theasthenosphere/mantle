@@ -1214,3 +1214,44 @@ pub fn infer_i8_packed_network4(features: u64, w0: u64, w1: u64, w2: u64, w3: u6
     winner + 4 * (s0 + 16384) + 131072 * (s1 + 16384) + 4294967296 * (s2 + 16384)
 }
 // End parameterized packed network.
+
+// Versioned 40-byte model: version 0xA1, little-endian FNV-1a-32 of the
+// following 35 payload bytes, then seven rows of four i8 weights and one i8
+// bias. The blob is supplied as five little-endian u64 words.
+fn i8_blob_byte(pos: u64, w0: u64, w1: u64, w2: u64, w3: u64, w4: u64) -> u64 {
+    let mut word: u64 = w0;
+    let index: u64 = pos / 8u64;
+    if index == 1u64 { word = w1; }
+    if index == 2u64 { word = w2; }
+    if index == 3u64 { word = w3; }
+    if index == 4u64 { word = w4; }
+    (word >> ((pos % 8u64) * 8u64)) & 255u64
+}
+
+// The checksum detects accidental corruption and provides no authentication.
+pub fn infer_i8_checked_network4(features: u64, w0: u64, w1: u64, w2: u64, w3: u64, w4: u64) -> i64 {
+    if (w0 & 255u64) != 161u64 { return 255; }
+    let expected: u64 = (w0 >> 8u64) & 4294967295u64;
+    let mut hash: u64 = 2166136261u64;
+    let mut t0: u64 = 4611686018427387904u64;
+    let mut t1: u64 = 4683743612465315840u64;
+    let mut t2: u64 = 4755801206503243776u64;
+    let mut t3: u64 = 4827858800541171712u64;
+    let mut t4: u64 = 4899916394579099648u64;
+    let mut i: u64 = 0u64;
+    while i < 35u64 {
+        let byte: u64 = i8_blob_byte(i + 5u64, w0, w1, w2, w3, w4);
+        hash = ((hash ^ byte) * 16777619u64) & 4294967295u64;
+        let shift: u64 = (i % 7u64) * 8u64;
+        let index: u64 = i / 7u64;
+        if index == 0u64 { t0 = t0 | (byte << shift); }
+        if index == 1u64 { t1 = t1 | (byte << shift); }
+        if index == 2u64 { t2 = t2 | (byte << shift); }
+        if index == 3u64 { t3 = t3 | (byte << shift); }
+        if index == 4u64 { t4 = t4 | (byte << shift); }
+        i = i + 1u64;
+    }
+    if hash != expected { return 255; }
+    infer_i8_packed_network4(features, t0, t1, t2, t3, t4)
+}
+// End checked packed network.
