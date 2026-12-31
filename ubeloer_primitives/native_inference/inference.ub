@@ -467,7 +467,12 @@ pub fn infer_token_embeddings(ids: &Vec<usize>, table: &Vec<f64>, dim: usize) ->
     while i < ids.len() {
         if ids[i] >= rows { return None; }
         let mut j: usize = 0;
-        while j < dim { out.push(table[ids[i] * dim + j]); j = j + 1; }
+        while j < dim {
+            let value: f64 = table[ids[i] * dim + j];
+            if value - value != 0.0 { return None; }
+            out.push(value);
+            j = j + 1;
+        }
         i = i + 1;
     }
     Some(out)

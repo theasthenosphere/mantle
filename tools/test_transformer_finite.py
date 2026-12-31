@@ -128,6 +128,25 @@ w[16] = 2.0; w[17] = 0.0; w[18] = huge * 1.5;
 if native_inference::infer_cached_stack_step(&x, &w, &mut ck, &mut cv, 2, 2, 1, 1, 0.00001).is_some() ||
    ck.len() != 2 || cv.len() != 2 || ck[0] != 0.25 || ck[1] != -0.25 ||
    cv[0] != 0.5 || cv[1] != -0.5 { return false; }
+// Embedding lookup validates selected rows, preserving order and repeats.
+let mut ids_lookup: Vec<usize> = Vec::new();
+ids_lookup.push(2); ids_lookup.push(0); ids_lookup.push(2);
+let mut table: Vec<f64> = Vec::new();
+table.push(1.0); table.push(2.0); table.push(zero / zero);
+table.push(4.0); table.push(5.0); table.push(6.0);
+match native_inference::infer_token_embeddings(&ids_lookup, &table, 2) {
+    Some(out) => {
+        if out.len() != 6 || out[0] != 5.0 || out[1] != 6.0 ||
+           out[2] != 1.0 || out[3] != 2.0 || out[4] != 5.0 || out[5] != 6.0 { return false; }
+    },
+    None => { return false; },
+}
+ids_lookup[1] = 1;
+if native_inference::infer_token_embeddings(&ids_lookup, &table, 2).is_some() { return false; }
+table[2] = 3.0; table[3] = 1.0 / zero;
+if native_inference::infer_token_embeddings(&ids_lookup, &table, 2).is_some() { return false; }
+ids_lookup[1] = 3;
+if native_inference::infer_token_embeddings(&ids_lookup, &table, 2).is_some() { return false; }
 // Generation validates immutable weights before reusing them.
 let mut ids: Vec<usize> = Vec::new(); ids.push(0);
 let mut embedding: Vec<f64> = Vec::new(); embedding.push(1.0); embedding.push(-1.0);
