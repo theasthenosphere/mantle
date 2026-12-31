@@ -8,7 +8,7 @@ from pathlib import Path
 import re
 
 ROOT = Path(__file__).resolve().parents[1]
-SHA_SOURCE = ROOT / "ubeloer_primitives/native_ledger/sha256.ub"
+SHA_SOURCE = ROOT / "mantle_primitives/native_ledger/sha256.ub"
 
 
 def constants(source, name, count):

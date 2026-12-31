@@ -14,7 +14,7 @@ import unittest
 TOOLS_DIR = Path(__file__).resolve().parents[4] / "tools"
 if str(TOOLS_DIR) not in sys.path:
     sys.path.insert(0, str(TOOLS_DIR))
-from ubeloer_compile import validate_linux_elf
+from mantle_compile import validate_linux_elf
 
 from mantle_primitives.self_compiler.mom.dropin_runner import (
     DropinError,
