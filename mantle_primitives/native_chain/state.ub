@@ -2121,3 +2121,124 @@ pub fn chain_validator_state_activate(state: &Vec<u8>, trusted_state_digest: &[u
     Some(chain_validator_state_active(chain_id, epoch, activation, &next_digest, activation,
         activation_digest))
 }
+
+// A vote for an active validator epoch. Unlike the fixed-set certificate,
+// this domain binds the epoch and its activation height, so a signature from
+// an earlier use of the same validator set cannot advance a later epoch.
+fn chain_epoch_finality_vote(chain_id: u64, epoch: u64, activation: u64, height: u64,
+    snapshot_digest: &[u32; 8], validators_digest: &[u32; 8]) -> Vec<u8> {
+    let mut bytes: Vec<u8> = Vec::new();
+    // UBEL-EPOCHFINAL-v1 followed by a zero byte.
+    bytes.push(85); bytes.push(66); bytes.push(69); bytes.push(76); bytes.push(45);
+    bytes.push(69); bytes.push(80); bytes.push(79); bytes.push(67); bytes.push(72);
+    bytes.push(70); bytes.push(73); bytes.push(78); bytes.push(65); bytes.push(76);
+    bytes.push(45); bytes.push(118); bytes.push(49); bytes.push(0);
+    chain_u64(&mut bytes, chain_id); chain_u64(&mut bytes, epoch);
+    chain_u64(&mut bytes, activation); chain_u64(&mut bytes, height);
+    let mut i: usize = 0;
+    while i < 8 { chain_finality_word(&mut bytes, snapshot_digest[i]); i = i + 1; }
+    i = 0;
+    while i < 8 { chain_finality_word(&mut bytes, validators_digest[i]); i = i + 1; }
+    bytes
+}
+
+// Verify a canonical quorum for this exact active epoch. The trusted set
+// digest comes from the authenticated validator state, never the certificate.
+fn chain_epoch_finality_valid(chain_id: u64, epoch: u64, activation: u64, height: u64,
+    snapshot_digest: &[u32; 8], validators: &Vec<u8>, trusted_set: &[u32; 8],
+    certificate: &Vec<u8>) -> bool {
+    if certificate.len() < 65 || certificate.len() > 65 * 64 || certificate.len() % 65 != 0 {
+        return false;
+    }
+    let actual = match chain_finality_validator_digest(chain_id, validators) {
+        Some(h) => h, None => { return false; },
+    };
+    if !native_ledger::ledger_equal(&actual, trusted_set) { return false; }
+    let count = validators.len() / 32;
+    let votes = certificate.len() / 65;
+    if votes > count || votes < (2 * count) / 3 + 1 { return false; }
+    let mut i: usize = 0;
+    let mut previous: usize = 0;
+    while i < votes {
+        let signer = certificate[i * 65] as usize;
+        if signer >= count || (i != 0 && signer <= previous) { return false; }
+        previous = signer; i = i + 1;
+    }
+    i = 0;
+    while i < count {
+        let mut key: Vec<u8> = Vec::new();
+        let mut j: usize = 0;
+        while j < 32 { key.push(validators[i * 32 + j]); j = j + 1; }
+        if !native_crypto::ed25519_public_key_prime_order(&key) { return false; }
+        i = i + 1;
+    }
+    let message = chain_epoch_finality_vote(chain_id, epoch, activation, height, snapshot_digest, trusted_set);
+    i = 0;
+    while i < votes {
+        let signer = certificate[i * 65] as usize;
+        let mut key: Vec<u8> = Vec::new();
+        let mut signature: Vec<u8> = Vec::new();
+        let mut j: usize = 0;
+        while j < 32 { key.push(validators[signer * 32 + j]); j = j + 1; }
+        j = 0;
+        while j < 64 { signature.push(certificate[i * 65 + 1 + j]); j = j + 1; }
+        if !native_crypto::ed25519_verify(&key, &message, &signature) { return false; }
+        i = i + 1;
+    }
+    true
+}
+
+// Advance an active validator state's finalized anchor by 1..256 signed blocks.
+// The epoch and validator set stay fixed. A pending rotation cannot be replaced.
+// The caller authenticates the trusted state digest and consensus policy, then
+// persists the returned state digest with compare-and-swap against that digest.
+// This function performs no storage writes and rejects stale inputs only when
+// the caller supplies the current trusted digest.
+pub fn chain_validator_state_advance_finality(state: &Vec<u8>, trusted_state: &[u32; 8],
+    chain_id: u64, validators: &Vec<u8>, anchor: &Vec<u8>, candidate: &Vec<u8>,
+    candidate_digest: &[u32; 8], certificate: &Vec<u8>, records: &Vec<u8>,
+    target: &[u32; 8], expected_supply: u64, max_timestamp: u64, max_step: u64) -> Option<Vec<u8>> {
+    if max_step == 0 || records.len() < 216 || records.len() > 216 * 256 ||
+       records.len() % 216 != 0 || certificate.len() < 65 || certificate.len() > 65 * 64 ||
+       certificate.len() % 65 != 0 || state.len() != 112 ||
+       !chain_validator_state_valid(state, trusted_state, chain_id) { return None; }
+    let epoch = chain_read_u64(state, 23);
+    let activation = chain_read_u64(state, 31);
+    let validator_digest = chain_replay_words(state, 39);
+    let anchor_height = chain_read_u64(state, 72);
+    let anchor_digest = chain_replay_words(state, 80);
+    let mut head: [u32; 8] = [0u32; 8];
+    let mut balances: Vec<u64> = Vec::new();
+    let mut nonces: Vec<u64> = Vec::new();
+    let mut registry: Vec<u8> = Vec::new();
+    let base = match chain_snapshot_load(anchor, chain_id, &anchor_digest, &mut head,
+        &mut balances, &mut nonces, &mut registry) {
+        Some(m) => m, None => { return None; },
+    };
+    let mut end_head: [u32; 8] = [0u32; 8];
+    let mut end_b: Vec<u64> = Vec::new();
+    let mut end_n: Vec<u64> = Vec::new();
+    let mut end_r: Vec<u8> = Vec::new();
+    let end = match chain_snapshot_load(candidate, chain_id, candidate_digest, &mut end_head,
+        &mut end_b, &mut end_n, &mut end_r) {
+        Some(m) => m, None => { return None; },
+    };
+    if base[0] != anchor_height || !chain_segmented_endpoint_valid(records, base, end,
+        max_timestamp, max_step) || !chain_supply_matches(&balances, expected_supply) ||
+        !chain_supply_matches(&end_b, expected_supply) || registry.len() != end_r.len() {
+        return None;
+    }
+    let mut i: usize = 0;
+    while i < registry.len() {
+        if registry[i] != end_r[i] { return None; }
+        i = i + 1;
+    }
+    if !chain_epoch_finality_valid(chain_id, epoch, activation, end[0], candidate_digest,
+        validators, &validator_digest, certificate) { return None; }
+    if !chain_verify_snapshot_range_segmented_supply_policy_ed25519(anchor, &anchor_digest,
+        candidate_digest, chain_id, target, records, expected_supply, max_timestamp, max_step) {
+        return None;
+    }
+    Some(chain_validator_state_active(chain_id, epoch, activation, &validator_digest,
+        end[0], candidate_digest))
+}
