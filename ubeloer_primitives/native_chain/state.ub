@@ -1592,3 +1592,106 @@ pub fn chain_snapshot_adopt_fork_segmented_finalized_ed25519(
         current_digest, chain_id, target, current_records, candidate_records, expected_supply,
         max_timestamp, max_step, max_depth, checkpoint[0])
 }
+
+// Structural and time preflight for a bounded segmented path. This does not
+// authenticate any header or state. Check endpoints separately when known.
+fn chain_segmented_span_valid(records: &Vec<u8>, previous_height: u64,
+    previous_timestamp: u64, max_timestamp: u64, max_step: u64) -> bool {
+    if records.len() < 216 || records.len() > 216 * 256 ||
+       records.len() % 216 != 0 || max_step == 0 { return false; }
+    let mut height = previous_height;
+    let mut timestamp = previous_timestamp;
+    let mut offset: usize = 0;
+    while offset < records.len() {
+        let next_height = chain_read_u64(records, offset);
+        let next_time = chain_read_u64(records, offset + 8);
+        if height == 18446744073709551615u64 || next_height != height + 1 ||
+           !chain_time_allowed(timestamp, next_time, max_timestamp, max_step) { return false; }
+        height = next_height;
+        timestamp = next_time;
+        offset = offset + 216;
+    }
+    true
+}
+
+fn chain_segmented_endpoint_valid(records: &Vec<u8>, base: [u64; 2], tip: [u64; 2],
+    max_timestamp: u64, max_step: u64) -> bool {
+    if tip[0] <= base[0] || !chain_segmented_span_valid(records, base[0], base[1],
+        max_timestamp, max_step) { return false; }
+    if tip[0] - base[0] != (records.len() / 216) as u64 { return false; }
+    chain_read_u64(records, records.len() - 216 + 8) == tip[1]
+}
+
+// Adopt a preferred fork with up to 256 blocks on each of the finalized,
+// current and candidate paths. Every supplied endpoint is authenticated by
+// its caller-provided digest, and each nonempty path is fully replayed.
+// The caller authenticates the finalized digest and consensus parameters.
+// No caller state is modified. This does not verify a finality certificate.
+pub fn chain_snapshot_adopt_fork_segmented_paths_ed25519(
+    finalized: &Vec<u8>, finalized_digest: &[u32; 8], finalized_records: &Vec<u8>,
+    ancestor: &Vec<u8>, ancestor_digest: &[u32; 8],
+    current: &Vec<u8>, current_digest: &[u32; 8], chain_id: u64,
+    target: &[u32; 8], current_records: &Vec<u8>, candidate_records: &Vec<u8>,
+    expected_supply: u64, max_timestamp: u64, max_step: u64,
+    max_depth: u64) -> Option<Vec<u8>> {
+    if max_step == 0 { return None; }
+    let mut head: [u32; 8] = [0u32; 8];
+    let mut balances: Vec<u64> = Vec::new();
+    let mut nonces: Vec<u64> = Vec::new();
+    let mut registry: Vec<u8> = Vec::new();
+    let checkpoint = match chain_snapshot_load(finalized, chain_id, finalized_digest, &mut head,
+        &mut balances, &mut nonces, &mut registry) {
+        Some(m) => m, None => { return None; },
+    };
+    if !chain_supply_matches(&balances, expected_supply) { return None; }
+    let mut ancestor_head: [u32; 8] = [0u32; 8];
+    let mut ancestor_b: Vec<u64> = Vec::new();
+    let mut ancestor_n: Vec<u64> = Vec::new();
+    let mut ancestor_r: Vec<u8> = Vec::new();
+    let base = match chain_snapshot_load(ancestor, chain_id, ancestor_digest, &mut ancestor_head,
+        &mut ancestor_b, &mut ancestor_n, &mut ancestor_r) {
+        Some(m) => m, None => { return None; },
+    };
+    let mut current_head: [u32; 8] = [0u32; 8];
+    let mut current_b: Vec<u64> = Vec::new();
+    let mut current_n: Vec<u64> = Vec::new();
+    let mut current_r: Vec<u8> = Vec::new();
+    let tip = match chain_snapshot_load(current, chain_id, current_digest, &mut current_head,
+        &mut current_b, &mut current_n, &mut current_r) {
+        Some(m) => m, None => { return None; },
+    };
+    if !chain_reorg_anchor_allowed(base[0], tip[0], checkpoint[0], max_depth) ||
+       !chain_supply_matches(&ancestor_b, expected_supply) ||
+       !chain_supply_matches(&current_b, expected_supply) ||
+       !chain_segmented_span_valid(candidate_records, base[0], base[1], max_timestamp, max_step) {
+        return None;
+    }
+    // A shorter candidate cannot win the fixed-difficulty fork choice.
+    // Equal-height candidates still need authenticated hash comparison.
+    if chain_read_u64(candidate_records, candidate_records.len() - 216) < tip[0] { return None; }
+    let same_finalized = native_ledger::ledger_equal(finalized_digest, ancestor_digest);
+    let same_current = native_ledger::ledger_equal(ancestor_digest, current_digest);
+    if same_finalized {
+        if finalized_records.len() != 0 { return None; }
+    } else if !chain_segmented_endpoint_valid(finalized_records, checkpoint, base,
+        max_timestamp, max_step) { return None; }
+    if same_current {
+        if current_records.len() != 0 { return None; }
+    } else if !chain_segmented_endpoint_valid(current_records, base, tip,
+        max_timestamp, max_step) { return None; }
+
+    if !same_finalized && !chain_verify_snapshot_range_segmented_supply_policy_ed25519(
+        finalized, finalized_digest, ancestor_digest, chain_id, target, finalized_records,
+        expected_supply, max_timestamp, max_step) { return None; }
+    if !same_current && !chain_verify_snapshot_range_segmented_supply_policy_ed25519(
+        ancestor, ancestor_digest, current_digest, chain_id, target, current_records,
+        expected_supply, max_timestamp, max_step) { return None; }
+    let candidate = match chain_replay_segmented_supply_policy_ed25519(&mut ancestor_b,
+        &mut ancestor_n, &mut ancestor_head, chain_id, base[0], base[1], target, &ancestor_r,
+        candidate_records, expected_supply, max_timestamp, max_step) {
+        Some(m) => m, None => { return None; },
+    };
+    if !chain_prefer_tip(candidate[0], &ancestor_head, tip[0], &current_head) { return None; }
+    chain_snapshot_encode(chain_id, candidate[0], candidate[1], &ancestor_head,
+        &ancestor_b, &ancestor_n, &ancestor_r)
+}
