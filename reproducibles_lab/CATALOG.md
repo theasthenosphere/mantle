@@ -290,6 +290,14 @@ Sigil character classification and case conversion match the pinned LuaJIT C imp
 
 **Limits:** EOF and byte classification only. Lexer integration and performance are untested.
 
+### [Mantle absolute difference in Sigil](experiments/mantle-difference-sigil/manifest.json) — runnable
+
+The Sigil spelling agrees with the existing independently authored Mantle difference utility.
+
+**Expected:** 9 Mantle and Sigil cases match.
+
+**Limits:** Inputs stay within the source utility's documented non-negative range.
+
 ### [ONNX Runtime binary16 classification](experiments/onnx-fp16-classify/manifest.json) — runnable
 
 Sigil classification, absolute value and negation match the upstream Float16Impl for every binary16 bit pattern.

@@ -495,6 +495,34 @@
   },
   {
     "schema": 1,
+    "id": "mantle-difference-sigil",
+    "title": "Mantle absolute difference in Sigil",
+    "category": "native-ports",
+    "claim": "The Sigil spelling agrees with the existing independently authored Mantle difference utility.",
+    "limits": "Inputs stay within the source utility's documented non-negative range.",
+    "status": "runnable",
+    "expected": "9 Mantle and Sigil cases match.",
+    "expected_checks": 9,
+    "dependencies": [
+      "python3"
+    ],
+    "mantle": {
+      "commit": "79702a777d4403f182f946150ee2129f1811ff30",
+      "seed_path": "mantle_primitives/self_compiler/bootstrap/seeds/rc2.seed",
+      "seed_sha256": "8496df30c6aee917f71a17cd4ddb761a73620c23d771c4fb118b001c862b0299"
+    },
+    "provenance": [
+      {
+        "project": "Mantle language release",
+        "function": "difference",
+        "url": "language_release/annotated/difference.ub",
+        "license": "Apache-2.0",
+        "note": "Existing repository utility; Sigil version is independently authored from its contract."
+      }
+    ]
+  },
+  {
+    "schema": 1,
     "id": "mom-elf-pe-native-dropin",
     "title": "Scalar ELF and PE native materialization",
     "category": "mom",

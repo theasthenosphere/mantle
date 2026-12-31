@@ -1,0 +1,5 @@
+// Independent Sigil spelling of language_release/annotated/difference.ub.
+fn difference(x: i64, y: i64) -> i64 {
+    if x >= y { return x - y; }
+    y - x
+}

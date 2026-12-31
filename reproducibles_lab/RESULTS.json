@@ -221,6 +221,17 @@
   },
   {
     "schema": 1,
+    "id": "mantle-difference-sigil",
+    "recorded_at": "20261231T144737Z",
+    "commit": "79702a777d4403f182f946150ee2129f1811ff30",
+    "seed_sha256": "8496df30c6aee917f71a17cd4ddb761a73620c23d771c4fb118b001c862b0299",
+    "status": "expected-outcome-reproduced",
+    "observations": 9,
+    "unit": "9 Mantle and Sigil cases match.",
+    "receipt_canonical_sha256": "b38c30e932ffdab60ee0ad560c945e68dba6df2d18ea85c06e46ef4427a0c280"
+  },
+  {
+    "schema": 1,
     "id": "mom-elf-pe-native-dropin",
     "recorded_at": "20261229T041200Z",
     "commit": "a6eb9fbbfad82df3c94b0f87d9cdf3063a9c98b4",
