@@ -398,7 +398,9 @@ fn q8_0_quantize_append(weights: &Vec<f64>, start: usize, count: usize, out: &mu
 // into a single contiguous GGUF Q8_0 byte buffer.
 // Requires dim % 32 == 0 and hidden % 32 == 0.
 pub fn infer_llama2_quantize_q8_0(cfg: &Vec<usize>, weights: &Vec<f64>) -> Option<Vec<u8>> {
-    if cfg.len() != 8 { return None; }
+    // Validate the complete decoder contract before multiplying dimensions,
+    // copying any matrix or accepting a partial/trailing weight buffer.
+    if !q8_0_decoder_config_valid(cfg) || !llama2_decoder_layout_valid(cfg, weights) { return None; }
     let dim: usize = cfg[0];
     let hidden: usize = cfg[1];
     let layers: usize = cfg[2];
@@ -406,10 +408,6 @@ pub fn infer_llama2_quantize_q8_0(cfg: &Vec<usize>, weights: &Vec<f64>) -> Optio
     let kv_heads: usize = cfg[4];
     let vocab: usize = cfg[5];
     let shared: usize = cfg[7];
-    if dim == 0 || dim % 32 != 0 || hidden == 0 || hidden % 32 != 0 ||
-       layers == 0 || heads == 0 || kv_heads == 0 || vocab == 0 {
-        return None;
-    }
     let kv_dim: usize = (dim * kv_heads) / heads;
 
     let off_tok: usize = 0;
