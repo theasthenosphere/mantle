@@ -2128,11 +2128,12 @@ pub fn chain_validator_state_activate(state: &Vec<u8>, trusted_state_digest: &[u
 fn chain_epoch_finality_vote(chain_id: u64, epoch: u64, activation: u64, height: u64,
     snapshot_digest: &[u32; 8], validators_digest: &[u32; 8]) -> Vec<u8> {
     let mut bytes: Vec<u8> = Vec::new();
-    // UBEL-EPOCHFINAL-v1 followed by a zero byte.
-    bytes.push(85); bytes.push(66); bytes.push(69); bytes.push(76); bytes.push(45);
-    bytes.push(69); bytes.push(80); bytes.push(79); bytes.push(67); bytes.push(72);
-    bytes.push(70); bytes.push(73); bytes.push(78); bytes.push(65); bytes.push(76);
-    bytes.push(45); bytes.push(118); bytes.push(49); bytes.push(0);
+    // MANTLE-EPOCHFINAL-v1 followed by a zero byte.
+    bytes.push(77); bytes.push(65); bytes.push(78); bytes.push(84); bytes.push(76);
+    bytes.push(69); bytes.push(45); bytes.push(69); bytes.push(80); bytes.push(79);
+    bytes.push(67); bytes.push(72); bytes.push(70); bytes.push(73); bytes.push(78);
+    bytes.push(65); bytes.push(76); bytes.push(45); bytes.push(118); bytes.push(49);
+    bytes.push(0);
     chain_u64(&mut bytes, chain_id); chain_u64(&mut bytes, epoch);
     chain_u64(&mut bytes, activation); chain_u64(&mut bytes, height);
     let mut i: usize = 0;

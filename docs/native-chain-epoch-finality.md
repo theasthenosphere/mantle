@@ -11,7 +11,7 @@ rotations are rejected.
 Each certificate entry is one index byte and a 64-byte Ed25519 signature.
 Indices must be strictly increasing. More than two thirds of the active set
 must sign, and every validator key must be a canonical nonidentity
-prime-order point. The signed bytes are ASCII `UBEL-EPOCHFINAL-v1`, a zero
+prime-order point. The signed bytes are ASCII `MANTLE-EPOCHFINAL-v1`, a zero
 byte, then four big-endian u64 values (chain ID, epoch, activation height and
 candidate height), the 32-byte candidate snapshot digest and the 32-byte
 validator-set digest. The latter uses the existing `UBEL-VALSET-v1` encoding.

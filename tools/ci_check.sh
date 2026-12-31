@@ -162,6 +162,7 @@ case "${1:-}" in
     python3 tools/test_chain_finality_certificate.py --compiler mantle_primitives/self_compiler/bootstrap/seeds/rc2.seed
     python3 tools/test_chain_certified_adoption.py --compiler mantle_primitives/self_compiler/bootstrap/seeds/rc2.seed
     python3 tools/test_chain_rotation_consumption.py --compiler mantle_primitives/self_compiler/bootstrap/seeds/rc2.seed
+    python3 tools/test_chain_epoch_finality_advance.py --compiler mantle_primitives/self_compiler/bootstrap/seeds/rc2.seed
     python3 tools/test_chain_validator_rotation.py --compiler mantle_primitives/self_compiler/bootstrap/seeds/rc2.seed
     python3 tools/test_top_p_stability.py --compiler mantle_primitives/self_compiler/bootstrap/seeds/rc2.seed
     python3 tools/test_chain_proposal_batch.py --compiler mantle_primitives/self_compiler/bootstrap/seeds/rc2.seed

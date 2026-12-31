@@ -20,7 +20,7 @@ def digest(data):
 
 
 def epoch_vote(chain, epoch, activation, height, snap, validators):
-    return (b"UBEL-EPOCHFINAL-v1\0" + struct.pack(">QQQQ", chain, epoch, activation, height)
+    return (b"MANTLE-EPOCHFINAL-v1\0" + struct.pack(">QQQQ", chain, epoch, activation, height)
             + snap + validators)
 
 
