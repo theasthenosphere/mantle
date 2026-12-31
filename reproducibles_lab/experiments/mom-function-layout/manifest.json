@@ -1,0 +1,30 @@
+{
+  "schema": 1,
+  "id": "mom-function-layout",
+  "title": "Linux MOM function layout",
+  "category": "binary-optimization",
+  "status": "runnable",
+  "claim": "Opt-in unaligned Linux function placement preserves fixture behavior and can reduce code padding.",
+  "limits": "Synthetic fixtures only. Page padding can absorb savings and runtime speed is unmeasured. MantleOS rejects unaligned layout.",
+  "expected": "Eight fixture configurations pass native parity, layout and default byte-parity checks.",
+  "expected_checks": 8,
+  "dependencies": [
+    "python3",
+    "git"
+  ],
+  "mantle": {
+    "commit": "9153ef1d56006df14352703404f9eed554789569",
+    "seed_path": "ubeloer_primitives/self_compiler/bootstrap/seeds/rc2.seed",
+    "seed_sha256": "8496df30c6aee917f71a17cd4ddb761a73620c23d771c4fb118b001c862b0299"
+  },
+  "provenance": [
+    {
+      "kind": "Authored MOM synthetic fixtures",
+      "license": "Apache-2.0"
+    }
+  ],
+  "implementation": {
+    "path": "ubeloer_primitives/self_compiler/mom/native_materialize.py",
+    "sha256": "99e9c199823e4a8a386c7ae2b981bc5b58adcf59d0d5be2b340bcc53c3fbf924"
+  }
+}

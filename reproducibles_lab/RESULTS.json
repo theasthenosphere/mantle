@@ -188,6 +188,17 @@
   },
   {
     "schema": 1,
+    "id": "mom-function-layout",
+    "recorded_at": "20261231T091449Z",
+    "commit": "9153ef1d56006df14352703404f9eed554789569",
+    "seed_sha256": "8496df30c6aee917f71a17cd4ddb761a73620c23d771c4fb118b001c862b0299",
+    "status": "expected-outcome-reproduced",
+    "observations": 8,
+    "unit": "Eight fixture configurations pass native parity, layout and default byte-parity checks.",
+    "receipt_canonical_sha256": "6bafb512f7beb8464455c73889048847dfb51303e29e377643ca1b681a86beeb"
+  },
+  {
+    "schema": 1,
     "id": "mom-native-lift-overlap",
     "recorded_at": "20261229T041200Z",
     "commit": "11091c357bd4d8c6252a66b8469199e54676438a",
@@ -316,8 +327,7 @@
     "status": "expected-outcome-reproduced",
     "observations": 14,
     "unit": "14 independently verified panel/configuration combinations (7 integer x 1280 oracle value coordinates; 7 memory x 15011319 checked coordinates and guards), matching per-panel workload checksums. Timings and code sizes are observations, not pass criteria.",
-    "receipt_canonical_sha256": "4bdf127b95ba830f781365788782d5b4df80fc36fd7d7540fde58f53b52f8373",
-    "receipt_file_sha256": "1b565bad73eda189be860e81b5ba31fb3e115b20e20c508f27d45a96283d7fb4"
+    "receipt_canonical_sha256": "4bdf127b95ba830f781365788782d5b4df80fc36fd7d7540fde58f53b52f8373"
   },
   {
     "schema": 1,
@@ -417,6 +427,17 @@
     "observations": 609,
     "unit": "261/261 literal and 194/348 regex, 154 historical mismatches, oracle ripgrep 15.2.0 rev e89fff89ac.",
     "receipt_file_sha256": "a85f1d6d269d4bf51767ae09f2a0c299866a08b37c4fb8301ae42cc513afdd6c"
+  },
+  {
+    "schema": 1,
+    "id": "rmox-escape-differential",
+    "recorded_at": "20261231T091448Z",
+    "commit": "9153ef1d56006df14352703404f9eed554789569",
+    "seed_sha256": "8496df30c6aee917f71a17cd4ddb761a73620c23d771c4fb118b001c862b0299",
+    "status": "expected-outcome-reproduced",
+    "observations": 256,
+    "unit": "256 byte values agree and two corrupted outputs are rejected.",
+    "receipt_canonical_sha256": "3953ad963f317d9633c56eba47496125f8a13a76df3f45aad33626f5bf89787d"
   },
   {
     "schema": 1,

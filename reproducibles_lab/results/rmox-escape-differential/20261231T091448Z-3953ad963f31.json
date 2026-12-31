@@ -1,0 +1,11 @@
+{
+  "schema": 1,
+  "id": "rmox-escape-differential",
+  "recorded_at": "20261231T091448Z",
+  "commit": "9153ef1d56006df14352703404f9eed554789569",
+  "seed_sha256": "8496df30c6aee917f71a17cd4ddb761a73620c23d771c4fb118b001c862b0299",
+  "status": "expected-outcome-reproduced",
+  "observations": 256,
+  "unit": "256 byte values agree and two corrupted outputs are rejected.",
+  "receipt_canonical_sha256": "3953ad963f317d9633c56eba47496125f8a13a76df3f45aad33626f5bf89787d"
+}

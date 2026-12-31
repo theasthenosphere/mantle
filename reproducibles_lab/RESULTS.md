@@ -78,3 +78,10 @@ original across four stripping modes. Both sectionless outputs preserved
 file-backed program segments, and all 19 focused tests passed. Compact mode
 reduced the fixture beyond ordinary section removal. This is host fixture
 evidence, with no general compatibility or runtime speed claim.
+
+## rMox escape and MOM function layout replays
+
+The pinned rMox C decoder and the Sigil port agree on all 256 byte inputs.
+Both deliberately corrupted outputs are rejected. The Linux MOM layout replay
+passed eight synthetic configurations, including default byte parity.
+Unaligned layout can reduce code padding. Runtime speed was not measured.

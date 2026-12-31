@@ -2459,3 +2459,18 @@ and executes the extracted text as a dropped-in MantleOS binary. It checks
 the packed scores and class against the oracle through raw guest output and
 exit evidence, including all three classes, a tie and rejected inputs. The
 probe requires the pinned compiler and kernel and a working QEMU/KVM guest.
+
+### FAT read failure recovery and repeated launches
+
+The opt-in `--fat-read-recovery` kernel build also includes rejection recovery.
+It clears the live-user flag when a FAT read fails and reuses the existing
+user mapping across launches. The pinned kernel SHA-256 is
+`dd27259166ab45bfa60eeeb40711fdd655dc6f4281375247bd18b8c8ba0fe1e3`.
+
+Build the variant with `tools/build_mantleos_pinned_kernel.py` and run
+`tools/probe_mantleos_fat_exec_guest.py` with `--fat-read-error`. The
+QEMU block-error injection checks the diagnostic, kernel resume, a fresh shell
+challenge and successful retry of the same file. The probe also exercises
+a malformed ELF and repeated valid launches. The default kernel pin remains
+unchanged. This covers a single injected read failure on the bounded FAT
+execution path.

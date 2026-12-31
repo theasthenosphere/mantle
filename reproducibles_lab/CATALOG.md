@@ -12,6 +12,14 @@ Host executions agree after debug stripping, full symbol stripping, section remo
 
 **Limits:** One host fixture and focused rejection tests. Sectionless outputs omit section metadata. No runtime speedup or general binary compatibility claim.
 
+### [Linux MOM function layout](experiments/mom-function-layout/manifest.json) — runnable
+
+Opt-in unaligned Linux function placement preserves fixture behavior and can reduce code padding.
+
+**Expected:** Eight fixture configurations pass native parity, layout and default byte-parity checks.
+
+**Limits:** Synthetic fixtures only. Page padding can absorb savings and runtime speed is unmeasured. MantleOS rejects unaligned layout.
+
 ## conversion-host
 
 ### [DinnerBell Q4_K block coefficients](experiments/dinnerbell-q4k-host/manifest.json) — runnable
@@ -21,6 +29,14 @@ Compiled Sigil Q4_K integer scale/minimum and lane coefficients agree with the p
 **Expected:** 2072 scale/minimum pairs and 66304 lane coefficients agree with the pinned C decoder, including finite-scale reconstruction.
 
 **Limits:** 259 full synthetic host blocks with finite half scales. No GPU, GGUF parser, nonfinite scales or model inference. External source is required.
+
+### [rMox escape decoder differential](experiments/rmox-escape-differential/manifest.json) — runnable
+
+The Sigil escape decoder agrees with the pinned rMox C function for every byte.
+
+**Expected:** 256 byte values agree and two corrupted outputs are rejected.
+
+**Limits:** Decoder only, with host C char conversion semantics. No lexer integration or performance claim.
 
 ## cuda-host-semantics
 
