@@ -23,6 +23,7 @@ def main():
         ROOT/"tools/test_chain_replay_state.py",
         ROOT/"tools/test_chain_epoch_finality_advance.py",
         ROOT/"tools/test_chain_epoch_rotation.py",
+        ROOT/"tools/test_chain_validator_state_fork.py",
         ROOT/"tools/test_chain_reorg_depth.py", ROOT/"tools/test_log_probabilities.py", ROOT/"tools/test_llama2_candidates.py", ROOT/"tools/test_dinnerbell_round.py", ROOT/"tools/test_mom_register_cmpxchg.py", ROOT/"tools/test_mom_cbw_cwd.py",
         ROOT/"tools/test_native_format_runtime_adapter.py",
         ROOT/"tools/test_north_star_extensions.py", ROOT/"tools/test_inference_topk.py",

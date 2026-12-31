@@ -61,6 +61,9 @@ def run(out, os_root, kernel):
         report["kernel_sha256"] = digest(kernel)
         report["kernel_inputs_manifest"], _ = verify_os_inputs(os_root)
         inputs = (*IMPLEMENTATION, ASM, Path(__file__).resolve(),
+                  ROOT / "tools/build_mantleos_pinned_kernel.py",
+                  ROOT / "tools/probe_mantleos_respawn_guest.py",
+                  ROOT / "tools/probe_mantleos_mom_fat_read_guest.py",
                   ROOT / "tools/probe_mantleos_fat_exec_guest.py",
                   ROOT / "tools/test_mantleos_binary_vertical.py")
         hashes = {str(p.relative_to(ROOT)): digest(p) for p in inputs}
