@@ -697,8 +697,15 @@ pub fn infer_llama2_generate_q8_0(prompt: &Vec<usize>, cfg: &Vec<usize>,
     let mut i: usize = 0;
     while i < prompt.len() { if prompt[i] >= vocab { return None; } i = i + 1; }
     let kv_dim: usize = (dim / heads) * kv_heads;
-    let cache_len: usize = layers * seq_len * kv_dim;
+    // The final sampled token is never forwarded. Size the private cache
+    // for the maximum number of positions actually visited.
+    let prefix_len: usize = prompt.len() + steps - 1;
+    let cache_len: usize = layers * prefix_len * kv_dim;
     if cache_len > 16777216 { return None; }
+    let mut compact_cfg: Vec<usize> = Vec::new();
+    i = 0;
+    while i < 8 { compact_cfg.push(cfg[i]); i = i + 1; }
+    compact_cfg[6] = prefix_len;
     let mut keys: Vec<f64> = Vec::new();
     let mut values: Vec<f64> = Vec::new();
     i = 0;
@@ -709,7 +716,7 @@ pub fn infer_llama2_generate_q8_0(prompt: &Vec<usize>, cfg: &Vec<usize>,
     let mut pos: usize = 0;
     while generated.len() < steps {
         let project_logits: bool = pos + 1 >= prompt.len();
-        let logits = match q8_0_forward_impl(token, pos, cfg, weights, q8, &mut keys, &mut values, project_logits) {
+        let logits = match q8_0_forward_impl(token, pos, &compact_cfg, weights, q8, &mut keys, &mut values, project_logits) {
             Some(v) => v, None => { return None; },
         };
         if pos + 1 < prompt.len() {

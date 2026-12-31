@@ -53,6 +53,19 @@ fn compare(prompt: &Vec<usize>, cfg: &Vec<usize>, weights: &Vec<f64>, q8: &Vec<u
     while i < a.len() { if a[i] != b[i] { return false; } i = i + 1; }
     true
 }
+fn compare_capacity(prompt: &Vec<usize>, cfg: &Vec<usize>, compact_capacity: &Vec<usize>,
+    weights: &Vec<f64>, q8: &Vec<u8>, steps: usize, temperature: f64, topp: f64, seed: u64) -> bool {
+    let a = match native_inference::infer_llama2_generate_q8_0(prompt, compact_capacity, weights, q8, steps, temperature, topp, seed) {
+        Some(x) => x, None => { return false; },
+    };
+    let b = match reference(prompt, cfg, weights, q8, steps, temperature, topp, seed) {
+        Some(x) => x, None => { return false; },
+    };
+    if a.len() != b.len() { return false; }
+    let mut i: usize = 0;
+    while i < a.len() { if a[i] != b[i] { return false; } i = i + 1; }
+    true
+}
 fn check() -> bool {
 """ + vec("cfg", ["32", "32", "1", "1", "1", "4", "4", "0"], "usize") + "\n" + vec("prompt", ["1", "0"], "usize") + """
     let mut weights: Vec<f64> = Vec::new();
@@ -93,6 +106,12 @@ fn check() -> bool {
     long_prompt.push(1); long_prompt.push(3); long_prompt.push(0);
     if !compare(&long_prompt, &cfg, &weights, &q8, 2, 0.0, 1.0, 42u64) ||
        !compare(&long_prompt, &cfg, &weights, &q8, 2, 0.8, 0.9, 77u64) { return false; }
+    let mut large_capacity: Vec<usize> = Vec::new();
+    i = 0;
+    while i < 8 { large_capacity.push(cfg[i]); i = i + 1; }
+    large_capacity[6] = 8192;
+    if !compare_capacity(&prompt, &cfg, &large_capacity, &weights, &q8, 3, 0.0, 1.0, 42u64) ||
+       !compare_capacity(&long_prompt, &cfg, &large_capacity, &weights, &q8, 2, 0.8, 0.9, 77u64) { return false; }
     let mut empty: Vec<usize> = Vec::new();
     if native_inference::infer_llama2_generate_q8_0(&empty, &cfg, &weights, &q8, 1, 0.0, 1.0, 1u64).is_some() { return false; }
     empty.push(4);
@@ -118,6 +137,22 @@ fn check() -> bool {
     if native_inference::infer_llama2_generate_q8_0(&prompt, &cfg, &weights, &q8, 1, 0.0, 1.0, 1u64).is_some() { return false; }
     weights.push(0.0);
     if native_inference::infer_llama2_generate_q8_0(&prompt, &cfg, &weights, &eos_q8, 1, 0.0, 1.0, 1u64).is_some() { return false; }
+    // Full configured cache exceeds the cap, but a single forwarded
+    // position needs only 4096 elements per vector. Zero logits select ID 0.
+    let mut huge_cfg: Vec<usize> = Vec::new();
+    huge_cfg.push(32); huge_cfg.push(32); huge_cfg.push(128); huge_cfg.push(1);
+    huge_cfg.push(1); huge_cfg.push(3); huge_cfg.push(8192); huge_cfg.push(1);
+    let mut huge_weights: Vec<f64> = Vec::new();
+    i = 0;
+    while i < 925824 { huge_weights.push(0.0); i = i + 1; }
+    let mut huge_q8: Vec<u8> = Vec::new();
+    i = 0;
+    while i < 974950 { huge_q8.push(0u8); i = i + 1; }
+    let mut one: Vec<usize> = Vec::new(); one.push(0);
+    match native_inference::infer_llama2_generate_q8_0(&one, &huge_cfg, &huge_weights, &huge_q8, 1, 0.0, 1.0, 1u64) {
+        Some(x) => { if x.len() != 1 || x[0] != 0 { return false; } },
+        None => { return false; },
+    }
     true
 }
 fn main() -> i32 { if check() { 0 } else { 1 } }
