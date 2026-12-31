@@ -28,7 +28,7 @@ def reference(q, k, v, dim, heads):
 def source():
     rng = random.Random(418)
     checks = []
-    for tokens, dim, heads in [(1, 2, 1), (4, 4, 1), (7, 13, 1), (5, 6, 3), (3, 8, 2), (6, 12, 3), (3, 15, 5), (2, 17, 17)]:
+    for tokens, dim, heads in [(1, 2, 1), (1, 15, 5), (1, 17, 17), (4, 4, 1), (7, 13, 1), (5, 6, 3), (3, 8, 2), (6, 12, 3), (3, 15, 5), (2, 17, 17)]:
         q, k, v = [[rng.randrange(-16, 17) / 8 for _ in range(tokens * dim)] for _ in range(3)]
         expected = reference(q, k, v, dim, heads)
         body = ["{", vec("q", list(map(repr, q))), vec("k", list(map(repr, k))),
@@ -83,12 +83,18 @@ q[0] = huge; k[0] = huge;
 if native_inference::infer_causal_attention(&q, &k, &v, 1).is_some() ||
    native_inference::infer_multihead_causal_attention(&q, &k, &v, 1, 1).is_some() { return false; }
 q[0] = 1.0; k[0] = 1.0; q[1] = huge; k[1] = huge;
+if native_inference::infer_multihead_causal_attention(&q, &k, &v, 2, 2).is_some() { return false; }
 if native_inference::infer_causal_attention(&q, &k, &v, 1).is_some() { return false; }
 // The singleton compensated sum normalizes negative zero to positive zero.
 q[0] = 0.0; k[0] = 0.0; v[0] = -0.0;
 q[1] = 0.0; k[1] = 0.0;
 match native_inference::infer_causal_attention(&q, &k, &v, 1) {
     Some(out) => { if out[0] != 0.0 || 1.0 / out[0] < 0.0 { return false; } },
+    None => { return false; },
+}
+v[1] = -0.0; q[1] = 0.0; k[1] = 0.0;
+match native_inference::infer_multihead_causal_attention(&q, &k, &v, 2, 2) {
+    Some(out) => { if out[1] != 0.0 || 1.0 / out[1] < 0.0 { return false; } },
     None => { return false; },
 }
 true

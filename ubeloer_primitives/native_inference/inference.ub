@@ -490,6 +490,37 @@ pub fn infer_multihead_causal_attention(q: &Vec<f64>, k: &Vec<f64>, v: &Vec<f64>
     if heads == 1 { return infer_causal_attention(q, k, v, dim); }
     let tokens: usize = q.len() / dim;
     let width: usize = dim / heads;
+    if tokens == 1 {
+        // Each head has a singleton softmax. Validate its score exactly as
+        // the general path does, then emit V without per-head allocations.
+        let scale: f64 = (width as f64).sqrt();
+        let mut single: Vec<f64> = Vec::new();
+        let mut head: usize = 0;
+        while head < heads {
+            let mut dot: f64 = 0.0;
+            let mut correction: f64 = 0.0;
+            let mut c: usize = 0;
+            while c < width {
+                let ix: usize = head * width + c;
+                if q[ix] - q[ix] != 0.0 || k[ix] - k[ix] != 0.0 || v[ix] - v[ix] != 0.0 {
+                    return None;
+                }
+                let term: f64 = q[ix] * k[ix];
+                let next: f64 = dot + term;
+                let res_sum: f64 = if dot < 0.0 { -dot } else { dot };
+                let res_term: f64 = if term < 0.0 { -term } else { term };
+                let residual: f64 = if res_sum >= res_term { (dot - next) + term } else { (term - next) + dot };
+                correction = correction + residual;
+                dot = next;
+                single.push(0.0 + v[ix]);
+                c = c + 1;
+            }
+            let score: f64 = (dot + correction) / scale;
+            if score - score != 0.0 { return None; }
+            head = head + 1;
+        }
+        return Some(single);
+    }
     let mut out: Vec<f64> = Vec::new();
     let mut z: usize = 0;
     while z < q.len() { out.push(0.0); z = z + 1; }
