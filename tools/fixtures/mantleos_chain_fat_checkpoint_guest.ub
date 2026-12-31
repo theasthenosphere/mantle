@@ -1,0 +1,24 @@
+// The checkpoint digest and registry are authenticated by the caller.
+// Rejection must leave the output vectors empty and the head untouched.
+fn chain_checkpoint_guest(mode: u64, checkpoint: &Vec<u8>, records: &Vec<u8>,
+    registry: &Vec<u8>, trusted: &[u32; 8], expected: &[u32; 8]) -> bool {
+    let mut head: [u32; 8] = [123u32; 8];
+    let sentinel: [u32; 8] = [123u32; 8];
+    let target: [u32; 8] = [4294967295u32; 8];
+    let mut balances: Vec<u64> = Vec::new();
+    let mut nonces: Vec<u64> = Vec::new();
+    match native_chain::chain_checkpoint_replay_ed25519(checkpoint, trusted, 77, &target,
+        registry, records, &mut head, &mut balances, &mut nonces) {
+        Some(meta) => {
+            mode == 0 && meta[0] == 1 && meta[1] == 101 &&
+            balances.len() == 3 && nonces.len() == 3 &&
+            balances[0] == 75 && balances[1] == 25 && balances[2] == 0 &&
+            nonces[0] == 1 && nonces[1] == 0 && nonces[2] == 0 &&
+            native_ledger::ledger_equal(&head, expected)
+        },
+        None => {
+            mode != 0 && balances.len() == 0 && nonces.len() == 0 &&
+            native_ledger::ledger_equal(&head, &sentinel)
+        },
+    }
+}
