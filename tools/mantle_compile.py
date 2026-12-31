@@ -239,7 +239,7 @@ def _wrapper_digest():
     return h.hexdigest()
 
 
-def _lower_intrinsic_aliases(source):
+def _lower_intrinsic_aliases(source, *, allow_external=False):
     """Return lowered UTF-8 bytes, or None if no identifier was replaced."""
     data = _read_regular_bytes(source, MAX_SOURCE_BYTES)
     if not any(name.encode() in data for name in _INTRINSIC_ALIASES):
@@ -281,7 +281,7 @@ def _lower_intrinsic_aliases(source):
             return None
         # External modules are resolved relative to the entry file. Staging
         # only that file would change their resolution and miss their aliases.
-        if external_module:
+        if external_module and not allow_external:
             raise ValueError("Mantle intrinsic aliases require a single-file source; external modules are not yet staged")
         parts.append(text[end:])
         lowered = "".join(parts).encode("utf-8")

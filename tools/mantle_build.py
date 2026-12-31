@@ -212,6 +212,37 @@ def _check_compile_guards(entry, compiler):
         raise ValueError("Compiler is missing or not executable")
 
 
+def _stage_declared_sources(stage, names, paths, entry_name, hashes):
+    """Stage only declared sources under the bootstrap's .ub module names."""
+    stage.mkdir()
+    mapping = {}
+    destinations = set()
+    for name, path in zip(names, paths):
+        relative = Path(name)
+        if name != entry_name and relative.suffix not in (".ub", ".sigil"):
+            continue
+        target = relative.with_suffix(".ub") if relative.suffix == ".sigil" else relative
+        if target in destinations:
+            raise ValueError(f"Source names collide after Mantle module lowering: {target}")
+        destinations.add(target)
+        data = mantle_compile._read_regular_bytes(path, mantle_compile.MAX_SOURCE_BYTES)
+        if hashlib.sha256(data).hexdigest() != hashes[name]:
+            raise ValueError("Inputs changed during compilation")
+        destination = stage / target
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        destination.write_bytes(data)
+        try:
+            lowered = mantle_compile._lower_intrinsic_aliases(destination, allow_external=True)
+        except mantle_compile.BuildError as exc:
+            raise ValueError(f"Invalid source {name}: {exc}") from exc
+        if lowered is not None:
+            destination.write_bytes(lowered)
+        mapping[destination] = path
+        if name == entry_name:
+            entry = destination
+    return entry, mapping
+
+
 def build(manifest, output, cache_dir=None):
     manifest = manifest.resolve()
     root = manifest.parent
@@ -277,12 +308,18 @@ def build(manifest, output, cache_dir=None):
                 raise ValueError("Inputs changed during compilation")
             stage.rename(output)
             return output
+        staged_entry, sources = _stage_declared_sources(
+            Path(tmp) / "sources", names, paths, names[paths.index(entry)], hashes
+        )
         command = [sys.executable, str(Path(__file__).with_name("mantle_compile.py")),
-                   str(entry), "-o", str(artifact), "--compiler", str(compiler),
+                   str(staged_entry), "-o", str(artifact), "--compiler", str(compiler),
                    *_COMPILE_OPTIONS]
         result = subprocess.run(command, capture_output=True, text=True)
         if result.returncode:
-            raise ValueError(f"Compilation failed: {result.stdout or result.stderr}")
+            diagnostic = result.stdout or result.stderr
+            for staged, original in sources.items():
+                diagnostic = diagnostic.replace(str(staged), str(original))
+            raise ValueError(f"Compilation failed: {diagnostic}")
         if hashes != {name: digest(path) for name, path in sorted(zip(names, paths))}:
             raise ValueError("Inputs changed during compilation")
         record = {"schema_version": 1, "target": "linux-x86_64",
