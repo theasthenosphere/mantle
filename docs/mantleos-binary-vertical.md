@@ -1021,10 +1021,10 @@ Not proven by those runs:
 
 In the public Mantle tree at `369e166...`:
 
-- `ubeloer_primitives/self_compiler/emit/elf/crate_to_elf.ub` switches the ELF
+- `mantle_primitives/self_compiler/emit/elf/crate_to_elf.ub` switches the ELF
   writer to `os_mode`; `emit/x86_64/encoder.ub` encodes `MicroopKind::Syscall`
   as `CD 80` (`int 0x80`) when `os_mode` is true instead of Linux `0F 05`.
-- `ubeloer_primitives/self_compiler/emit/elf/writer.ub` uses an execution base
+- `mantle_primitives/self_compiler/emit/elf/writer.ub` uses an execution base
   of `0x04000000` in OS mode, reserves a program header for `PT_NOTE`, and
   emits `.note.ubmeta` via `add_ubmeta_note_default`.
 - `emit/elf/section_builder.ub` defines the 36-byte ABI v1 note:
@@ -1104,7 +1104,7 @@ In `os/kernel/kern_v22k/make_v22k.py` and
 
 In public `main` `369e166...`:
 
-- `ubeloer_primitives/self_compiler/mom/native_materialize.py`
+- `mantle_primitives/self_compiler/mom/native_materialize.py`
   (`materialize_crate_to_elf64`, `native_dropin.py`, `tools/mantle_dropin.py`):
   - accepts a single-module `MicroopCrate` with target `X86_64Linux` or
     `X86_64Windows`, an entry function, and up to 64 validated entry args;
@@ -1131,7 +1131,7 @@ In public `main` `369e166...`:
 - The materializer's own tests (`test_native_materialize.py`) exercise host
   Linux execution and parity only. On `369e166...`,
   `PYTHONDONTWRITEBYTECODE=1 python3 -m unittest
-  ubeloer_primitives.self_compiler.mom.tests.test_native_materialize -q`
+  mantle_primitives.self_compiler.mom.tests.test_native_materialize -q`
   ran 52 tests and exited 0; that result is host-side evidence, not MantleOS
   boot evidence.
 - `elf_lifter.py` lifts linked ELF segments and may set
@@ -1146,7 +1146,7 @@ Three different validators currently describe app ELF acceptance differently:
 | --- | --- | --- | --- | --- | --- |
 | Kernel `elf_admit` | `[0x04000000, 0x041e0000]` for `va+memsz` | rejects `PT_DYNAMIC`/`PT_INTERP` | rejects PT_LOAD overlap | exact 36-byte note, name/type, `abi_major==1` | phnum <= 64; reads low 32 bits of 64-bit fields; W+X reject |
 | `os/tools/build_release.py::validate_app` | `[0x04000000, 0x05000000)` | ignores dynamic/interp | no check | parses note sequence; requires `(1,0)` descriptor | no phnum cap; W+X reject; entry in executable `memsz` |
-| `tools/ubeloer_compile.py::validate_linux_elf` | unbounded | ignores dynamic/interp/note | no check | none | only header/load/entry-in-filesz; used for generic Linux ELF output invariant |
+| `tools/mantle_compile.py::validate_linux_elf` | unbounded | ignores dynamic/interp/note | no check | none | only header/load/entry-in-filesz; used for generic Linux ELF output invariant |
 
 A future OS-profile test should validate against a Python mirror of the kernel
 admission rules in addition to existing validators; aligning the validator
@@ -1219,7 +1219,7 @@ first slice and gives a direct QEMU comparison against the recorded
 ### 5.2 Proposed shared interface (requires Codex approval)
 
 - Add an explicit OS profile parameter to
-  `ubeloer_primitives/self_compiler/mom/native_materialize.py`:
+  `mantle_primitives/self_compiler/mom/native_materialize.py`:
   - `materialize_crate_to_elf64(crate, entry, args=None, *, os_profile="linux")`
   - `native_dropin.materialize_dropin_binary(..., os_profile="linux")` pass-through.
   - Allowed values: `"linux"` (default) and `"mantleos"`. Unknown values raise
@@ -1295,10 +1295,10 @@ forged looping fixture fails and honest artifacts pass on this gate.
 Producer files (Antigravity ownership after current JSON slice; not changed
 here):
 
-- `ubeloer_primitives/self_compiler/mom/native_materialize.py`
-- `ubeloer_primitives/self_compiler/mom/native_dropin.py` (pass-through only,
+- `mantle_primitives/self_compiler/mom/native_materialize.py`
+- `mantle_primitives/self_compiler/mom/native_dropin.py` (pass-through only,
   if keyword is added)
-- `ubeloer_primitives/self_compiler/mom/tests/test_native_materialize.py`
+- `mantle_primitives/self_compiler/mom/tests/test_native_materialize.py`
   (OS-profile layout/note/harness/fail-closed tests and default-byte-parity
   regression)
 
@@ -1683,7 +1683,7 @@ and builds the kernel. Build output is retained in `$WORK/build.log`.
 ```bash
 set -euo pipefail
 OS=${OS:-/home/eta235/Workspace/projects/ubeloer/os}
-SEED="$PWD/ubeloer_primitives/self_compiler/bootstrap/seeds/rc2.seed"
+SEED="$PWD/mantle_primitives/self_compiler/bootstrap/seeds/rc2.seed"
 WORK=${WORK:-/home/eta235/Workspace/scratch/2026-12-30_codex_os_seed_repro_$(date +%Y%m%dT%H%M%S)_$$}
 python3 - "$OS/kernel" "$SEED" "$WORK" <<'PY'
 import hashlib
@@ -2161,7 +2161,7 @@ The standalone build can also be run without a guest boot.
 ```sh
 python3 tools/build_mantleos_pinned_kernel.py \
   --os-root /path/to/os \
-  --compiler ubeloer_primitives/self_compiler/bootstrap/seeds/rc2.seed \
+  --compiler mantle_primitives/self_compiler/bootstrap/seeds/rc2.seed \
   --out /path/to/new-workspace-scratch-directory \
   --compare-kernel /path/to/kernel.elf
 ```

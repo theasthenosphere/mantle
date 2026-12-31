@@ -20,6 +20,7 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 COMPILER_ROOT = ROOT / "mantle_primitives/self_compiler"
 MAX_SOURCE_BYTES = 16777212
+# Preserve the existing on-disk cache format identifier for compatibility.
 _CACHE_SCHEMA_VERSION = "ubeloer-compile-cache-v1"
 
 # The pinned bootstrap still emits the legacy intrinsic names. These names are
@@ -422,7 +423,7 @@ def _quarantine_corrupt_entry(cache_root, entry_name, expected_bad_ino, expected
             return
         if _is_valid_cached_entry(cache_root, cache_entry, expected_identity):
             return
-        with tempfile.TemporaryDirectory(prefix=".ubeloer-compile-corrupt-", dir=cache_root) as qtmp:
+        with tempfile.TemporaryDirectory(prefix=".mantle-compile-corrupt-", dir=cache_root) as qtmp:
             quarantine = Path(qtmp) / "entry"
             try:
                 cache_entry.rename(quarantine)
@@ -460,7 +461,7 @@ def _store_cached_compile(cache_root, entry_name, binary, artifact_sha256, expec
     meta = dict(expected_identity)
     meta["artifact_sha256"] = artifact_sha256
     with _cache_key_lock(cache_root, entry_name):
-        with tempfile.TemporaryDirectory(prefix=".ubeloer-compile-cache-", dir=cache_root) as ctmp:
+        with tempfile.TemporaryDirectory(prefix=".mantle-compile-cache-", dir=cache_root) as ctmp:
             stage = Path(ctmp) / "entry"
             stage.mkdir()
             cached_prog = stage / "program"
@@ -558,7 +559,7 @@ def build(a, compiler_output, cache_info=None):
             compiler_sha256 = _digest(compiler)
         expected_identity = _cache_identity(_digest(src), compiler_sha256, _wrapper_digest())
         entry_name = _cache_entry_name(expected_identity)
-    with tempfile.TemporaryDirectory(prefix=".ubeloer-build-", dir=out.parent) as tmp:
+    with tempfile.TemporaryDirectory(prefix=".mantle-build-", dir=out.parent) as tmp:
         binary = Path(tmp) / "program"
         if use_cache:
             loaded = _try_load_cached_compile(cache_root, entry_name, expected_identity)

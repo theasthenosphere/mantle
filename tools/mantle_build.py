@@ -137,7 +137,7 @@ def _quarantine_corrupt_entry(
             return
         if _is_valid_cached_release(cache_root, cache_entry, entry_name, hashes, compiler_sha256):
             return
-        with tempfile.TemporaryDirectory(prefix=".ubeloer-corrupt-", dir=cache_root) as qtmp:
+        with tempfile.TemporaryDirectory(prefix=".mantle-corrupt-", dir=cache_root) as qtmp:
             quarantine = Path(qtmp) / "entry"
             try:
                 cache_entry.rename(quarantine)
@@ -173,7 +173,7 @@ def _store_cached_release(cache_root, key, artifact, build_json, entry_name, has
     """Atomically publish a cache entry without pre-deleting valid existing entries."""
     cache_entry = cache_root / key
     with _cache_key_lock(cache_root, key):
-        with tempfile.TemporaryDirectory(prefix=".ubeloer-cache-", dir=cache_root) as ctmp:
+        with tempfile.TemporaryDirectory(prefix=".mantle-cache-", dir=cache_root) as ctmp:
             stage = Path(ctmp) / "entry"
             stage.mkdir()
             cached_prog = stage / "program"
@@ -245,7 +245,7 @@ def build(manifest, output, cache_dir=None):
         if cache_root is not None
         else None
     )
-    with tempfile.TemporaryDirectory(prefix=".ubeloer-release-", dir=output.parent) as tmp:
+    with tempfile.TemporaryDirectory(prefix=".mantle-release-", dir=output.parent) as tmp:
         stage = Path(tmp) / "release"
         stage.mkdir()
         artifact = stage / "program"
