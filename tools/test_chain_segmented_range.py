@@ -72,6 +72,12 @@ fn append_word(out: &mut Vec<u8>, word: u64) {{
     let mut i: usize = 0;
     while i < 8 {{ out.push(((word >> (8 * i)) & 255) as u8); i = i + 1; }}
 }}
+fn same(a: &Vec<u8>, b: &Vec<u8>) -> bool {{
+    if a.len() != b.len() {{ return false; }}
+    let mut i: usize = 0;
+    while i < a.len() {{ if a[i] != b[i] {{ return false; }} i = i + 1; }}
+    true
+}}
 fn main() -> i32 {{
     {packed_vector("start", start + bytes((-len(start)) % 8))}
     // Remove padding by constructing the exact snapshot length.
@@ -79,12 +85,18 @@ fn main() -> i32 {{
     let mut i: usize = 0;
     while i < {len(start)} {{ exact.push(start[i]); i = i + 1; }}
     {packed_vector("records", records)}
+    {vec("expected", [str(v) + "u8" for v in end], "u8")}
     let start_hash: [u32; 8] = {words(digest(start))};
     let end_hash: [u32; 8] = {words(digest(end))};
     let wrong: [u32; 8] = [0u32; 8];
     let target: [u32; 8] = [4294967295u32; 8];
     if !native_chain::chain_verify_snapshot_range_segmented_supply_policy_ed25519(
         &exact, &start_hash, &end_hash, 77, &target, &records, 100, 165, 1) {{ return 1; }}
+    match native_chain::chain_snapshot_replay_segmented_supply_policy_ed25519(
+        &exact, &start_hash, &end_hash, 77, &target, &records, 100, 165, 1) {{
+        Some(snapshot) => {{ if !same(&snapshot, &expected) {{ return 7; }} }},
+        None => {{ return 7; }},
+    }}
     // The legacy API continues to reject a range longer than 64.
     if native_chain::chain_verify_snapshot_range_supply_policy_ed25519(
         &exact, &start_hash, &end_hash, 77, &target, &records, 100, 165, 1) {{ return 2; }}
@@ -97,15 +109,15 @@ fn main() -> i32 {{
        native_chain::chain_verify_snapshot_range_segmented_supply_policy_ed25519(
         &exact, &start_hash, &end_hash, 77, &target, &records, 100, 165, 0) {{ return 3; }}
     // Endpoint and timestamp policy must also hold after the first batch.
-    if native_chain::chain_verify_snapshot_range_segmented_supply_policy_ed25519(
-        &exact, &start_hash, &wrong, 77, &target, &records, 100, 165, 1) ||
+    if native_chain::chain_snapshot_replay_segmented_supply_policy_ed25519(
+        &exact, &start_hash, &wrong, 77, &target, &records, 100, 165, 1).is_some() ||
        native_chain::chain_verify_snapshot_range_segmented_supply_policy_ed25519(
         &exact, &start_hash, &end_hash, 77, &target, &records, 100, 164, 1) {{ return 6; }}
     // A bad signature in the second batch must reject the whole range.
     let p: usize = 216 * 64 + 152;
     records[p] = records[p] ^ 1u8;
-    if native_chain::chain_verify_snapshot_range_segmented_supply_policy_ed25519(
-        &exact, &start_hash, &end_hash, 77, &target, &records, 100, 165, 1) {{ return 4; }}
+    if native_chain::chain_snapshot_replay_segmented_supply_policy_ed25519(
+        &exact, &start_hash, &end_hash, 77, &target, &records, 100, 165, 1).is_some() {{ return 4; }}
     records[p] = records[p] ^ 1u8;
     records.push(0u8);
     if native_chain::chain_verify_snapshot_range_segmented_supply_policy_ed25519(
