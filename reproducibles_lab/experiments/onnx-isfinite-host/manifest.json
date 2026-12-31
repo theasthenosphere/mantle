@@ -1,0 +1,26 @@
+{
+  "schema": 1,
+  "id": "onnx-isfinite-host",
+  "title": "ONNX Runtime CUDA float32 classification on host",
+  "category": "cuda-host-semantics",
+  "status": "runnable",
+  "claim": "Mantle scalar IEEE float32 classification matches Python on 48 cases.",
+  "limits": "Scalar predicates only; CUDA launch, reduction, half/bfloat16 and GPU performance are untested.",
+  "expected": "48 scalar classifications match the independent Python IEEE oracle.",
+  "expected_checks": 48,
+  "provenance": [
+    {
+      "kind": "Semantic adaptation of microsoft/onnxruntime 2d924974ef147392ced8409d36bd6d2e7fcc8a74, onnxruntime/contrib_ops/cuda/math/isfinite.cuh and isfinite_impl.cu",
+      "license": "MIT"
+    }
+  ],
+  "mantle": {
+    "commit": "1f132276b8138f1977bb6f6b1e51fc125bcb8de3",
+    "seed_path": "ubeloer_primitives/self_compiler/bootstrap/seeds/rc2.seed",
+    "seed_sha256": "8496df30c6aee917f71a17cd4ddb761a73620c23d771c4fb118b001c862b0299"
+  },
+  "dependencies": [
+    "python3",
+    "git"
+  ]
+}

@@ -255,6 +255,17 @@
   },
   {
     "schema": 1,
+    "id": "onnx-isfinite-host",
+    "recorded_at": "20261231T023939Z",
+    "commit": "1f132276b8138f1977bb6f6b1e51fc125bcb8de3",
+    "seed_sha256": "8496df30c6aee917f71a17cd4ddb761a73620c23d771c4fb118b001c862b0299",
+    "status": "expected-outcome-reproduced",
+    "observations": 48,
+    "unit": "48 scalar classifications match the independent Python IEEE oracle.",
+    "receipt_canonical_sha256": "22b510b7b22efdf53548792fbca17b11d834365a9dd0fc91e726a8c873f2064a"
+  },
+  {
+    "schema": 1,
     "id": "opencode-anvil-check-current-vs-historical",
     "recorded_at": "20261229T104131Z",
     "commit": "5c7424329d2e3c60374e6fff9793ccb832e0e693",

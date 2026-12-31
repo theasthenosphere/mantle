@@ -36,6 +36,14 @@ Native Sigil reproduces padded/unpadded and diagonal transpose schedules, 36 cas
 
 **Limits:** CPU-only ordered phases. Shared-bank mapping is analytical; digest comparisons not collision proof; no GPU timing.
 
+### [ONNX Runtime CUDA float32 classification on host](experiments/onnx-isfinite-host/manifest.json) — runnable
+
+Mantle scalar IEEE float32 classification matches Python on 48 cases.
+
+**Expected:** 48 scalar classifications match the independent Python IEEE oracle.
+
+**Limits:** Scalar predicates only; CUDA launch, reduction, half/bfloat16 and GPU performance are untested.
+
 ## diagnostics
 
 ### [Historical checker false successes](experiments/checker-cache-20261228/manifest.json) — runnable

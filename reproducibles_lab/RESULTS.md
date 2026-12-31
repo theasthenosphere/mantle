@@ -52,3 +52,5 @@ The OpenCode ISA/tail-call module reproduced 23 native/interpreter parity observ
 
 ## Dec29 native performance follow-up
 The new [native -O3 comparison](experiments/native-o3-compiler-comparison/REPORT.md) passed exact oracle checks for seven build configurations per panel. Mantle emitted 1,133 bytes across ten integer function bodies versus 1,251 in the previous historical run; GCC and Clang -O3 emitted 405 and 525 bytes. Mantle did not win any of the eleven generic -O3 median timed workload groups. The optional benchmark records timing separately from correctness. No extrapolation to whole-program or MOM-lift performance.
+
+| [onnx-isfinite-host](experiments/onnx-isfinite-host/manifest.json) | 48 | Expected outcome reproduced |

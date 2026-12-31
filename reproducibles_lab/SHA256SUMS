@@ -1,11 +1,11 @@
 00fb65625cbd29eb624f7935b08bc5ba4d295886b72ee5c24952c40ae34dd92a  ./.gitignore
-b5328169967ad3aba568b6513ed733ff0f6ebdd16f1ea0d03b916ddb08c446ad  ./CATALOG.json
-acbb25896511b132de0f11a48f1f72077daffa2634b5b81eb7fca3336d57077c  ./CATALOG.md
+4f6d51cdebdff9570525b2f48a854f009f79d30f8b0a009b82a0c25856ceb6ba  ./CATALOG.json
+4c38046d8490dbe66d87d79f050df0cc0ecb102f54a8410554f6bec989182a85  ./CATALOG.md
 03bc3994155fd665cf97ec226e2aedc9d344d938cec80544e9797c56c999e65f  ./CONTRIBUTING.md
 b366f90d0a27c9f06f36127d5a24eea2f429931620cedc2831a49fe00c84f874  ./LICENSE-REVIEW.md
 03a0dca74cab60faae6c5cc68dec184d7da67e91e045996c5b9192f589f7890d  ./README.md
-0d79c90156515e333315f580427ae610987519c1818dc7b82a1638f69ec62254  ./RESULTS.json
-bc4b0e57f3feb5c48bbec668837195921ff87320792fb7b510af3050bfc11e32  ./RESULTS.md
+f029c68730a7313454a71fc9f3f71161be17671eb6d9229457ad63d36eefbb9f  ./RESULTS.json
+562294372e6a06f3dc19d633c93207b0588e2bf0adedbaae4ebc1079bebbfc6d  ./RESULTS.md
 7570f0cd08a8cbf917443a7486f8b343c0b2a459683aaef1ba2bc05e9df05d0b  ./experiments/borrow-escape-appendix/manifest.json
 7eafea162f5dccecd011605c55a5b8c867c584fc22266f8806aeb3183e1f2c13  ./experiments/borrow-escape-appendix/run.py
 5fc1c830a6d6985b927f3558e3320a892d79ce6ebc118718010adbdfb6021592  ./experiments/checker-cache-20261228/manifest.json
@@ -209,6 +209,11 @@ e8eda98f33099654b298d3f3df235ce65066236344eb946e0bb31bf4810919f4  ./experiments/
 90bd2c9517747eab46c260d835e3c23a559898a75f338834290c873ef3f21bcb  ./experiments/native-pointer-memory-boundaries/probes/struct_layout.ub
 c0e2e6e6df1adc166a29e7765109871c6b2f94446b87a11e671491aa5aeb46f6  ./experiments/native-pointer-memory-boundaries/probes/zero.ub
 2ac2033ad816641a91fc1c93ceba817dcef19f5cfa023bd22be4cffaeeb5b768  ./experiments/native-pointer-memory-boundaries/run.py
+41e71230e865f6489710ca67c4f245f3dc4edd4f82b0ffa20cd8af1addc5f9cc  ./experiments/onnx-isfinite-host/README.md
+5c0319e65de647606342e42eb150af31a647b928b73b5d452ad618c45cca60cd  ./experiments/onnx-isfinite-host/check.py
+3b12a250fe80b7720b02a120ead202c0f86b73f2d3b4957037642b56aa6086fa  ./experiments/onnx-isfinite-host/finite.sigil
+25bc7dc51b817b8dc41060a345d004420e3ede200eda1211b2477195bf50a832  ./experiments/onnx-isfinite-host/manifest.json
+d9ae38458b20ebe3784c0999bf8d83dc411e9ce642ed670ca36a52c2c508a3f1  ./experiments/onnx-isfinite-host/run.py
 64fcc8cdb4e783035ad5464b7630028f87a080746492949a35764f1b032c5d9f  ./experiments/opencode-anvil-check-current-vs-historical/README.md
 d7151befe993cc80da2bae5512f8ba0a88ee3253ada3d5e8b0fa94a28a42ebd4  ./experiments/opencode-anvil-check-current-vs-historical/check.py
 2667254184cfc8e585ca4685c5caec529600836d72af44d064da0a984e28c42f  ./experiments/opencode-anvil-check-current-vs-historical/manifest.json
@@ -422,6 +427,7 @@ bf25c28e1956310c59708ec5b6884dd8436903b2b9d801f706a102f239e9a788  ./results/nati
 1dbc8ade9c3fcd05c0097087e835c713095c2a062f0caeed6bd92dc6f04b0fd0  ./results/native-module-capability-oracles/20261229T041200Z-da512bf4f3af.json
 ea23dd5de0293801a320d723d68af8097a869dff9e4421e54d947e131cfeee25  ./results/native-o3-compiler-comparison/20261229T190348Z-4bdf127b95ba.json
 01d12eb1bd51294b6385286d0e05b90abdb2275570ecbd11c647593c48fd3fda  ./results/native-pointer-memory-boundaries/20261229T041200Z-2ca8dd2cc5eb.json
+1f48629aa7f57c7268a25d9fa3bd82dc1099af469003024622f36a61b365a83e  ./results/onnx-isfinite-host/20261231T023939Z-22b510b7b22e.json
 f3d9148ce5520cdcf70a021a49d23331ad61bf977e7d9795b14b1517324245cf  ./results/opencode-anvil-check-current-vs-historical/20261229T104131Z-aaca635a8643.json
 01642012a81d5acd066df230ccd2c8f09d951644ffee52ef66ff58c29775d297  ./results/opencode-elf64-isa-tailcall-parity/20261229T104132Z-0aa214176c17.json
 939357b8b6ecfb2da855d54e7078fb0c43f48ff65995dbb1661c585fd4fd7028  ./results/opencode-native-json-responses/20261229T041200Z-c9f3c7ef9d6f.json
