@@ -358,6 +358,52 @@ pub fn chain_replay_registry_bindings_valid(records: &Vec<u8>, registry: &Vec<u8
     true
 }
 
+// Lazily stage only accounts touched by a batch. A batch has at most
+// 64 transfers, so the working set is at most 128 accounts.
+fn chain_staged_account_slot(account: usize, balances: &Vec<u64>, nonces: &Vec<u64>,
+    ids: &mut Vec<usize>, staged_b: &mut Vec<u64>, staged_n: &mut Vec<u64>) -> usize {
+    let mut i: usize = 0;
+    while i < ids.len() {
+        if ids[i] == account { return i; }
+        i = i + 1;
+    }
+    ids.push(account); staged_b.push(balances[account]); staged_n.push(nonces[account]);
+    i
+}
+
+// Preflight the transfer state machine for a complete replay before any
+// signature or work validation. The bounded working set is independent of
+// total account count. This check does not authenticate records or state.
+pub fn chain_replay_state_valid(records: &Vec<u8>, registry: &Vec<u8>,
+    balances: &Vec<u64>, nonces: &Vec<u64>, previous_height: u64,
+    previous_timestamp: u64) -> bool {
+    if balances.len() != nonces.len() ||
+       !chain_replay_headers_valid(records, previous_height, previous_timestamp) ||
+       !chain_replay_registry_bindings_valid(records, registry, balances.len()) { return false; }
+    let mut ids: Vec<usize> = Vec::new();
+    let mut staged_b: Vec<u64> = Vec::new();
+    let mut staged_n: Vec<u64> = Vec::new();
+    let mut offset: usize = 0;
+    while offset < records.len() {
+        let sender = chain_read_u64(records, offset + 88) as usize;
+        let recipient = chain_read_u64(records, offset + 96) as usize;
+        let nonce = chain_read_u64(records, offset + 104);
+        let amount = chain_read_u64(records, offset + 112);
+        if sender == recipient || amount == 0 || nonce == 18446744073709551615u64 {
+            return false;
+        }
+        let s = chain_staged_account_slot(sender, balances, nonces, &mut ids, &mut staged_b, &mut staged_n);
+        let r = chain_staged_account_slot(recipient, balances, nonces, &mut ids, &mut staged_b, &mut staged_n);
+        if staged_n[s] != nonce || staged_b[s] < amount ||
+           staged_b[r] > 18446744073709551615u64 - amount { return false; }
+        staged_b[s] = staged_b[s] - amount;
+        staged_b[r] = staged_b[r] + amount;
+        staged_n[s] = nonce + 1;
+        offset = offset + 216;
+    }
+    true
+}
+
 // Replay 1..64 fixed-size Ed25519 records atomically. Each 216-byte record
 // contains height, timestamp, work nonce (u64 big endian), parent and root
 // (32 bytes each), sender, recipient, transfer nonce and amount (u64 big
@@ -368,9 +414,8 @@ pub fn chain_replay_registry_bindings_valid(records: &Vec<u8>, registry: &Vec<u8
 pub fn chain_replay_ed25519(balances: &mut Vec<u64>, nonces: &mut Vec<u64>,
     head: &mut [u32; 8], chain_id: u64, previous_height: u64, previous_timestamp: u64,
     target: &[u32; 8], registry: &Vec<u8>, records: &Vec<u8>) -> Option<[u64; 2]> {
-    if balances.len() != nonces.len() ||
-       !chain_replay_headers_valid(records, previous_height, previous_timestamp) ||
-       !chain_replay_registry_bindings_valid(records, registry, balances.len()) { return None; }
+    if !chain_replay_state_valid(records, registry, balances, nonces,
+        previous_height, previous_timestamp) { return None; }
     let mut staged_b: Vec<u64> = Vec::new();
     let mut staged_n: Vec<u64> = Vec::new();
     let mut i: usize = 0;
@@ -746,19 +791,6 @@ pub fn chain_proposal_batch_headers_valid(requests: &Vec<u8>, registry: &Vec<u8>
     true
 }
 
-// Lazily stage only accounts touched by a proposal batch. A batch has at most
-// 64 transfers, so the working set is at most 128 accounts.
-fn chain_proposal_account_slot(account: usize, balances: &Vec<u64>, nonces: &Vec<u64>,
-    ids: &mut Vec<usize>, staged_b: &mut Vec<u64>, staged_n: &mut Vec<u64>) -> usize {
-    let mut i: usize = 0;
-    while i < ids.len() {
-        if ids[i] == account { return i; }
-        i = i + 1;
-    }
-    ids.push(account); staged_b.push(balances[account]); staged_n.push(nonces[account]);
-    i
-}
-
 // Preflight the deterministic transfer state machine for the entire batch
 // before any signature verification or work search. This checks structural
 // bindings, balances and nonce sequence only. Signatures and work still
@@ -778,8 +810,8 @@ pub fn chain_proposal_batch_state_valid(requests: &Vec<u8>, registry: &Vec<u8>,
         let recipient = chain_read_u64(requests, offset + 24) as usize;
         let nonce = chain_read_u64(requests, offset + 32);
         let amount = chain_read_u64(requests, offset + 40);
-        let s = chain_proposal_account_slot(sender, balances, nonces, &mut ids, &mut staged_b, &mut staged_n);
-        let r = chain_proposal_account_slot(recipient, balances, nonces, &mut ids, &mut staged_b, &mut staged_n);
+        let s = chain_staged_account_slot(sender, balances, nonces, &mut ids, &mut staged_b, &mut staged_n);
+        let r = chain_staged_account_slot(recipient, balances, nonces, &mut ids, &mut staged_b, &mut staged_n);
         if staged_n[s] != nonce || staged_b[s] < amount ||
            staged_b[r] > 18446744073709551615u64 - amount { return false; }
         staged_b[s] = staged_b[s] - amount;
