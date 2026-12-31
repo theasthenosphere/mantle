@@ -42,8 +42,11 @@ their dependencies.
 
 ## Experimental tester release
 
-See the [tester release guide](docs/TEST_RELEASE.md) for building a pinned,
-relocatable Linux x86-64 bundle, checksum verification and a clean smoke test.
+The Linux x86-64 preview bundle includes relocatable Anvil and Mantle build
+launchers. Download the archive and `SHA256SUMS` from a published preview,
+verify the checksum, extract it and run `python3 smoke_test.py` in the
+extracted directory. See the [tester release guide](docs/TEST_RELEASE.md) for
+installation commands, packaging and the manual release workflow.
 
 ## Bootstrap
 

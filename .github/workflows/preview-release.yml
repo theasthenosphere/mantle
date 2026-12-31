@@ -1,0 +1,92 @@
+name: Mantle preview release
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing reviewed main tag (e.g. v0.1.0-preview.1)
+        required: true
+        type: string
+      create_draft:
+        description: Create a draft prerelease after verification
+        required: true
+        default: false
+        type: boolean
+permissions:
+  contents: read
+jobs:
+  package:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    outputs:
+      sha: ${{ steps.pin.outputs.sha }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: '3.11'
+      - name: Pin reviewed tag
+        id: pin
+        env:
+          TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+-preview\.[0-9]+$ ]] || { echo "Invalid preview tag"; exit 1; }
+          sha=$(git rev-parse --verify "refs/tags/$TAG^{commit}")
+          git merge-base --is-ancestor "$sha" origin/main
+          git checkout --detach "$sha"
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+      - run: "python3 -m pip install --require-hashes --only-binary=:all: -r tools/ci-requirements.txt"
+      - run: bash tools/ci_check.sh inventory
+      - run: bash tools/ci_check.sh proof
+      - run: python3 tools/test_package_test_release.py
+      - name: Build and verify downloadable bundle
+        env:
+          SHA: ${{ steps.pin.outputs.sha }}
+        run: |
+          set -euo pipefail
+          python3 tools/package_test_release.py --commit "$SHA" --output-dir "$RUNNER_TEMP/assets"
+          cd "$RUNNER_TEMP/assets"
+          sha256sum -c SHA256SUMS
+          tar -xzf ./*.tar.gz
+          python3 "mantle-test-${SHA:0:12}-linux-x86_64/smoke_test.py"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: mantle-preview-assets
+          path: |
+            ${{ runner.temp }}/assets/*.tar.gz
+            ${{ runner.temp }}/assets/SHA256SUMS
+          if-no-files-found: error
+  draft:
+    if: inputs.create_draft && github.ref == 'refs/heads/main'
+    needs: package
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: mantle-preview-assets
+          path: assets
+      - name: Create draft prerelease
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ inputs.tag }}
+          SHA: ${{ needs.package.outputs.sha }}
+        run: |
+          set -euo pipefail
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+-preview\.[0-9]+$ ]]
+          # Resolve annotated and lightweight tags, and reject a moved tag.
+          refs=$(git ls-remote "https://github.com/$GH_REPO.git" "refs/tags/$TAG" "refs/tags/$TAG^{}")
+          actual=$(printf '%s\n' "$refs" | awk -v tag="refs/tags/$TAG" '
+            $2 == tag { direct=$1 }
+            $2 == tag "^{}" { peeled=$1 }
+            END { print (peeled ? peeled : direct) }')
+          test "$actual" = "$SHA"
+          cd assets
+          sha256sum -c SHA256SUMS
+          gh release create "$TAG" ./*.tar.gz SHA256SUMS --verify-tag --draft --prerelease \
+            --title "Mantle $TAG" --notes "Experimental Linux x86-64 tester preview. Source commit: $SHA. Verify SHA256SUMS and follow the installation guide."
