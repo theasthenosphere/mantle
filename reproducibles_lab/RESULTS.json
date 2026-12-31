@@ -166,6 +166,17 @@
   },
   {
     "schema": 1,
+    "id": "inih-scanner-sigil",
+    "recorded_at": "20261231T100208Z",
+    "commit": "96c3009e94f42f0ff9fbdeef380a505ad558ad90",
+    "seed_sha256": "8496df30c6aee917f71a17cd4ddb761a73620c23d771c4fb118b001c862b0299",
+    "status": "expected-outcome-reproduced",
+    "observations": 557056,
+    "unit": "557,056 byte-input/mode comparisons match and two corruption controls fail.",
+    "receipt_canonical_sha256": "fdc18bda3e0b8633a25a867e57c9300aa7ad67610fba18e0bfb410c89525fdd5"
+  },
+  {
+    "schema": 1,
     "id": "jsmn-native-differential",
     "recorded_at": "20261229T041200Z",
     "commit": "7bc05b58a39c1e3cd7ebc4819cd04f8f5b718c25",
@@ -207,6 +218,28 @@
     "observations": 8,
     "unit": "Eight fixture configurations pass native parity, layout and default byte-parity checks.",
     "receipt_canonical_sha256": "015f2f7d9041aad7b69a9fb0a33d9f390aad06c5e0cdf58739c12c7531b23f57"
+  },
+  {
+    "schema": 1,
+    "id": "mom-function-layout",
+    "recorded_at": "20261231T095458Z",
+    "commit": "80233f350999d4a8b9f6cb7bcb6767d1134178f6",
+    "seed_sha256": "8496df30c6aee917f71a17cd4ddb761a73620c23d771c4fb118b001c862b0299",
+    "status": "expected-outcome-reproduced",
+    "observations": 8,
+    "unit": "Eight fixture configurations pass native parity, layout and default byte-parity checks.",
+    "receipt_canonical_sha256": "a382a2684cd389d0b762dbb2e998c3e0da2fa5859624b59a659b8dbc1a7d329b"
+  },
+  {
+    "schema": 1,
+    "id": "mom-function-layout",
+    "recorded_at": "20261231T100227Z",
+    "commit": "9f6920c9b2a74f2957b083b36f6fb18dd9ce3e83",
+    "seed_sha256": "8496df30c6aee917f71a17cd4ddb761a73620c23d771c4fb118b001c862b0299",
+    "status": "expected-outcome-reproduced",
+    "observations": 8,
+    "unit": "Eight fixture configurations pass native parity, layout and default byte-parity checks.",
+    "receipt_canonical_sha256": "2a4e688a2bd0d37ab2333da5efa332d7a79c9acfa364538ca75c9e3c1b9decc2"
   },
   {
     "schema": 1,

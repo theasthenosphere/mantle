@@ -258,6 +258,14 @@ Native INI parser matches original pinned inih C callback trace in 8 modes × 47
 
 **Limits:** Fixed callback adapter and bounded file input; no general arbitrary callback ABI, custom allocators, binary NUL input or complete library claim.
 
+### [Sigil inih comment scanner](experiments/inih-scanner-sigil/manifest.json) — runnable
+
+The Sigil scanner matches the pinned inih C function over bounded byte inputs and modes.
+
+**Expected:** 557,056 byte-input/mode comparisons match and two corruption controls fail.
+
+**Limits:** C locale, default semicolon inline prefix, NUL-terminated byte inputs; excludes full parser and performance.
+
 ### [JSMN JSON tokenizer native port differential](experiments/jsmn-native-differential/manifest.json) — runnable
 
 Native tokenizer matches original MIT JSMN C token state and output under four parsing modes, including incomplete and malformed input.

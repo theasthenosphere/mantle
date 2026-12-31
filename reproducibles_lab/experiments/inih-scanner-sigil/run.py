@@ -12,7 +12,7 @@ import tempfile
 HERE = Path(__file__).resolve().parent
 SOURCE = "reproducibles_lab/experiments/inih-native-differential/ini.c"
 LICENSE = "reproducibles_lab/experiments/inih-native-differential/LICENSE.txt"
-SEED = "ubeloer_primitives/self_compiler/bootstrap/seeds/rc2.seed"
+SEED = "mantle_primitives/self_compiler/bootstrap/seeds/rc2.seed"
 HASHES = {
     SOURCE: "817eb7cc6c7854dc0e619c6a9c79ec27e46256aeeba1e279f0b7f647d8ca9aba",
     LICENSE: "9ae3b39e83e9158e44b67733baa3bb2d84e80efdcfb14a5820210a42c7abdf7f",

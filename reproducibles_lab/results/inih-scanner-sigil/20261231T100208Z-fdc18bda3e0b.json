@@ -1,0 +1,11 @@
+{
+  "schema": 1,
+  "id": "inih-scanner-sigil",
+  "recorded_at": "20261231T100208Z",
+  "commit": "96c3009e94f42f0ff9fbdeef380a505ad558ad90",
+  "seed_sha256": "8496df30c6aee917f71a17cd4ddb761a73620c23d771c4fb118b001c862b0299",
+  "status": "expected-outcome-reproduced",
+  "observations": 557056,
+  "unit": "557,056 byte-input/mode comparisons match and two corruption controls fail.",
+  "receipt_canonical_sha256": "fdc18bda3e0b8633a25a867e57c9300aa7ad67610fba18e0bfb410c89525fdd5"
+}
