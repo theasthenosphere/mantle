@@ -25,8 +25,9 @@ _CACHE_SCHEMA_VERSION = "ubeloer-compile-cache-v1"
 # The pinned bootstrap still emits the legacy intrinsic names. These names are
 # reserved aliases in the compiler driver, and are lowered before invoking it.
 _INTRINSIC_ALIASES = {
-    "__mantle_volatile_read8": "__ubeloer_volatile_read8",
-    "__mantle_volatile_write8": "__ubeloer_volatile_write8",
+    f"__mantle_volatile_{operation}{width}": f"__ubeloer_volatile_{operation}{width}"
+    for operation in ("read", "write")
+    for width in (8, 16, 32, 64)
 }
 _SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 _MAX_METADATA_BYTES = 1024 * 1024
