@@ -1,0 +1,18 @@
+// Standalone adapter from the native formatter to UBELoER's String byte layout.
+// Deliberately not wired into runtime or seed images.
+// Success writes [u32 little-endian payload length][ASCII payload][NUL],
+// preserves trailing bytes, and returns the payload length. Failure leaves the
+// caller buffer untouched.
+pub fn format_binary64_runtime(bits: u64, out: &mut [u8; 1414], capacity: usize) -> usize {
+    if capacity < 1414 { return 0; }
+    let mut payload: [u8; 1410] = [0; 1410];
+    let n = format_binary64_decimal(bits, &mut payload);
+    if n == 0 || n >= 1410 { return 0; }
+    out[0] = (n & 255) as u8;
+    out[1] = ((n >> 8) & 255) as u8;
+    out[2] = ((n >> 16) & 255) as u8;
+    out[3] = ((n >> 24) & 255) as u8;
+    let mut i: usize = 0;
+    while i <= n { out[4 + i] = payload[i]; i = i + 1; }
+    n
+}
