@@ -81,6 +81,7 @@ case "${1:-}" in
     python3 tools/test_mantleos_chain_persist_guest.py
     python3 tools/test_mantleos_i8_batch_guest.py
     python3 tools/test_mantleos_i8_batch16_guest.py
+    python3 tools/test_mantleos_i8_ensemble_guest.py
     python3 tools/test_mantleos_elf_admission_recovery.py
     python3 tools/test_mantleos_bss_reset_guest.py
     python3 tools/test_mantle_intrinsic_aliases.py
@@ -165,6 +166,7 @@ case "${1:-}" in
     python3 tools/test_chain_certified_adoption.py --compiler mantle_primitives/self_compiler/bootstrap/seeds/rc2.seed
     python3 tools/test_chain_rotation_consumption.py --compiler mantle_primitives/self_compiler/bootstrap/seeds/rc2.seed
     python3 tools/test_chain_epoch_finality_advance.py --compiler mantle_primitives/self_compiler/bootstrap/seeds/rc2.seed
+    python3 tools/test_chain_epoch_rotation.py --compiler mantle_primitives/self_compiler/bootstrap/seeds/rc2.seed
     python3 tools/test_chain_validator_rotation.py --compiler mantle_primitives/self_compiler/bootstrap/seeds/rc2.seed
     python3 tools/test_top_p_stability.py --compiler mantle_primitives/self_compiler/bootstrap/seeds/rc2.seed
     python3 tools/test_chain_proposal_batch.py --compiler mantle_primitives/self_compiler/bootstrap/seeds/rc2.seed

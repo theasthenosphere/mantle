@@ -115,6 +115,8 @@ def run(out, os_root, kernel):
         report["kernel_inputs_manifest"], _ = verify_os_inputs(os_root)
         inputs = [Path(__file__).resolve(), SOURCE, SHA_SOURCE, MODEL, ASM, LINK,
                   *(ROOT / "tools" / name for name in (
+                      "build_mantleos_pinned_kernel.py", "probe_mantleos_compiled_console_guest.py",
+                      "probe_mantleos_fat_exec_guest.py", "probe_mantleos_respawn_guest.py",
                       "i8_ensemble_oracle.py", "i8_batch16_oracle.py", "i8_batch_fat_oracle.py", "i8_variable_guest_source.py",
                       "i8_variable_network_oracle.py", "i8_sha256_40_guest_source.py",
                       "i8_checked_network_oracle.py", "i8_packed_network_oracle.py",
