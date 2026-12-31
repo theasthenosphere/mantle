@@ -856,6 +856,7 @@ def _encode_function(
     extern_addrs: Optional[Dict[str, int]] = None,
     indirect_targets: Optional[Tuple[str, ...]] = None,
     omit_fallthrough_jumps: bool = False,
+    reuse_virtual_loads: bool = False,
 ) -> Tuple[bytes, List[Tuple[int, str]]]:
     """Encode one MOM MicroopFn to native x86-64 bytes.
 
@@ -948,6 +949,12 @@ def _encode_function(
     call_fixups: List[Tuple[int, str]] = []
     flags_live_after = _compute_flags_live_after(fn.microops)
     grouped_flag_edges = _grouped_flag_edges(fn.microops, flags_live_after)
+    # A branch may enter the second move without executing the first one.
+    move_entry_targets = {
+        int(m.operands[0].value) for m in fn.microops
+        if m.kind in (MicroopKind.BR, MicroopKind.BR_IF)
+        and m.operands and m.operands[0].tag == "label"
+    } if reuse_virtual_loads else set()
 
     for mop_idx, mop in enumerate(fn.microops):
         mop_offsets.append(len(buf))
@@ -1072,6 +1079,16 @@ def _encode_function(
         if k is MicroopKind.MOV_R or gpr_fmov:
             dst = _check_gpr(ops[0])
             src = _check_gpr(ops[1])
+            if (reuse_virtual_loads and k is MicroopKind.MOV_R and src >= 16
+                    and dst < 16 and dst != 4 and mop_idx > 0
+                    and mop_idx not in move_entry_targets):
+                prev = fn.microops[mop_idx - 1]
+                if (prev.kind is MicroopKind.MOV_R and len(prev.operands) == 2
+                        and prev.operands[0].tag == "reg" and prev.operands[1] == ops[1]):
+                    prior_dst = _check_gpr(prev.operands[0])
+                    if prior_dst < 16 and prior_dst != 4:
+                        _emit_mov_r64_r64(buf, dst, prior_dst)
+                        continue
             if dst == src:
                 continue
             # A virtual GPR lives in the scratch bank. Direct transfers avoid
@@ -2991,6 +3008,7 @@ def materialize_crate_to_elf64(
     omit_zero_data_tail: bool = False,
     compact_start_constants: bool = False,
     omit_fallthrough_jumps: bool = False,
+    reuse_virtual_loads: bool = False,
 ) -> bytes:
     """Materialize a supported MOM MicroopCrate into a standalone x86-64 ELF64 binary.
 
@@ -3005,6 +3023,8 @@ def materialize_crate_to_elf64(
     data segment's file image. Its memory size and addresses remain unchanged.
     `compact_start_constants=True` uses flag-preserving push/pop loads for
     small Linux x86-64 harness constants. This requires a writable stack.
+    `reuse_virtual_loads=True` reuses a hardware register loaded from a virtual
+    GPR by the immediately preceding move, where no branch enters the second move.
     """
     if type(function_alignment) is not int or function_alignment not in (1, 16):
         raise MaterializeError("function_alignment must be 1 or 16")
@@ -3019,6 +3039,10 @@ def materialize_crate_to_elf64(
         raise MaterializeError("omit_fallthrough_jumps must be boolean")
     if omit_fallthrough_jumps and os_profile != "linux":
         raise MaterializeError("omit_fallthrough_jumps requires os_profile='linux'")
+    if type(reuse_virtual_loads) is not bool:
+        raise MaterializeError("reuse_virtual_loads must be boolean")
+    if reuse_virtual_loads and (os_profile != "linux" or crate.target is not Target.X86_64Linux):
+        raise MaterializeError("reuse_virtual_loads requires Linux x86-64 output and target")
     if source_abi not in ("auto", "mantleos-fat-v1"):
         raise MaterializeError("unsupported source ABI")
     if source_abi != "auto":
@@ -3116,7 +3140,8 @@ def materialize_crate_to_elf64(
         fn_bytes, fn_calls = _encode_function(fn, fn_ids_to_name, layout=layout,
                                               data_base=data_base, data_size=original_data_size, extern_addrs=extern_addrs,
                                               indirect_targets=indirect_targets,
-                                              omit_fallthrough_jumps=omit_fallthrough_jumps)
+                                              omit_fallthrough_jumps=omit_fallthrough_jumps,
+                                              reuse_virtual_loads=reuse_virtual_loads)
         for rel_off, callee in fn_calls:
             all_call_fixups.append((fn_off + rel_off, callee))
         code_blob.extend(fn_bytes)
