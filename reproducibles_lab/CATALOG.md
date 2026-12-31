@@ -4,6 +4,14 @@ Generated from module manifests. Run `python3 lab.py render` to refresh.
 
 ## cuda-host-semantics
 
+### [Two-pass byte histogram host phase model](experiments/cuda-byte-histogram-host/manifest.json) — runnable
+
+Native Sigil matches independent serial Python counts for 180 cases and 46080 bins.
+
+**Expected:** 180 cases and 46080 exact bin comparisons, plus rejection of deliberately corrupted output.
+
+**Limits:** Authored CPU phase model; no GPU execution, real atomics, CUDA runtime, performance or upstream sample parity claim.
+
 ### [Batched exclusive scan host phase model](experiments/cuda-prefix-scan-host/manifest.json) — runnable
 
 Native Sigil scans 85 cases, original unchanged upstream NVIDIA host C++ oracle and Python streaming prefix reference agree.

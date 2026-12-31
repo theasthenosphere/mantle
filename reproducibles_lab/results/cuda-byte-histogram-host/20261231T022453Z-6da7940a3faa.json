@@ -1,0 +1,11 @@
+{
+  "schema": 1,
+  "id": "cuda-byte-histogram-host",
+  "recorded_at": "20261231T022453Z",
+  "commit": "1f132276b8138f1977bb6f6b1e51fc125bcb8de3",
+  "seed_sha256": "8496df30c6aee917f71a17cd4ddb761a73620c23d771c4fb118b001c862b0299",
+  "status": "expected-outcome-reproduced",
+  "observations": 46080,
+  "unit": "180 cases and 46080 exact bin comparisons, plus rejection of deliberately corrupted output.",
+  "receipt_canonical_sha256": "6da7940a3faa3c829d674f5662772de468b4f914404e870cc52951cf216c4322"
+}

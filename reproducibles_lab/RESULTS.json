@@ -23,6 +23,17 @@
   },
   {
     "schema": 1,
+    "id": "cuda-byte-histogram-host",
+    "recorded_at": "20261231T022453Z",
+    "commit": "1f132276b8138f1977bb6f6b1e51fc125bcb8de3",
+    "seed_sha256": "8496df30c6aee917f71a17cd4ddb761a73620c23d771c4fb118b001c862b0299",
+    "status": "expected-outcome-reproduced",
+    "observations": 46080,
+    "unit": "180 cases and 46080 exact bin comparisons, plus rejection of deliberately corrupted output.",
+    "receipt_canonical_sha256": "6da7940a3faa3c829d674f5662772de468b4f914404e870cc52951cf216c4322"
+  },
+  {
+    "schema": 1,
     "id": "cuda-prefix-scan-host",
     "recorded_at": "20261229T041200Z",
     "commit": "66accfacceb34b1bd0435faa3244feaf2425bd93",
@@ -221,6 +232,18 @@
   },
   {
     "schema": 1,
+    "id": "native-o3-compiler-comparison",
+    "recorded_at": "20261229T190348Z",
+    "commit": "796efd4df6fecea31f0a59120b993bade2699057",
+    "seed_sha256": "8496df30c6aee917f71a17cd4ddb761a73620c23d771c4fb118b001c862b0299",
+    "status": "expected-outcome-reproduced",
+    "observations": 14,
+    "unit": "14 independently verified panel/configuration combinations (7 integer x 1280 oracle value coordinates; 7 memory x 15011319 checked coordinates and guards), matching per-panel workload checksums. Timings and code sizes are observations, not pass criteria.",
+    "receipt_canonical_sha256": "4bdf127b95ba830f781365788782d5b4df80fc36fd7d7540fde58f53b52f8373",
+    "receipt_file_sha256": "1b565bad73eda189be860e81b5ba31fb3e115b20e20c508f27d45a96283d7fb4"
+  },
+  {
+    "schema": 1,
     "id": "native-pointer-memory-boundaries",
     "recorded_at": "20261229T041200Z",
     "commit": "b814a7f566ceceab9200dc52f57935a03a721d69",
@@ -361,17 +384,5 @@
     "observations": 18375,
     "unit": "18,326 rows exact; historical 13/49 direct probes pass. 36 historical limitations retained.",
     "receipt_file_sha256": "daf813c8b7bde2c89788accd7e6dc2a80cbf927e0f6cec3e3ebb037745cfbd04"
-  },
-  {
-    "schema": 1,
-    "id": "native-o3-compiler-comparison",
-    "recorded_at": "20261229T190348Z",
-    "commit": "796efd4df6fecea31f0a59120b993bade2699057",
-    "seed_sha256": "8496df30c6aee917f71a17cd4ddb761a73620c23d771c4fb118b001c862b0299",
-    "status": "expected-outcome-reproduced",
-    "observations": 14,
-    "unit": "14 independently verified panel/configuration combinations (7 integer x 1280 oracle value coordinates; 7 memory x 15011319 checked coordinates and guards), matching per-panel workload checksums. Timings and code sizes are observations, not pass criteria.",
-    "receipt_canonical_sha256": "4bdf127b95ba830f781365788782d5b4df80fc36fd7d7540fde58f53b52f8373",
-    "receipt_file_sha256": "1b565bad73eda189be860e81b5ba31fb3e115b20e20c508f27d45a96283d7fb4"
   }
 ]

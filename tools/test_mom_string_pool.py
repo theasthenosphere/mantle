@@ -1,6 +1,10 @@
 """Differential checks and data-segment size probe for optional MOM string pooling."""
 import struct
 import time
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from ubeloer_primitives.self_compiler.codegen.bytecode import ConstEntry, ConstKind
 from ubeloer_primitives.self_compiler.mom.const_emit import ConstEmitter
 

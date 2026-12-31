@@ -49,10 +49,12 @@ def check_output(data):
 
 def main():
     parser = argparse.ArgumentParser()
+    parser.add_argument("--mantle", type=Path, required=True)
+    parser.add_argument("--receipt", type=Path, required=True)
     parser.add_argument("--work", type=Path, required=True,
                         help="parent directory for a fresh retained run directory")
     args = parser.parse_args()
-    root = Path(__file__).resolve().parents[3]
+    root = args.mantle.resolve()
     source = Path(__file__).resolve().with_name("histogram.sigil")
     seed = root / "ubeloer_primitives/self_compiler/bootstrap/seeds/rc2.seed"
     if hashlib.sha256(seed.read_bytes()).hexdigest() != SEED_SHA256:
@@ -60,7 +62,8 @@ def main():
     args.work.mkdir(parents=True, exist_ok=True)
     work = Path(tempfile.mkdtemp(prefix="histogram-", dir=args.work.resolve()))
     exe = work / "histogram"
-    command = ["python3", str(root / "tools/anvil_compile.py"), str(source), "-o", str(exe)]
+    command = ["python3", str(root / "tools/anvil_compile.py"), str(source), "-o", str(exe),
+               "--compiler", str(seed)]
     build = subprocess.run(command, capture_output=True, timeout=120)
     (work / "build.stdout").write_bytes(build.stdout)
     (work / "build.stderr").write_bytes(build.stderr)
@@ -78,11 +81,11 @@ def main():
         pass
     else:
         raise AssertionError("corrupted output passed validation")
-    result.update(status="pass", corruption_check="rejected", seed_sha256=SEED_SHA256,
+    result.update(status="pass", checks=result["bins"], corruption_check="rejected", seed_sha256=SEED_SHA256,
                   build_exit=build.returncode, run_exit=run.returncode,
                   output_sha256=hashlib.sha256(run.stdout).hexdigest(),
                   source_sha256=hashlib.sha256(source.read_bytes()).hexdigest())
-    (work / "receipt.json").write_text(json.dumps(result, indent=2) + "\n")
+    args.receipt.write_text(json.dumps(result, indent=2) + "\n")
     print(json.dumps(result, sort_keys=True))
     print(f"logs: {work}")
 

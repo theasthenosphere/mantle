@@ -6,11 +6,15 @@
   "status": "runnable",
   "claim": "Native Sigil matches independent serial Python counts for 180 cases and 46080 bins.",
   "limits": "Authored CPU phase model; no GPU execution, real atomics, CUDA runtime, performance or upstream sample parity claim.",
+  "expected": "180 cases and 46080 exact bin comparisons, plus rejection of deliberately corrupted output.",
+  "provenance": [
+    {"kind": "Newly authored CPU model of CUDA-style block-local histogram and merge; no upstream CUDA source used", "license": "Apache-2.0"}
+  ],
   "mantle": {
     "commit": "1f132276b8138f1977bb6f6b1e51fc125bcb8de3",
     "seed_path": "ubeloer_primitives/self_compiler/bootstrap/seeds/rc2.seed",
     "seed_sha256": "8496df30c6aee917f71a17cd4ddb761a73620c23d771c4fb118b001c862b0299"
   },
-  "dependencies": ["python3", "x86-64 Linux"],
+  "dependencies": ["python3", "git"],
   "expected_checks": 46080
 }

@@ -11,14 +11,14 @@ The executable generates deterministic inputs for the differential suite.
 From the repository root on x86-64 Linux with Python 3:
 
 ```sh
-python3 reproducibles_lab/experiments/cuda-byte-histogram-host/run.py \
-  --work /home/eta235/Workspace/scratch/2026-12-31_codex_cuda-histogram
+python3 reproducibles_lab/lab.py run cuda-byte-histogram-host \
+  --mantle /path/to/clean/mantle-at-1f132276
 ```
 
 The runner verifies the rc2 seed SHA-256, compiles the Sigil source, runs
 the executable, and compares every bin with Python's independent serial
-counting oracle. It retains build output, native output and a JSON receipt
-in a fresh subdirectory of the supplied work directory. The checker also
+counting oracle. Use `--receipt /path/to/receipt.json` to retain the JSON receipt. The runner
+uses a temporary work directory for build and native output. The checker also
 rejects a deliberately corrupted bin.
 
 The suite covers 12 input lengths including empty and partial blocks,

@@ -6,6 +6,7 @@ All 31 original runnable modules reproduced their declared expected outcomes in 
 |---|---:|---|
 | [borrow-escape-appendix](experiments/borrow-escape-appendix/manifest.json) | 5 | Expected outcome reproduced |
 | [checker-cache-20261228](experiments/checker-cache-20261228/manifest.json) | 4 | Expected outcome reproduced |
+| [cuda-byte-histogram-host](experiments/cuda-byte-histogram-host/manifest.json) | 46,080 | Expected outcome reproduced |
 | [cuda-prefix-scan-host](experiments/cuda-prefix-scan-host/manifest.json) | 2,979,840 | Expected outcome reproduced |
 | [cuda-tiled-matmul-host](experiments/cuda-tiled-matmul-host/manifest.json) | 113,016 | Expected outcome reproduced |
 | [cuda-tiled-transpose-host](experiments/cuda-tiled-transpose-host/manifest.json) | 437,040 | Expected outcome reproduced |

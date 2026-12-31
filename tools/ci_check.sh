@@ -62,6 +62,7 @@ case "${1:-}" in
     python3 tools/test_mom_native_indirect.py
     python3 tools/test_mom_native_atomic_word.py
     python3 tools/test_mom_native_atomic_byte.py
+    python3 tools/test_mom_string_pool.py
     python3 tools/test_mantleos_dropin_guest.py
     python3 tools/test_mantleos_exit_group.py
     python3 tools/test_mantleos_write_sequence.py
