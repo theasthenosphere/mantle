@@ -13,14 +13,23 @@ sys.path.insert(0, str(ROOT / 'tools'))
 import elf_strip as elf
 
 
+def compile_fixture(command):
+    result = subprocess.run(command, capture_output=True, text=True)
+    if result.returncode:
+        raise AssertionError(
+            f"Fixture compilation failed (exit {result.returncode}): {command!r}\n"
+            f"stdout:\n{result.stdout}\nstderr:\n{result.stderr}"
+        )
+
+
 class StripTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.tmp = tempfile.TemporaryDirectory()
         cls.work = Path(cls.tmp.name)
         cls.exe = cls.work / 'app'
-        subprocess.run(['gcc', '-g', '-O2', '-fno-pie', '-no-pie', str(HERE / 'fixture.c'),
-                        '-o', str(cls.exe)], check=True, capture_output=True)
+        compile_fixture(['gcc', '-g', '-O2', '-fno-pie', '-no-pie', str(HERE / 'fixture.c'),
+                         '-o', str(cls.exe)])
 
     @classmethod
     def tearDownClass(cls):
@@ -108,8 +117,7 @@ class StripTests(unittest.TestCase):
     def test_reject_pie_and_object(self):
         for name, flags in [('pie', ['-fPIE', '-pie']), ('obj', ['-c'])]:
             path = self.work / name
-            subprocess.run(['gcc', *flags, str(HERE / 'fixture.c'), '-o', str(path)],
-                           check=True, capture_output=True)
+            compile_fixture(['gcc', *flags, str(HERE / 'fixture.c'), '-o', str(path)])
             with self.assertRaises(ValueError):
                 elf.parse(path.read_bytes())
 
@@ -130,15 +138,21 @@ class StripTests(unittest.TestCase):
             elf.optimize(self.exe, self.work / 'unused', 'nonexistent-objcopy-tool')
         self.assertFalse((self.work / 'unused').exists())
 
+    def test_fixture_compiler_failure_reports_stderr(self):
+        failure = subprocess.CompletedProcess(['gcc'], 1, '', 'linker: missing library')
+        with patch.object(subprocess, 'run', return_value=failure):
+            with self.assertRaisesRegex(AssertionError, 'linker: missing library'):
+                compile_fixture(['gcc'])
+
     def test_strip_all_and_dynamic_lookup(self):
         source = self.work / 'lookup.c'
-        source.write_text('#include <dlfcn.h>\n#include <stdio.h>\n'
+        source.write_text('#define _GNU_SOURCE\n#include <dlfcn.h>\n#include <stdio.h>\n'
                           'int exported(void) { return 42; }\n'
                           'int main(void) { int (*fn)(void) = dlsym(RTLD_DEFAULT, "exported"); '
                           'if (!fn) return 1; printf("%d\\n", fn()); return 0; }\n')
         original, debug, stripped = (self.work / n for n in ('lookup', 'lookup.debug', 'lookup.all'))
-        subprocess.run(['gcc', '-g', '-O2', '-fno-pie', '-no-pie', '-rdynamic',
-                        str(source), '-ldl', '-o', str(original)], check=True, capture_output=True)
+        compile_fixture(['gcc', '-g', '-O2', '-fno-pie', '-no-pie', '-rdynamic',
+                         str(source), '-ldl', '-o', str(original)])
         elf.optimize(original, debug)
         report = elf.optimize(original, stripped, mode='strip-all')
         self.assertLess(stripped.stat().st_size, debug.stat().st_size)
