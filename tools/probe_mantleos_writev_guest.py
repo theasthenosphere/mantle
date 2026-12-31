@@ -60,7 +60,7 @@ check_all_zero:
 check_invalid:
     cmpl $0x56444142,(%rax)
     jne ready
-    movq $513,24(%rsp)
+    movq $4097,24(%rsp)
 ready:
     mov $11,%r8
     mov $12,%r9

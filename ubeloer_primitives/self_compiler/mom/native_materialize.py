@@ -2475,9 +2475,9 @@ def _emit_linux_process_syscall(buf: bytearray, layout: _MaterializeLayout) -> N
     trap_at = len(buf)
     buf.extend((0x0F, 0x0B))
     writev_at = len(buf)
-    # Private slots 192..239 are disjoint from flags, virtual registers and
-    # local slots (which start at 256). SYSCALL preserves these GPRs.
-    saved = (7, 6, 2, 8, 9, 10)
+    # Private slots 192..255 are disjoint from flags, virtual registers and
+    # local slots (which start at 256). Preserve all writev temporaries.
+    saved = (7, 6, 2, 8, 9, 10, 12, 13)
     for i, reg in enumerate(saved):
         _emit_mov_abs32_store(buf, layout.scratch_base + 192 + 8 * i, reg)
     buf.extend(WRITEV_BODY)

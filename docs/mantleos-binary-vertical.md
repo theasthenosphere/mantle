@@ -1929,3 +1929,20 @@ passed 512-, 513-, 1024-, and 4096-byte writes and expected trap cases for
 exact serial chunks and no payload on either rejection. The existing
 write rejection probe also passed. Logs and reports are in
 `~/Workspace/scratch/2026-12-30_codex_os_r23/`.
+
+### Chunked stdout writev
+
+The writev adapter now accepts up to four vectors totaling 4096 bytes.
+It validates every vector and the aggregate length before output, then
+splits each nonempty vector into ABI-v1 writes of at most 512 bytes.
+The caller preserves the additional temporary registers used by the
+chunk loop. A short kernel write traps and may follow earlier output.
+
+Run `tools/probe_mantleos_writev_chunks_guest.py --os-root <os> --kernel
+<kernel.elf> --out <new-dir>` with clang. The 2026-12-30 QEMU/KVM replay
+on scratch-corrected public-seed kernel
+`c52fbda1bab8003bcf389c41bc85ca051fff732f8a205a4beef6fa51959ab713`
+passed mixed-vector 1024- and 4096-byte writes, including an empty vector.
+It rejected a 4097-byte total and a second vector crossing the user-window
+limit before any payload. The existing writev guest probe also passed.
+Reports and logs are in `~/Workspace/scratch/2026-12-30_codex_os_r24/`.
