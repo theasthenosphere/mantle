@@ -1845,3 +1845,101 @@ pub fn chain_snapshot_adopt_fork_certified_ed25519(
         target, current_records, candidate_records, expected_supply, max_timestamp,
         max_step, max_depth)
 }
+
+// Rotation votes use a separate domain from finality votes. The authorization
+// snapshot, both epochs, both activation heights and both sets are committed.
+fn chain_rotation_vote(chain_id: u64, old_epoch: u64, old_activation: u64,
+    new_epoch: u64, new_activation: u64, authorization_height: u64,
+    authorization_digest: &[u32; 8], old_digest: &[u32; 8], new_digest: &[u32; 8]) -> Vec<u8> {
+    let mut bytes: Vec<u8> = Vec::new();
+    // UBEL-VALROT-v1 followed by a zero byte.
+    bytes.push(85); bytes.push(66); bytes.push(69); bytes.push(76); bytes.push(45);
+    bytes.push(86); bytes.push(65); bytes.push(76); bytes.push(82); bytes.push(79);
+    bytes.push(84); bytes.push(45); bytes.push(118); bytes.push(49); bytes.push(0);
+    chain_u64(&mut bytes, chain_id); chain_u64(&mut bytes, old_epoch);
+    chain_u64(&mut bytes, old_activation); chain_u64(&mut bytes, new_epoch);
+    chain_u64(&mut bytes, new_activation); chain_u64(&mut bytes, authorization_height);
+    let mut i: usize = 0;
+    while i < 8 { chain_finality_word(&mut bytes, authorization_digest[i]); i = i + 1; }
+    i = 0;
+    while i < 8 { chain_finality_word(&mut bytes, old_digest[i]); i = i + 1; }
+    i = 0;
+    while i < 8 { chain_finality_word(&mut bytes, new_digest[i]); i = i + 1; }
+    bytes
+}
+
+// Called only after the old validator set has been authenticated and all
+// its keys have passed strict subgroup validation.
+fn chain_rotation_votes_valid(validators: &Vec<u8>, certificate: &Vec<u8>,
+    message: &Vec<u8>) -> bool {
+    let count = validators.len() / 32;
+    if certificate.len() < 65 || certificate.len() > 65 * 64 ||
+       certificate.len() % 65 != 0 { return false; }
+    let votes = certificate.len() / 65;
+    if votes > count || votes < (2 * count) / 3 + 1 { return false; }
+    let mut i: usize = 0;
+    let mut previous: usize = 0;
+    while i < votes {
+        let signer = certificate[i * 65] as usize;
+        if signer >= count || (i != 0 && signer <= previous) { return false; }
+        previous = signer; i = i + 1;
+    }
+    i = 0;
+    while i < votes {
+        let signer = certificate[i * 65] as usize;
+        let mut key: Vec<u8> = Vec::new();
+        let mut sig: Vec<u8> = Vec::new();
+        let mut j: usize = 0;
+        while j < 32 { key.push(validators[signer * 32 + j]); j = j + 1; }
+        j = 0;
+        while j < 64 { sig.push(certificate[i * 65 + 1 + j]); j = j + 1; }
+        if !native_crypto::ed25519_verify(&key, message, &sig) { return false; }
+        i = i + 1;
+    }
+    true
+}
+
+// Verify a scheduled fixed-set rotation authorized by the old set at an
+// authenticated finalized snapshot. Epochs advance exactly once and activation
+// must be strictly after the authorization height. The caller authenticates
+// and persists the current (epoch, activation height, validator digest)
+// tuple and must enforce the new tuple atomically when scheduling/activating.
+// Returns the new validator digest only on success. This does not prove key
+// possession by the new set or resolve conflicting old-set authorizations.
+pub fn chain_validator_rotation_verify(
+    authorization: &Vec<u8>, authorization_digest: &[u32; 8], chain_id: u64,
+    old_epoch: u64, old_activation: u64, old_validators: &Vec<u8>,
+    trusted_old_digest: &[u32; 8], finality_certificate: &Vec<u8>,
+    new_epoch: u64, new_activation: u64, new_validators: &Vec<u8>,
+    rotation_certificate: &Vec<u8>) -> Option<[u32; 8]> {
+    if old_epoch == 18446744073709551615u64 || new_epoch != old_epoch + 1 ||
+       rotation_certificate.len() < 65 || rotation_certificate.len() > 65 * 64 ||
+       rotation_certificate.len() % 65 != 0 { return None; }
+    let new_digest = match chain_finality_validator_digest(chain_id, new_validators) {
+        Some(h) => h, None => { return None; },
+    };
+    let mut head: [u32; 8] = [0u32; 8];
+    let mut balances: Vec<u64> = Vec::new();
+    let mut nonces: Vec<u64> = Vec::new();
+    let mut registry: Vec<u8> = Vec::new();
+    let meta = match chain_snapshot_load(authorization, chain_id, authorization_digest, &mut head,
+        &mut balances, &mut nonces, &mut registry) {
+        Some(m) => m, None => { return None; },
+    };
+    if meta[0] < old_activation || new_activation <= meta[0] { return None; }
+    if !chain_snapshot_finality_certificate_valid(authorization, authorization_digest, chain_id,
+        old_validators, trusted_old_digest, finality_certificate) { return None; }
+    let message = chain_rotation_vote(chain_id, old_epoch, old_activation, new_epoch,
+        new_activation, meta[0], authorization_digest, trusted_old_digest, &new_digest);
+    if !chain_rotation_votes_valid(old_validators, rotation_certificate, &message) { return None; }
+    // Even an authorized new set must contain only canonical prime-order keys.
+    let mut i: usize = 0;
+    while i < new_validators.len() {
+        let mut key: Vec<u8> = Vec::new();
+        let mut j: usize = 0;
+        while j < 32 { key.push(new_validators[i + j]); j = j + 1; }
+        if !native_crypto::ed25519_public_key_prime_order(&key) { return None; }
+        i = i + 32;
+    }
+    Some(new_digest)
+}
