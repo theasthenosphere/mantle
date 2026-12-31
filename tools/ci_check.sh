@@ -77,6 +77,7 @@ case "${1:-}" in
     python3 tools/test_mantleos_positional_io.py
     python3 tools/test_mantleos_stream_sync.py
     python3 tools/test_mantleos_compiled_console.py
+    python3 tools/test_mantleos_compiled_startup.py
     python3 tools/test_mantleos_respawn.py
     python3 tools/test_mantleos_write_rejection_decoder.py
     python3 tools/test_chain_linked_block.py --compiler ubeloer_primitives/self_compiler/bootstrap/seeds/rc2.seed

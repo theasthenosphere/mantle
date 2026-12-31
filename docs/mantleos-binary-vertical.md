@@ -2119,3 +2119,31 @@ and serial logs are in
 
 This tests sequential reload of one static image. It does not establish
 concurrent processes, scheduling, or general process isolation.
+
+### Compiled startup metadata consumer
+
+The freestanding C startup fixture consumes the initial stack as argc,
+argv, envp and auxv. It checks both arguments and environment strings,
+AT_PAGESZ, the generated ELF's program-header metadata and entry, the
+16 supplied AT_RANDOM bytes, and AT_EXECFN. It writes `ME` and `TA`
+in separate syscalls and exits 42 only after all checks pass. A second
+boot omits AT_RANDOM and must exit 9 without output.
+
+Run `python3 tools/probe_mantleos_compiled_startup_guest.py --os-root <os>
+--kernel <kernel.elf> --out <new-dir>` with clang, ld and QEMU. The probe
+checks per-boot output, fault and resume evidence, fresh shell challenges,
+input and sidecar hashes, and the materialized process options.
+
+The 2026-12-31 QEMU/KVM run used kernel SHA-256
+`c52fbda1bab8003bcf389c41bc85ca051fff732f8a205a4beef6fa51959ab713`.
+It was the scratch-corrected v22k build using compiler
+`0dfb371b64ad1d0cf1fc03c94fb417f0f821db15951b869c9a65d1bee4e16a92`.
+The public seed alone does not build that kernel without the corrections
+documented above. Both boots passed with zero faults and successful shell
+challenges. Evidence is in
+`~/Workspace/scratch/2026-12-31_codex_os-r34-review/guest3/`.
+
+This checks the bounded, caller-supplied startup frame. The random bytes
+are public fixture data, and the image entries describe the generated ELF.
+It does not establish a kernel entropy source, dynamic linking or general
+Linux process startup.
