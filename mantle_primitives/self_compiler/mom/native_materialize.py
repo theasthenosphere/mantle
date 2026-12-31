@@ -508,6 +508,12 @@ def _encode_alu_ri_with_layout(
         buf.append(_modrm(3, ext, dst & 7))
         buf.extend(struct.pack("<b", imm))
     elif _fits_i32(imm):
+        # RAX has dedicated ALU immediate opcodes without a ModRM byte.
+        accumulator_op = {0: 0x05, 1: 0x0D, 4: 0x25, 5: 0x2D, 6: 0x35, 7: 0x3D}
+        if dst == 0 and ext in accumulator_op:
+            buf.extend((0x48, accumulator_op[ext]))
+            buf.extend(struct.pack("<i", imm))
+            return
         buf.append(_rex(w=1, b=(dst >> 3)))
         buf.append(0x81)
         buf.append(_modrm(3, ext, dst & 7))
