@@ -16,9 +16,9 @@ from tools.probe_mantleos_writev_guest import observed_chunks, observed_output
 class WritevTests(unittest.TestCase):
     def test_body_is_deterministic(self):
         self.assertEqual(emit_writev_body(), WRITEV_BODY)
-        self.assertEqual(len(WRITEV_BODY), 278)
+        self.assertEqual(len(WRITEV_BODY), 288)
         self.assertEqual(hashlib.sha256(WRITEV_BODY).hexdigest(),
-                         "d0ae5fc72354560e9c1adf1497d5a1d934411feb9989087d62dc1c47b60efc43")
+                         "ebd20c79095b65d783393fb83193c9c72bfe59ccbad48b6053f0cba52a73bbff")
 
     def test_branch_fixup_errors(self):
         code = _Code()
@@ -39,17 +39,19 @@ class WritevTests(unittest.TestCase):
         body = WRITEV_BODY
         self.assertEqual(body[-5:], bytes.fromhex("0f0b31c090"))
         bad = len(body) - 5
-        for offset in (0x04, 0x17, 0x24, 0x3e, 0x61, 0x71, 0x87, 0x9a, 0xea):
+        self.assertEqual(0x0a + struct.unpack_from("<i", body, 0x06)[0], 0x14)
+        self.assertEqual(body[0x0a:0x0e], bytes.fromhex("48 83 ff 02"))
+        for offset in (0x0e, 0x21, 0x2e, 0x48, 0x6b, 0x7b, 0x91, 0xa4, 0xf4):
             self.assertEqual(offset + 6 + struct.unpack_from("<i", body, offset + 2)[0], bad)
-        self.assertEqual(body[0x5a:0x61], bytes.fromhex("48 81 fa 00 10 00 00"))
-        self.assertEqual(body[0x6a:0x71], bytes.fromhex("49 81 fa 00 10 00 00"))
-        self.assertEqual(0xf6 + 6 + struct.unpack_from("<i", body, 0xf8)[0], 0xc3)
+        self.assertEqual(body[0x64:0x6b], bytes.fromhex("48 81 fa 00 10 00 00"))
+        self.assertEqual(body[0x74:0x7b], bytes.fromhex("49 81 fa 00 10 00 00"))
+        self.assertEqual(0x100 + 6 + struct.unpack_from("<i", body, 0x102)[0], 0xcd)
         self.assertEqual(body.count(bytes.fromhex("cd80")), 1)
 
     def test_empty_count_branches_to_zero_return(self):
         body = WRITEV_BODY
-        self.assertEqual(body[10:15], bytes.fromhex("48 85 d2 0f 84"))
-        target = 19 + struct.unpack_from("<i", body, 15)[0]
+        self.assertEqual(body[0x14:0x19], bytes.fromhex("48 85 d2 0f 84"))
+        target = 0x1d + struct.unpack_from("<i", body, 0x19)[0]
         self.assertEqual(body[target:], bytes.fromhex("31 c0 90"))
 
     def test_empty_output_requires_only_exit_marker(self):

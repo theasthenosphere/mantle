@@ -46,9 +46,12 @@ class _Code:
 
 def emit_writev_body() -> bytes:
     c = _Code()
-    # stdout and 0..4 vectors. An empty vector list need not have a table.
+    # stdout/stderr share the console. An empty list need not have a table.
     c.emit("48 83 ff 01")                 # cmp rdi,1
+    c.branch("e", "descriptor_ok")
+    c.emit("48 83 ff 02")                 # cmp rdi,2
     c.branch("ne", "bad")
+    c.label("descriptor_ok")
     c.emit("48 85 d2")                    # test rdx,rdx
     c.branch("e", "empty")
     c.emit("48 83 fa 04")                 # cmp rdx,4

@@ -1996,3 +1996,16 @@ The 2026-12-30 QEMU/KVM stderr probe passed 4-, 512-, 513- and 4096-byte
 writes and verified exact rejection traps for descriptor 3 and a crossing
 range. The write rejection probe also passed. Reports and logs are in
 `~/Workspace/scratch/2026-12-30_codex_os_r27/`.
+
+### Console stderr writev
+
+The same shared-console contract applies to writev on descriptors 1 and 2.
+The adapter validates the original descriptor, then uses kernel console
+descriptor 1 for each chunk. It restores the original descriptor and other
+saved registers before returning. The four-vector and 4096-byte aggregate
+limits remain in force.
+
+The QEMU/KVM stderr writev probe passed mixed vectors totaling 1024 and
+4096 bytes and rejected an excessive total, a crossing range and descriptor 3
+before payload. The existing stdout writev probe also passed. Logs and
+reports are in `~/Workspace/scratch/2026-12-30_codex_os_r27/`.
