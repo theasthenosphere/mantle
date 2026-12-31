@@ -383,8 +383,10 @@ def _check_gpr(op: Operand) -> int:
     if op.tag != "reg" or not isinstance(op.value, PhysReg) or op.value.cls is not RegClass.GPR:
         raise MaterializeError(f"Expected GPR operand, got {op!r}")
     idx = op.value.idx
-    if type(idx) is not int or not (0 <= idx <= 20):
+    if type(idx) is not int:
         raise MaterializeError(f"GPR index must be an integer in 0..20: {idx!r}")
+    if not (0 <= idx <= 20):
+        raise MaterializeError(f"GPR index out of range: {idx}")
     return idx
 
 
