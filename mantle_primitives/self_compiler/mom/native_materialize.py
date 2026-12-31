@@ -2943,6 +2943,7 @@ def materialize_crate_to_elf64(
     process_image_auxv: bool = False,
     process_execfn: Optional[str] = None,
     function_alignment: int = 16,
+    omit_zero_data_tail: bool = False,
 ) -> bytes:
     """Materialize a supported MOM MicroopCrate into a standalone x86-64 ELF64 binary.
 
@@ -2950,9 +2951,10 @@ def materialize_crate_to_elf64(
     `os_profile="mantleos"` emits a MantleOS-admissible ELF64 with `.note.ubmeta`
     (`PT_NOTE`), in-window loads `[0x04000000, 0x041e0000)`, and ABI v1 `int 0x80`
     write+exit harness (no Linux `syscall` harness, no TLS setup).
-
     Linux callers may set `function_alignment=1` to omit padding between
     functions. The default is 16 bytes; unaligned entries can affect speed.
+    `omit_zero_data_tail=True` omits trailing zeros from the Linux writable
+    data segment's file image. Its memory size and addresses remain unchanged.
     """
     if type(function_alignment) is not int or function_alignment not in (1, 16):
         raise MaterializeError("function_alignment must be 1 or 16")
@@ -2963,6 +2965,10 @@ def materialize_crate_to_elf64(
             f"Unsupported os_profile {os_profile!r} (expected 'linux' or 'mantleos')"
         )
     layout = _PROFILE_LAYOUTS[os_profile]
+    if type(omit_zero_data_tail) is not bool:
+        raise MaterializeError("omit_zero_data_tail must be boolean")
+    if omit_zero_data_tail and os_profile != "linux":
+        raise MaterializeError("omit_zero_data_tail requires os_profile='linux'")
 
     if not crate.modules:
         raise MaterializeError("MicroopCrate contains no modules")
@@ -3058,6 +3064,9 @@ def materialize_crate_to_elf64(
         struct.pack_into("<i", code_blob, rel_pos, rel)
 
     has_data = len(data_bytes) > 0
+    # Linux zero-fills the portion of a PT_LOAD beyond p_filesz. Keep the
+    # original memory size and addresses, including writable trailing zeros.
+    file_data = data_bytes.rstrip(b"\x00") if omit_zero_data_tail else data_bytes
     is_mantleos = layout.os_profile == "mantleos"
 
     if is_mantleos:
@@ -3170,7 +3179,7 @@ def materialize_crate_to_elf64(
             data_file_off,     # p_offset
             data_vaddr,        # p_vaddr
             data_vaddr,        # p_paddr
-            len(data_bytes),   # p_filesz
+            len(file_data),    # p_filesz
             len(data_bytes),   # p_memsz
             0x1000,            # p_align
         ))
@@ -3225,6 +3234,6 @@ def materialize_crate_to_elf64(
 
     if has_data:
         elf.extend(b"\x00" * (data_file_off - len(elf)))
-        elf.extend(data_bytes)
+        elf.extend(file_data)
 
     return bytes(elf)
