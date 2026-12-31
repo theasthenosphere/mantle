@@ -17,7 +17,12 @@ def source():
     checks = ["fn check() -> bool {",
               vec("cfg", ["4", "4", "2", "2", "1", "3", "3", "0"], "usize"),
               vec("weights", [repr(v) for v in weights])]
-    for context, (logits, _, _) in zip(([1], [1, 2]), steps):
+    # The reference uses sequence length 3 for cache stride. The same
+    # mathematical result must hold with the maximum configured capacity.
+    for capacity, context, (logits, _, _) in (
+            (capacity, context, step) for capacity in (3, 8192)
+            for context, step in zip(([1], [1, 2]), steps)):
+        checks.append(f"cfg[6] = {capacity};")
         for targets in ([2, 0, 2, 1], [0], [1, 1]):
             checks += ["{", vec("context", list(map(str, context)), "usize"),
                        vec("targets", list(map(str, targets)), "usize"),
@@ -29,6 +34,7 @@ def source():
                               "if err != err || err < -0.000000001 || err > 0.000000001 { return false; } }")
             checks += ["}, None => { return false; }, }", "}"]
     checks += ["""
+cfg[6] = 3;
 let mut context: Vec<usize> = Vec::new();
 let mut targets: Vec<usize> = Vec::new();
 targets.push(0);
@@ -49,6 +55,20 @@ if native_inference::infer_llama2_score_candidates(&context, &targets, &cfg, &em
 i = 1;
 while i < 131073 { targets.push(0); i = i + 1; }
 if native_inference::infer_llama2_score_candidates(&context, &targets, &cfg, &weights).is_some() { return false; }
+// The configured full KV cache exceeds 16 Mi elements. A one-token
+// prefix needs only 4096 elements per vector and remains valid.
+let mut large_cfg: Vec<usize> = Vec::new();
+large_cfg.push(32); large_cfg.push(1); large_cfg.push(128); large_cfg.push(1);
+large_cfg.push(1); large_cfg.push(1); large_cfg.push(8192); large_cfg.push(1);
+let mut large_weights: Vec<f64> = Vec::new();
+i = 0;
+while i < 544832 { large_weights.push(0.0); i = i + 1; }
+targets = Vec::new(); targets.push(0);
+context[0] = 0;
+match native_inference::infer_llama2_score_candidates(&context, &targets, &large_cfg, &large_weights) {
+    Some(scores) => { if scores.len() != 1 || scores[0] != 0.0 { return false; } },
+    None => { return false; },
+}
 true
 }
 fn main() -> i32 { if check() { 0 } else { 1 } }

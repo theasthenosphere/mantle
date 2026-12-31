@@ -688,8 +688,16 @@ pub fn infer_llama2_score_candidates(context: &Vec<usize>, targets: &Vec<usize>,
     i = 0;
     while i < targets.len() { if targets[i] >= vocab { return None; } i = i + 1; }
     let kv_dim: usize = (dim / cfg[3]) * cfg[4];
-    let cache_len: usize = layers * seq_len * kv_dim;
+    // The forward cache uses the configured sequence length as its layer
+    // stride. This private cache only needs the supplied prefix, so use the
+    // same compact stride in a private configuration copy. Weight layout is
+    // independent of sequence length and positions remain unchanged.
+    let cache_len: usize = layers * context.len() * kv_dim;
     if cache_len > 16777216 { return None; }
+    let mut compact_cfg: Vec<usize> = Vec::new();
+    i = 0;
+    while i < 8 { compact_cfg.push(cfg[i]); i = i + 1; }
+    compact_cfg[6] = context.len();
     let mut keys: Vec<f64> = Vec::new();
     let mut values: Vec<f64> = Vec::new();
     i = 0;
@@ -697,7 +705,7 @@ pub fn infer_llama2_score_candidates(context: &Vec<usize>, targets: &Vec<usize>,
     let mut pos: usize = 0;
     while pos < context.len() {
         let project: bool = pos + 1 == context.len();
-        let logits = match llama2_forward_impl(context[pos], pos, cfg, weights, &mut keys, &mut values, project) {
+        let logits = match llama2_forward_impl(context[pos], pos, &compact_cfg, weights, &mut keys, &mut values, project) {
             Some(v) => v, None => { return None; },
         };
         if project { return infer_log_probabilities(&logits, targets); }
