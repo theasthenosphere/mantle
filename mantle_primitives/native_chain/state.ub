@@ -2385,3 +2385,48 @@ pub fn chain_validator_state_activate_epoch_finality(state: &Vec<u8>, trusted_st
     Some(chain_validator_state_active(chain_id, epoch, activation, &next_digest, activation,
         activation_digest))
 }
+
+// Adopt a preferred fork without crossing the authenticated finalized anchor.
+// The active validator state commits the anchor height and snapshot digest.
+// The caller authenticates the state digest, current tip digest and consensus
+// policy. The ancestor and all three paths are independently checked from that
+// anchor. The result is a candidate snapshot; the finalized state is unchanged.
+// Pending rotations are rejected. The caller must atomically compare-and-swap
+// the live tip against current_digest when installing the returned snapshot.
+pub fn chain_validator_state_adopt_fork(state: &Vec<u8>, trusted_state: &[u32; 8],
+    chain_id: u64, anchor: &Vec<u8>, anchor_records: &Vec<u8>,
+    ancestor: &Vec<u8>, ancestor_digest: &[u32; 8], current: &Vec<u8>,
+    current_digest: &[u32; 8], current_records: &Vec<u8>, candidate_records: &Vec<u8>,
+    target: &[u32; 8], expected_supply: u64, max_timestamp: u64, max_step: u64,
+    max_depth: u64) -> Option<Vec<u8>> {
+    if max_step == 0 || state.len() != 112 ||
+       candidate_records.len() < 216 || candidate_records.len() > 216 * 256 ||
+       candidate_records.len() % 216 != 0 ||
+       !chain_validator_state_valid(state, trusted_state, chain_id) { return None; }
+    let height = chain_read_u64(state, 72);
+    let digest = chain_replay_words(state, 80);
+    let same_anchor = native_ledger::ledger_equal(&digest, ancestor_digest);
+    if same_anchor {
+        if anchor_records.len() != 0 { return None; }
+    } else if anchor_records.len() < 216 || anchor_records.len() > 216 * 256 ||
+        anchor_records.len() % 216 != 0 { return None; }
+    if native_ledger::ledger_equal(ancestor_digest, current_digest) {
+        if current_records.len() != 0 { return None; }
+    } else if current_records.len() < 216 || current_records.len() > 216 * 256 ||
+        current_records.len() % 216 != 0 { return None; }
+
+    // Bind the encoded anchor height to the state, even if the caller supplied
+    // a malformed but hash-authenticated state during initialization.
+    let mut head: [u32; 8] = [0u32; 8];
+    let mut balances: Vec<u64> = Vec::new();
+    let mut nonces: Vec<u64> = Vec::new();
+    let mut registry: Vec<u8> = Vec::new();
+    let base = match chain_snapshot_load(anchor, chain_id, &digest, &mut head,
+        &mut balances, &mut nonces, &mut registry) {
+        Some(m) => m, None => { return None; },
+    };
+    if base[0] != height { return None; }
+    chain_snapshot_adopt_fork_segmented_paths_ed25519(anchor, &digest, anchor_records,
+        ancestor, ancestor_digest, current, current_digest, chain_id, target, current_records,
+        candidate_records, expected_supply, max_timestamp, max_step, max_depth)
+}
