@@ -82,6 +82,17 @@ class FatExecTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     write_read_fault_config(config, invalid)
 
+    def test_syscall_guest_evidence_requires_injected_error_and_success(self):
+        from tools.probe_mantleos_fat_read_guest import evidence
+        nl = bytes([10])
+        good = nl + b"> run app.elf" + nl + b"!EF 00000441" + nl + b"..FAT30_OK.SP E=04000000 X=0000002A K=1" + nl
+        self.assertTrue(evidence(good, 0x4000000))
+        for invalid in (good.replace(b"EF 00000441", b""), good.replace(b"FAT30_OK", b"FAT30_NO"),
+                        good.replace(b"0000002A", b"00000009"), good + good,
+                        good + b"F V=06" + nl):
+            self.assertFalse(evidence(invalid, 0x4000000))
+        self.assertFalse(evidence(good, 0x4000010))
+
     def test_cases_produce_different_valid_results(self):
         results = [oracle(values) for _, values in CASES]
         self.assertNotEqual(*results)

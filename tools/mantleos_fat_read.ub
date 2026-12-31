@@ -1,0 +1,305 @@
+// Native ABI 30 reads one root 8.3 regular file into a bounded user buffer.
+// Stage the entire file before writing to user memory.
+{fn: sys_fat_read_copy}
+  {params}
+    @cluster :: usize :
+    @size :: usize :
+    @dest :: usize :
+  {/params}
+  @ret :: usize :
+  @c :: usize : cluster
+  @sbuf :: usize : (fcall fat_sbuf)
+  // The directory scratch page is separate from the child stdout capture page.
+  @cbuf :: usize : (fcall fat_dbuf)
+  @spc :: usize : (fcall __ubeloer_volatile_read32 3212320)
+  @data :: usize : (shr (fcall __ubeloer_volatile_read32 3212344) 9)
+  @total :: usize : 0
+  {flow: stmt}
+    !kind : if
+    !cond : (or (eq sbuf 0) (or (eq cbuf 0) (or (eq spc 0) (gt spc 128))))
+    {then} !return : 4294967291 {/then}
+  {/flow: stmt}
+  {flow: stmt}
+    !kind : while
+    !cond : (lt total size)
+    {body}
+      {flow: stmt}
+        !kind : if
+        !cond : (or (lt c 2) (ge c 268435448))
+        {then} !return : 4294967291 {/then}
+      {/flow: stmt}
+      @si :: usize : 0
+      {flow: stmt}
+        !kind : while
+        !cond : (and (lt si spc) (lt total size))
+        {body}
+          @sec :: usize : (add (add data (mul (sub c 2) spc)) si)
+          @rc :: usize : (fcall ah_readn sec 1 sbuf)
+          {flow: stmt}
+            !kind : if
+            !cond : (ne rc 1)
+            {then} !return : 4294967291 {/then}
+          {/flow: stmt}
+          @n :: usize : (sub size total)
+          {flow: stmt}
+            !kind : if
+            !cond : (gt n 512)
+            {then} !set n : 512 {/then}
+          {/flow: stmt}
+          @i :: usize : 0
+          {flow: stmt}
+            !kind : while
+            !cond : (lt i n)
+            {body}
+              !do : (fcall __ubeloer_volatile_write8 (add (add cbuf total) i) (cast (fcall __ubeloer_volatile_read8 (add sbuf i)) u8))
+              !set i : (add i 1)
+            {/body}
+          {/flow: stmt}
+          !set total : (add total n)
+          !set si : (add si 1)
+        {/body}
+      {/flow: stmt}
+      {flow: stmt}
+        !kind : if
+        !cond : (lt total size)
+        {then} !set c : (bitand (fcall fatget c) 268435455) {/then}
+      {/flow: stmt}
+    {/body}
+  {/flow: stmt}
+  @i :: usize : 0
+  {flow: stmt}
+    !kind : while
+    !cond : (lt i size)
+    {body}
+      !do : (fcall __ubeloer_volatile_write8 (add dest i) (cast (fcall __ubeloer_volatile_read8 (add cbuf i)) u8))
+      !set i : (add i 1)
+    {/body}
+  {/flow: stmt}
+  ~result size
+{/fn: sys_fat_read_copy}
+
+{fn: sys_fat_read}
+  {params}
+    @nameptr :: usize :
+    @dest :: usize :
+    @cap :: usize :
+  {/params}
+  @ret :: usize :
+  {flow: stmt}
+    !kind : if
+    !cond : (or (lt cap 1) (gt cap 4096))
+    {then} !return : 4294967274 {/then}
+  {/flow: stmt}
+  {flow: stmt}
+    !kind : if
+    !cond : (or (lt nameptr 67108864) (ge nameptr 83886080))
+    {then} !return : 4294967282 {/then}
+  {/flow: stmt}
+  {flow: stmt}
+    !kind : if
+    !cond : (or (lt dest 67108864) (gt dest (sub 83886080 cap)))
+    {then} !return : 4294967282 {/then}
+  {/flow: stmt}
+  {flow: stmt}
+    !kind : if
+    !cond : (ne (fcall __ubeloer_volatile_read32 3212348) 1)
+    {then} !return : 4294967291 {/then}
+  {/flow: stmt}
+  // Build the canonical short name in the kernel FAT name buffer.
+  @i :: usize : 0
+  {flow: stmt}
+    !kind : while
+    !cond : (lt i 11)
+    {body}
+      !do : (fcall __ubeloer_volatile_write8 (add 3212370 i) (cast 32 u8))
+      !set i : (add i 1)
+    {/body}
+  {/flow: stmt}
+  !set i : 0
+  @base :: usize : 0
+  @ext :: usize : 0
+  @dot :: usize : 0
+  @done :: usize : 0
+  {flow: stmt}
+    !kind : while
+    !cond : (and (lt i 13) (eq done 0))
+    {body}
+      {flow: stmt}
+        !kind : if
+        !cond : (ge (add nameptr i) 83886080)
+        {then} !return : 4294967282 {/then}
+      {/flow: stmt}
+      @ch :: usize : (fcall __ubeloer_volatile_read8 (add nameptr i))
+      {flow: stmt}
+        !kind : if
+        !cond : (eq ch 0)
+        {then}
+          !set done : 1
+        {/then}
+        {else}
+          {flow: stmt}
+            !kind : if
+            !cond : (eq ch 46)
+            {then}
+              {flow: stmt}
+                !kind : if
+                !cond : (or (eq dot 1) (eq base 0))
+                {then} !return : 4294967274 {/then}
+              {/flow: stmt}
+              !set dot : 1
+            {/then}
+            {else}
+              {flow: stmt}
+                !kind : if
+                !cond : (and (ge ch 97) (le ch 122))
+                {then} !set ch : (sub ch 32) {/then}
+              {/flow: stmt}
+              {flow: stmt}
+                !kind : if
+                !cond : (or (and (ge ch 65) (le ch 90)) (or (and (ge ch 48) (le ch 57)) (eq ch 95)))
+                {then} {/then}
+                {else} !return : 4294967274 {/else}
+              {/flow: stmt}
+              {flow: stmt}
+                !kind : if
+                !cond : (eq dot 1)
+                {then}
+                  {flow: stmt}
+                    !kind : if
+                    !cond : (ge ext 3)
+                    {then} !return : 4294967274 {/then}
+                  {/flow: stmt}
+                  !do : (fcall __ubeloer_volatile_write8 (add 3212378 ext) (cast ch u8))
+                  !set ext : (add ext 1)
+                {/then}
+                {else}
+                  {flow: stmt}
+                    !kind : if
+                    !cond : (ge base 8)
+                    {then} !return : 4294967274 {/then}
+                  {/flow: stmt}
+                  !do : (fcall __ubeloer_volatile_write8 (add 3212370 base) (cast ch u8))
+                  !set base : (add base 1)
+                {/else}
+              {/flow: stmt}
+            {/else}
+          {/flow: stmt}
+          !set i : (add i 1)
+        {/else}
+      {/flow: stmt}
+    {/body}
+  {/flow: stmt}
+  {flow: stmt}
+    !kind : if
+    !cond : (or (eq done 0) (or (eq base 0) (and (eq dot 1) (eq ext 0))))
+    {then} !return : 4294967274 {/then}
+  {/flow: stmt}
+  @sbuf :: usize : (fcall fat_sbuf)
+  @spc :: usize : (fcall __ubeloer_volatile_read32 3212320)
+  @data :: usize : (shr (fcall __ubeloer_volatile_read32 3212344) 9)
+  @cluster :: usize : (fcall __ubeloer_volatile_read32 3212336)
+  @scanned :: usize : 0
+  {flow: stmt}
+    !kind : if
+    !cond : (or (eq sbuf 0) (or (eq spc 0) (gt spc 128)))
+    {then} !return : 4294967291 {/then}
+  {/flow: stmt}
+  {flow: stmt}
+    !kind : while
+    !cond : (lt scanned 128)
+    {body}
+      {flow: stmt}
+        !kind : if
+        !cond : (or (lt cluster 2) (ge cluster 268435448))
+        {then} !return : 4294967294 {/then}
+      {/flow: stmt}
+      @si :: usize : 0
+      {flow: stmt}
+        !kind : while
+        !cond : (and (lt si spc) (lt scanned 128))
+        {body}
+          @sec :: usize : (add (add data (mul (sub cluster 2) spc)) si)
+          @rc :: usize : (fcall ah_readn sec 1 sbuf)
+          {flow: stmt}
+            !kind : if
+            !cond : (ne rc 1)
+            {then} !return : 4294967291 {/then}
+          {/flow: stmt}
+          @slot :: usize : 0
+          {flow: stmt}
+            !kind : while
+            !cond : (lt slot 16)
+            {body}
+              @e :: usize : (add sbuf (mul slot 32))
+              @first :: usize : (fcall __ubeloer_volatile_read8 e)
+              {flow: stmt}
+                !kind : if
+                !cond : (eq first 0)
+                {then} !return : 4294967294 {/then}
+              {/flow: stmt}
+              @attr :: usize : (fcall __ubeloer_volatile_read8 (add e 11))
+              {flow: stmt}
+                !kind : if
+                !cond : (and (ne first 229) (eq (bitand attr 24) 0))
+                {then}
+                  @k :: usize : 0
+                  @same :: usize : 1
+                  {flow: stmt}
+                    !kind : while
+                    !cond : (lt k 11)
+                    {body}
+                      {flow: stmt}
+                        !kind : if
+                        !cond : (ne (fcall __ubeloer_volatile_read8 (add e k)) (fcall __ubeloer_volatile_read8 (add 3212370 k)))
+                        {then} !set same : 0 !break {/then}
+                      {/flow: stmt}
+                      !set k : (add k 1)
+                    {/body}
+                  {/flow: stmt}
+                  {flow: stmt}
+                    !kind : if
+                    !cond : (eq same 1)
+                    {then}
+                      @size :: usize : (fcall __ubeloer_volatile_read32 (add e 28))
+                      {flow: stmt}
+                        !kind : if
+                        !cond : (gt size cap)
+                        {then} !return : 4294967269 {/then}
+                      {/flow: stmt}
+                      {flow: stmt}
+                        !kind : if
+                        !cond : (eq size 0)
+                        {then} !return : 0 {/then}
+                      {/flow: stmt}
+                      @hi :: usize : (fcall __ubeloer_volatile_read16 (add e 20))
+                      @lo :: usize : (fcall __ubeloer_volatile_read16 (add e 26))
+                      @start :: usize : (bitand (bitor (shl hi 16) lo) 268435455)
+                      !return : (fcall sys_fat_read_copy start size dest)
+                    {/then}
+                  {/flow: stmt}
+                {/then}
+              {/flow: stmt}
+              !set slot : (add slot 1)
+            {/body}
+          {/flow: stmt}
+          !set scanned : (add scanned 1)
+          !set si : (add si 1)
+        {/body}
+      {/flow: stmt}
+      {flow: stmt}
+        !kind : if
+        !cond : (lt scanned 128)
+        {then}
+          @next :: usize : (fcall fatget cluster)
+          {flow: stmt}
+            !kind : if
+            !cond : (eq next 4294967295)
+            {then} !return : 4294967291 {/then}
+          {/flow: stmt}
+          !set cluster : (bitand next 268435455)
+        {/then}
+      {/flow: stmt}
+    {/body}
+  {/flow: stmt}
+  !return : 4294967291
+{/fn: sys_fat_read}

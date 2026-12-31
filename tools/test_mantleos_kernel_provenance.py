@@ -9,7 +9,8 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from tools.build_mantleos_pinned_kernel import (
-    EDITS, build, correct_fat_read_recovery, correct_rejection_recovery, correct_source, pinned_bytes,
+    EDITS, FAT_SYSCALL_FRAGMENT_SHA256, add_fat_read_syscall, build, correct_fat_read_recovery,
+    correct_rejection_recovery, correct_source, pinned_bytes,
 )
 
 
@@ -62,6 +63,18 @@ class KernelProvenanceTests(unittest.TestCase):
         for bad in ("", source.replace("do_spawn", "other"), fixed):
             with self.assertRaises(ValueError):
                 correct_fat_read_recovery(bad)
+
+    def test_fat_syscall_dispatch_keeps_full_pointer_width(self):
+        marker = "{/fn: syscall_native_dispatch}"
+        corrected = add_fat_read_syscall(marker, "{fn: sys_fat_read}")
+        self.assertIn("(eq nr 30)", corrected)
+        for address in (3215856, 3215864, 3215872):
+            self.assertIn(f"__ubeloer_volatile_read64 {address}", corrected)
+        fragment = Path(__file__).with_name("mantleos_fat_read.ub")
+        self.assertTrue(pinned_bytes(fragment, FAT_SYSCALL_FRAGMENT_SHA256))
+        for invalid in ("", marker + marker, marker + "{fn: sys_fat_read}"):
+            with self.assertRaises(ValueError):
+                add_fat_read_syscall(invalid, "")
 
     def test_unpinned_manifest_cannot_build(self):
         with tempfile.TemporaryDirectory() as tmp:
