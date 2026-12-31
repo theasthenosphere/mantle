@@ -2059,3 +2059,19 @@ oracle and emitted control-flow checks. Run
 passed 72 queries across both syscalls, descriptor classes, offsets and
 lengths, checking preserved registers and flags. Reports and logs are in
 `~/Workspace/scratch/2026-12-30_codex_os_r30/`.
+
+### Stream sync errors
+
+The Linux process profile handles fsync and fdatasync for its fixed stream
+descriptors. Both return raw -EINVAL for descriptors 0–2 and -EBADF for
+other descriptors. There is no durable file storage or kernel sync request
+on this path.
+
+Run `python3 tools/test_mantleos_stream_sync.py` for the Linux pipe oracle
+and emitted branch checks. Run `tools/probe_mantleos_stream_sync_guest.py
+--os-root <os> --kernel <kernel.elf> --out <new-dir>` with clang for the
+guest matrix. The 2026-12-30 QEMU/KVM replay on the scratch-corrected
+public-seed kernel
+`c52fbda1bab8003bcf389c41bc85ca051fff732f8a205a4beef6fa51959ab713`
+passed eight queries with preserved registers and flags. Reports and logs
+are in `~/Workspace/scratch/2026-12-30_codex_os_r31/`.
