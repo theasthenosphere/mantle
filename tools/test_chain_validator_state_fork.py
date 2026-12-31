@@ -82,6 +82,10 @@ fn main() -> i32 {{
     let empty: Vec<u8> = Vec::new(); let wrong: [u32; 8] = [0u32; 8];
     if !check(&state, &state_hash, &start, &first, &mid, &mid_hash, &high, &high_hash,
         &high_wire, &low_wire, &low, 1, 100, 1, true) {{ return 1; }}
+    // A finality certificate must never accept an anchor at the same height;
+    // this is an independent negative vector for the monotonicity boundary.
+    if check(&state, &state_hash, &start, &empty, &start, &start_hash, &start,
+        &start_hash, &empty, &start, &start, 0, 100, 1, true) {{ return 10; }}
     if !check(&state, &state_hash, &start, &empty, &start, &start_hash, &start, &start_hash,
         &empty, &make_extension(), &high, 0, 100, 1, true) {{ return 2; }}
     if !check(&state, &state_hash, &start, &first, &mid, &mid_hash, &low, &low_hash,

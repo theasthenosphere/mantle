@@ -2224,7 +2224,11 @@ pub fn chain_validator_state_advance_finality(state: &Vec<u8>, trusted_state: &[
         &mut end_b, &mut end_n, &mut end_r) {
         Some(m) => m, None => { return None; },
     };
-    if base[0] != anchor_height || !chain_segmented_endpoint_valid(records, base, end,
+    // Finality is monotonic: a certificate may only move the anchor forward.
+    // Keep this explicit at the state boundary instead of relying on the
+    // segmented replay helper's non-empty path check.
+    if base[0] != anchor_height || end[0] <= anchor_height ||
+       !chain_segmented_endpoint_valid(records, base, end,
         max_timestamp, max_step) || !chain_supply_matches(&balances, expected_supply) ||
         !chain_supply_matches(&end_b, expected_supply) || registry.len() != end_r.len() {
         return None;
