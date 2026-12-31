@@ -371,5 +371,39 @@ class AnvilCheckTests(unittest.TestCase):
             self.assertTrue(r3["ok"], r3)
 
 
+class AnvilCheckCliErrorTests(unittest.TestCase):
+    """Failures that prevent a check must not surface as tracebacks."""
+
+    def run_cli(self, *args):
+        script = Path(anvil_check.__file__)
+        return subprocess.run(
+            [sys.executable, str(script), *map(str, args)],
+            capture_output=True, text=True, timeout=60,
+        )
+
+    def test_missing_source_reports_json_error(self):
+        with tempfile.TemporaryDirectory() as td:
+            result = self.run_cli(
+                Path(td) / "missing.sigil", "--compiler", sys.executable,
+                "--cache-dir", Path(td) / "cache", "--json",
+            )
+        self.assertEqual(result.returncode, 2, result.stderr)
+        report = json.loads(result.stdout)
+        self.assertFalse(report["ok"])
+        self.assertIn("missing.sigil", report["error"])
+
+    def test_missing_compiler_reports_readable_error(self):
+        with tempfile.TemporaryDirectory() as td:
+            source = Path(td) / "a.sigil"
+            source.write_text("fn main() -> i32 { 0 }\n", encoding="utf-8")
+            result = self.run_cli(
+                source, "--compiler", Path(td) / "no-compiler",
+                "--cache-dir", Path(td) / "cache",
+            )
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("ANVIL-CHECK [ERROR]", result.stderr)
+        self.assertNotIn("Traceback", result.stderr)
+
+
 if __name__ == "__main__":
     unittest.main()
