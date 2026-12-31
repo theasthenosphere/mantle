@@ -392,6 +392,8 @@ def build(a, compiler_output, cache_info=None):
     if src.stat().st_size > MAX_SOURCE_BYTES:
         raise BuildError("U1003", "input", f"Source exceeds the native limit of {MAX_SOURCE_BYTES} bytes")
     if not check_only:
+        if out.is_dir():
+            raise BuildError("U1004", "output", "Output is a directory. Choose a file path")
         if out.exists() and not a.force:
             raise BuildError("U1004", "output", "Output exists. Use --force to replace it")
         if not out.parent.is_dir():
