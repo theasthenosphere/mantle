@@ -365,6 +365,39 @@
   },
   {
     "schema": 1,
+    "id": "ipxe-base64-sigil",
+    "title": "iPXE base64 encoding in Sigil",
+    "category": "native-ports",
+    "claim": "Fixed-width Sigil base64 encoding agrees with the pinned iPXE C function.",
+    "limits": "All one- and two-byte inputs and 4096 deterministic three-byte samples. No decoding, streaming, or performance claim.",
+    "status": "runnable",
+    "expected": "69,888 ordered output cases match the pinned C oracle.",
+    "expected_checks": 69888,
+    "dependencies": [
+      "git",
+      "cc",
+      "python3"
+    ],
+    "mantle": {
+      "commit": "2d98ca5c3a2ad9d23762e3b2dc4d6665d9e11df3",
+      "seed_path": "mantle_primitives/self_compiler/bootstrap/seeds/rc2.seed",
+      "seed_sha256": "8496df30c6aee917f71a17cd4ddb761a73620c23d771c4fb118b001c862b0299"
+    },
+    "provenance": [
+      {
+        "project": "iPXE",
+        "commit": "b54689abd6f88460954954993835399dd816dc39",
+        "url": "https://github.com/ipxe/ipxe/blob/b54689abd6f88460954954993835399dd816dc39/src/core/base64.c",
+        "source": "reproducibles_lab/experiments/ipxe-base64-sigil/upstream-base64.c",
+        "source_sha256": "05420ba41c0e8035f20501b6af4b4f19f0b8d005afde9c31eb716adb3e3df066",
+        "license": "GPL-2.0-or-later",
+        "license_path": "reproducibles_lab/experiments/ipxe-base64-sigil/LICENSE",
+        "license_sha256": "8177f97513213526df2cf6184d8ff986c675afb514d4e68a404010521b880643"
+      }
+    ]
+  },
+  {
+    "schema": 1,
     "id": "jsmn-native-differential",
     "title": "JSMN JSON tokenizer native port differential",
     "category": "native-ports",
@@ -502,7 +535,7 @@
       "git"
     ],
     "mantle": {
-      "commit": "517da6beb37a5586525f35b5c7966ea5081f10a1",
+      "commit": "2dfb49d82a4c9dfe5cca6a986e0642af5dd3b65a",
       "seed_path": "mantle_primitives/self_compiler/bootstrap/seeds/rc2.seed",
       "seed_sha256": "8496df30c6aee917f71a17cd4ddb761a73620c23d771c4fb118b001c862b0299"
     },
@@ -514,7 +547,7 @@
     ],
     "implementation": {
       "path": "mantle_primitives/self_compiler/mom/native_materialize.py",
-      "sha256": "1a4b3b4bcd328cc6335a98c556c5196beaa7c568941561f4ccea1cd52fbe4a8a"
+      "sha256": "7807c8e08e380b0a679cbd917011591181fa61065b62791a77e54bcd6d3b409a"
     }
   },
   {
@@ -1133,46 +1166,64 @@
     ]
   },
   {
-    "upstream": {
-      "url": "https://github.com/SpawnC/rmox",
-      "commit": "5b263e7e8981e63cedb4be9c5f90f75f408d0059",
-      "path": "src/lexer.c",
-      "function": "escape_value",
-      "sha256": "5d1a59e5450020991e78191fda00069503fb7936f913fd134ab7f576790845ae",
-      "license": "MIT",
-      "license_sha256": "6353ccfe1715f8a0e8cf973f8ef3e60d940d39e76672888d1c36f0991a8447cc"
-    },
-    "compiler": {
-      "seed": "ubeloer_primitives/self_compiler/bootstrap/seeds/rc2.seed",
-      "sha256": "8496df30c6aee917f71a17cd4ddb761a73620c23d771c4fb118b001c862b0299"
-    },
-    "dependencies": [
-      "python3",
-      "git",
-      "cc"
-    ],
-    "scope": "escape_value only, byte inputs 0..255",
     "schema": 1,
-    "id": "rmox-escape-differential",
-    "title": "rMox escape decoder differential",
-    "category": "conversion-host",
+    "id": "rust-binary-search-sigil",
+    "title": "Rust slice binary search in Sigil",
+    "category": "native-ports",
+    "claim": "Sigil binary search agrees with Rust slice::binary_search on sorted unique i64 values.",
+    "limits": "Duplicate-value insertion-point behavior is out of scope.",
     "status": "runnable",
-    "claim": "The Sigil escape decoder agrees with the pinned rMox C function for every byte.",
-    "limits": "Decoder only, with host C char conversion semantics. No lexer integration or performance claim.",
-    "expected": "256 byte values agree and two corrupted outputs are rejected.",
-    "expected_checks": 256,
-    "provenance": [
-      {
-        "upstream": "https://github.com/SpawnC/rmox/commit/5b263e7e8981e63cedb4be9c5f90f75f408d0059",
-        "license": "MIT",
-        "source_sha256": "5d1a59e5450020991e78191fda00069503fb7936f913fd134ab7f576790845ae"
-      }
+    "expected": "25 Rust and Sigil output cases match.",
+    "expected_checks": 25,
+    "dependencies": [
+      "git",
+      "rustc",
+      "python3"
     ],
     "mantle": {
-      "commit": "9153ef1d56006df14352703404f9eed554789569",
-      "seed_path": "ubeloer_primitives/self_compiler/bootstrap/seeds/rc2.seed",
+      "commit": "5f6f9c0918599f0d0076358bcd448151117ce6dc",
+      "seed_path": "mantle_primitives/self_compiler/bootstrap/seeds/rc2.seed",
       "seed_sha256": "8496df30c6aee917f71a17cd4ddb761a73620c23d771c4fb118b001c862b0299"
-    }
+    },
+    "provenance": [
+      {
+        "project": "Rust standard library",
+        "function": "slice::binary_search",
+        "url": "https://doc.rust-lang.org/std/primitive.slice.html#method.binary_search",
+        "license": "MIT OR Apache-2.0",
+        "note": "Independent Sigil implementation; oracle calls Rust standard library."
+      }
+    ]
+  },
+  {
+    "schema": 1,
+    "id": "rust-clamp-sigil",
+    "title": "Rust integer clamp in Sigil",
+    "category": "native-ports",
+    "claim": "The Sigil signed 64-bit clamp agrees with native Rust i64::clamp for bounded and edge inputs.",
+    "limits": "Tests valid ordered bounds only. Does not reproduce Rust panics for inverted bounds or floating-point behavior.",
+    "status": "runnable",
+    "expected": "5454 ordered Rust and Sigil output cases match.",
+    "expected_checks": 5454,
+    "dependencies": [
+      "git",
+      "rustc",
+      "python3"
+    ],
+    "mantle": {
+      "commit": "fd6acb59b9150f2ce57ae5297d43ba544a945067",
+      "seed_path": "mantle_primitives/self_compiler/bootstrap/seeds/rc2.seed",
+      "seed_sha256": "8496df30c6aee917f71a17cd4ddb761a73620c23d771c4fb118b001c862b0299"
+    },
+    "provenance": [
+      {
+        "project": "Rust standard library",
+        "function": "i64::clamp",
+        "url": "https://doc.rust-lang.org/std/primitive.i64.html#method.clamp",
+        "license": "MIT OR Apache-2.0",
+        "note": "Independent Sigil implementation of documented integer semantics; no Rust source copied. Oracle calls the installed Rust standard library."
+      }
+    ]
   },
   {
     "schema": 1,
