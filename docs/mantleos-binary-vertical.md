@@ -2182,3 +2182,19 @@ boots passed using the rebuilt kernel. Evidence is under
 This verifies the specified scratch-corrected build against pinned hashes.
 It does not authenticate an upstream release, prove the host toolchain
 trustworthy, or establish that the uncorrected kernel sources compile.
+
+### Fixed-point Sigil inference guest
+
+`tools/probe_mantleos_fixed_dot_guest.py` compiles a four-feature fixed
+linear score from Sigil using the pinned public seed, extracts its named
+text-only function, and lifts it through MOM into two MantleOS guests.
+The independently computed scores are 42 and 32 for distinct inputs.
+Each boot checks the exit, fault-free kernel resume and a fresh shell
+challenge. The probe requires the pinned kernel hash documented by
+`build_mantleos_pinned_kernel.py`. Use that builder to reproduce the kernel
+from the separately supplied OS source tree.
+
+Run `python3 tools/probe_mantleos_fixed_dot_guest.py --os-root <os>
+--kernel <kernel.elf> --out <new-dir>`. This establishes a bounded integer
+linear-score example. It does not establish floating-point model execution,
+general Sigil binary lifting, or GPU inference.
