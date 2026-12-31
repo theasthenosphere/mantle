@@ -5,6 +5,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+from unittest.mock import patch
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -65,6 +66,20 @@ assert compiler is legacy_compiler and builder is legacy_builder
 assert builder.mantle_compile is compiler
 """)
         self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_compiler_override_names(self):
+        import runpy
+        script = ROOT / "tools/test_aesni_intrinsics.py"
+        sys.path.insert(0, str(ROOT / "tools"))
+        try:
+            with patch.dict(os.environ, {"MANTLE_TEST_COMPILER": "/new",
+                                         "UBELOER_TEST_COMPILER": "/old"}):
+                self.assertEqual(runpy.run_path(str(script))["COMPILER"], Path("/new"))
+            with patch.dict(os.environ, {"UBELOER_TEST_COMPILER": "/old"}):
+                os.environ.pop("MANTLE_TEST_COMPILER", None)
+                self.assertEqual(runpy.run_path(str(script))["COMPILER"], Path("/old"))
+        finally:
+            sys.path.pop(0)
 
     def test_non_python_assets_have_legacy_paths(self):
         relative = Path("self_compiler/bootstrap/seeds/rc2.seed")

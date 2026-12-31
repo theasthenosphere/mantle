@@ -7,9 +7,9 @@ import subprocess
 import tempfile
 import unittest
 
-from ubeloer_compile import default_compiler
+from mantle_compile import default_compiler
 
-COMPILER = Path(os.environ.get("UBELOER_TEST_COMPILER", default_compiler()))
+COMPILER = Path(os.environ.get("MANTLE_TEST_COMPILER", os.environ.get("UBELOER_TEST_COMPILER", default_compiler())))
 
 
 @unittest.skipUnless(all(shutil.which(tool) for tool in ("cc", "objcopy", "readelf")),

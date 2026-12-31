@@ -41,7 +41,7 @@ if str(TOOLS_DIR) not in sys.path:
     sys.path.insert(0, str(TOOLS_DIR))
 
 from anvil_verify_opt import _elf_text_size  # noqa: E402
-from ubeloer_compile import default_compiler  # noqa: E402
+from mantle_compile import default_compiler  # noqa: E402
 from ubeloer_primitives.self_compiler.mom import MicroopInterpreter, lift_elf64_to_mom  # noqa: E402
 
 LATEST_SEED = Path("/tmp/mantle_ms/latest_seed")

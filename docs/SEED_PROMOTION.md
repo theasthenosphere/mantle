@@ -47,3 +47,8 @@ semantics unchanged or carries its matching milestone seed, the default
 working without a separate staging environment. Optional local bootstrap checks
 for behavior-preserving commits can still use a scratch stage2/stage3 build, but
 its binary is not committed unless the change is a milestone.
+
+
+For focused tests, `MANTLE_TEST_COMPILER` selects a candidate compiler.
+Tests that supported `UBELOER_TEST_COMPILER` continue to honor it when the
+new variable is unset. Explicit `--compiler` arguments take precedence.

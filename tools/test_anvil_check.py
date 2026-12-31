@@ -15,7 +15,7 @@ if str(TOOLS_DIR) not in sys.path:
     sys.path.insert(0, str(TOOLS_DIR))
 
 import anvil_check
-from ubeloer_compile import default_compiler
+from mantle_compile import default_compiler
 
 
 class AnvilCheckTests(unittest.TestCase):
