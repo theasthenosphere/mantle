@@ -150,15 +150,15 @@ pub fn infer_softmax(x: &Vec<f64>) -> Option<Vec<f64>> {
 // entries anywhere in the input, consistently with top-k and greedy sampling.
 pub fn infer_argmax(x: &Vec<f64>) -> Option<usize> {
     if x.len() == 0 { return None; }
-    if x[0] - x[0] != 0.0 { return None; }
+    let mut score: f64 = x[0];
+    if score - score != 0.0 { return None; }
     let mut best: usize = 0;
     let mut i: usize = 1;
     while i < x.len() {
-        if x[i] - x[i] != 0.0 { return None; }
-        // Compare the difference with zero to preserve numeric ordering for
-        // negative values and treat signed zeros as equal. Overflow retains sign.
-        let delta: f64 = x[i] - x[best];
-        if delta != 0.0 && delta > 0.0 { best = i; }
+        let value: f64 = x[i];
+        if value - value != 0.0 { return None; }
+        // Direct comparison preserves the first tie, including signed zero.
+        if value > score { best = i; score = value; }
         i = i + 1;
     }
     Some(best)

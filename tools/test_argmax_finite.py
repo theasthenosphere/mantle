@@ -47,6 +47,17 @@ while i < 3 {
 }
 let mut huge: f64 = 1.0; i = 0;
 while i < 1023 { huge = huge * 2.0; i = i + 1; }
+// Adjacent subnormals and signed zeros retain their numeric ordering.
+let mut tiny: f64 = 1.0; i = 0;
+while i < 1074 { tiny = tiny * 0.5; i = i + 1; }
+x[0] = -tiny; x[1] = 0.0; x[2] = tiny;
+match native_inference::infer_argmax(&x) {
+    Some(id) => { if id != 2 { return false; } }, None => { return false; },
+}
+x[0] = -0.0; x[1] = 0.0; x[2] = -0.0;
+match native_inference::infer_argmax(&x) {
+    Some(id) => { if id != 0 { return false; } }, None => { return false; },
+}
 x[0] = -huge * 1.5; x[1] = huge * 1.5; x[2] = 0.0;
 match native_inference::infer_argmax(&x) {
     Some(id) => { if id != 1 { return false; } }, None => { return false; },
