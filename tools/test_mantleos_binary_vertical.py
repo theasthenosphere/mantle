@@ -272,6 +272,24 @@ def evaluate_guest_evidence(
     }
 
 
+_COMPLETE_FAULT_LINE = re.compile(
+    rb"F V=[0-9A-Fa-f]{2} E=[0-9A-Fa-f]{16} "
+    rb"RIP=[0-9A-Fa-f]{16} CR2=[0-9A-Fa-f]{16}\r?\n"
+)
+
+
+def guest_run_done(tail: bytes) -> bool:
+    """Wait for complete fault evidence before ending a guest run."""
+    faults = list(re.finditer(rb"F V=", tail))
+    if faults:
+        # A partial or malformed fault must keep waiting and ultimately
+        # time out. Do not accept another terminal marker in that snapshot.
+        return all(_COMPLETE_FAULT_LINE.match(tail, m.start()) is not None for m in faults)
+    flat = tail.replace(b".", b"").replace(b"!", b"")
+    return ((b"SP E=" in flat and b"K=1" in flat)
+            or b"NUB" in flat or b"ELBAD" in flat)
+
+
 def run_self_tests() -> Tuple[bool, List[Dict[str, object]]]:
     """Synthetic attribution regressions (no QEMU required)."""
     pre = b"boot\r\nLNX_OK\r\nSP E=04002000 X=0000002A K=1\r\nRDY> ...."
@@ -322,6 +340,20 @@ def run_self_tests() -> Tuple[bool, List[Dict[str, object]]]:
         all_ok = all_ok and ok
         results.append({"name": name, "want_passed": want,
                         "got_passed": got["passed"], "ok": ok, "detail": got})
+    fault = b"!F V=06 E=0000000000000000 RIP=00000000040006C6 CR2=0000000000000000"
+    for name, tail, want in (
+        ("fault_prefix_waits", b"F V=", False),
+        ("fault_partial_waits", fault[:-4], False),
+        ("fault_without_newline_waits", fault, False),
+        ("fault_crlf_completes", fault + b"\r\n", True),
+        ("fault_lf_completes", fault + b"\n", True),
+        ("partial_fault_overrides_success", b"SP E=04002000 X=0000002A K=1\nF V=", False),
+        ("malformed_fault_waits", b"F V=dead\n", False),
+    ):
+        got = guest_run_done(tail)
+        ok = got == want
+        all_ok = all_ok and ok
+        results.append({"name": name, "want_done": want, "got_done": got, "ok": ok})
     return all_ok, results
 
 
@@ -724,9 +756,7 @@ def main() -> int:
             expected_output = bytes.fromhex(args.expect_output_hex) if args.expect_output_hex else b""
 
             def run_done(s: bytes) -> bool:
-                tail = s[before:]
-                flat = tail.replace(b".", b"").replace(b"!", b"")
-                return (b"SP E=" in flat and b"K=1" in flat) or b"NUB" in flat or b"ELBAD" in flat or b"F V=" in tail
+                return guest_run_done(s[before:])
 
             data = wait_for(proc, serial, run_done, args.run_timeout, "guest run result")
         except (OSError, RuntimeError, ValueError) as exc:
