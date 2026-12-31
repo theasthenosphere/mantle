@@ -112,6 +112,7 @@ case "${1:-}" in
     python3 tools/test_dense_accumulation.py --compiler ubeloer_primitives/self_compiler/bootstrap/seeds/rc2.seed
     python3 tools/test_transformer_finite.py --compiler ubeloer_primitives/self_compiler/bootstrap/seeds/rc2.seed
     python3 tools/test_last_logits_stability.py --compiler ubeloer_primitives/self_compiler/bootstrap/seeds/rc2.seed
+    python3 tools/test_greedy_argmax.py --compiler ubeloer_primitives/self_compiler/bootstrap/seeds/rc2.seed
     python3 tools/test_argmax_finite.py --compiler ubeloer_primitives/self_compiler/bootstrap/seeds/rc2.seed
     python3 tools/test_chain_proposal.py --compiler ubeloer_primitives/self_compiler/bootstrap/seeds/rc2.seed
     python3 tools/test_rmsnorm_stability.py --compiler ubeloer_primitives/self_compiler/bootstrap/seeds/rc2.seed

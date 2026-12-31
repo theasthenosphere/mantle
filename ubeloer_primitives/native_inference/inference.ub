@@ -517,6 +517,50 @@ pub fn infer_last_logits(hidden: &Vec<f64>, head: &Vec<f64>, dim: usize) -> Opti
     Some(out)
 }
 
+// Greedy decoding needs only the winning row. Evaluate every row with the
+// same compensated projection and reject nonfinite results, without storing
+// the vocabulary-sized logits vector.
+fn infer_last_argmax(hidden: &Vec<f64>, head: &Vec<f64>, dim: usize) -> Option<usize> {
+    if dim == 0 { return None; }
+    if hidden.len() < dim || hidden.len() % dim != 0 || head.len() == 0 || head.len() % dim != 0 {
+        return None;
+    }
+    let start: usize = hidden.len() - dim;
+    let mut c0: usize = 0;
+    while c0 < dim {
+        if hidden[start + c0] - hidden[start + c0] != 0.0 { return None; }
+        c0 = c0 + 1;
+    }
+    let mut best: usize = 0;
+    let mut best_value: f64 = 0.0;
+    let mut row: usize = 0;
+    while row < head.len() {
+        let mut sum: f64 = 0.0;
+        let mut correction: f64 = 0.0;
+        let mut c: usize = 0;
+        while c < dim {
+            let term: f64 = head[row + c] * hidden[start + c];
+            let next: f64 = sum + term;
+            let abs_sum: f64 = if sum < 0.0 { -sum } else { sum };
+            let abs_term: f64 = if term < 0.0 { -term } else { term };
+            let residual: f64 = if abs_sum >= abs_term { (sum - next) + term }
+                                else { (term - next) + sum };
+            correction = correction + residual;
+            sum = next;
+            c = c + 1;
+        }
+        sum = sum + correction;
+        if sum - sum != 0.0 { return None; }
+        let delta: f64 = sum - best_value;
+        if row == 0 || (delta != 0.0 && delta > 0.0) {
+            best = row / dim;
+            best_value = sum;
+        }
+        row = row + dim;
+    }
+    Some(best)
+}
+
 // Multi-head causal attention. Q/K/V are row-major [tokens, dim], with
 // contiguous head channels. Head outputs are concatenated in the original order.
 pub fn infer_multihead_causal_attention(q: &Vec<f64>, k: &Vec<f64>, v: &Vec<f64>,
@@ -944,13 +988,8 @@ pub fn infer_generate_greedy(ids: &Vec<usize>, embeddings: &Vec<f64>,
         match infer_cached_stack_step_checked(&row, weights, &mut k, &mut v, dim, heads, ff, layers, epsilon, true) {
             Some(hidden) => {
                 if pos + 1 >= ids.len() {
-                    match infer_last_logits(&hidden, head, dim) {
-                        Some(logits) => {
-                            match infer_argmax(&logits) {
-                                Some(next) => { generated.push(next); },
-                                None => { return None; },
-                            }
-                        },
+                    match infer_last_argmax(&hidden, head, dim) {
+                        Some(next) => { generated.push(next); },
                         None => { return None; },
                     }
                 }
