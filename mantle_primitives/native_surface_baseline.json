@@ -55,6 +55,13 @@
     "merkle_root",
     "merkle_verify"
   ],
+  "native_system": [
+    "syscall0",
+    "syscall1",
+    "syscall2",
+    "syscall3",
+    "syscall6"
+  ],
   "native_transactions": [
     "transfer_apply",
     "transfer_apply_rsa",

@@ -7,6 +7,7 @@ import re
 
 ROOT = Path(__file__).resolve().parents[1]
 MODULES = {
+    "native_system": ["mantle_primitives/native_system/syscalls.ub"],
     "native_numeric": ["mantle_primitives/native_numeric/dinnerbell_round.ub",
                        "mantle_primitives/native_numeric/half.ub",
                        "mantle_primitives/native_numeric/decimal.ub",

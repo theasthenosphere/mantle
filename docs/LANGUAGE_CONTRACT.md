@@ -47,3 +47,16 @@ fixpoint, running the self-host and reject corpora, and running the inventory
 and proof gates. Changes to language behavior or diagnostic schema should be
 documented alongside regression tests. No stable cross-version binary ABI or
 OS syscall ABI is promised by this contract.
+
+
+## Raw system calls
+
+Bundled Sigil programs can call `native_system::syscall0`, `syscall1`,
+`syscall2`, `syscall3`, or `syscall6`. The first argument is the target's
+syscall number, followed by raw machine-word arguments. The return value is
+the target's signed result. The caller must validate pointer ranges, sizes and
+permissions. Linux and MantleOS syscall numbers and semantics can differ.
+
+The compiler continues to accept its historical intrinsic spellings for
+existing source and ABI compatibility. New source can use the namespaced
+interface. The wrappers do not change the target's syscall policy.

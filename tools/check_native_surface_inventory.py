@@ -11,6 +11,7 @@ def main():
     modules = MODULES
     baseline = json.loads((ROOT/"mantle_primitives/native_surface_baseline.json").read_text())
     tests = "\n".join(p.read_text() for p in (
+        ROOT/"tools/test_native_system.py",
         ROOT/"tools/test_native_modules.py", ROOT/"tools/test_native_numeric.py", ROOT/"tools/test_native_bfloat16.py", ROOT/"tools/test_native_decimal.py", ROOT/"tools/test_native_decimal_cmp.py", ROOT/"tools/test_native_decimal_shift.py", ROOT/"tools/test_native_decimal_set.py", ROOT/"tools/test_native_decimal_mul.py", ROOT/"tools/test_native_decimal_add.py", ROOT/"tools/test_native_decimal_sub.py", ROOT/"tools/test_native_decimal_inc.py", ROOT/"tools/test_native_format_special.py", ROOT/"tools/test_native_binary64_parts.py", ROOT/"tools/test_native_format_binary_interval.py", ROOT/"tools/test_native_decimal_zero.py", ROOT/"tools/test_native_format_decimal.py", ROOT/"tools/test_native_format_interval.py", ROOT/"tools/test_native_decimal_candidate.py", ROOT/"tools/test_north_star_modules.py",
         ROOT/"tools/test_native_decimal_parse.py",
         ROOT/"tools/test_dinnerbell_widen.py",

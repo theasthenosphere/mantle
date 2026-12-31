@@ -1,0 +1,23 @@
+// Mantle raw system-call interface. Numbers and pointer arguments belong to the
+// selected target ABI. Callers must validate pointers, lengths and permissions.
+// The compiler's historical intrinsic names remain the binary compatibility ABI.
+
+pub fn syscall0(number: usize) -> isize {
+    __ubeloer_syscall0(number)
+}
+
+pub fn syscall1(number: usize, arg1: usize) -> isize {
+    __ubeloer_syscall1(number, arg1)
+}
+
+pub fn syscall2(number: usize, arg1: usize, arg2: usize) -> isize {
+    __ubeloer_syscall2(number, arg1, arg2)
+}
+
+pub fn syscall3(number: usize, arg1: usize, arg2: usize, arg3: usize) -> isize {
+    __ubeloer_syscall3(number, arg1, arg2, arg3)
+}
+
+pub fn syscall6(number: usize, arg1: usize, arg2: usize, arg3: usize, arg4: usize, arg5: usize, arg6: usize) -> isize {
+    __ubeloer_syscall6(number, arg1, arg2, arg3, arg4, arg5, arg6)
+}
