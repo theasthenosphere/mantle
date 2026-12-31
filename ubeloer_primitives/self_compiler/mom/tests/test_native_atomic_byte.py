@@ -19,6 +19,20 @@ def crate(fn):
 
 class AtomicByteTests(unittest.TestCase):
     @unittest.skipUnless(platform.machine() == "x86_64", "requires x86-64")
+    def test_rex_w_is_ignored_for_byte_memory_atomics(self):
+        for insn, expected in (
+            ("48 86 74 24 f0", 0x1256),
+            ("f0 48 0f c0 74 24 f0", 0x128a),
+            ("f0 48 0f b0 74 24 f0", 0x1256),
+        ):
+            fn = lift(f"48 89 7c 24 f0 48 89 d0 {insn} 48 8b 44 24 f0 c3")
+            c = crate(fn)
+            args = [0x1234, 0x56, 0x34]
+            with self.subTest(insn=insn):
+                self.assertEqual(MicroopInterpreter().run(c, "f", args), expected)
+                self.assertEqual(_run_materialized_native(c, "f", args), expected)
+
+    @unittest.skipUnless(platform.machine() == "x86_64", "requires x86-64")
     def test_extended_low_byte_source(self):
         for insn, expected in (
             ("44 86 44 24 f0", 0x22334455667700ff),

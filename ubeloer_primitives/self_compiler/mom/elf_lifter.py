@@ -2529,7 +2529,9 @@ def lift_function_bytes(
         byte_atomic = (op == 0x86 or
                        (op == 0x0F and pos < n and code[pos] in (0xB0, 0xC0)))
         if byte_atomic:
-            if (target is not Target.X86_64Linux or has_66 or rex_w or has_2e
+            # REX.W is ignored for these byte opcodes. REX presence still
+            # selects SPL/BPL/SIL/DIL rather than the high-byte registers.
+            if (target is not Target.X86_64Linux or has_66 or has_2e
                     or has_fs or has_gs or has_f2 or has_f3):
                 raise ElfLiftError(f"{fn_name}+0x{insn_off:x}: unsupported byte atomic prefix/target fail-closed")
             kind = MicroopKind.ATOMIC_STORE
