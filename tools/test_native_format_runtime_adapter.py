@@ -21,14 +21,20 @@ def main():
         expected=[]
         for bits in CASES:
             buf=(ctypes.c_ubyte*1414)(*([165]*1414)); n=int(oracle(bits,buf)); expected.append(n)
-        adapter=ADAPTER.read_text().replace('format_binary64_decimal(bits, &mut payload)','native_numeric::format_binary64_decimal(bits, &mut payload)')
-        lengths=','.join(str(n) for n in expected)
-        entry=adapter+f'''\nfn main() -> i32 {{
+        digests=[]
+        for bits in CASES:
+            buf=(ctypes.c_ubyte*1414)(*([165]*1414)); oracle(bits,buf)
+            d=0
+            for b in buf: d=(d*31+int(b))%1000000007
+            digests.append(d)
+        lengths=','.join(str(n) for n in expected); digests_s=','.join(str(d) for d in digests)
+        entry=f'''fn main() -> i32 {{
     let bits: [u64; 7] = [0,0x8000000000000000u64,1,0x7fefffffffffffffu64,0x7ff0000000000000u64,0xfff0000000000000u64,0x7ff8000000000001u64];
-    let lengths: [usize; 7] = [{lengths}]; let mut k: usize = 0;
-    while k < 7 {{ let mut out: [u8; 1414] = [165;1414]; let n=format_binary64_runtime(bits[k],&mut out,1414);
+    let lengths: [usize; 7] = [{lengths}]; let digests: [u64; 7] = [{digests_s}]; let mut k: usize = 0;
+    while k < 7 {{ let mut out: [u8; 1414] = [165;1414]; let n=native_numeric::format_binary64_runtime(bits[k],&mut out,1414);
         if n != lengths[k] || out[4+n] != 0 {{ return 1; }}
-        let mut i=5+n; while i<1414 {{ if out[i]!=165 {{ return 3; }} i=i+1; }} k=k+1; }}
+        let mut d: u64=0; let mut i: usize=0; while i<1414 {{ d=(d*31+(out[i] as u64))%1000000007; i=i+1; }}
+        if d != digests[k] {{ return 2; }} k=k+1; }}
     let mut untouched:[u8;1414]=[7;1414]; if format_binary64_runtime(0,&mut untouched,1413)!=0 {{return 4;}}
     let mut i=0; while i<1414 {{if untouched[i]!=7{{return 5;}} i=i+1;}} 0
 }}\n'''
