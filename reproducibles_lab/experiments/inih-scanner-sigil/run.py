@@ -108,7 +108,7 @@ int main(void) {
             except ValueError:
                 continue
             raise ValueError("corrupt output accepted")
-    receipt = dict(status="pass", cases=(256 * 256 + 4096) * 4 * 2, negative_controls=2,
+    receipt = dict(status="pass", checks=(256 * 256 + 4096) * 4 * 2, cases=(256 * 256 + 4096) * 4 * 2, negative_controls=2,
                    source_sha256=HASHES[SOURCE], seed_sha256=HASHES[SEED],
                    sigil_sha256=sha((HERE / "scan.sigil").read_bytes()),
                    output_sha256=sha(actual))
