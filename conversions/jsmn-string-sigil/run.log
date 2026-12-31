@@ -1,0 +1,2 @@
+$ python3 conversions/jsmn-string-sigil/run.py
+status=pass checks=18432 negative_controls_rejected=2 trace_sha256=11f5abf275989513ec3bfee6f9cf84b63a9290e09073a5407560eea6c5fa21e4

@@ -1,0 +1,14 @@
+{
+  "status": "pass",
+  "base": "b08b9001b5fce1eb5269fdf3bcfd9b532265192d",
+  "checks": 18432,
+  "negative_controls_rejected": 2,
+  "pins": {
+    "reproducibles_lab/experiments/jsmn-native-differential/jsmn/jsmn.h": "94a0ca818c47a9c223462f655e10e74646adf3cee13c4b14aaf7c047373be5f6",
+    "reproducibles_lab/experiments/jsmn-native-differential/jsmn/LICENSE": "0e15025bf5662d29b694dcbac9e9303805ecf85db56858533a64caab4b0ae6e6",
+    "mantle_primitives/self_compiler/bootstrap/seeds/rc2.seed": "8496df30c6aee917f71a17cd4ddb761a73620c23d771c4fb118b001c862b0299"
+  },
+  "sigil_sha256": "96c50c0aea24a27eecc047e87a62ae541d93d32417f6f7c12921f1cce23761cb",
+  "oracle_sha256": "1b75502ce617b1a329e28a04cb54eafeceb28b3a8f8ac8c20bb6335f0de5f8df",
+  "trace_sha256": "11f5abf275989513ec3bfee6f9cf84b63a9290e09073a5407560eea6c5fa21e4"
+}
