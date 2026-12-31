@@ -414,6 +414,11 @@ class AnvilCliReliabilityTests(unittest.TestCase):
         else:
             self.assertTrue((result.stdout + result.stderr).strip())
 
+    def test_probe_retains_its_upper_timeout_bound(self):
+        with patch.object(subprocess, "run", return_value=subprocess.CompletedProcess([], 0)) as run:
+            self.assertTrue(anvil_check.probe_supports_native_check(self.compiler, timeout=120))
+        self.assertEqual(run.call_args.kwargs["timeout"], 15)
+
     def test_missing_files_and_nonexecutable_compiler(self):
         for json_mode in (False, True):
             with self.subTest(json=json_mode):

@@ -586,7 +586,7 @@ def probe_supports_native_check(compiler: Path, timeout: int = 15) -> bool:
         src = Path(td) / "probe.sigil"
         src.write_text("fn main() -> i32 { 0 }\n", encoding="utf-8")
         r = subprocess.run([str(compiler), "--check", str(src)], capture_output=True,
-                           text=True, errors="replace", timeout=timeout)
+                           text=True, errors="replace", timeout=min(timeout, 15))
         if r.returncode < 0:
             raise RuntimeError(f"compiler capability probe terminated by signal {-r.returncode}")
         return r.returncode == 0
