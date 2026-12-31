@@ -852,6 +852,7 @@ def _encode_function(
     data_size: int = 0,
     extern_addrs: Optional[Dict[str, int]] = None,
     indirect_targets: Optional[Tuple[str, ...]] = None,
+    omit_fallthrough_jumps: bool = False,
 ) -> Tuple[bytes, List[Tuple[int, str]]]:
     """Encode one MOM MicroopFn to native x86-64 bytes.
 
@@ -2336,6 +2337,8 @@ def _encode_function(
             if ops[0].tag != "label":
                 raise MaterializeError(f"{fn.name}@{mop_idx}: BR requires label operand")
             target_idx = int(ops[0].value)
+            if omit_fallthrough_jumps and target_idx == mop_idx + 1:
+                continue
             buf.append(0xE9)
             branch_fixups.append((len(buf), target_idx))
             buf.extend(b"\x00\x00\x00\x00")
@@ -2980,6 +2983,7 @@ def materialize_crate_to_elf64(
     function_alignment: int = 16,
     omit_zero_data_tail: bool = False,
     compact_start_constants: bool = False,
+    omit_fallthrough_jumps: bool = False,
 ) -> bytes:
     """Materialize a supported MOM MicroopCrate into a standalone x86-64 ELF64 binary.
 
@@ -2989,6 +2993,7 @@ def materialize_crate_to_elf64(
     write+exit harness (no Linux `syscall` harness, no TLS setup).
     Linux callers may set `function_alignment=1` to omit padding between
     functions. The default is 16 bytes; unaligned entries can affect speed.
+    `omit_fallthrough_jumps=True` omits Linux unconditional branches to the next micro-op.
     `omit_zero_data_tail=True` omits trailing zeros from the Linux writable
     data segment's file image. Its memory size and addresses remain unchanged.
     `compact_start_constants=True` uses flag-preserving push/pop loads for
@@ -3003,6 +3008,10 @@ def materialize_crate_to_elf64(
             f"Unsupported os_profile {os_profile!r} (expected 'linux' or 'mantleos')"
         )
     layout = _PROFILE_LAYOUTS[os_profile]
+    if type(omit_fallthrough_jumps) is not bool:
+        raise MaterializeError("omit_fallthrough_jumps must be boolean")
+    if omit_fallthrough_jumps and os_profile != "linux":
+        raise MaterializeError("omit_fallthrough_jumps requires os_profile='linux'")
     if source_abi not in ("auto", "mantleos-fat-v1"):
         raise MaterializeError("unsupported source ABI")
     if source_abi != "auto":
@@ -3099,7 +3108,8 @@ def materialize_crate_to_elf64(
         fn_offsets[fn.name] = fn_off
         fn_bytes, fn_calls = _encode_function(fn, fn_ids_to_name, layout=layout,
                                               data_base=data_base, data_size=original_data_size, extern_addrs=extern_addrs,
-                                              indirect_targets=indirect_targets)
+                                              indirect_targets=indirect_targets,
+                                              omit_fallthrough_jumps=omit_fallthrough_jumps)
         for rel_off, callee in fn_calls:
             all_call_fixups.append((fn_off + rel_off, callee))
         code_blob.extend(fn_bytes)
