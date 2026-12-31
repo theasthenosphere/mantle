@@ -1109,3 +1109,34 @@ pub fn infer_model_q8_generate(ids: &Vec<usize>, blob: &Vec<u8>,
     infer_generate_greedy(ids, &embeddings, &weights, &head, positions,
                           dim, heads, ff, layers, steps, epsilon)
 }
+
+// Fixed two-layer signed-byte classifier. Inputs are four integers in [-15, 15].
+// Hidden activations use ReLU, divide by two (floor), then saturate to 31.
+// Return winner in bits 0..1 and three scores biased by 256 in 9-bit fields.
+// Ties prefer the lowest class index. 255 indicates invalid input.
+pub fn infer_i8_network4(a: i64, b: i64, c: i64, d: i64) -> i64 {
+    if a < -15 || a > 15 || b < -15 || b > 15 ||
+       c < -15 || c > 15 || d < -15 || d > 15 { return 255; }
+    let mut h0: i64 = infer_i8_dot4(a, b, c, d, 261890u64, 1);
+    let mut h1: i64 = infer_i8_dot4(a, b, c, d, 16777981u64, -2);
+    let mut h2: i64 = infer_i8_dot4(a, b, c, d, 67108353u64, 3);
+    let mut h3: i64 = infer_i8_dot4(a, b, c, d, 4294836995u64, 0);
+    if h0 < 0 { h0 = 0; }
+    if h1 < 0 { h1 = 0; }
+    if h2 < 0 { h2 = 0; }
+    if h3 < 0 { h3 = 0; }
+    h0 = h0 / 2; h1 = h1 / 2; h2 = h2 / 2; h3 = h3 / 2;
+    if h0 > 31 { h0 = 31; }
+    if h1 > 31 { h1 = 31; }
+    if h2 > 31 { h2 = 31; }
+    if h3 > 31 { h3 = 31; }
+    let s0: i64 = infer_i8_dot4(h0, h1, h2, h3, 4261543682u64, 2);
+    let s1: i64 = infer_i8_dot4(h0, h1, h2, h3, 33489918u64, -3);
+    let s2: i64 = infer_i8_dot4(h0, h1, h2, h3, 50200833u64, 1);
+    let mut winner: i64 = 0;
+    let mut best: i64 = s0;
+    if s1 > best { winner = 1; best = s1; }
+    if s2 > best { winner = 2; }
+    winner + 4 * (s0 + 256) + 2048 * (s1 + 256) + 1048576 * (s2 + 256)
+}
+// End fixed two-layer signed-byte classifier.

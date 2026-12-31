@@ -2432,3 +2432,19 @@ against an independent Python matrix oracle. It checks raw output, exit,
 artifact hashes, fault-free resume and a fresh shell challenge. Four valid
 and two rejected inputs are exercised. This is a bounded integer classifier,
 with no floating-point, arbitrary model loading or GPU execution claim.
+
+### Two-layer signed-byte classifier in MantleOS
+
+`infer_i8_network4` applies a fixed 4–4–3 network to four integers in
+[-15, 15]. The first projection is followed by ReLU, integer division by two
+and saturation at 31. Three second-layer scores and the lowest-index winning
+class are packed into one result. Invalid inputs return 255. This is a fixed
+model with integer weights and no model loader.
+
+`tools/test_i8_network.py` compares native results with an independent Python
+matrix implementation across boundary, random, tie and invalid cases.
+`tools/probe_mantleos_i8_network_guest.py` compiles the actual native functions
+and executes the extracted text as a dropped-in MantleOS binary. It checks
+the packed scores and class against the oracle through raw guest output and
+exit evidence, including all three classes, a tie and rejected inputs. The
+probe requires the pinned compiler and kernel and a working QEMU/KVM guest.
