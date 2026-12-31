@@ -9,6 +9,7 @@ case "${1:-}" in
   inventory)
     python3 tools/test_corpus_inventory.py
     python3 -m unittest tools.test_anvil_check
+    python3 -m unittest tools.test_topk_independent_oracle
     python3 tools/test_proof_parallel.py
     python3 mantle_primitives/self_compiler/bootstrap/tests/selfhost_corpus/check_inventory.py --require-git-tracked
     python3 tools/check_native_surface_inventory.py
@@ -51,7 +52,6 @@ case "${1:-}" in
     python3 tools/test_north_star_extensions.py --compiler mantle_primitives/self_compiler/bootstrap/seeds/rc2.seed
     python3 tools/test_f16_roundtrip.py --compiler mantle_primitives/self_compiler/bootstrap/seeds/rc2.seed
     python3 tools/test_inference_topk.py --compiler mantle_primitives/self_compiler/bootstrap/seeds/rc2.seed
-    python3 -m unittest tools.test_topk_independent_oracle
     python3 tools/test_chain_checkpoint_validation.py --compiler mantle_primitives/self_compiler/bootstrap/seeds/rc2.seed
     python3 tools/test_chain_transition_boundaries.py --compiler mantle_primitives/self_compiler/bootstrap/seeds/rc2.seed
     python3 tools/test_chain_tip_order.py --compiler mantle_primitives/self_compiler/bootstrap/seeds/rc2.seed
