@@ -58,10 +58,13 @@ def parse(data: bytes) -> dict:
         section_names.append(names[name:end].decode('ascii', 'replace'))
     loads = [p for p in segments if p[0] == 1]
     if not loads or not any(p[1] & 1 and p[3] <= entry < p[3] + p[5] for p in loads):
-        raise ValueError('no executable load segment containing entry')
-    for ptype, _, off, _, _, filesz, memsz, _ in segments:
+        raise ValueError('no file-backed executable load segment containing entry')
+    for ptype, _, off, vaddr, _, filesz, memsz, align in segments:
         if ptype != 0:
             span(data, off, filesz)
+        if ptype == 1 and align > 1:
+            if align & (align - 1) or (vaddr - off) % align:
+                raise ValueError('invalid load segment alignment')
         if ptype == 1 and filesz > memsz:
             raise ValueError('load file size exceeds memory size')
     return dict(header=(ident, typ, machine, version, entry, phoff, flags, ehsize,

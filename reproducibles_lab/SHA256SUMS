@@ -45,7 +45,7 @@ dffb465e87d750dc9d1ebbd0b9abed424f9de5a33eb974693460e2b87e8daffa  ./experiments/
 c28d73a16c59b38c0440364b1a07382991af4ae4551304519203193d97f23afe  ./experiments/elf-strip-debug/fixture.c
 fdc05a46c23d3d1a984885aaa1d63d5f9b62279618d122f93587eabb882333d6  ./experiments/elf-strip-debug/manifest.json
 44ef9a9fb3504d48290e3656a3114403f557f33fe47f79a54d309ff184c43d45  ./experiments/elf-strip-debug/run.py
-1485b2b5e50e957b3764b0193c20a153d0e82126a960cda30c090380753693ae  ./experiments/elf-strip-debug/test_strip.py
+c64714821e3f10f26059ebae88658f0db8732afc5a4ad894dde26c683f194b15  ./experiments/elf-strip-debug/test_strip.py
 a296f423c0d30ce3581435e78e7e36c5fe73984a882d8720c72e713b4593588b  ./experiments/fzf-v1-native-differential/LICENSE
 899a6d4ad3dccb991ebb1ff4a9fafa29da076108a490bb73dbc3d45e2a5117a7  ./experiments/fzf-v1-native-differential/REPORT.md
 562b07f00d73f5e3c0b8df2f831fd81979ae60067975db5eeff31e9292dc34c3  ./experiments/fzf-v1-native-differential/cmd/cairn-oracle/main.go

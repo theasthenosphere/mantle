@@ -51,6 +51,29 @@ class StripTests(unittest.TestCase):
             with self.subTest(offset=offset), self.assertRaises(ValueError):
                 elf.parse(bytes(data))
 
+    def test_reject_invalid_load_alignment(self):
+        original = self.exe.read_bytes()
+        phoff = struct.unpack_from('<Q', original, 32)[0]
+        segments = elf.parse(original)['segments']
+        index = next(i for i, p in enumerate(segments) if p[0] == 1)
+        for alignment in (3, 1 << 63):
+            changed = bytearray(original)
+            struct.pack_into('<Q', changed, phoff + index * elf.PH.size + 48, alignment)
+            with self.subTest(alignment=alignment), self.assertRaisesRegex(ValueError, 'alignment'):
+                elf.parse(bytes(changed))
+
+    def test_reject_entry_in_executable_bss(self):
+        original = self.exe.read_bytes()
+        phoff = struct.unpack_from('<Q', original, 32)[0]
+        segments = elf.parse(original)['segments']
+        index, segment = next((i, p) for i, p in enumerate(segments)
+                              if p[0] == 1 and p[1] & 1)
+        changed = bytearray(original)
+        struct.pack_into('<Q', changed, 24, segment[3] + segment[5])
+        struct.pack_into('<Q', changed, phoff + index * elf.PH.size + 40, segment[5] + 1)
+        with self.assertRaisesRegex(ValueError, 'file-backed executable'):
+            elf.parse(bytes(changed))
+
     def test_reject_changed_load_bytes(self):
         original = self.exe.read_bytes()
         parsed = elf.parse(original)
