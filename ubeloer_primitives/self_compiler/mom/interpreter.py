@@ -484,8 +484,9 @@ class MicroopInterpreter:
                 src_val = self._read_gpr(src)
                 old = self._read_mem_width(addr, width_bytes)
                 self._write_mem_width(addr, width_bytes, src_val)
-                if width_bytes == 2:
-                    self._write_gpr(src, (src_val & ~0xFFFF) | old)
+                if width_bytes in (1, 2):
+                    mask = (1 << (width_bytes * 8)) - 1
+                    self._write_gpr(src, (src_val & ~mask) | old)
                 else:
                     self._write_gpr(src, old)
             return None
@@ -506,7 +507,7 @@ class MicroopInterpreter:
                 full = old + addend
                 result = full & mask
                 self._write_mem_width(addr, width_bytes, result)
-                if width_bytes == 2:
+                if width_bytes in (1, 2):
                     self._write_gpr(src, (src_val & ~mask) | old)
                 else:
                     self._write_gpr(src, old)
@@ -541,7 +542,7 @@ class MicroopInterpreter:
                 else:
                     # Failure loads memory into RAX (zero-extended for 32-bit) and
                     # sets flags from the expected - memory subtraction.
-                    if width == 2:
+                    if width in (1, 2):
                         self._write_gpr(RAX, (self._read_gpr(RAX) & ~mask) | old)
                     else:
                         self._write_gpr(RAX, old)

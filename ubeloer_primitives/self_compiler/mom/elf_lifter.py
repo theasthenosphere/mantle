@@ -2524,6 +2524,31 @@ def lift_function_bytes(
                 f"{fn_name}+0x{insn_off:x}: unsupported prefix on Win64 66 0xA9 TEST AX fail-closed"
             )
 
+        # Low-byte memory atomics. AH/CH/DH/BH have no MOM register
+        # representation here, so reject those encodings explicitly.
+        byte_atomic = (op == 0x86 or
+                       (op == 0x0F and pos < n and code[pos] in (0xB0, 0xC0)))
+        if byte_atomic:
+            if (target is not Target.X86_64Linux or has_66 or rex_w or has_2e
+                    or has_fs or has_gs or has_f2 or has_f3):
+                raise ElfLiftError(f"{fn_name}+0x{insn_off:x}: unsupported byte atomic prefix/target fail-closed")
+            kind = MicroopKind.ATOMIC_STORE
+            if op == 0x0F:
+                kind = MicroopKind.ATOMIC_CAS if code[pos] == 0xB0 else MicroopKind.ATOMIC_FADD
+                pos += 1
+            if pos >= n:
+                raise ElfLiftError(f"{fn_name}+0x{insn_off:x}: truncated byte atomic ModRM")
+            modrm = code[pos]
+            pos += 1
+            mod, reg_f, rm = (modrm >> 6) & 3, (modrm >> 3) & 7, modrm & 7
+            src, high = _decode_byte_reg(reg_f, has_rex, rex_r)
+            if mod == 3 or high:
+                raise ElfLiftError(f"{fn_name}+0x{insn_off:x}: byte atomic requires memory and low-byte source fail-closed")
+            base, index, scale, disp, pos = _decode_mem(pos, mod, rm, rex_b, rex_x, insn_off)
+            eff_base, eff_disp = _emit_mem_addr_begin(mops, base, index, scale, disp)
+            mops.append(Microop(kind, [Operand.mem(eff_base, eff_disp), Operand.reg(src), Operand.imm(1)]))
+            continue
+
         # Word-sized memory atomics. Register forms and other prefixes remain
         # outside this bounded decoder.
         word_atomic = (op == 0x87 or

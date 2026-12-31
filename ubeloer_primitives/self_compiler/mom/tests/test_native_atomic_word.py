@@ -86,7 +86,7 @@ class AtomicWordTests(unittest.TestCase):
 
     def test_native_rejects_other_atomic_widths(self):
         for kind in (K.ATOMIC_STORE, K.ATOMIC_FADD, K.ATOMIC_CAS):
-            for width in (0, 1, 3, 16):
+            for width in (0, 3, 16):
                 fn = MicroopFn(name="f", microops=[
                     Microop(kind, [O.mem(PhysReg(RegClass.GPR, 7), 0),
                                    O.reg(PhysReg(RegClass.GPR, 6)), O.imm(width)]),

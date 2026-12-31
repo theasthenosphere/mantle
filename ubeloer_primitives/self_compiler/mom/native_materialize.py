@@ -1635,7 +1635,7 @@ def _encode_function(
                 width = ops[2].value
             else:
                 width = 8
-            if width not in (2, 4, 8):
+            if width not in (1, 2, 4, 8):
                 raise MaterializeError(f"{fn.name}@{mop_idx}: unsupported {k.name} width {width}")
             w = 1 if width == 8 else 0
             write_regs = [] if k is MicroopKind.ATOMIC_CAS else [src]
@@ -1644,25 +1644,25 @@ def _encode_function(
             if k is MicroopKind.ATOMIC_STORE:
                 if width == 2:
                     buf.append(0x66)
-                if w or hs >= 8 or hb >= 8:
+                if width == 1 or w or hs >= 8 or hb >= 8:
                     buf.append(_rex(w=w, r=(hs >> 3), b=(hb >> 3)))
-                buf.append(0x87)
+                buf.append(0x86 if width == 1 else 0x87)
                 _emit_mem_modrm(buf, hs, hb, disp)
             elif k is MicroopKind.ATOMIC_FADD:
                 buf.append(0xF0)
                 if width == 2:
                     buf.append(0x66)
-                if w or hs >= 8 or hb >= 8:
+                if width == 1 or w or hs >= 8 or hb >= 8:
                     buf.append(_rex(w=w, r=(hs >> 3), b=(hb >> 3)))
-                buf.extend((0x0F, 0xC1))
+                buf.extend((0x0F, 0xC0 if width == 1 else 0xC1))
                 _emit_mem_modrm(buf, hs, hb, disp)
             else:  # ATOMIC_CAS
                 buf.append(0xF0)
                 if width == 2:
                     buf.append(0x66)
-                if w or hs >= 8 or hb >= 8:
+                if width == 1 or w or hs >= 8 or hb >= 8:
                     buf.append(_rex(w=w, r=(hs >> 3), b=(hb >> 3)))
-                buf.extend((0x0F, 0xB1))
+                buf.extend((0x0F, 0xB0 if width == 1 else 0xB1))
                 _emit_mem_modrm(buf, hs, hb, disp)
             _finish_regs(buf, rplan)
             continue

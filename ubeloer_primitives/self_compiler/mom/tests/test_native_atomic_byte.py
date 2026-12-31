@@ -1,0 +1,86 @@
+"""Low-byte memory atomic lifting and native differential tests."""
+import platform
+import unittest
+
+from ubeloer_primitives.self_compiler.mom.elf_lifter import ElfLiftError, lift_function_bytes
+from ubeloer_primitives.self_compiler.mom.interpreter import MicroopInterpreter
+from ubeloer_primitives.self_compiler.mom.microop import DataSegment, MicroopCrate, MicroopKind as K, MicroopModule, Target
+from ubeloer_primitives.self_compiler.mom.tests.test_native_materialize import _run_materialized_native
+
+
+def lift(raw, target=Target.X86_64Linux):
+    return lift_function_bytes("f", bytes.fromhex(raw), 0, {}, {}, {}, target=target)
+
+
+def crate(fn):
+    return MicroopCrate(name="c", target=Target.X86_64Linux, modules=[
+        MicroopModule(name="m", functions=[fn], data_segment=DataSegment(data=b""))])
+
+
+class AtomicByteTests(unittest.TestCase):
+    @unittest.skipUnless(platform.machine() == "x86_64", "requires x86-64")
+    def test_extended_low_byte_source(self):
+        for insn, expected in (
+            ("44 86 44 24 f0", 0x22334455667700ff),
+            ("f0 44 0f c0 44 24 f0", 0x22334455667700ff),
+            ("f0 44 0f b0 44 24 f0", 0x2233445566770001),
+        ):
+            # R8B is the source; AL matches the old memory byte for CAS.
+            fn = lift(f"48 89 7c 24 f0 48 89 d0 {insn} 4c 89 c0 c3")
+            c = crate(fn)
+            args = [0x123456789abcdeff, 0, 0xff, 0, 0x2233445566770001]
+            with self.subTest(insn=insn):
+                self.assertEqual(MicroopInterpreter().run(c, "f", args), expected)
+                self.assertEqual(_run_materialized_native(c, "f", args), expected)
+
+    @unittest.skipUnless(platform.machine() == "x86_64", "requires x86-64")
+    def test_lifted_low_byte_atomics(self):
+        # Memory RDI, source SIL, expected AL from RDX.
+        instructions = {
+            "xchg": ("40 86 74 24 f0", K.ATOMIC_STORE),
+            "xadd": ("f0 40 0f c0 74 24 f0", K.ATOMIC_FADD),
+            "cmpxchg": ("f0 40 0f b0 74 24 f0", K.ATOMIC_CAS),
+        }
+        vectors = ((0x123456789abcdeff, 0x1122334455660001, 0xff),
+                   (0x0765432100000080, 0x1234000000000080, 0x80),
+                   (0x1111222233330000, 0x55556666777700ff, 1),
+                   (0x7fffffffffff007f, 0x2222333344440001, 0x7f))
+        for name, (insn, kind) in instructions.items():
+            for result, suffix in {
+                "memory": "48 8b 44 24 f0 c3", "source": "48 89 f0 c3", "acc": "c3",
+                "zf": "74 06 b8 00 00 00 00 c3 b8 01 00 00 00 c3",
+                "cf": "72 06 b8 00 00 00 00 c3 b8 01 00 00 00 c3",
+                "sf": "78 06 b8 00 00 00 00 c3 b8 01 00 00 00 c3",
+            }.items():
+                fn = lift(f"48 89 7c 24 f0 48 89 d0 48 39 d2 {insn} {suffix}")
+                self.assertIn(kind, [m.kind for m in fn.microops])
+                c = crate(fn)
+                for mem, src, acc in vectors:
+                    m, s, a = mem & 255, src & 255, acc & 255
+                    if name == "xchg":
+                        new_mem, new_src, new_acc, zf, cf, sf = s, (src & ~255) | m, acc, 1, 0, 0
+                    elif name == "xadd":
+                        total = m + s
+                        new_mem, new_src, new_acc = total & 255, (src & ~255) | m, acc
+                        zf, cf, sf = int(new_mem == 0), int(total > 255), int(bool(new_mem & 128))
+                    else:
+                        new_mem, new_src = (s if a == m else m), src
+                        new_acc = acc if a == m else (acc & ~255) | m
+                        zf, cf, sf = int(a == m), int(a < m), int(bool((a - m) & 128))
+                    want = {"memory": (mem & ~255) | new_mem, "source": new_src, "acc": new_acc,
+                            "zf": zf, "cf": cf, "sf": sf}[result]
+                    with self.subTest(op=name, result=result, mem=mem):
+                        self.assertEqual(MicroopInterpreter().run(c, "f", [mem, src, acc]), want)
+                        self.assertEqual(_run_materialized_native(c, "f", [mem, src, acc]), want)
+
+    def test_refuses_high_byte_register_and_other_forms(self):
+        for raw in ("86 24 24 c3", "f0 0f c0 24 24 c3", "f0 0f b0 24 24 c3",
+                    "40 86 c0 c3", "66 86 07 c3", "64 86 07 c3", "0f b0", "86"):
+            with self.subTest(raw=raw), self.assertRaises(ElfLiftError):
+                lift(raw)
+        with self.assertRaises(ElfLiftError):
+            lift("40 86 37 c3", Target.X86_64Windows)
+
+
+if __name__ == "__main__":
+    unittest.main()
