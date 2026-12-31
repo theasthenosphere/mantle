@@ -31,6 +31,16 @@ def generate():
         expected = str(0 <= tip - ancestor <= limit).lower()
         checks.append(f"    if native_chain::chain_reorg_depth_allowed({ancestor}u64, "
                       f"{tip}u64, {limit}u64) != {expected} {{ return {i % 250 + 1}; }}")
+    rng = random.Random(3901)
+    anchors = []
+    for ancestor, tip, limit in cases():
+        for floor in (0, ancestor, min(MAX, ancestor + 1), rng.getrandbits(64)):
+            anchors.append((ancestor, tip, floor, limit))
+    for i, (ancestor, tip, floor, limit) in enumerate(anchors):
+        expected = str(floor <= ancestor <= tip and tip - ancestor <= limit).lower()
+        checks.append(f"    if native_chain::chain_reorg_anchor_allowed({ancestor}u64, "
+                      f"{tip}u64, {floor}u64, {limit}u64) != {expected} "
+                      f"{{ return {i % 250 + 1}; }}")
     return "fn main() -> i32 {\n" + "\n".join(checks) + "\n    0\n}\n"
 
 

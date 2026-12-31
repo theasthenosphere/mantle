@@ -97,6 +97,16 @@ fn bounded(a: &Vec<u8>, ad: &[u32; 8], c: &Vec<u8>, cd: &[u32; 8],
     }}
 }}
 
+fn finalized(a: &Vec<u8>, ad: &[u32; 8], c: &Vec<u8>, cd: &[u32; 8],
+    cr: &Vec<u8>, fr: &Vec<u8>, target: &[u32; 8], depth: u64, floor: u64,
+    expected: &Vec<u8>, accept: bool) -> bool {{
+    match native_chain::chain_snapshot_adopt_fork_finality_limited_ed25519(
+        a, ad, c, cd, 77, target, cr, fr, 100, 102, 1, depth, floor) {{
+        Some(result) => accept && same(&result, expected),
+        None => !accept,
+    }}
+}}
+
 fn main() -> i32 {{
     {vec("a", [str(v)+"u8" for v in ancestor], "u8")}
     {vec("c", [str(v)+"u8" for v in current], "u8")}
@@ -118,6 +128,13 @@ fn main() -> i32 {{
     let wrong: [u32; 8] = [0u32; 8];
     let target: [u32; 8] = [4294967295u32; 8];
     let empty: Vec<u8> = Vec::new();
+    // A finalized floor independently constrains the authenticated ancestor.
+    if !finalized(&a, &ad, &c, &cd, &cr, &fr, &target, 1, 0, &expected, true) ||
+       !finalized(&a, &ad, &c, &cd, &cr, &fr, &target, 1, 1, &expected, false) ||
+       !finalized(&a, &ad, &a, &ad, &empty, &fr, &target, 0, 0, &expected, true) ||
+       !finalized(&a, &ad, &a, &ad, &empty, &fr, &target, 0, 1, &expected, false) {{
+        return 13;
+    }}
     // Inclusive rollback limits apply to the authenticated current tip.
     if !bounded(&a, &ad, &c, &cd, &cr, &fr, &target, 0, &expected, false) ||
        !bounded(&a, &ad, &c, &cd, &cr, &fr, &target, 1, &expected, true) ||
