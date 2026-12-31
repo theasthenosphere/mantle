@@ -330,6 +330,14 @@ Native fixed search matches ripgrep finite corpus; original native regex arm his
 
 **Limits:** Single explicitly named file, no recursive traversal or full Rust app, regex mismatch expected at historical pin; does not claim parity in error outputs or large file handling.
 
+### [Rust integer clamp in Sigil](experiments/rust-clamp-sigil/manifest.json) — runnable
+
+The Sigil signed 64-bit clamp agrees with native Rust i64::clamp for bounded and edge inputs.
+
+**Expected:** 5454 ordered Rust and Sigil output cases match.
+
+**Limits:** Tests valid ordered bounds only. Does not reproduce Rust panics for inverted bounds or floating-point behavior.
+
 ### [STAM/TIDE temporal semantics and local ranking](experiments/stamtide-temporal-and-ranking/manifest.json) — runnable
 
 Native temporal interval fixtures match old/new reference contracts, distinguish exclusivity mismatch; local supersession and retrieval plus 384D synthetic numerical ranking and frontmatter are reproducible.

@@ -1,0 +1,11 @@
+{
+  "schema": 1,
+  "id": "rust-clamp-sigil",
+  "recorded_at": "20261231T131206Z",
+  "commit": "fd6acb59b9150f2ce57ae5297d43ba544a945067",
+  "seed_sha256": "8496df30c6aee917f71a17cd4ddb761a73620c23d771c4fb118b001c862b0299",
+  "status": "expected-outcome-reproduced",
+  "observations": 5454,
+  "unit": "5454 ordered Rust and Sigil output cases match.",
+  "receipt_canonical_sha256": "b21b436b68ff8316258683a878f5bfd9330ea90d4fc234f0e8e1dcc7520b916d"
+}

@@ -1,0 +1,30 @@
+{
+  "schema": 1,
+  "id": "rust-clamp-sigil",
+  "title": "Rust integer clamp in Sigil",
+  "category": "native-ports",
+  "claim": "The Sigil signed 64-bit clamp agrees with native Rust i64::clamp for bounded and edge inputs.",
+  "limits": "Tests valid ordered bounds only. Does not reproduce Rust panics for inverted bounds or floating-point behavior.",
+  "status": "runnable",
+  "expected": "5454 ordered Rust and Sigil output cases match.",
+  "expected_checks": 5454,
+  "dependencies": [
+    "git",
+    "rustc",
+    "python3"
+  ],
+  "mantle": {
+    "commit": "fd6acb59b9150f2ce57ae5297d43ba544a945067",
+    "seed_path": "mantle_primitives/self_compiler/bootstrap/seeds/rc2.seed",
+    "seed_sha256": "8496df30c6aee917f71a17cd4ddb761a73620c23d771c4fb118b001c862b0299"
+  },
+  "provenance": [
+    {
+      "project": "Rust standard library",
+      "function": "i64::clamp",
+      "url": "https://doc.rust-lang.org/std/primitive.i64.html#method.clamp",
+      "license": "MIT OR Apache-2.0",
+      "note": "Independent Sigil implementation of documented integer semantics; no Rust source copied. Oracle calls the installed Rust standard library."
+    }
+  ]
+}
