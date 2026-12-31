@@ -78,6 +78,14 @@ pub fn infer_exp_negative(x: f64) -> f64 {
 
 pub fn infer_softmax(x: &Vec<f64>) -> Option<Vec<f64>> {
     if x.len() == 0 { return None; }
+    // A finite singleton normalizes exactly to one. Avoid exponentiation
+    // and the intermediate vector while retaining nonfinite rejection.
+    if x.len() == 1 {
+        if x[0] - x[0] != 0.0 { return None; }
+        let mut out: Vec<f64> = Vec::new();
+        out.push(1.0);
+        return Some(out);
+    }
     let mut mx: f64 = x[0];
     let mut i: usize = 0;
     while i < x.len() {

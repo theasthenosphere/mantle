@@ -100,6 +100,18 @@ fn check() -> bool {
 let mut x: Vec<f64> = Vec::new();
 if native_inference::infer_softmax(&x).is_some() { return false; }
 let zero: f64 = 0.0;
+x.push(zero / zero);
+if native_inference::infer_softmax(&x).is_some() { return false; }
+x[0] = 1.0 / zero;
+if native_inference::infer_softmax(&x).is_some() { return false; }
+x[0] = -1.0 / zero;
+if native_inference::infer_softmax(&x).is_some() { return false; }
+x[0] = -0.0;
+match native_inference::infer_softmax(&x) {
+    Some(p) => { if p.len() != 1 || p[0] != 1.0 { return false; } },
+    None => { return false; },
+}
+x = Vec::new();
 x.push(zero / zero); x.push(1.0);
 if native_inference::infer_softmax(&x).is_some() { return false; }
 x[0] = 1.0; x[1] = 1.0 / zero;
