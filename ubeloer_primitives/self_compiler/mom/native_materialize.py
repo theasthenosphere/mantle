@@ -2435,6 +2435,10 @@ def _emit_linux_process_syscall(buf: bytearray, layout: _MaterializeLayout) -> N
     buf.extend((0x0F, 0x84))
     group_exit_fix = len(buf)
     buf.extend(b"\x00" * 4)
+    # Linux lseek (8) reports nonseekable profile descriptors.
+    buf.extend((0x48, 0x83, 0xF8, 0x08, 0x0F, 0x84))
+    lseek_fix = len(buf)
+    buf.extend(b"\x00" * 4)
     # Linux fcntl (72) supports descriptor flag queries only.
     buf.extend((0x48, 0x83, 0xF8, 0x48, 0x0F, 0x84))
     fcntl_fix = len(buf)
@@ -2557,6 +2561,30 @@ def _emit_linux_process_syscall(buf: bytearray, layout: _MaterializeLayout) -> N
     buf.extend((0x31, 0xC0, 0xE9))  # xor eax,eax; shared resume
     readv_resume_fix = len(buf)
     buf.extend(b"\x00" * 4)
+    lseek_at = len(buf)
+    buf.extend((0x48, 0x83, 0xFF, 0x02, 0x0F, 0x86))  # valid fd <= 2
+    lseek_fd_fix = len(buf)
+    buf.extend(b"\x00" * 4)
+    buf.extend((0x48, 0xC7, 0xC0))  # -EBADF
+    buf.extend(struct.pack("<i", -9))
+    buf.append(0xE9)
+    lseek_badfd_resume_fix = len(buf)
+    buf.extend(b"\x00" * 4)
+    lseek_valid_fd = len(buf)
+    buf.extend((0x48, 0x83, 0xFA, 0x04, 0x0F, 0x86))  # whence 0..4
+    lseek_whence_fix = len(buf)
+    buf.extend(b"\x00" * 4)
+    buf.extend((0x48, 0xC7, 0xC0))  # -EINVAL
+    buf.extend(struct.pack("<i", -22))
+    buf.append(0xE9)
+    lseek_badwhence_resume_fix = len(buf)
+    buf.extend(b"\x00" * 4)
+    lseek_pipe = len(buf)
+    buf.extend((0x48, 0xC7, 0xC0))  # -ESPIPE
+    buf.extend(struct.pack("<i", -29))
+    buf.append(0xE9)
+    lseek_resume_fix = len(buf)
+    buf.extend(b"\x00" * 4)
     fcntl_at = len(buf)
     buf.extend((0x48, 0x83, 0xFF, 0x02))  # cmp rdi,2: supported descriptors
     reject_if(0x87)
@@ -2611,7 +2639,11 @@ def _emit_linux_process_syscall(buf: bytearray, layout: _MaterializeLayout) -> N
     chunk_resume_fix = len(buf)
     buf.extend(b"\x00" * 4)
     done_at = len(buf)
-    for pos, target in [(fcntl_fix, fcntl_at), (getfd_fix, getfd_at),
+    for pos, target in [(lseek_fix, lseek_at), (lseek_fd_fix, lseek_valid_fd),
+                        (lseek_whence_fix, lseek_pipe),
+                        (lseek_badfd_resume_fix, write_resume_at),
+                        (lseek_badwhence_resume_fix, write_resume_at),
+                        (lseek_resume_fix, write_resume_at), (fcntl_fix, fcntl_at), (getfd_fix, getfd_at),
                         (readonly_fix, getfd_at), (writable_resume_fix, write_resume_at),
                         (getfd_resume_fix, write_resume_at),
                         (readv_fix, readv_at), (readv_empty_fix, readv_done_at),

@@ -2025,3 +2025,19 @@ scratch-corrected public-seed kernel
 passed all six query combinations in one guest and rejected an invalid
 descriptor and command at the adapter trap. Logs and reports are in
 `~/Workspace/scratch/2026-12-30_codex_os_r28/`.
+
+### Nonseekable descriptor queries
+
+The Linux process profile treats descriptors 0–2 as nonseekable streams.
+Linux lseek returns raw -ESPIPE for whence 0–4, -EINVAL for other whence
+values, and -EBADF for other descriptors. Descriptor validation takes
+precedence. The offset is ignored and no stream position is maintained.
+
+Run `python3 tools/test_mantleos_lseek.py` for the host Linux pipe oracle
+and emitted-branch checks. Run `tools/probe_mantleos_lseek_guest.py --os-root
+<os> --kernel <kernel.elf> --out <new-dir>` with clang for the guest matrix.
+On 2026-12-30 the QEMU/KVM replay on scratch-corrected public-seed kernel
+`c52fbda1bab8003bcf389c41bc85ca051fff732f8a205a4beef6fa51959ab713`
+passed 56 queries across descriptors, whence values and offsets, including
+register and flag preservation. Logs and report are in
+`~/Workspace/scratch/2026-12-30_codex_os_r29/`.
