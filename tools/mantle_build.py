@@ -53,7 +53,7 @@ _CACHE_SCHEMA_VERSION = 2
 
 
 def _driver_digest():
-    return digest(Path(__file__).with_name("mantle_compile.py"))
+    return mantle_compile._wrapper_digest()
 
 
 def _builder_digest():

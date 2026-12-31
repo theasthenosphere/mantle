@@ -21,6 +21,13 @@ ROOT = Path(__file__).resolve().parents[1]
 COMPILER_ROOT = ROOT / "mantle_primitives/self_compiler"
 MAX_SOURCE_BYTES = 16777212
 _CACHE_SCHEMA_VERSION = "ubeloer-compile-cache-v1"
+
+# The pinned bootstrap still emits the legacy intrinsic names. These names are
+# reserved aliases in the compiler driver, and are lowered before invoking it.
+_INTRINSIC_ALIASES = {
+    "__mantle_volatile_read8": "__ubeloer_volatile_read8",
+    "__mantle_volatile_write8": "__ubeloer_volatile_write8",
+}
 _SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 _MAX_METADATA_BYTES = 1024 * 1024
 _HASH_CHUNK_BYTES = 65536
@@ -209,7 +216,109 @@ def _digest(path):
 
 
 def _wrapper_digest():
-    return _digest(Path(__file__))
+    # Alias lowering uses the Stage 0 lexer. Include its implementation in
+    # cache identity so a lexer change cannot reuse an older lowering.
+    h = hashlib.sha256()
+    lexer = COMPILER_ROOT / "lexer"
+    for path in (Path(__file__), ROOT / "mantle_primitives/__init__.py",
+                 ROOT / "mantle_primitives/_legacy_alias.py",
+                 COMPILER_ROOT / "__init__.py", lexer / "__init__.py",
+                 lexer / "lexer.py", lexer / "token.py", lexer / "error.py"):
+        h.update(bytes.fromhex(_digest(path)))
+    return h.hexdigest()
+
+
+def _lower_intrinsic_aliases(source):
+    """Return lowered UTF-8 bytes, or None if no identifier was replaced."""
+    data = _read_regular_bytes(source, MAX_SOURCE_BYTES)
+    if not any(name.encode() in data for name in _INTRINSIC_ALIASES):
+        return None
+    # Import from the checkout even when the driver is invoked elsewhere.
+    if str(ROOT) not in sys.path:
+        sys.path.insert(0, str(ROOT))
+    from mantle_primitives.self_compiler.lexer import Lexer, LexError
+    try:
+        text = data.decode("utf-8")
+        lexer = Lexer(text)
+        # Stream tokens to avoid materializing a whole token list for large files.
+        lexer._skip_manifest_header()
+        parts = []
+        end = 0
+        previous = before_previous = None
+        needs_call = external_module = False
+        while True:
+            token = lexer.next_token()
+            tag = token.kind.tag
+            if needs_call and tag != "LParen":
+                raise ValueError("Mantle intrinsic aliases may only be used as direct calls")
+            needs_call = False
+            if tag == "Eof":
+                break
+            if before_previous == "Mod" and previous == "Ident" and tag == "Semicolon":
+                external_module = True
+            if tag == "Ident" and token.kind.value in _INTRINSIC_ALIASES:
+                if previous in ("Fn", "Dot", "Colon", "DoubleColon"):
+                    raise ValueError("Mantle intrinsic aliases may only be used as direct calls")
+                needs_call = True
+                start, stop = token.span.start_offset, token.span.end_offset
+                if text[start:stop] != token.kind.value:
+                    raise ValueError("Invalid intrinsic token span")
+                parts.extend((text[end:start], _INTRINSIC_ALIASES[token.kind.value]))
+                end = stop
+            before_previous, previous = previous, tag
+        if not parts:
+            return None
+        # External modules are resolved relative to the entry file. Staging
+        # only that file would change their resolution and miss their aliases.
+        if external_module:
+            raise ValueError("Mantle intrinsic aliases require a single-file source; external modules are not yet staged")
+        parts.append(text[end:])
+        lowered = "".join(parts).encode("utf-8")
+        if len(lowered) > MAX_SOURCE_BYTES:
+            raise ValueError("Lowered source exceeds the native size limit")
+        return lowered
+    except (UnicodeError, LexError, ValueError) as exc:
+        raise BuildError("U1003", "input", f"Intrinsic alias lowering failed: {exc}") from exc
+
+
+def _require_standalone_cache_input(source):
+    """Reject module loads the direct source-only cache cannot fingerprint."""
+    if str(ROOT) not in sys.path:
+        sys.path.insert(0, str(ROOT))
+    from mantle_primitives.self_compiler.lexer import Lexer, LexError
+    data = _read_regular_bytes(source, MAX_SOURCE_BYTES)
+    try:
+        lexer = Lexer(data.decode("utf-8"))
+        lexer._skip_manifest_header()
+        before_previous = previous = None
+        while True:
+            tag = lexer.next_token().kind.tag
+            if tag == "Eof":
+                return
+            if before_previous == "Mod" and previous == "Ident" and tag == "Semicolon":
+                raise ValueError("Direct compile caching does not support external modules")
+            before_previous, previous = previous, tag
+    except (UnicodeError, LexError, ValueError) as exc:
+        raise BuildError("U1003", "input", f"Cannot cache source: {exc}") from exc
+
+
+@contextmanager
+def _compiler_source(source, temp_parent=None):
+    """Keep the original source untouched while the bootstrap reads aliases."""
+    lowered = _lower_intrinsic_aliases(source)
+    if lowered is None:
+        yield source
+        return
+    with tempfile.TemporaryDirectory(prefix=".mantle-source-", dir=temp_parent) as tmp:
+        staged = Path(tmp) / source.name
+        staged.write_bytes(lowered)
+        yield staged
+
+
+def _restore_source_diagnostics(result, staged, source):
+    if staged != source:
+        result.stdout = result.stdout.replace(str(staged), str(source))
+        result.stderr = result.stderr.replace(str(staged), str(source))
 
 
 def _cache_identity(source_sha256, compiler_sha256, wrapper_sha256):
@@ -420,13 +529,15 @@ def build(a, compiler_output, cache_info=None):
         cmd = [str(compiler), "--check"]
         if timings:
             cmd.append("--timings")
-        cmd.append(str(src))
-        try:
-            result = subprocess.run(cmd, timeout=a.timeout, capture_output=True, text=True, errors="replace")
-        except subprocess.TimeoutExpired as e:
-            for key, value in (("stdout", e.stdout), ("stderr", e.stderr)):
-                compiler_output[key] = value.decode(errors="replace") if isinstance(value, bytes) else (value or "")
-            raise BuildError("U2002", "check", "Compiler timed out") from e
+        with _compiler_source(src) as compiler_src:
+            cmd.append(str(compiler_src))
+            try:
+                result = subprocess.run(cmd, timeout=a.timeout, capture_output=True, text=True, errors="replace")
+            except subprocess.TimeoutExpired as e:
+                for key, value in (("stdout", e.stdout), ("stderr", e.stderr)):
+                    compiler_output[key] = value.decode(errors="replace") if isinstance(value, bytes) else (value or "")
+                raise BuildError("U2002", "check", "Compiler timed out") from e
+            _restore_source_diagnostics(result, compiler_src, src)
         compiler_output.update(stdout=result.stdout, stderr=result.stderr, exit_code=result.returncode)
         if result.returncode:
             raise _classify_compiler_failure(result.stderr, result.returncode, "check")
@@ -437,6 +548,7 @@ def build(a, compiler_output, cache_info=None):
     expected_identity = None
     entry_name = None
     if use_cache:
+        _require_standalone_cache_input(src)
         if compiler_sha256 is None:
             compiler_sha256 = _digest(compiler)
         expected_identity = _cache_identity(_digest(src), compiler_sha256, _wrapper_digest())
@@ -469,14 +581,16 @@ def build(a, compiler_output, cache_info=None):
         cmd = [str(compiler)]
         if timings:
             cmd.append("--timings")
-        cmd.extend([str(src), str(binary)])
-        try:
-            result = subprocess.run(cmd, timeout=a.timeout,
-                                    capture_output=True, text=True, errors="replace")
-        except subprocess.TimeoutExpired as e:
-            for key, value in (("stdout", e.stdout), ("stderr", e.stderr)):
-                compiler_output[key] = value.decode(errors="replace") if isinstance(value, bytes) else (value or "")
-            raise BuildError("U2002", "compile", "Compiler timed out") from e
+        with _compiler_source(src, out.parent) as compiler_src:
+            cmd.extend([str(compiler_src), str(binary)])
+            try:
+                result = subprocess.run(cmd, timeout=a.timeout,
+                                        capture_output=True, text=True, errors="replace")
+            except subprocess.TimeoutExpired as e:
+                for key, value in (("stdout", e.stdout), ("stderr", e.stderr)):
+                    compiler_output[key] = value.decode(errors="replace") if isinstance(value, bytes) else (value or "")
+                raise BuildError("U2002", "compile", "Compiler timed out") from e
+            _restore_source_diagnostics(result, compiler_src, src)
         compiler_output.update(stdout=result.stdout, stderr=result.stderr, exit_code=result.returncode)
         if result.returncode:
             raise _classify_compiler_failure(result.stderr, result.returncode, "compile")
