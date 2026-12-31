@@ -1,0 +1,67 @@
+// This test-only arena protocol is specific to the pinned OS seed. All
+// caller-owned vectors, heads and targets are allocated before the checkpoint.
+// The replay API writes scalar elements in place and returns owned metadata,
+// which replay_checked consumes before rewinding temporary allocations.
+fn replay_checked(balances: &mut Vec<u64>, nonces: &mut Vec<u64>,
+    head: &mut [u32; 8], target: &[u32; 8], registry: &Vec<u8>, record: &Vec<u8>,
+    height: u64, timestamp: u64, expect_ok: bool) -> u64 {
+    let mark: usize = __ubeloer_volatile_read64(67113056);
+    let free_before: usize = __ubeloer_volatile_read64(67113072);
+    if mark < 71303168 || mark > 82837504 || free_before != 0 { return 1; }
+    let result: bool = match native_chain::chain_replay_ed25519(balances, nonces, head,
+        77, height, timestamp, target, registry, record) {
+        Some(meta) => expect_ok && meta[0] == height + 1 && meta[1] == timestamp + 1,
+        None => !expect_ok,
+    };
+    let end: usize = __ubeloer_volatile_read64(67113056);
+    let free_after: usize = __ubeloer_volatile_read64(67113072);
+    if end < mark || end > 82837504 || free_after != 0 { return 2; }
+    // The allocator does not zero reused memory. Clear this bounded region
+    // before rewinding so the next call receives fresh zeroed storage.
+    if mark % 8 != 0 || end % 8 != 0 { return 2; }
+    let mut cursor = mark;
+    while cursor < end {
+        __ubeloer_volatile_write64(cursor, 0);
+        cursor = cursor + 8;
+    }
+    __ubeloer_volatile_write64(67113056, mark);
+    if result { 0 } else { 3 }
+}
+
+fn chain_fat_sequential(bad: u64, first: &Vec<u8>, second: &Vec<u8>,
+    registry: &Vec<u8>, initial: &[u32; 8], head1: &[u32; 8], head2: &[u32; 8]) -> u64 {
+    let mut balances: Vec<u64> = Vec::new();
+    balances.push(100); balances.push(0); balances.push(0);
+    let mut nonces: Vec<u64> = Vec::new();
+    nonces.push(0); nonces.push(0); nonces.push(0);
+    let mut head: [u32; 8] = [0u32; 8];
+    let mut i: usize = 0;
+    while i < 8 { head[i] = initial[i]; i = i + 1; }
+    let target: [u32; 8] = [4294967295u32; 8];
+    let s1 = replay_checked(&mut balances, &mut nonces, &mut head, &target, registry,
+                            first, 0, 100, true);
+    if s1 != 0 { return 10 + s1; }
+    if balances.len() != 3 || nonces.len() != 3 || balances[0] != 75 ||
+       balances[1] != 25 || balances[2] != 0 || nonces[0] != 1 ||
+       nonces[1] != 0 || nonces[2] != 0 || !native_ledger::ledger_equal(&head, head1) {
+        return 2;
+    }
+    let s2 = replay_checked(&mut balances, &mut nonces, &mut head, &target, registry,
+                            second, 1, 101, bad == 0);
+    if s2 != 0 { return 20 + s2; }
+    if bad != 0 {
+        // A rejected second record must preserve the already committed first.
+        if balances.len() == 3 && nonces.len() == 3 && balances[0] == 75 &&
+            balances[1] == 25 && balances[2] == 0 && nonces[0] == 1 &&
+            nonces[1] == 0 && nonces[2] == 0 && native_ledger::ledger_equal(&head, head1) {
+            return 0;
+        }
+        return 4;
+    }
+    if balances.len() == 3 && nonces.len() == 3 && balances[0] == 75 &&
+        balances[1] == 15 && balances[2] == 10 && nonces[0] == 1 &&
+        nonces[1] == 1 && nonces[2] == 0 && native_ledger::ledger_equal(&head, head2) {
+        return 0;
+    }
+    5
+}
