@@ -7,6 +7,12 @@ The historical project and repository name is UBELoER.
 The compiler supports an OS target. Operating systems and their SDKs are separate projects.
 GEODE is maintained separately.
 
+**Built for and by AI–human collaboration.** Mantle is developed through
+collaboration between people and AI agents. The language and its tooling are
+intended to support both human programmers and AI-assisted workflows. Humans
+review contributions and remain responsible for project decisions. External
+material requires license review and developer permission before inclusion.
+
 ## Names and compatibility
 
 Mantle is the language, Sigil is its syntax, and Anvil is its compiler.
