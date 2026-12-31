@@ -86,6 +86,10 @@ let zero: f64 = 0.0;
 w[19] = zero / zero;
 if native_inference::infer_transformer_block(&x, &w, 2, 1, 0.00001).is_some() ||
    native_inference::infer_multihead_block(&x, &w, 2, 2, 1, 0.00001).is_some() { return false; }
+let mut ck: Vec<f64> = Vec::new(); ck.push(0.25); ck.push(-0.25);
+let mut cv: Vec<f64> = Vec::new(); cv.push(0.5); cv.push(-0.5);
+if native_inference::infer_cached_stack_step(&x, &w, &mut ck, &mut cv, 2, 2, 1, 1, 0.00001).is_some() ||
+   ck.len() != 2 || cv.len() != 2 { return false; }
 w[19] = 0.0;
 let mut huge: f64 = 1.0; i = 0;
 while i < 1023 { huge = huge * 2.0; i = i + 1; }
@@ -97,6 +101,16 @@ if native_inference::infer_transformer_block(&x, &w, 2, 1, 0.00001).is_some() ||
 w[16] = 2.0; w[17] = 0.0; w[18] = huge * 1.5;
 if native_inference::infer_transformer_block(&x, &w, 2, 1, 0.00001).is_some() ||
    native_inference::infer_multihead_block(&x, &w, 2, 2, 1, 0.00001).is_some() { return false; }
+// Incremental decoding must reject both overflow paths and leave
+// existing cache entries unchanged on failure.
+w[16] = -huge * 1.5; w[17] = huge * 1.5; w[18] = 0.0;
+if native_inference::infer_cached_stack_step(&x, &w, &mut ck, &mut cv, 2, 2, 1, 1, 0.00001).is_some() {
+    return false;
+}
+w[16] = 2.0; w[17] = 0.0; w[18] = huge * 1.5;
+if native_inference::infer_cached_stack_step(&x, &w, &mut ck, &mut cv, 2, 2, 1, 1, 0.00001).is_some() ||
+   ck.len() != 2 || cv.len() != 2 || ck[0] != 0.25 || ck[1] != -0.25 ||
+   cv[0] != 0.5 || cv[1] != -0.5 { return false; }
 // A nonfinite value in a later block must still reject the stack.
 let mut stack: Vec<f64> = Vec::new();
 i = 0;

@@ -794,6 +794,7 @@ pub fn infer_cached_stack_step(x: &Vec<f64>, weights: &Vec<f64>,
     let up: usize = dim * ff;
     let block: usize = 4 * square + 2 * up;
     if weights.len() % block != 0 || weights.len() / block != layers { return None; }
+    if !infer_all_finite(weights) { return None; }
     let past: usize = cache_k.len() / stride;
     let width: usize = dim / heads;
     let mut pending_k: Vec<f64> = Vec::new();
@@ -870,11 +871,18 @@ pub fn infer_cached_stack_step(x: &Vec<f64>, weights: &Vec<f64>,
                 match infer_norm_rows(&residual, dim, epsilon) {
                     Some(norm2) => {
                         let raised = infer_linear_rows(&norm2, weights, dim, ff, offset + 4 * square);
+                        // ReLU can hide negative infinity. Match the full
+                        // block's preactivation validation before activation.
+                        if !infer_all_finite(&raised) { return None; }
                         let active = infer_relu(&raised);
                         let down = infer_linear_rows(&active, weights, ff, dim, offset + 4 * square + up);
                         let mut next: Vec<f64> = Vec::new();
                         let mut n: usize = 0;
-                        while n < dim { next.push(residual[n] + down[n]); n = n + 1; }
+                        while n < dim {
+                            let value: f64 = residual[n] + down[n];
+                            if value - value != 0.0 { return None; }
+                            next.push(value); n = n + 1;
+                        }
                         hidden = next;
                     },
                     None => { return None; },
