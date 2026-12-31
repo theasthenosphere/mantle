@@ -2959,9 +2959,11 @@ def lift_function_bytes(
                     disp = 0
                     if mod != 3:
                         base, index, scale, disp, pos = _decode_mem(pos, mod, rm, rex_b, rex_x, insn_off)
-                    tmp = _SCRATCH_TMP1
+                    tmp = _SCRATCH_VAL if reg_f == 3 and target is Target.X86_64Linux else _SCRATCH_TMP1
                     if mod == 3:
                         dst = _GPRS[rm | (rex_b << 3)]
+                        if reg_f == 3 and target is Target.X86_64Linux:
+                            _emit_neg_flags(mops, dst, 16)
                         mops.append(Microop(MicroopKind.MOV_R, [Operand.reg(tmp), Operand.reg(dst)]))
                         mops.append(Microop(MicroopKind.AND_R, [Operand.reg(tmp), Operand.imm(0xFFFF)]))
                         mops.append(Microop(
@@ -2970,18 +2972,20 @@ def lift_function_bytes(
                         ))
                         mops.append(Microop(MicroopKind.AND_R, [Operand.reg(tmp), Operand.imm(0xFFFF)]))
                         _emit_set_low_word_reg(mops, dst, tmp)
-                        if reg_f == 3:
+                        if reg_f == 3 and target is not Target.X86_64Linux:
                             _emit_alu_flags_cmp(mops, tmp, 16)
                     else:
                         eff_base, eff_disp = _emit_mem_addr_begin(mops, base, index, scale, disp)
                         mops.append(Microop(MicroopKind.LOAD_R, [Operand.reg(tmp), Operand.mem(eff_base, eff_disp), Operand.imm(2)]))
+                        if reg_f == 3 and target is Target.X86_64Linux:
+                            _emit_neg_flags(mops, tmp, 16)
                         mops.append(Microop(
                             MicroopKind.NOT_R if reg_f == 2 else MicroopKind.NEG_R,
                             [Operand.reg(tmp)],
                         ))
                         mops.append(Microop(MicroopKind.AND_R, [Operand.reg(tmp), Operand.imm(0xFFFF)]))
                         mops.append(Microop(MicroopKind.STORE_R, [Operand.mem(eff_base, eff_disp), Operand.reg(tmp), Operand.imm(2)]))
-                        if reg_f == 3:
+                        if reg_f == 3 and target is not Target.X86_64Linux:
                             _emit_alu_flags_cmp(mops, tmp, 16)
                     continue
                 raise ElfLiftError(f"{fn_name}+0x{insn_off:x}: unsupported 0x66 0xF7 /{reg_f}")
