@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Compare the Mantle special-value formatter with the pinned C implementation."""
+"""Compare special-value formatting with the pinned C implementation."""
 import argparse
 import ctypes
 import hashlib
@@ -14,9 +14,9 @@ SHA256 = 'd33b588fb7b1c437f77ccc38ff4c94bd57c6943a45d2c8078f93005a0c2ec9e1'
 
 
 def main():
-    p = argparse.ArgumentParser()
-    p.add_argument('--compiler', required=True, type=Path)
-    args = p.parse_args()
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--compiler', required=True, type=Path)
+    args = parser.parse_args()
     if hashlib.sha256(SOURCE.read_bytes()).hexdigest() != SHA256:
         raise SystemExit('C formatter source changed; review the port and update its provenance')
     with tempfile.TemporaryDirectory() as tmp:
@@ -29,69 +29,68 @@ unsigned long oracle(uint64_t bits, char *out) {{
     return fmt_f64_bits(bits, out);
 }}
 ''')
-        subprocess.run(['cc', '-O2', '-shared', '-fPIC', '-fno-builtin', str(wrapper), '-o', str(lib)], check=True)
+        subprocess.run(['cc', '-O2', '-shared', '-fPIC', '-fno-builtin',
+                        str(wrapper), '-o', str(lib)], check=True)
         oracle = ctypes.CDLL(str(lib)).oracle
         oracle.argtypes = [ctypes.c_uint64, ctypes.POINTER(ctypes.c_ubyte)]
         oracle.restype = ctypes.c_ulong
+        # Include both signs, signaling and quiet NaN payload boundaries,
+        # and finite values adjacent to zero and infinity.
+        magnitudes = [
+            0, 1, 0x000fffffffffffff, 0x0010000000000000,
+            0x3ff0000000000000, 0x7fefffffffffffff,
+            0x7ff0000000000000, 0x7ff0000000000001,
+            0x7ff7ffffffffffff, 0x7ff8000000000000,
+            0x7ff8000000000001, 0x7fffffffffffffff,
+        ]
+        checks = []
+        for magnitude in magnitudes:
+            for sign in (0, 1 << 63):
+                bits = sign | magnitude
+                out = (ctypes.c_ubyte * 5)(*([165] * 5))
+                length = oracle(bits, out)
+                expected = ' || '.join(f'out[{i}] != {byte}' for i, byte in enumerate(out))
+                case_number = len(checks) + 1
+                checks.append(f'''    {{
+        let mut out: [u8; 5] = [165; 5];
+        let n = native_numeric::format_f64_special(0x{bits:016x}u64, &mut out);
+        if n != {length} || {expected} {{ return {case_number}; }}
+    }}''')
+        # Exercise a wider payload sample for both signs as well.
         digest = 0
         for case in range(520):
-            sign = (case % 2) << 63
-            kind = case % 8
-            if kind < 2:
-                magnitude = 0
-            elif kind < 4:
-                magnitude = 0x7ff0000000000000
-            elif kind < 6:
-                magnitude = 0x7ff0000000000000 | ((case + 1) * 0x1001001001)
-            else:
-                magnitude = (1, 0x0010000000000000, 0x3ff0000000000000,
-                             0x7fefffffffffffff)[(case // 8) % 4]
+            bits = 0x7ff0000000000000 | ((case + 1) * 0x1001001001)
+            bits |= (case % 2) << 63
             out = (ctypes.c_ubyte * 5)(*([165] * 5))
-            n = oracle(sign | magnitude, out)
-            digest = (digest * 31 + n) % 1000000007
-            for byte in out:
-                digest = (digest * 31 + byte) % 1000000007
-        entry = f"""
-fn main() -> i32 {{
+            length = oracle(bits, out)
+            for value in (length, *out):
+                digest = (digest * 31 + value) % 1000000007
+        sample = f"""
     let mut case: u64 = 0;
     let mut digest: u64 = 0;
     while case < 520 {{
-        let sign = (case % 2) << 63u64;
-        let kind = case % 8;
-        let mut magnitude: u64 = 0;
-        if kind < 2 {{ magnitude = 0; }}
-        else if kind < 4 {{ magnitude = 0x7ff0000000000000u64; }}
-        else if kind < 6 {{ magnitude = 0x7ff0000000000000u64 | ((case + 1) * 0x1001001001u64); }}
-        else {{
-            let which = (case / 8) % 4;
-            if which == 0 {{ magnitude = 1; }}
-            else if which == 1 {{ magnitude = 0x0010000000000000u64; }}
-            else if which == 2 {{ magnitude = 0x3ff0000000000000u64; }}
-            else {{ magnitude = 0x7fefffffffffffffu64; }}
-        }}
-        let mut out: [u8; 5] = [0; 5];
-        let mut i: usize = 0;
-        while i < 5 {{ out[i] = 165; i = i + 1; }}
-        let n = native_numeric::format_f64_special(sign | magnitude, &mut out);
+        let bits = 0x7ff0000000000000u64 | ((case + 1) * 0x1001001001u64) | ((case % 2) << 63u64);
+        let mut out: [u8; 5] = [165; 5];
+        let n = native_numeric::format_f64_special(bits, &mut out);
         digest = (digest * 31 + (n as u64)) % 1000000007;
-        i = 0;
+        let mut i: usize = 0;
         while i < 5 {{
             digest = (digest * 31 + (out[i] as u64)) % 1000000007;
             i = i + 1;
         }}
         case = case + 1;
     }}
-    if digest != {digest} {{ return 1; }}
-    0
-}}
+    if digest != {digest} {{ return 25; }}
 """
+        entry = 'fn main() -> i32 {\n' + '\n'.join(checks) + sample + '\n    0\n}\n'
         source, binary = root / 'test.ub', root / 'test.elf'
         source.write_text(entry)
         source.write_text(bundle(source))
-        subprocess.run([str(args.compiler.resolve()), str(source), str(binary)], check=True, timeout=120)
+        subprocess.run([str(args.compiler.resolve()), str(source), str(binary)],
+                       check=True, timeout=120)
         binary.chmod(0o700)
         subprocess.run([str(binary)], check=True, timeout=60)
-    print('Passed 520 special-value C oracle cases with exact output framing and finite guards')
+    print(f'Passed {len(checks)} boundary C oracle cases and 520 NaN payload samples')
 
 
 if __name__ == '__main__':
