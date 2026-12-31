@@ -3078,6 +3078,13 @@ def lift_function_bytes(
         # 90+rd is XCHG accumulator, GPR when REX.B selects an extended
         # register. 90 itself remains NOP, including REX.W 90.
         if op == 0x90:
+            # What: Operand-size NOP (66 90), a bounded compiler alignment
+            # form.  Accept only the standalone 66 prefix; REP/REX/segment
+            # combinations remain outside this safe lift and fail closed.
+            if has_66 and (has_f3 or has_f2 or has_rex or has_lock or has_fs or has_gs or has_2e):
+                raise ElfLiftError(
+                    f"{fn_name}+0x{insn_off:x}: unsupported prefixed 0x90 NOP"
+                )
             if rex_b:
                 if has_lock or has_fs or has_gs:
                     raise ElfLiftError(f"{fn_name}+0x{insn_off:x}: unsupported prefix on register XCHG")
