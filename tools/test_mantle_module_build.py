@@ -31,6 +31,22 @@ class MantleModuleBuildTests(unittest.TestCase):
         warm = build(self.manifest, self.root / "warm", cache_dir=self.root / "cache")
         self.assertEqual((out / "program").read_bytes(), (warm / "program").read_bytes())
 
+    def test_nested_mixed_extension_modules(self):
+        nested = self.root / "helper"
+        nested.mkdir()
+        (self.root / "helper.sigil").write_text(
+            "pub mod nested; pub fn answer() -> i64 { nested::answer() }\n"
+        )
+        (nested / "nested.ub").write_text(
+            "pub fn answer() -> i64 { if __mantle_syscall1(3, -1) < 0 { 42 } else { 1 } }\n"
+        )
+        self.manifest.write_text(
+            'schema_version = 1\nentry = "./main.sigil"\n'
+            'inputs = ["main.sigil", "helper.sigil", "helper/nested.ub"]\n'
+        )
+        out = build(self.manifest, self.root / "nested-release")
+        self.assertEqual(subprocess.run([str(out / "program")]).returncode, 42)
+
     def test_undeclared_module_cannot_be_compiled(self):
         (self.root / "helper.ub").write_text("pub fn answer() -> i64 { 42 }")
         self.manifest.write_text('schema_version = 1\nentry = "main.sigil"\ninputs = ["main.sigil"]\n')

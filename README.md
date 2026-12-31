@@ -83,8 +83,12 @@ Create a `build.toml` next to the trusted entry source.
 ```toml
 schema_version = 1
 entry = "main.sigil"
-inputs = ["main.sigil"]
+inputs = ["main.sigil", "helper.sigil"]
 ```
+
+For example, `main.sigil` can declare `mod helper;` and call
+`helper::answer()` from `helper.sigil`. The manifest may also list legacy
+`.ub` sources and non-source inputs. Each module source must be listed.
 
 Run `python3 tools/mantle_build.py path/to/build.toml -o path/to/new-release`.
 The new directory contains `program` and a versioned `build.json` with
