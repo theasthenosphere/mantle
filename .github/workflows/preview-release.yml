@@ -41,23 +41,20 @@ jobs:
       - run: "python3 -m pip install --require-hashes --only-binary=:all: -r tools/ci-requirements.txt"
       - run: bash tools/ci_check.sh inventory
       - run: bash tools/ci_check.sh proof
-      - run: python3 tools/test_package_test_release.py
       - name: Build and verify downloadable bundle
         env:
           SHA: ${{ steps.pin.outputs.sha }}
         run: |
           set -euo pipefail
           python3 tools/package_test_release.py --commit "$SHA" --output-dir "$RUNNER_TEMP/assets"
-          cd "$RUNNER_TEMP/assets"
-          sha256sum -c SHA256SUMS
-          tar -xzf ./*.tar.gz
-          python3 "mantle-test-${SHA:0:12}-linux-x86_64/smoke_test.py"
+          python3 tools/verify_test_release.py --bundle-dir "$RUNNER_TEMP/assets" --commit "$SHA" --receipt "$RUNNER_TEMP/assets/VERIFY.json"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: mantle-preview-assets
           path: |
             ${{ runner.temp }}/assets/*.tar.gz
             ${{ runner.temp }}/assets/SHA256SUMS
+            ${{ runner.temp }}/assets/VERIFY.json
           if-no-files-found: error
   draft:
     if: inputs.create_draft && github.ref == 'refs/heads/main'
@@ -88,5 +85,15 @@ jobs:
           test "$actual" = "$SHA"
           cd assets
           sha256sum -c SHA256SUMS
-          gh release create "$TAG" ./*.tar.gz SHA256SUMS --verify-tag --draft --prerelease \
+          python3 - <<'PY'
+          import hashlib, json, os
+          from pathlib import Path
+          receipt = json.loads(Path("VERIFY.json").read_text())
+          archive = Path(receipt["archive"])
+          if (archive.name != archive.as_posix() or receipt["source_commit"] != os.environ["SHA"]
+                  or receipt["smoke"] != "passed"
+                  or hashlib.sha256(archive.read_bytes()).hexdigest() != receipt["sha256"]):
+              raise SystemExit("Verification receipt does not match release assets")
+          PY
+          gh release create "$TAG" ./*.tar.gz SHA256SUMS VERIFY.json --verify-tag --draft --prerelease \
             --title "Mantle $TAG" --notes "Experimental Linux x86-64 tester preview. Source commit: $SHA. Verify SHA256SUMS and follow the installation guide."
