@@ -1356,6 +1356,52 @@ pub fn chain_snapshot_adopt_fork_finality_limited_ed25519(
 }
 
 
+// Require the common ancestor to descend from an independently authenticated
+// finalized snapshot. The caller authenticates its digest and consensus
+// parameters. A distinct finalized snapshot needs 1..64 signed records ending
+// at the exact ancestor digest. An identical snapshot needs an empty proof.
+// This verifies ancestry to a trusted checkpoint, not a finality certificate.
+pub fn chain_snapshot_adopt_fork_checkpoint_finalized_ed25519(
+    finalized: &Vec<u8>, finalized_digest: &[u32; 8], finalized_records: &Vec<u8>,
+    ancestor: &Vec<u8>, ancestor_digest: &[u32; 8],
+    current: &Vec<u8>, current_digest: &[u32; 8], chain_id: u64,
+    target: &[u32; 8], current_records: &Vec<u8>, candidate_records: &Vec<u8>,
+    expected_supply: u64, max_timestamp: u64, max_step: u64,
+    max_depth: u64) -> Option<Vec<u8>> {
+    if max_step == 0 || candidate_records.len() < 216 || candidate_records.len() > 216 * 64 ||
+       candidate_records.len() % 216 != 0 { return None; }
+    if native_ledger::ledger_equal(ancestor_digest, current_digest) {
+        if current_records.len() != 0 { return None; }
+    } else {
+        if current_records.len() < 216 || current_records.len() > 216 * 64 ||
+           current_records.len() % 216 != 0 { return None; }
+    }
+    let same = native_ledger::ledger_equal(finalized_digest, ancestor_digest);
+    if same {
+        if finalized_records.len() != 0 { return None; }
+    } else {
+        if finalized_records.len() < 216 || finalized_records.len() > 216 * 64 ||
+           finalized_records.len() % 216 != 0 { return None; }
+    }
+    let mut head: [u32; 8] = [0u32; 8];
+    let mut balances: Vec<u64> = Vec::new();
+    let mut nonces: Vec<u64> = Vec::new();
+    let mut registry: Vec<u8> = Vec::new();
+    let checkpoint = match chain_snapshot_load(finalized, chain_id, finalized_digest, &mut head,
+        &mut balances, &mut nonces, &mut registry) {
+        Some(m) => m, None => { return None; },
+    };
+    if !chain_supply_matches(&balances, expected_supply) { return None; }
+    if !same {
+        if !chain_verify_snapshot_range_supply_policy_ed25519(finalized, finalized_digest,
+            ancestor_digest, chain_id, target, finalized_records, expected_supply,
+            max_timestamp, max_step) { return None; }
+    }
+    chain_snapshot_adopt_fork_finality_limited_ed25519(ancestor, ancestor_digest, current,
+        current_digest, chain_id, target, current_records, candidate_records, expected_supply,
+        max_timestamp, max_step, max_depth, checkpoint[0])
+}
+
 // Compatibility entry point without a finalized-height floor.
 pub fn chain_snapshot_adopt_fork_depth_limited_ed25519(
     ancestor: &Vec<u8>, ancestor_digest: &[u32; 8],
