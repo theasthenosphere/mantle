@@ -709,6 +709,43 @@ pub fn chain_propose_ed25519(balances: &Vec<u64>, nonces: &Vec<u64>, chain_id: u
     Some(record)
 }
 
+// Cheap structural preflight for an entire proposal batch. Reject impossible
+// heights, times, account indices, zero transfers, exhausted nonces and
+// mismatched registered keys before any work search. This does not verify
+// signatures, balances, nonce sequence or work. The caller authenticates the
+// registry and must still validate every proposal.
+pub fn chain_proposal_batch_headers_valid(requests: &Vec<u8>, registry: &Vec<u8>,
+    account_count: usize, previous_height: u64, previous_timestamp: u64) -> bool {
+    if account_count > 65536 || registry.len() != account_count * 32 ||
+       requests.len() < 144 || requests.len() > 144 * 64 || requests.len() % 144 != 0 {
+        return false;
+    }
+    let count: u64 = (requests.len() / 144) as u64;
+    if count > 18446744073709551615u64 - previous_height { return false; }
+    let mut timestamp = previous_timestamp;
+    let mut offset: usize = 0;
+    while offset < requests.len() {
+        let next = chain_read_u64(requests, offset);
+        let sender = chain_read_u64(requests, offset + 16);
+        let recipient = chain_read_u64(requests, offset + 24);
+        let nonce = chain_read_u64(requests, offset + 32);
+        let amount = chain_read_u64(requests, offset + 40);
+        if next <= timestamp || sender >= account_count as u64 ||
+           recipient >= account_count as u64 || sender == recipient ||
+           nonce == 18446744073709551615u64 || amount == 0 { return false; }
+        let mut i: usize = 0;
+        while i < 32 {
+            if requests[offset + 48 + i] != registry[(sender as usize) * 32 + i] {
+                return false;
+            }
+            i = i + 1;
+        }
+        timestamp = next;
+        offset = offset + 144;
+    }
+    true
+}
+
 // Build 1..64 signed proposals without changing caller state. Each request
 // contains timestamp, start nonce, sender, recipient, transfer nonce, amount
 // (u64 big endian), public key (32 bytes), signature (64 bytes). Each request
@@ -718,10 +755,9 @@ pub fn chain_propose_ed25519(balances: &Vec<u64>, nonces: &Vec<u64>, chain_id: u
 pub fn chain_propose_batch_ed25519(balances: &Vec<u64>, nonces: &Vec<u64>, chain_id: u64,
     previous_height: u64, previous_timestamp: u64, parent: &[u32; 8], target: &[u32; 8],
     registry: &Vec<u8>, requests: &Vec<u8>, attempts: usize) -> Option<Vec<u8>> {
-    if balances.len() > 65536 || balances.len() != nonces.len() ||
-       registry.len() != balances.len() * 32 || requests.len() < 144 ||
-       requests.len() > 144 * 64 || requests.len() % 144 != 0 ||
-       attempts == 0 || attempts > 4096 { return None; }
+    if balances.len() != nonces.len() || attempts == 0 || attempts > 4096 ||
+       !chain_proposal_batch_headers_valid(requests, registry, balances.len(),
+           previous_height, previous_timestamp) { return None; }
     let mut staged_b: Vec<u64> = Vec::new();
     let mut staged_n: Vec<u64> = Vec::new();
     let mut i: usize = 0;
