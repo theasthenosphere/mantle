@@ -28,7 +28,7 @@ def reference(q, k, v, dim, heads):
 def source():
     rng = random.Random(418)
     checks = []
-    for tokens, dim, heads in [(1, 2, 1), (4, 4, 1), (7, 13, 1), (5, 6, 3), (3, 8, 2), (6, 12, 3)]:
+    for tokens, dim, heads in [(1, 2, 1), (4, 4, 1), (7, 13, 1), (5, 6, 3), (3, 8, 2), (6, 12, 3), (3, 15, 5), (2, 17, 17)]:
         q, k, v = [[rng.randrange(-16, 17) / 8 for _ in range(tokens * dim)] for _ in range(3)]
         expected = reference(q, k, v, dim, heads)
         body = ["{", vec("q", list(map(repr, q))), vec("k", list(map(repr, k))),

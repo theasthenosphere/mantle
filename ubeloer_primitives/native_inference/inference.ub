@@ -211,14 +211,25 @@ pub fn infer_causal_attention(q: &Vec<f64>, k: &Vec<f64>, v: &Vec<f64>,
     if q.len() == 0 || q.len() % dim != 0 || k.len() != q.len() || v.len() != q.len() {
         return None;
     }
-    let mut ix: usize = 0;
-    while ix < q.len() {
-        if q[ix] - q[ix] != 0.0 || k[ix] - k[ix] != 0.0 || v[ix] - v[ix] != 0.0 {
-            return None;
+    infer_causal_attention_head(q, k, v, dim, dim, 0)
+}
+
+// Internal head view. Callers validate shapes, stride and channel bounds.
+fn infer_causal_attention_head(q: &Vec<f64>, k: &Vec<f64>, v: &Vec<f64>,
+                              dim: usize, stride: usize, offset: usize) -> Option<Vec<f64>> {
+    let tokens: usize = q.len() / stride;
+    let mut t0: usize = 0;
+    while t0 < tokens {
+        let mut c0: usize = 0;
+        while c0 < dim {
+            let ix: usize = t0 * stride + offset + c0;
+            if q[ix] - q[ix] != 0.0 || k[ix] - k[ix] != 0.0 || v[ix] - v[ix] != 0.0 {
+                return None;
+            }
+            c0 = c0 + 1;
         }
-        ix = ix + 1;
+        t0 = t0 + 1;
     }
-    let tokens: usize = q.len() / dim;
     let scale: f64 = (dim as f64).sqrt();
     let mut output: Vec<f64> = Vec::new();
     let mut t: usize = 0;
@@ -230,7 +241,7 @@ pub fn infer_causal_attention(q: &Vec<f64>, k: &Vec<f64>, v: &Vec<f64>,
             let mut correction: f64 = 0.0;
             let mut c: usize = 0;
             while c < dim {
-                let term: f64 = q[t * dim + c] * k[j * dim + c];
+                let term: f64 = q[t * stride + offset + c] * k[j * stride + offset + c];
                 let next: f64 = dot + term;
                 let res_sum: f64 = if dot < 0.0 { -dot } else { dot };
                 let res_term: f64 = if term < 0.0 { -term } else { term };
@@ -248,7 +259,7 @@ pub fn infer_causal_attention(q: &Vec<f64>, k: &Vec<f64>, v: &Vec<f64>,
             if scores[0] - scores[0] != 0.0 { return None; }
             let mut c: usize = 0;
             while c < dim {
-                output.push(0.0 + v[c]);
+                output.push(0.0 + v[offset + c]);
                 c = c + 1;
             }
             t = t + 1;
@@ -262,7 +273,7 @@ pub fn infer_causal_attention(q: &Vec<f64>, k: &Vec<f64>, v: &Vec<f64>,
                     let mut correction: f64 = 0.0;
                     let mut n: usize = 0;
                     while n <= t {
-                        let term: f64 = probs[n] * v[n * dim + c];
+                        let term: f64 = probs[n] * v[n * stride + offset + c];
                         let next: f64 = sum + term;
                         let res_sum: f64 = if sum < 0.0 { -sum } else { sum };
                         let res_term: f64 = if term < 0.0 { -term } else { term };
@@ -484,20 +495,9 @@ pub fn infer_multihead_causal_attention(q: &Vec<f64>, k: &Vec<f64>, v: &Vec<f64>
     while z < q.len() { out.push(0.0); z = z + 1; }
     let mut h: usize = 0;
     while h < heads {
-        let mut hq: Vec<f64> = Vec::new();
-        let mut hk: Vec<f64> = Vec::new();
-        let mut hv: Vec<f64> = Vec::new();
-        let mut t: usize = 0;
-        while t < tokens {
-            let mut c: usize = 0;
-            while c < width {
-                let ix: usize = t * dim + h * width + c;
-                hq.push(q[ix]); hk.push(k[ix]); hv.push(v[ix]);
-                c = c + 1;
-            }
-            t = t + 1;
-        }
-        match infer_causal_attention(&hq, &hk, &hv, width) {
+        // Read each head directly from the interleaved tensors. The helper
+        // returns the same compact head output as the copying path.
+        match infer_causal_attention_head(q, k, v, width, dim, h * width) {
             Some(values) => {
                 let mut n: usize = 0;
                 while n < tokens {
