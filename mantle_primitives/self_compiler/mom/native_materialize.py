@@ -2885,6 +2885,7 @@ def _emit_start_harness(
     args: List[int],
     layout: _MaterializeLayout = _LINUX_LAYOUT,
     compact_constants: bool = False,
+    assume_linux_entry_alignment: bool = False,
 ) -> Tuple[bytes, int]:
     """Emit `_start` ABI harness for Linux SysV or Windows Win64 calling convention.
 
@@ -2892,7 +2893,8 @@ def _emit_start_harness(
     """
     buf = bytearray()
     # Align RSP to 16 bytes (Linux _start enters with RSP % 16 == 0)
-    buf.extend((0x48, 0x83, 0xE4, 0xF0))  # and rsp, -16
+    if not assume_linux_entry_alignment:
+        buf.extend((0x48, 0x83, 0xE4, 0xF0))  # and rsp, -16
 
     if target is Target.X86_64Linux:
         reg_order = [7, 6, 2, 1, 8, 9]  # RDI, RSI, RDX, RCX, R8, R9
@@ -3011,6 +3013,7 @@ def materialize_crate_to_elf64(
     compact_start_constants: bool = False,
     omit_fallthrough_jumps: bool = False,
     reuse_virtual_loads: bool = False,
+    assume_linux_entry_alignment: bool = False,
 ) -> bytes:
     """Materialize a supported MOM MicroopCrate into a standalone x86-64 ELF64 binary.
 
@@ -3027,6 +3030,8 @@ def materialize_crate_to_elf64(
     small Linux x86-64 harness constants. This requires a writable stack.
     `reuse_virtual_loads=True` reuses a hardware register loaded from a virtual
     GPR by the immediately preceding move, where no branch enters the second move.
+    `assume_linux_entry_alignment=True` omits the redundant alignment of RSP
+    at the Linux kernel entry point (SysV AMD64 process entry is 16-byte aligned).
     """
     if type(function_alignment) is not int or function_alignment not in (1, 16):
         raise MaterializeError("function_alignment must be 1 or 16")
@@ -3037,6 +3042,10 @@ def materialize_crate_to_elf64(
             f"Unsupported os_profile {os_profile!r} (expected 'linux' or 'mantleos')"
         )
     layout = _PROFILE_LAYOUTS[os_profile]
+    if type(assume_linux_entry_alignment) is not bool:
+        raise MaterializeError("assume_linux_entry_alignment must be boolean")
+    if assume_linux_entry_alignment and (os_profile != "linux" or crate.target is not Target.X86_64Linux or process_argv is not None):
+        raise MaterializeError("assume_linux_entry_alignment requires Linux x86-64 function harness")
     if type(omit_fallthrough_jumps) is not bool:
         raise MaterializeError("omit_fallthrough_jumps must be boolean")
     if omit_fallthrough_jumps and os_profile != "linux":
@@ -3077,6 +3086,16 @@ def materialize_crate_to_elf64(
     if entry not in fn_names:
         raise MaterializeError(f"Entry function '{entry}' not found in crate")
 
+    if assume_linux_entry_alignment:
+        # AND RSP also sets flags. Prove the entry cannot observe those flags
+        # before an explicit comparison, or return without observing them.
+        entry_fn = next(fn for fn in mod.functions if fn.name == entry)
+        for mop in entry_fn.microops:
+            if mop.kind in (MicroopKind.CMP_R, MicroopKind.TEST_R, MicroopKind.RET):
+                break
+            if mop.kind not in (MicroopKind.MOV_R, MicroopKind.LOAD_IMM, MicroopKind.NOP):
+                raise MaterializeError("entry alignment requires flag-independent straight-line entry before comparison or return")
+
     call_args = _validate_entry_args(args)
     if type(process_auxv) is not bool or (process_auxv and process_argv is None):
         raise MaterializeError("process_auxv must be boolean and requires process_argv when enabled")
@@ -3103,7 +3122,8 @@ def materialize_crate_to_elf64(
             process_argv, process_env, process_auxv, process_random, image_auxv, process_execfn)
     else:
         start_stub, start_call_pos = _emit_start_harness(
-            crate.target, call_args, layout=layout, compact_constants=compact_start_constants)
+            crate.target, call_args, layout=layout, compact_constants=compact_start_constants,
+            assume_linux_entry_alignment=assume_linux_entry_alignment)
 
     data_bytes = mod.data_segment.data if mod.data_segment else b""
     explicit_base = getattr(mod.data_segment, "data_base", None) if mod.data_segment else None
