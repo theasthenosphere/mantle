@@ -12947,22 +12947,6 @@ def test_memory_bit_test_parity_and_compiled_fixtures() -> None:
     )
 
 
-def test_bounded_operand_size_nop_and_prefixed_negative() -> None:
-    """66 90 is lifted as NOP; ambiguous prefixed variants fail closed."""
-    def lift(body: bytes):
-        return lift_function_bytes("nop", body, 0, {}, {}, {})
-    fn = lift(b"\x66\x90\xc3")
-    assert [op.kind.name for op in fn.microops] == ["NOP", "RET"]
-    for bad in (b"\x66\xf3\x90\xc3", b"\x66\x2e\x90\xc3", b"\x66\x41\x90\xc3"):
-        try:
-            lift(bad)
-        except ElfLiftError:
-            pass
-        else:
-            raise AssertionError("ambiguous prefixed 0x90 must fail closed")
-    print("bounded_operand_size_nop_and_prefixed_negative: PASS")
-
-
 if __name__ == "__main__":
     test_differential_native_vs_mom()
     test_adversarial_fail_closed()
@@ -13002,5 +12986,4 @@ if __name__ == "__main__":
     test_memory_shift_rotate_and_double_shift_parity()
     test_memory_bit_test_lift_matrix_and_fail_closed()
     test_memory_bit_test_parity_and_compiled_fixtures()
-    test_bounded_operand_size_nop_and_prefixed_negative()
     print("ALL MOM ELF LIFTER TESTS PASSED!")

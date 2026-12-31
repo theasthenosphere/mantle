@@ -10,6 +10,7 @@ if __name__ == "__main__":
     unittest.main(module=None, argv=[
         sys.argv[0],
         "mantle_primitives.self_compiler.mom.tests.test_pause_lift",
+        "mantle_primitives.self_compiler.mom.tests.test_operand_nop_lift",
         "mantle_primitives.self_compiler.mom.tests.test_movsx16_register_lift",
         "mantle_primitives.self_compiler.mom.tests.test_native_entry_alignment",
     ])

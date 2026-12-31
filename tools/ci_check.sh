@@ -50,6 +50,7 @@ case "${1:-}" in
     python3 tools/test_north_star_extensions.py --compiler mantle_primitives/self_compiler/bootstrap/seeds/rc2.seed
     python3 tools/test_f16_roundtrip.py --compiler mantle_primitives/self_compiler/bootstrap/seeds/rc2.seed
     python3 tools/test_inference_topk.py --compiler mantle_primitives/self_compiler/bootstrap/seeds/rc2.seed
+    python3 -m unittest tools.test_topk_independent_oracle
     python3 tools/test_chain_checkpoint_validation.py --compiler mantle_primitives/self_compiler/bootstrap/seeds/rc2.seed
     python3 tools/test_chain_transition_boundaries.py --compiler mantle_primitives/self_compiler/bootstrap/seeds/rc2.seed
     python3 tools/test_chain_tip_order.py --compiler mantle_primitives/self_compiler/bootstrap/seeds/rc2.seed
