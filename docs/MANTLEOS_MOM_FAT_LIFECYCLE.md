@@ -3,6 +3,8 @@
 The lifecycle probe places two independently materialized MOM ELF executables
 on a FAT32 disk. The first reads and checks a real model file through the
 explicit MantleOS FAT ABI. A malformed copy is rejected by the kernel. A
+missing root-FAT entry must return to `RDY>` and pass a fresh shell liveness
+challenge, even though this path has no separate diagnostic. A
 one-shot block read fault then prevents loading the second executable. The
 same second executable must run after the fault, return the expected
 missing-file result, and leave the shell responsive. A final clean launch of

@@ -179,7 +179,26 @@ def run(out, os_root, kernel):
             record.update(name=name, diagnostic=diagnostic.decode())
             report["rejections"].append(record)
 
+        def reject_missing(name):
+            """An absent root entry must recover to a usable shell prompt."""
+            before = serial.stat().st_size
+            client.type_text("run " + name)
+            marker = b"? run " + name.encode()
+            data = wait_for(proc, serial, lambda b: (
+                marker in b[before:] and b"RDY>" in b[before:].partition(marker)[2]
+            ), 30, "missing executable recovery")
+            tail = data[before:]
+            live, nonce, _, challenge = shell_liveness_challenge(client, serial, 20)
+            if not live or marker not in tail or b"RDY>" not in tail.partition(marker)[2]:
+                raise ValueError("missing executable did not recover shell")
+            report["rejections"].append({
+                "name": name, "diagnostic": "none (prompt recovery)",
+                "serial_before": before, "serial_sha256": hashlib.sha256(tail).hexdigest(),
+                "challenge_nonce": nonce, "challenge_state": challenge,
+            })
+
         execute("ok.elf")
+        reject_missing("missing.elf")
         reject("bad.elf", b"ELBAD")
         reject("alt.elf", b"IOERR")
         # The injected fault is one-shot. The exact same ELF must now run.
