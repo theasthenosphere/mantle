@@ -7,13 +7,16 @@ import os
 from pathlib import Path
 import re
 import signal
+import struct
 import subprocess
 import sys
 import time
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from tools.build_mantleos_pinned_kernel import COMPILER_SHA256, RECOVERY_KERNEL_SHA256
+from tools.build_mantleos_pinned_kernel import (
+    COMPILER_SHA256, FAT_READ_KERNEL_SHA256, RECOVERY_KERNEL_SHA256,
+)
 from tools.probe_mantleos_signal_stats_guest import SOURCE, SEED, check_extracted, oracle
 from tools.probe_mantleos_respawn_guest import validate_output_path
 from tools.probe_mantleos_compiled_console_guest import digest
@@ -42,16 +45,71 @@ def launch_evidence(tail, filename, payload, entry):
     return bool(result["passed"])
 
 
-def rejection_evidence(tail, filename):
+def rejection_evidence(tail, filename, diagnostic=b"ELBAD"):
     """Require a fresh admission rejection and a subsequent shell prompt."""
     launch = b"\n> run " + filename.encode("ascii") + b"\n"
     if tail.count(launch) != 1 or b"F V=" in tail:
         return False
     rest = tail.partition(launch)[2]
     flat = rest.translate(None, b".!")
-    return (flat.startswith(b"ELBAD\n") and flat.count(b"ELBAD\n") == 1 and b"NUB" not in flat
-            and b"SP E=" not in flat
-            and b"RDY>" in flat.partition(b"ELBAD\n")[2])
+    marker = diagnostic + b"\n"
+    # The AHCI driver may print its error status before IOERR.
+    if diagnostic == b"IOERR":
+        flat = re.sub(rb"^EF [0-9A-Fa-f]{8}" + bytes([10]), b"", flat, count=1)
+    return (flat.startswith(marker) and flat.count(marker) == 1 and b"NUB" not in flat
+            and b"SP E=" not in flat and b"RDY>" in flat.partition(marker)[2])
+
+
+def fat32_first_sector(image, short_name):
+    """Find a root directory 8.3 file's first data sector in this FAT32 image."""
+    if len(short_name) != 11:
+        raise ValueError("expected an 11-byte FAT short name")
+    size = image.stat().st_size
+    with image.open("rb") as f:
+        boot = f.read(512)
+        if (len(boot) != 512 or boot[510:512] != bytes((0x55, 0xaa))
+                or struct.unpack_from("<H", boot, 11)[0] != 512):
+            raise ValueError("invalid FAT boot sector")
+        spc = boot[13]
+        reserved = struct.unpack_from("<H", boot, 14)[0]
+        fats = boot[16]
+        fat_size, root = struct.unpack_from("<II", boot, 36)[0], struct.unpack_from("<I", boot, 44)[0]
+        if (not spc or spc > 128 or spc & (spc - 1) or not reserved
+                or fats not in (1, 2) or not fat_size or root < 2):
+            raise ValueError("invalid FAT32 geometry")
+        data_start = reserved + fats * fat_size
+
+        def sector(cluster):
+            lba = data_start + (cluster - 2) * spc
+            if cluster < 2 or (lba + spc) * 512 > size:
+                raise ValueError("FAT cluster outside image")
+            return lba
+
+        f.seek(sector(root) * 512)
+        directory = f.read(spc * 512)
+        matches = []
+        for offset in range(0, len(directory), 32):
+            entry = directory[offset:offset + 32]
+            if entry[0] == 0:
+                break
+            if entry[0] == 0xe5 or entry[11] & 0x18 or entry[11] == 0x0f:
+                continue
+            if entry[:11] == short_name:
+                hi = struct.unpack_from("<H", entry, 20)[0]
+                lo = struct.unpack_from("<H", entry, 26)[0]
+                matches.append(sector(((hi << 16) | lo) & 0x0fffffff))
+        if len(matches) != 1:
+            raise ValueError("expected one root directory file")
+        return matches[0]
+
+
+def write_read_fault_config(path, sector):
+    if type(sector) is not int or sector < 1:
+        raise ValueError("invalid fault sector")
+    path.write_text(chr(10).join((
+        "[inject-error]", 'event = "read_aio"', 'errno = "5"',
+        f'sector = "{sector}"', 'once = "on"', 'immediately = "on"', "",
+    )))
 
 
 def wait_for_shell(proc, serial):
@@ -72,14 +130,15 @@ def wait_for_shell(proc, serial):
     return wait_for(proc, serial, ready, 90, "interactive kernel shell")
 
 
-def run(out, os_root, kernel):
+def run(out, os_root, kernel, fat_read_error=False):
     validate_output_path(out)
     out.mkdir(parents=True, exist_ok=False)
     report = {"passed": False, "commands": [], "launches": []}
     proc = client = err = None
     try:
         report.update(kernel_sha256=digest(kernel), compiler_sha256=digest(SEED), source_sha256=digest(SOURCE))
-        if report["kernel_sha256"] != RECOVERY_KERNEL_SHA256 or report["compiler_sha256"] != COMPILER_SHA256:
+        expected_kernel = FAT_READ_KERNEL_SHA256 if fat_read_error else RECOVERY_KERNEL_SHA256
+        if report["kernel_sha256"] != expected_kernel or report["compiler_sha256"] != COMPILER_SHA256:
             raise ValueError("kernel or compiler differs from pinned build")
         report["kernel_inputs_manifest"], _ = verify_os_inputs(os_root)
 
@@ -125,12 +184,22 @@ def run(out, os_root, kernel):
             raise ValueError("malformed FAT file differs from source")
         report["rejected_file_sha256"] = digest(bad)
         report["disk_sha256"] = digest(image)
+        drive = f"id=d0,file={image},if=none,format=raw"
+        if fat_read_error:
+            target = fat32_first_sector(image, b"ALT     ELF")
+            other = fat32_first_sector(image, b"APP     ELF")
+            if target == other:
+                raise ValueError("fault target overlaps another executable")
+            config = out / "read-fault.conf"
+            write_read_fault_config(config, target)
+            drive = f"id=d0,file=blkdebug:{config}:{image},if=none,format=raw,rerror=report"
+            report.update(fault_sector=target, fault_config_sha256=digest(config))
         serial, sock = out / "serial.log", out / "q.sock"
         kvm = os.access("/dev/kvm", os.W_OK)
         cmd = ["qemu-system-x86_64", "-machine", "q35", "-accel", "kvm" if kvm else "tcg",
                "-cpu", "Skylake-Client" if kvm else "qemu64", "-m", "512", "-display", "none",
                "-vga", "std", "-no-reboot", "-kernel", str(kernel),
-               "-drive", f"id=d0,file={image},if=none,format=raw",
+               "-drive", drive,
                "-device", "ide-hd,drive=d0,bus=ide.0", "-serial", f"file:{serial}",
                "-qmp", f"unix:{sock},server=on,wait=off"]
         report["qemu_command"] = cmd
@@ -193,9 +262,29 @@ def run(out, os_root, kernel):
                     "kernel_state": state, "challenge_nonce": nonce, "challenge_state": challenge,
                     "serial_sha256": hashlib.sha256(serial.read_bytes()[before:]).hexdigest(),
                 }
+                if fat_read_error:
+                    before = serial.stat().st_size
+                    client.type_text("run alt.elf")
+                    data = wait_for(proc, serial, lambda b: (
+                        b"IOERR" in b[before:] and b"RDY>" in b[before:].partition(b"IOERR")[2]
+                    ), 30, "FAT read error")
+                    if not rejection_evidence(data[before:], "alt.elf", b"IOERR"):
+                        raise ValueError("FAT read error evidence failed")
+                    resumed, state, error = wait_for_kernel_resume(client, 5)
+                    if not resumed:
+                        raise ValueError(f"kernel did not resume after read error: {error}")
+                    ok, nonce, _, challenge = shell_liveness_challenge(client, serial, 20)
+                    final = serial.read_bytes()[before:]
+                    if not ok or not rejection_evidence(final, "alt.elf", b"IOERR"):
+                        raise ValueError("shell recovery after read error failed")
+                    report["read_error"] = {
+                        "file": "alt.elf", "serial_before": before, "kernel_state": state,
+                        "challenge_nonce": nonce, "challenge_state": challenge,
+                        "serial_sha256": hashlib.sha256(final).hexdigest(),
+                    }
         if b"F V=" in serial.read_bytes():
             raise ValueError("kernel fault observed during boot or execution")
-        if digest(image) != report["disk_sha256"] or digest(kernel) != RECOVERY_KERNEL_SHA256:
+        if digest(image) != report["disk_sha256"] or digest(kernel) != expected_kernel:
             raise ValueError("disk or kernel changed during execution")
         if digest(SOURCE) != report["source_sha256"] or digest(SEED) != COMPILER_SHA256:
             raise ValueError("compiler inputs changed during execution")
@@ -224,8 +313,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ("os-root", "kernel", "out"):
         parser.add_argument("--" + name, required=True, type=Path)
+    parser.add_argument("--fat-read-error", action="store_true",
+                        help="inject one FAT data read error and verify recovery and retry")
     args = parser.parse_args()
-    report = run(args.out.resolve(), args.os_root.resolve(), args.kernel.resolve())
+    report = run(args.out.resolve(), args.os_root.resolve(), args.kernel.resolve(), args.fat_read_error)
     print(json.dumps({"passed": report["passed"], "error": report.get("error")}, indent=2))
     return 0 if report["passed"] else 1
 

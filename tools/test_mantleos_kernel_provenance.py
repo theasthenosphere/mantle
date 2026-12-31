@@ -8,7 +8,9 @@ import tempfile
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from tools.build_mantleos_pinned_kernel import EDITS, build, correct_rejection_recovery, correct_source, pinned_bytes
+from tools.build_mantleos_pinned_kernel import (
+    EDITS, build, correct_fat_read_recovery, correct_rejection_recovery, correct_source, pinned_bytes,
+)
 
 
 class KernelProvenanceTests(unittest.TestCase):
@@ -39,6 +41,27 @@ class KernelProvenanceTests(unittest.TestCase):
         for bad in ("", branch + branch, corrected):
             with self.assertRaisesRegex(ValueError, "exactly one"):
                 correct_rejection_recovery(bad)
+
+    def test_fat_recovery_edits_only_the_expected_branches(self):
+        nl = chr(10)
+        source = nl.join((
+            "{fn: do_run}",
+            "                  !do : (fcall do_spawn)",
+            "                {/then}",
+            "              {/flow: stmt}",
+            "{/fn: do_run}",
+            "{fn: arm16}",
+            "  @isarmed :: usize : (fcall __ubeloer_volatile_read32 3147852)",
+            "{/fn: arm16}",
+        ))
+        fixed = correct_fat_read_recovery(source)
+        self.assertIn("__ubeloer_volatile_read64 2121984", fixed)
+        self.assertIn("__ubeloer_volatile_write32 3147852 1", fixed)
+        self.assertIn("__ubeloer_volatile_write32 3147852 0", fixed)
+        self.assertIn("!do : (fcall cons_putc 73)", fixed)
+        for bad in ("", source.replace("do_spawn", "other"), fixed):
+            with self.assertRaises(ValueError):
+                correct_fat_read_recovery(bad)
 
     def test_unpinned_manifest_cannot_build(self):
         with tempfile.TemporaryDirectory() as tmp:

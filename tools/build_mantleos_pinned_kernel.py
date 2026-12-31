@@ -15,6 +15,8 @@ ASM_SHA256 = "abea008cf676d12335e3471496307d9183e786dea825d92f982e78c39dfe170e"
 KERNEL_SHA256 = "c52fbda1bab8003bcf389c41bc85ca051fff732f8a205a4beef6fa51959ab713"
 RECOVERY_SOURCE_SHA256 = "903ab0894debbb6e4e4ad516c1844647ea7b3a0e80e350d893358bbf111f1b0a"
 RECOVERY_KERNEL_SHA256 = "dd96bf7842df972ceb982bfe4d683be5467d2619bf54ca00241632f1eb452969"
+FAT_READ_SOURCE_SHA256 = "17dffd6e10e5eec0b1ebddda63097e63e95c9b615a615cb0d445a87ea32d18a1"
+FAT_READ_KERNEL_SHA256 = "dd27259166ab45bfa60eeeb40711fdd655dc6f4281375247bd18b8c8ba0fe1e3"
 EDITS = (
     ("!cond : (bitand pP 1)", "!cond : (ne (bitand pP 1) 0)"),
     ("@ok :: usize : (eq (bitand b0 192) 0)",
@@ -53,7 +55,35 @@ def correct_rejection_recovery(text):
     return text.replace(old, new)
 
 
-def build(os_root, compiler, out, compare=None, rejection_recovery=False):
+def correct_fat_read_recovery(text):
+    """Release the shell after a partial FAT read and report the failure."""
+    start = text.index("{fn: do_run}")
+    end = text.index("{/fn: do_run}", start)
+    body = text[start:end]
+    old = ("                  !do : (fcall do_spawn)\n"
+           "                {/then}\n              {/flow: stmt}")
+    new = ("                  !do : (fcall do_spawn)\n"
+           "                {/then}\n                {else}\n"
+           "                  !do : (fcall __ubeloer_volatile_write32 3147852 0)\n"
+           + "".join(f"                  !do : (fcall cons_putc {ord(ch)})\n" for ch in "IOERR")
+           + "                  !do : (fcall cons_nl)\n"
+           "                {/else}\n              {/flow: stmt}")
+    if body.count(old) != 1:
+        raise ValueError("expected exactly one incomplete FAT read branch")
+    text = text[:start] + body.replace(old, new) + text[end:]
+    start = text.index("{fn: arm16}")
+    end = text.index("{/fn: arm16}", start)
+    body = text[start:end]
+    old = ("  @isarmed :: usize : (fcall __ubeloer_volatile_read32 3147852)"
+           + chr(10))
+    new = ("  @isarmed :: usize : (bitand (fcall __ubeloer_volatile_read64 2121984) 1)"
+           + chr(10) + "  !do : (fcall __ubeloer_volatile_write32 3147852 1)" + chr(10))
+    if body.count(old) != 1:
+        raise ValueError("expected exactly one user window allocation guard")
+    return text[:start] + body.replace(old, new) + text[end:]
+
+
+def build(os_root, compiler, out, compare=None, rejection_recovery=False, fat_read_recovery=False):
     """Create a new directory. Return a receipt only after a complete build."""
     out.mkdir(parents=True, exist_ok=False)
     report = {"verified": False, "commands": [], "corrections": list(EDITS)}
@@ -87,9 +117,12 @@ def build(os_root, compiler, out, compare=None, rejection_recovery=False):
             source = kernel_dir / "kernel_sigil_v22k_d13.ub"
             source.write_text(correct_source(source.read_text()))
             pinned_bytes(source, SOURCE_SHA256)
-            if rejection_recovery:
+            if rejection_recovery or fat_read_recovery:
                 source.write_text(correct_rejection_recovery(source.read_text()))
                 pinned_bytes(source, RECOVERY_SOURCE_SHA256)
+            if fat_read_recovery:
+                source.write_text(correct_fat_read_recovery(source.read_text()))
+                pinned_bytes(source, FAT_READ_SOURCE_SHA256)
             pinned_bytes(kernel_dir / "ring0_v22k13.s", ASM_SHA256)
             run(str(seed.resolve()), source.name, "kernel.o")
             run("as", "--64", "ring0_v22k13.s", "-o", "ring0.o")
@@ -97,10 +130,13 @@ def build(os_root, compiler, out, compare=None, rejection_recovery=False):
                 "ring0.o", "kernel.o", "build_inputs/krt_v3.obj")
             run("objcopy", "-O", "elf32-i386", "kernel.full.elf", "kernel.elf")
         actual = sha((kernel_dir / "kernel.elf").read_bytes())
-        expected_kernel = RECOVERY_KERNEL_SHA256 if rejection_recovery else KERNEL_SHA256
-        report.update(generated_source_sha256=RECOVERY_SOURCE_SHA256 if rejection_recovery else SOURCE_SHA256,
-                      generated_asm_sha256=ASM_SHA256, rejection_recovery=rejection_recovery,
-                      kernel_sha256=actual)
+        expected_kernel = (FAT_READ_KERNEL_SHA256 if fat_read_recovery else
+                           RECOVERY_KERNEL_SHA256 if rejection_recovery else KERNEL_SHA256)
+        expected_source = (FAT_READ_SOURCE_SHA256 if fat_read_recovery else
+                           RECOVERY_SOURCE_SHA256 if rejection_recovery else SOURCE_SHA256)
+        report.update(generated_source_sha256=expected_source, generated_asm_sha256=ASM_SHA256,
+                      rejection_recovery=rejection_recovery or fat_read_recovery,
+                      fat_read_recovery=fat_read_recovery, kernel_sha256=actual)
         if actual != expected_kernel:
             raise ValueError(f"rebuilt kernel differs from pinned hash: {actual}")
         if compare is not None:
@@ -123,9 +159,12 @@ def main():
     p.add_argument("--compare-kernel", type=Path)
     p.add_argument("--rejection-recovery", action="store_true",
                    help="build the pinned kernel variant that restores shell input after rejection")
+    p.add_argument("--fat-read-recovery", action="store_true",
+                   help="also restore the shell after an incomplete FAT executable read")
     args = p.parse_args()
     report = build(args.os_root.resolve(), args.compiler.resolve(), args.out.resolve(),
-                   args.compare_kernel.resolve() if args.compare_kernel else None, args.rejection_recovery)
+                   args.compare_kernel.resolve() if args.compare_kernel else None, args.rejection_recovery,
+                   args.fat_read_recovery)
     print(json.dumps({"verified": report["verified"], "kernel_sha256": report.get("kernel_sha256"),
                       "error": report.get("error")}, indent=2))
     return 0 if report["verified"] else 1
