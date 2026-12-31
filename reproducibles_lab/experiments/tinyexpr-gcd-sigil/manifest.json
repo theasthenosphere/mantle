@@ -1,25 +1,35 @@
 {
   "schema": 1,
   "id": "tinyexpr-gcd-sigil",
-  "base": "d2c0bd8ef018bf8c5f3d9ad7af65d27d98a74a8e",
-  "upstream": {
-    "project": "TinyExpr",
-    "commit": "ba2e32bbcc2d1e644a7e132d24c2f542821cabe0",
-    "url": "https://github.com/codeplea/tinyexpr/tree/ba2e32bbcc2d1e644a7e132d24c2f542821cabe0",
-    "function": "gcd",
-    "source": "reproducibles_lab/experiments/tinyexpr-native-differential/tinyexpr.c",
-    "source_sha256": "d98452135db9fbd7c233b23e66103450d785df5251067799ddf3cc6bbd96611a",
-    "license": "zlib",
-    "license_path": "reproducibles_lab/experiments/tinyexpr-native-differential/LICENSE",
-    "license_sha256": "773b6e9e22a9bde899f0c0bc4811528af95b94c7ad7820e47425e8bea222fd2d",
-    "provenance": "Upstream revision as recorded by the existing vendored TinyExpr experiment; source and license are pinned by content here."
+  "title": "TinyExpr unsigned GCD in Sigil",
+  "category": "native-ports",
+  "claim": "Sigil GCD matches the pinned TinyExpr C function for byte pairs and selected full-width boundaries.",
+  "limits": "Unsigned 64-bit GCD only, without exhaustive full-width coverage or parser integration.",
+  "status": "runnable",
+  "expected": "65,732 cases match and two corruptions are rejected.",
+  "expected_checks": 65732,
+  "dependencies": [
+    "git",
+    "cc",
+    "python3"
+  ],
+  "mantle": {
+    "commit": "d2c0bd8ef018bf8c5f3d9ad7af65d27d98a74a8e",
+    "seed_path": "mantle_primitives/self_compiler/bootstrap/seeds/rc2.seed",
+    "seed_sha256": "8496df30c6aee917f71a17cd4ddb761a73620c23d771c4fb118b001c862b0299"
   },
-  "compiler": {
-    "seed": "ubeloer_primitives/self_compiler/bootstrap/seeds/rc2.seed",
-    "sha256": "8496df30c6aee917f71a17cd4ddb761a73620c23d771c4fb118b001c862b0299"
-  },
-  "dependencies": ["Python 3", "C11 compiler (cc)", "repository Anvil driver and pinned Linux x86-64 seed"],
-  "cases": 65732,
-  "negative_controls": 2,
-  "scope": "Unsigned 64-bit Euclidean GCD only, including gcd(0,0)."
+  "provenance": [
+    {
+      "project": "TinyExpr",
+      "commit": "ba2e32bbcc2d1e644a7e132d24c2f542821cabe0",
+      "url": "https://github.com/codeplea/tinyexpr/tree/ba2e32bbcc2d1e644a7e132d24c2f542821cabe0",
+      "function": "gcd",
+      "source": "reproducibles_lab/experiments/tinyexpr-native-differential/tinyexpr.c",
+      "source_sha256": "d98452135db9fbd7c233b23e66103450d785df5251067799ddf3cc6bbd96611a",
+      "license": "zlib",
+      "license_path": "reproducibles_lab/experiments/tinyexpr-native-differential/LICENSE",
+      "license_sha256": "773b6e9e22a9bde899f0c0bc4811528af95b94c7ad7820e47425e8bea222fd2d",
+      "provenance": "Upstream revision as recorded by the existing vendored TinyExpr experiment; source and license are pinned by content here."
+    }
+  ]
 }

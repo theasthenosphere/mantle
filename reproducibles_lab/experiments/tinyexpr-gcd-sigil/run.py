@@ -11,7 +11,7 @@ import tempfile
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
 UPSTREAM = ROOT / "reproducibles_lab/experiments/tinyexpr-native-differential"
-SEED = ROOT / "ubeloer_primitives/self_compiler/bootstrap/seeds/rc2.seed"
+SEED = ROOT / "mantle_primitives/self_compiler/bootstrap/seeds/rc2.seed"
 HASHES = {
     UPSTREAM / "tinyexpr.c": "d98452135db9fbd7c233b23e66103450d785df5251067799ddf3cc6bbd96611a",
     UPSTREAM / "LICENSE": "773b6e9e22a9bde899f0c0bc4811528af95b94c7ad7820e47425e8bea222fd2d",
@@ -30,8 +30,17 @@ def compare(actual, expected):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--mantle", type=Path, required=True)
+    parser.add_argument("--work", type=Path, required=True)
     parser.add_argument("--receipt", type=Path, required=True)
     args = parser.parse_args()
+    global ROOT, UPSTREAM, SEED, HASHES
+    ROOT = args.mantle.resolve()
+    UPSTREAM = ROOT / "reproducibles_lab/experiments/tinyexpr-native-differential"
+    SEED = ROOT / "mantle_primitives/self_compiler/bootstrap/seeds/rc2.seed"
+    HASHES = {UPSTREAM / "tinyexpr.c": "d98452135db9fbd7c233b23e66103450d785df5251067799ddf3cc6bbd96611a",
+              UPSTREAM / "LICENSE": "773b6e9e22a9bde899f0c0bc4811528af95b94c7ad7820e47425e8bea222fd2d",
+              SEED: "8496df30c6aee917f71a17cd4ddb761a73620c23d771c4fb118b001c862b0299"}
     for path, expected in HASHES.items():
         if digest(path) != expected:
             raise ValueError(f"unexpected SHA-256: {path}")
@@ -70,7 +79,7 @@ fn main() -> i32 {
         a += 1;
     }
 """ + sig_edges + "    0\n}\n")
-    with tempfile.TemporaryDirectory(prefix=".gcd-test-", dir=HERE) as tmp:
+    with tempfile.TemporaryDirectory(prefix=".gcd-test-", dir=args.work) as tmp:
         tmp = Path(tmp)
         (tmp / "oracle.c").write_text(c)
         (tmp / "test.sigil").write_text(sigil)
@@ -94,7 +103,7 @@ fn main() -> i32 {
         except ValueError:
             continue
         raise ValueError("corruption accepted")
-    receipt = {"status": "pass", "cases": count, "negative_controls": 2,
+    receipt = {"status": "pass", "checks": count, "cases": count, "negative_controls": 2,
                "output_sha256": hashlib.sha256(actual).hexdigest(),
                "sigil_sha256": digest(HERE / "gcd.sigil")}
     args.receipt.write_text(json.dumps(receipt, indent=2) + "\n")
