@@ -3576,7 +3576,7 @@ def lift_function_bytes(
                     Operand.mem(eff_base, eff_disp), Operand.reg(src), Operand.imm(width),
                 ]))
                 continue
-            # CMPXCHG r/m, r (0F B1): compare RAX with memory, store or load.
+            # CMPXCHG r/m, r (0F B1): compare RAX with destination.
             if op2 == 0xB1:
                 if pos >= n:
                     raise ElfLiftError(f"{fn_name}+0x{insn_off:x}: truncated CMPXCHG ModRM")
@@ -3585,7 +3585,24 @@ def lift_function_bytes(
                 mod, reg_f, rm = (modrm >> 6) & 3, (modrm >> 3) & 7, modrm & 7
                 src = _GPRS[reg_f | (rex_r << 3)]
                 if mod == 3:
-                    raise ElfLiftError(f"{fn_name}+0x{insn_off:x}: register-form CMPXCHG unsupported")
+                    # Closed subset: unprefixed (apart from REX.W/R/B) Linux
+                    # 64-bit register form. LOCK requires a memory operand.
+                    if (target is not Target.X86_64Linux or not rex_w or rex_x
+                            or has_66 or has_2e or has_fs or has_gs
+                            or has_f2 or has_f3 or has_lock
+                            or src == RSP or _GPRS[rm | (rex_b << 3)] == RSP):
+                        raise ElfLiftError(f"{fn_name}+0x{insn_off:x}: unsupported register-form CMPXCHG prefix/target")
+                    dst = _GPRS[rm | (rex_b << 3)]
+                    mops.append(Microop(MicroopKind.CMP_R, [Operand.reg(RAX), Operand.reg(dst), Operand.imm(64)]))
+                    # MOV_R does not alter MOM flags. Branch before either
+                    # write so all register aliases read their original values.
+                    equal = len(mops) + 3
+                    end = len(mops) + 4
+                    mops.append(Microop(MicroopKind.BR_IF, [Operand.label(equal), Operand.cond(CC_EQ)]))
+                    mops.append(Microop(MicroopKind.MOV_R, [Operand.reg(RAX), Operand.reg(dst)]))
+                    mops.append(Microop(MicroopKind.BR, [Operand.label(end)]))
+                    mops.append(Microop(MicroopKind.MOV_R, [Operand.reg(dst), Operand.reg(src)]))
+                    continue
                 base, index, scale, disp, pos = _decode_mem(pos, mod, rm, rex_b, rex_x, insn_off)
                 eff_base, eff_disp = _emit_mem_addr_begin(mops, base, index, scale, disp)
                 width = 8 if rex_w else 4
