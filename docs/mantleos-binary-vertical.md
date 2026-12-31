@@ -2266,3 +2266,24 @@ separately materialized startup stack, so this demonstrates runtime argument
 decoding in the dropped-in program. It does not establish a persistent
 inference server, interactive input or a kernel `exec` implementation that
 accepts arbitrary command lines.
+
+### Three-pass classifier process
+
+`tools/probe_mantleos_batch_classifier_guest.py` builds a freestanding ELF
+that validates four startup arguments and runs the same classifier on three
+views within one process. The views are the original features, a one-position
+left rotation, and their negation. The process writes three consecutive
+eight-byte class-and-score records and exits with the sum of the class codes.
+Malformed inputs exit 9 without output.
+
+Run `python3 tools/probe_mantleos_batch_classifier_guest.py --os-root <os>
+--kernel <kernel.elf> --out <new-dir>`. The probe checks the pinned kernel,
+source, host Clang and input hashes, guest artifact hashes, full serial
+payload, exit, resume and shell challenge. It records the toolchain version
+and commands. Rebuild the kernel separately with the pinned builder.
+
+The native test checks all 2,401 bounded inputs against a matrix oracle,
+including the order of all three records, plus malformed arguments. Guest
+boots cover selected valid and invalid inputs. Each startup stack is
+materialized on the host. This demonstrates bounded in-process repeated
+inference, without a persistent service or arbitrary runtime input stream.
