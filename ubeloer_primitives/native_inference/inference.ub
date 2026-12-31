@@ -591,31 +591,45 @@ pub fn infer_multihead_causal_attention(q: &Vec<f64>, k: &Vec<f64>, v: &Vec<f64>
 // packed projections and are split only for attention.
 pub fn infer_multihead_block(x: &Vec<f64>, weights: &Vec<f64>, dim: usize,
                              heads: usize, ff: usize, epsilon: f64) -> Option<Vec<f64>> {
+    if dim == 0 || dim > 4096 || ff == 0 || ff > 16384 { return None; }
+    if weights.len() != 4 * dim * dim + 2 * ff * dim { return None; }
+    infer_multihead_block_at(x, weights, 0, dim, heads, ff, epsilon)
+}
+
+// The stack stores blocks consecutively. Read a bounded block in place.
+fn infer_multihead_block_at(x: &Vec<f64>, weights: &Vec<f64>, offset: usize, dim: usize,
+                            heads: usize, ff: usize, epsilon: f64) -> Option<Vec<f64>> {
     if dim == 0 || dim > 4096 || ff == 0 || ff > 16384 || heads == 0 || dim % heads != 0 {
         return None;
     }
     if x.len() == 0 || x.len() % dim != 0 || epsilon <= 0.0 { return None; }
     let square: usize = dim * dim;
     let up_size: usize = ff * dim;
-    if weights.len() != 4 * square + 2 * up_size { return None; }
-    if !infer_all_finite(weights) { return None; }
+    let block: usize = 4 * square + 2 * up_size;
+    if offset > weights.len() || block > weights.len() - offset { return None; }
+    let mut wi: usize = 0;
+    while wi < block {
+        let value: f64 = weights[offset + wi];
+        if value - value != 0.0 { return None; }
+        wi = wi + 1;
+    }
     match infer_norm_rows(x, dim, epsilon) {
         Some(norm) => {
-            let q = infer_linear_rows(&norm, weights, dim, dim, 0);
-            let k = infer_linear_rows(&norm, weights, dim, dim, square);
-            let v = infer_linear_rows(&norm, weights, dim, dim, 2 * square);
+            let q = infer_linear_rows(&norm, weights, dim, dim, offset);
+            let k = infer_linear_rows(&norm, weights, dim, dim, offset + square);
+            let v = infer_linear_rows(&norm, weights, dim, dim, offset + 2 * square);
             match infer_multihead_causal_attention(&q, &k, &v, dim, heads) {
                 Some(attn) => {
-                    let projected = infer_linear_rows(&attn, weights, dim, dim, 3 * square);
+                    let projected = infer_linear_rows(&attn, weights, dim, dim, offset + 3 * square);
                     let mut residual: Vec<f64> = Vec::new();
                     let mut i: usize = 0;
                     while i < x.len() { residual.push(x[i] + projected[i]); i = i + 1; }
                     match infer_norm_rows(&residual, dim, epsilon) {
                         Some(norm2) => {
-                            let up = infer_linear_rows(&norm2, weights, dim, ff, 4 * square);
+                            let up = infer_linear_rows(&norm2, weights, dim, ff, offset + 4 * square);
                             if !infer_all_finite(&up) { return None; }
                             let active = infer_relu(&up);
-                            let down = infer_linear_rows(&active, weights, ff, dim, 4 * square + up_size);
+                            let down = infer_linear_rows(&active, weights, ff, dim, offset + 4 * square + up_size);
                             let mut out: Vec<f64> = Vec::new();
                             let mut j: usize = 0;
                             while j < residual.len() {
@@ -648,10 +662,7 @@ pub fn infer_multihead_stack(x: &Vec<f64>, weights: &Vec<f64>, dim: usize, heads
     while i < x.len() { hidden.push(x[i]); i = i + 1; }
     let mut layer: usize = 0;
     while layer < layers {
-        let mut w: Vec<f64> = Vec::new();
-        let mut j: usize = 0;
-        while j < block { w.push(weights[layer * block + j]); j = j + 1; }
-        match infer_multihead_block(&hidden, &w, dim, heads, ff, epsilon) {
+        match infer_multihead_block_at(&hidden, weights, layer * block, dim, heads, ff, epsilon) {
             Some(next) => { hidden = next; },
             None => { return None; },
         }

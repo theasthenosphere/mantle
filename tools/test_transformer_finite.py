@@ -61,6 +61,23 @@ def source():
                 body.append(f"if out[{i}] != out[{i}] || out[{i}] < {val-1e-9:.12f} || out[{i}] > {val+1e-9:.12f} {{ return false; }}")
             body += ["}, None => { return false; }, }"]
         checks.append("\n".join(body + ["}"]))
+    # The Python reference applies each packed block independently. This
+    # catches incorrect offsets as well as incorrect multi-layer results.
+    for dim, heads, ff, layers, tokens in [(2, 1, 3, 3, 2), (4, 2, 3, 2, 3), (6, 3, 4, 3, 2)]:
+        x = [rng.randrange(-8, 9) / 4 for _ in range(dim * tokens)]
+        size = 4 * dim * dim + 2 * dim * ff
+        weights = [rng.randrange(-8, 9) / 16 for _ in range(layers * size)]
+        expected = x
+        for layer in range(layers):
+            expected = reference(expected, weights[layer * size:(layer + 1) * size],
+                                 dim, heads, ff, 1e-5)
+        body = ["{", vec("x", list(map(repr, x))), vec("w", list(map(repr, weights))),
+                f"match native_inference::infer_multihead_stack(&x, &w, {dim}, {heads}, {ff}, {layers}, 0.00001) {{",
+                f"Some(out) => {{ if out.len() != {len(expected)} {{ return false; }}"]
+        for i, value in enumerate(expected):
+            body.append(f"if out[{i}] != out[{i}] || out[{i}] < {value - 1e-8:.12f} || out[{i}] > {value + 1e-8:.12f} {{ return false; }}")
+        body += ["}, None => { return false; }, }", "}"]
+        checks.append("\n".join(body))
     return "fn check() -> bool {\n" + "\n".join(checks) + """
 let mut x: Vec<f64> = Vec::new(); x.push(1.0); x.push(-1.0);
 let mut w: Vec<f64> = Vec::new(); let mut i: usize = 0;
@@ -80,6 +97,14 @@ if native_inference::infer_transformer_block(&x, &w, 2, 1, 0.00001).is_some() ||
 w[16] = 2.0; w[17] = 0.0; w[18] = huge * 1.5;
 if native_inference::infer_transformer_block(&x, &w, 2, 1, 0.00001).is_some() ||
    native_inference::infer_multihead_block(&x, &w, 2, 2, 1, 0.00001).is_some() { return false; }
+// A nonfinite value in a later block must still reject the stack.
+let mut stack: Vec<f64> = Vec::new();
+i = 0;
+while i < 40 { stack.push(0.0); i = i + 1; }
+stack[39] = zero / zero;
+if native_inference::infer_multihead_stack(&x, &stack, 2, 2, 1, 2, 0.00001).is_some() {
+    return false;
+}
 true
 }
 fn main() -> i32 { if check() { 0 } else { 1 } }
