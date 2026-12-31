@@ -2241,3 +2241,28 @@ matrix formulation and compares native compiled samples including corners.
 The QEMU/KVM probe covers four inputs. This is integer score normalization,
 with a deliberate remainder policy, and does not implement exponential
 softmax or arbitrary model loading.
+
+### Startup-argument classifier process
+
+`tools/probe_mantleos_argv_classifier_guest.py` builds one freestanding
+x86-64 ELF from `tools/fixtures/mantleos_argv_classifier.S`. Its entry reads
+the Linux-style initial stack, validates four canonical signed digits in
+`[-3, 3]`, computes three ReLU-layer scores and the first maximum class,
+then writes an eight-byte little-endian result. The low four bytes contain
+the class code (40–42) and the three scores. Invalid argument counts,
+values and spellings exit 9 without output.
+
+Run `python3 tools/probe_mantleos_argv_classifier_guest.py --os-root <os>
+--kernel <kernel.elf> --out <new-dir>`. The probe uses the pinned kernel
+and checks serial output, exit, fault-free resume, shell challenge, input
+and artifact hashes. It records the host Clang version and executable hash,
+source and ELF hashes, and exact commands. The kernel rebuild is the
+separate pinned provenance check described above.
+
+The native test executes all 2,401 bounded inputs against an independent
+matrix oracle and checks malformed arguments. Guest boots cover selected
+valid and invalid inputs using the same input ELF. Each boot receives a
+separately materialized startup stack, so this demonstrates runtime argument
+decoding in the dropped-in program. It does not establish a persistent
+inference server, interactive input or a kernel `exec` implementation that
+accepts arbitrary command lines.

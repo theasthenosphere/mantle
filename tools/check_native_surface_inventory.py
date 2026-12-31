@@ -19,6 +19,7 @@ def main():
         ROOT/"tools/test_chain_proposal_preflight.py",
         ROOT/"tools/test_chain_proposal_state.py",
         ROOT/"tools/test_chain_replay_state.py",
+        ROOT/"tools/test_chain_reorg_depth.py", ROOT/"tools/test_mom_cbw_cwd.py",
         ROOT/"tools/test_native_format_runtime_adapter.py",
         ROOT/"tools/test_north_star_extensions.py", ROOT/"tools/test_inference_topk.py",
         ROOT/"tools/test_q8_mixed_slice.py", ROOT/"tools/test_chain_linked_block.py",

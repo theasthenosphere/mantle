@@ -87,6 +87,16 @@ fn run(a: &Vec<u8>, ad: &[u32; 8], c: &Vec<u8>, cd: &[u32; 8],
     }}
 }}
 
+fn bounded(a: &Vec<u8>, ad: &[u32; 8], c: &Vec<u8>, cd: &[u32; 8],
+    cr: &Vec<u8>, fr: &Vec<u8>, target: &[u32; 8], depth: u64,
+    expected: &Vec<u8>, accept: bool) -> bool {{
+    match native_chain::chain_snapshot_adopt_fork_depth_limited_ed25519(
+        a, ad, c, cd, 77, target, cr, fr, 100, 102, 1, depth) {{
+        Some(result) => accept && same(&result, expected),
+        None => !accept,
+    }}
+}}
+
 fn main() -> i32 {{
     {vec("a", [str(v)+"u8" for v in ancestor], "u8")}
     {vec("c", [str(v)+"u8" for v in current], "u8")}
@@ -108,6 +118,14 @@ fn main() -> i32 {{
     let wrong: [u32; 8] = [0u32; 8];
     let target: [u32; 8] = [4294967295u32; 8];
     let empty: Vec<u8> = Vec::new();
+    // Inclusive rollback limits apply to the authenticated current tip.
+    if !bounded(&a, &ad, &c, &cd, &cr, &fr, &target, 0, &expected, false) ||
+       !bounded(&a, &ad, &c, &cd, &cr, &fr, &target, 1, &expected, true) ||
+       !bounded(&a, &ad, &a, &ad, &empty, &fr, &target, 0, &expected, true) ||
+       !bounded(&a, &ad, &losing_tip, &losing_digest, &losing, &winning, &target, 1,
+                &winning_tip, false) ||
+       !bounded(&a, &ad, &losing_tip, &losing_digest, &losing, &winning, &target, 2,
+                &winning_tip, true) {{ return 12; }}
     // Divergent signed branches share the authenticated ancestor.
     if !run(&a, &ad, &c, &cd, &cr, &fr, 100, 102, 1, &target, &expected, true) {{ return 1; }}
     // The identical ancestor/current case needs no current-branch proof.

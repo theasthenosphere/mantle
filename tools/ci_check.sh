@@ -65,6 +65,7 @@ case "${1:-}" in
     python3 tools/test_mom_string_pool.py
     python3 tools/test_mom_movbe.py
     python3 tools/test_mom_crc32.py
+    python3 tools/test_mom_cbw_cwd.py
     python3 tools/test_mom_popcnt16.py
     python3 tools/test_elf_strip.py
     python3 tools/test_mantleos_dropin_guest.py
@@ -84,6 +85,7 @@ case "${1:-}" in
     python3 tools/test_mantleos_fixed_dot.py
     python3 tools/test_mantleos_classifier.py
     python3 tools/test_mantleos_distribution.py
+    python3 tools/test_mantleos_argv_classifier.py
     python3 tools/test_mantleos_kernel_provenance.py
     python3 tools/test_mantleos_respawn.py
     python3 tools/test_mantleos_write_rejection_decoder.py
@@ -122,6 +124,7 @@ case "${1:-}" in
     python3 tools/test_chain_proposal_preflight.py --compiler ubeloer_primitives/self_compiler/bootstrap/seeds/rc2.seed
     python3 tools/test_chain_proposal_state.py --compiler ubeloer_primitives/self_compiler/bootstrap/seeds/rc2.seed
     python3 tools/test_chain_replay_state.py --compiler ubeloer_primitives/self_compiler/bootstrap/seeds/rc2.seed
+    python3 tools/test_chain_reorg_depth.py --compiler ubeloer_primitives/self_compiler/bootstrap/seeds/rc2.seed
     python3 tools/test_q8_dense_oracle.py --compiler ubeloer_primitives/self_compiler/bootstrap/seeds/rc2.seed
     python3 tools/test_softmax_stability.py --compiler ubeloer_primitives/self_compiler/bootstrap/seeds/rc2.seed
     python3 tools/test_silu_stability.py --compiler ubeloer_primitives/self_compiler/bootstrap/seeds/rc2.seed

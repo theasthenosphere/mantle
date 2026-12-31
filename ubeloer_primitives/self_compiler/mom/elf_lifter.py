@@ -2604,6 +2604,25 @@ def lift_function_bytes(
             ]))
             continue
 
+        # CBW / CWD: the 16-bit forms preserve the rest of RAX / RDX.
+        if has_66 and op in (0x98, 0x99):
+            if (target is not Target.X86_64Linux or n_66 != 1 or rex_w
+                    or has_f2 or has_f3 or has_lock or has_fs or has_gs):
+                raise ElfLiftError(f"{fn_name}+0x{insn_off:x}: unsupported CBW/CWD prefix or target")
+            tmp = _SCRATCH_VAL
+            mops.append(Microop(MicroopKind.MOV_R, [Operand.reg(tmp), Operand.reg(RAX)]))
+            if op == 0x98:
+                _emit_sext_width(mops, tmp, 8, 64)
+                mops.append(Microop(MicroopKind.AND_R, [Operand.reg(tmp), Operand.imm(0xffff)]))
+                _emit_set_low_word_reg(mops, RAX, tmp)
+            else:
+                mops.append(Microop(MicroopKind.SHR_R, [Operand.reg(tmp), Operand.imm(15)]))
+                mops.append(Microop(MicroopKind.AND_R, [Operand.reg(tmp), Operand.imm(1)]))
+                mops.append(Microop(MicroopKind.NEG_R, [Operand.reg(tmp)]))
+                mops.append(Microop(MicroopKind.AND_R, [Operand.reg(tmp), Operand.imm(0xffff)]))
+                _emit_set_low_word_reg(mops, _GPRS[2], tmp)
+            continue
+
         # POPCNT r16, r/m16 (66 F3 0F B8). The destination's upper
         # bits survive; POPCNT_R supplies the architectural flags.
         if has_66 and has_f3 and op == 0x0F and pos < n and code[pos] == 0xB8:

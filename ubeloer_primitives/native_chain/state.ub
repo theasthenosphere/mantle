@@ -1249,6 +1249,12 @@ pub fn chain_snapshot_adopt_fork_anchored_supply_policy_ed25519(
     chain_snapshot_encode(chain_id, candidate[0], candidate[1], &head, &balances, &nonces, &registry)
 }
 
+// Maximum rollback is measured from the authenticated current height to the
+// supplied common ancestor. An ancestor above the tip is always invalid.
+pub fn chain_reorg_depth_allowed(ancestor_height: u64, current_height: u64, max_depth: u64) -> bool {
+    ancestor_height <= current_height && current_height - ancestor_height <= max_depth
+}
+
 // Adopt a preferred fork after proving the authenticated current snapshot
 // descends from the authenticated ancestor. For distinct snapshots the
 // current branch must contain 1..64 signed records and replay to the exact
@@ -1256,11 +1262,16 @@ pub fn chain_snapshot_adopt_fork_anchored_supply_policy_ed25519(
 // The caller authenticates both digests, chain ID, target, issuance and time
 // bounds. Candidate records are validated independently under the same policy.
 // This does not establish finality or authenticate the supplied digests.
-pub fn chain_snapshot_adopt_fork_proven_supply_policy_ed25519(
+// Apply an additional inclusive rollback-depth limit to the proven fork.
+// A zero limit permits extensions from the current tip. Choosing an older
+// ancestor counts the full distance to that ancestor, even if branches share
+// a later block. The caller authenticates the limit as a local policy.
+pub fn chain_snapshot_adopt_fork_depth_limited_ed25519(
     ancestor: &Vec<u8>, ancestor_digest: &[u32; 8],
     current: &Vec<u8>, current_digest: &[u32; 8], chain_id: u64,
     target: &[u32; 8], current_records: &Vec<u8>, candidate_records: &Vec<u8>,
-    expected_supply: u64, max_timestamp: u64, max_step: u64) -> Option<Vec<u8>> {
+    expected_supply: u64, max_timestamp: u64, max_step: u64,
+    max_depth: u64) -> Option<Vec<u8>> {
     if max_step == 0 || candidate_records.len() < 216 || candidate_records.len() > 216 * 64 ||
        candidate_records.len() % 216 != 0 { return None; }
     let identical = native_ledger::ledger_equal(ancestor_digest, current_digest);
@@ -1290,7 +1301,8 @@ pub fn chain_snapshot_adopt_fork_proven_supply_policy_ed25519(
         &mut ancestor_b, &mut ancestor_n, &mut ancestor_r) {
         Some(m) => m, None => { return None; },
     };
-    if base[0] > tip[0] || (base[0] == tip[0] && base[1] != tip[1]) ||
+    if !chain_reorg_depth_allowed(base[0], tip[0], max_depth) ||
+       (base[0] == tip[0] && base[1] != tip[1]) ||
        !chain_supply_matches(&balances, expected_supply) ||
        !chain_supply_matches(&ancestor_b, expected_supply) { return None; }
 
@@ -1329,4 +1341,17 @@ pub fn chain_snapshot_adopt_fork_proven_supply_policy_ed25519(
         Some(m) => m, None => { return None; },
     };
     chain_snapshot_encode(chain_id, candidate[0], candidate[1], &head, &balances, &nonces, &registry)
+}
+
+
+// Compatibility entry point with no additional rollback limit. All other
+// proven-fork validation and the 64-record replay bound remain in force.
+pub fn chain_snapshot_adopt_fork_proven_supply_policy_ed25519(
+    ancestor: &Vec<u8>, ancestor_digest: &[u32; 8],
+    current: &Vec<u8>, current_digest: &[u32; 8], chain_id: u64,
+    target: &[u32; 8], current_records: &Vec<u8>, candidate_records: &Vec<u8>,
+    expected_supply: u64, max_timestamp: u64, max_step: u64) -> Option<Vec<u8>> {
+    chain_snapshot_adopt_fork_depth_limited_ed25519(ancestor, ancestor_digest, current,
+        current_digest, chain_id, target, current_records, candidate_records, expected_supply,
+        max_timestamp, max_step, 18446744073709551615u64)
 }
