@@ -466,11 +466,16 @@ def unify(t1: Ty, t2: Ty, ctx: TypeContext,
                 span=span,
             )
         # What: Unify generic arguments.
-        if len(a_args.args) == len(b_args.args):
-            for ta, tb in zip(a_args.args, b_args.args):
-                err = unify(ta, tb, ctx, span)
-                if err is not None:
-                    return err
+        if len(a_args.args) != len(b_args.args):
+            return TypeError(
+                f"generic argument count mismatch for `{a_name}`: "
+                f"expected {len(a_args.args)}, found {len(b_args.args)}",
+                span=span,
+            )
+        for ta, tb in zip(a_args.args, b_args.args):
+            err = unify(ta, tb, ctx, span)
+            if err is not None:
+                return err
         return None
 
     # What: Incompatible types.
