@@ -2942,6 +2942,7 @@ def materialize_crate_to_elf64(
     process_random: Optional[bytes] = None,
     process_image_auxv: bool = False,
     process_execfn: Optional[str] = None,
+    function_alignment: int = 16,
 ) -> bytes:
     """Materialize a supported MOM MicroopCrate into a standalone x86-64 ELF64 binary.
 
@@ -2949,7 +2950,14 @@ def materialize_crate_to_elf64(
     `os_profile="mantleos"` emits a MantleOS-admissible ELF64 with `.note.ubmeta`
     (`PT_NOTE`), in-window loads `[0x04000000, 0x041e0000)`, and ABI v1 `int 0x80`
     write+exit harness (no Linux `syscall` harness, no TLS setup).
+
+    Linux callers may set `function_alignment=1` to omit padding between
+    functions. The default is 16 bytes; unaligned entries can affect speed.
     """
+    if type(function_alignment) is not int or function_alignment not in (1, 16):
+        raise MaterializeError("function_alignment must be 1 or 16")
+    if function_alignment != 16 and os_profile != "linux":
+        raise MaterializeError("unaligned functions are supported only for Linux output")
     if not isinstance(os_profile, str) or os_profile not in _PROFILE_LAYOUTS:
         raise MaterializeError(
             f"Unsupported os_profile {os_profile!r} (expected 'linux' or 'mantleos')"
@@ -3027,8 +3035,8 @@ def materialize_crate_to_elf64(
     all_call_fixups: List[Tuple[int, str]] = [(start_call_pos, entry)]
 
     for fn in mod.functions:
-        # 16-byte align each function
-        pad = (-len(code_blob)) & 15
+        # x86-64 permits unaligned instruction entry.
+        pad = (-len(code_blob)) & (function_alignment - 1)
         code_blob.extend(b"\x90" * pad)
         fn_off = len(code_blob)
         fn_offsets[fn.name] = fn_off
