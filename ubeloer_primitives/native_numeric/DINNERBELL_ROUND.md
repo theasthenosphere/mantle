@@ -16,3 +16,5 @@ signed overflow. Other presets and GPU behavior are outside this conversion.
 Run `python3 tools/test_dinnerbell_round.py --compiler PATH_TO_SEED`.
 The compiled Mantle result is compared by digest against a Python integer
 oracle over boundary combinations and deterministic binary32 patterns.
+The compiled comparison uses one modular digest, so collisions are possible.
+It does not establish collision-free equality for each output.

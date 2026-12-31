@@ -16,3 +16,7 @@ portable Python oracle and compiled Mantle block digest checks over all inputs.
 Add `--source /path/to/conversion_ops.c` to compare the pinned C functions
 against the oracle for every input on the local C ABI. The native comparison
 uses per-block digests, so it is not a proof of collision-free equality.
+
+The matching source snapshot is not bundled or identified by a verified Git
+revision. The currently available local checkout differs from the pinned hash.
+The portable oracle runs without that snapshot.
