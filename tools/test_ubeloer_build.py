@@ -138,6 +138,14 @@ class BuildContracts(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Invalid SHA-256"):
             verify(out)
 
+    def test_verify_rejects_duplicate_provenance_keys(self):
+        out = build(self.manifest, self.root / "out_duplicate")
+        record_path = out / "build.json"
+        record = record_path.read_text()
+        record_path.write_text('{"target":"ignored",' + record.lstrip()[1:])
+        with self.assertRaisesRegex(ValueError, "Duplicate.*target"):
+            verify(out)
+
     def test_cache_dir_cold_warm_parity_and_skips_compiler_on_hit(self):
         cache_dir = self.root / "cache"
         cold = build(self.manifest, self.root / "cold", cache_dir=cache_dir)

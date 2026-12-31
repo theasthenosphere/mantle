@@ -342,6 +342,15 @@ def _is_safe_relpath(name):
     return isinstance(name, str) and bool(name) and not Path(name).is_absolute() and ".." not in Path(name).parts
 
 
+def _unique_provenance_keys(pairs):
+    record = {}
+    for key, value in pairs:
+        if key in record:
+            raise ValueError(f"Duplicate provenance key: {key}")
+        record[key] = value
+    return record
+
+
 def verify(release_dir, project_root=None, check_compiler=False):
     """Fail-closed verification of a built release directory and its build.json provenance."""
     release_dir = Path(release_dir).resolve()
@@ -354,7 +363,8 @@ def verify(release_dir, project_root=None, check_compiler=False):
     if not artifact.is_relative_to(release_dir) or not artifact.is_file():
         raise ValueError("Missing or invalid program artifact in release directory")
     try:
-        record = json.loads(mantle_compile._read_regular_text(build_json))
+        record = json.loads(mantle_compile._read_regular_text(build_json),
+                            object_pairs_hook=_unique_provenance_keys)
     except (json.JSONDecodeError, UnicodeDecodeError, RecursionError) as e:
         raise ValueError(f"Invalid build.json: {e}") from e
     if not isinstance(record, dict) or set(record) != _RECORD_KEYS:
