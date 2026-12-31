@@ -12,6 +12,7 @@ sys.path.insert(0, str(ROOT))
 from ubeloer_primitives.self_compiler.mom.elf_lifter import parse_elf64
 from tools.probe_mantleos_compiled_console_guest import digest
 from tools.probe_mantleos_writev_guest import observed_chunks
+from tools.build_mantleos_pinned_kernel import build as rebuild_kernel
 
 FIXTURES = ROOT / "tools/fixtures"
 RANDOM_HEX = "000102030405060708090a0b0c0d0e0f"
@@ -69,6 +70,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ("os-root", "kernel", "out"):
         parser.add_argument("--" + name, type=Path, required=True)
+    parser.add_argument("--kernel-compiler", type=Path,
+                        help="rebuild the pinned kernel with this compiler before boot")
     args = parser.parse_args()
     out = args.out.resolve()
     if any(ch in str(out) for ch in ",:\n\r\0"):
@@ -77,13 +80,26 @@ def main():
     report = {"passed": False, "commands": [], "cases": []}
     try:
         report["kernel_sha256"] = digest(args.kernel)
+        kernel = args.kernel.resolve()
+        report["kernel_provenance"] = {"status": "unverified-supplied"}
+        if args.kernel_compiler:
+            build_dir = out / "kernel-build"
+            receipt = rebuild_kernel(args.os_root.resolve(), args.kernel_compiler.resolve(),
+                                     build_dir, kernel)
+            if not receipt["verified"]:
+                raise ValueError("kernel rebuild verification failed: " + receipt.get("error", "unknown"))
+            kernel = build_dir / "kern_v22k/kernel.elf"
+            if digest(kernel) != report["kernel_sha256"]:
+                raise ValueError("rebuilt kernel changed before boot")
+            report["kernel_provenance"] = {"status": "rebuilt-and-compared",
+                                           "receipt": str(build_dir / "build-report.json")}
         elf = build_input(out, report["commands"])
         check_input(elf)
         report["input_sha256"] = digest(elf)
         for enabled in (True, False):
             run = out / ("complete" if enabled else "missing-random")
             command = [sys.executable, str(ROOT / "tools/test_mantleos_binary_vertical.py"),
-                       "--os-root", str(args.os_root.resolve()), "--kernel", str(args.kernel.resolve()),
+                       "--os-root", str(args.os_root.resolve()), "--kernel", str(kernel),
                        "--input-binary", str(elf), "--input-entry", "_start",
                        "--input-data-base", "0x04100000", "--input-process-arg=session",
                        "--input-process-arg=argument", "--input-process-env=MODE=probe",
@@ -105,7 +121,8 @@ def main():
                                     "artifact_sha256": guest["artifact_sha256"],
                                     "sidecar_sha256": guest["sidecar_sha256"],
                                     "observed_exit": guest["observed_exit"]})
-        if digest(args.kernel) != report["kernel_sha256"] or digest(elf) != report["input_sha256"]:
+        if (digest(args.kernel) != report["kernel_sha256"] or digest(kernel) != report["kernel_sha256"]
+                or digest(elf) != report["input_sha256"]):
             raise ValueError("startup inputs changed during boot")
         report["passed"] = True
     except (OSError, ValueError, KeyError, subprocess.SubprocessError) as exc:

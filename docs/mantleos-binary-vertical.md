@@ -2147,3 +2147,38 @@ This checks the bounded, caller-supplied startup frame. The random bytes
 are public fixture data, and the image entries describe the generated ELF.
 It does not establish a kernel entropy source, dynamic linking or general
 Linux process startup.
+
+### Rebuild-bound kernel provenance
+
+The compiled-startup probe accepts `--kernel-compiler <rc2.seed>` to
+rebuild the pinned kernel before launching either guest. It compares the
+rebuilt bytes with the supplied `--kernel`, boots the rebuilt copy and
+records the build receipt under `kernel-build/`. Without this option the
+report labels the supplied kernel `unverified-supplied`.
+
+The standalone build can also be run without a guest boot.
+
+```sh
+python3 tools/build_mantleos_pinned_kernel.py \
+  --os-root /path/to/os \
+  --compiler ubeloer_primitives/self_compiler/bootstrap/seeds/rc2.seed \
+  --out /path/to/new-workspace-scratch-directory \
+  --compare-kernel /path/to/kernel.elf
+```
+
+The build verifies the pinned input manifest and every named input, the
+public compiler, the corrected generated source and assembly, and the
+final kernel hash. It applies the two exact-once generated-source
+corrections documented above. The optional comparison rejects any supplied
+kernel whose bytes differ from the rebuilt kernel, including trailing bytes.
+The output directory must be new and retains the build log and JSON receipt.
+
+On 2026-12-31 the independent rebuild reproduced
+`c52fbda1bab8003bcf389c41bc85ca051fff732f8a205a4beef6fa51959ab713`;
+a kernel with one appended byte was rejected. Both compiled-startup QEMU/KVM
+boots passed using the rebuilt kernel. Evidence is under
+`~/Workspace/scratch/2026-12-31_codex_os-r35-review/`.
+
+This verifies the specified scratch-corrected build against pinned hashes.
+It does not authenticate an upstream release, prove the host toolchain
+trustworthy, or establish that the uncorrected kernel sources compile.
