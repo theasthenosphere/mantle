@@ -14,4 +14,5 @@ jobs:
           python-version: '3.11'
       - run: "python3 -m pip install --require-hashes --only-binary=:all: -r tools/ci-requirements.txt"
       - run: bash tools/ci_check.sh inventory
+      - run: python3 tools/test_package_test_release.py
       - run: bash tools/ci_check.sh proof
