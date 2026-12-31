@@ -2009,3 +2009,19 @@ The QEMU/KVM stderr writev probe passed mixed vectors totaling 1024 and
 4096 bytes and rejected an excessive total, a crossing range and descriptor 3
 before payload. The existing stdout writev probe also passed. Logs and
 reports are in `~/Workspace/scratch/2026-12-30_codex_os_r27/`.
+
+### Descriptor flag queries
+
+The MantleOS Linux process profile supports fcntl F_GETFD and F_GETFL for
+descriptors 0–2. All three descriptors have close-on-exec clear. F_GETFL
+returns the access mode, O_RDONLY for stdin and O_WRONLY for the shared
+console descriptors. Other commands and descriptors trap. Descriptor
+mutation, duplication, locking and additional status flags are unsupported.
+
+Run `tools/probe_mantleos_fcntl_guest.py --os-root <os> --kernel <kernel.elf>
+--out <new-dir>` with clang. The 2026-12-30 QEMU/KVM replay on the
+scratch-corrected public-seed kernel
+`c52fbda1bab8003bcf389c41bc85ca051fff732f8a205a4beef6fa51959ab713`
+passed all six query combinations in one guest and rejected an invalid
+descriptor and command at the adapter trap. Logs and reports are in
+`~/Workspace/scratch/2026-12-30_codex_os_r28/`.

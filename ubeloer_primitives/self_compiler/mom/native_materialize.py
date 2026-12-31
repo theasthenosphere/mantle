@@ -2435,6 +2435,10 @@ def _emit_linux_process_syscall(buf: bytearray, layout: _MaterializeLayout) -> N
     buf.extend((0x0F, 0x84))
     group_exit_fix = len(buf)
     buf.extend(b"\x00" * 4)
+    # Linux fcntl (72) supports descriptor flag queries only.
+    buf.extend((0x48, 0x83, 0xF8, 0x48, 0x0F, 0x84))
+    fcntl_fix = len(buf)
+    buf.extend(b"\x00" * 4)
     # Linux readv (19) supplies bounded EOF on stdin.
     buf.extend((0x48, 0x83, 0xF8, 0x13, 0x0F, 0x84))
     readv_fix = len(buf)
@@ -2553,6 +2557,24 @@ def _emit_linux_process_syscall(buf: bytearray, layout: _MaterializeLayout) -> N
     buf.extend((0x31, 0xC0, 0xE9))  # xor eax,eax; shared resume
     readv_resume_fix = len(buf)
     buf.extend(b"\x00" * 4)
+    fcntl_at = len(buf)
+    buf.extend((0x48, 0x83, 0xFF, 0x02))  # cmp rdi,2: supported descriptors
+    reject_if(0x87)
+    buf.extend((0x48, 0x83, 0xFE, 0x01, 0x0F, 0x84))  # F_GETFD
+    getfd_fix = len(buf)
+    buf.extend(b"\x00" * 4)
+    buf.extend((0x48, 0x83, 0xFE, 0x03))  # F_GETFL
+    reject_if(0x85)
+    buf.extend((0x48, 0x85, 0xFF, 0x0F, 0x84))  # stdin is read-only
+    readonly_fix = len(buf)
+    buf.extend(b"\x00" * 4)
+    buf.extend((0xB8, 0x01, 0x00, 0x00, 0x00, 0xE9))  # O_WRONLY
+    writable_resume_fix = len(buf)
+    buf.extend(b"\x00" * 4)
+    getfd_at = len(buf)
+    buf.extend((0x31, 0xC0, 0xE9))  # no FD_CLOEXEC or O_RDONLY
+    getfd_resume_fix = len(buf)
+    buf.extend(b"\x00" * 4)
     chunk_at = len(buf)
     # Validate the entire range before emitting any 512-byte ABI writes.
     buf.extend((0x48, 0x81, 0xFA))  # cmp rdx,4096
@@ -2589,7 +2611,10 @@ def _emit_linux_process_syscall(buf: bytearray, layout: _MaterializeLayout) -> N
     chunk_resume_fix = len(buf)
     buf.extend(b"\x00" * 4)
     done_at = len(buf)
-    for pos, target in [(readv_fix, readv_at), (readv_empty_fix, readv_done_at),
+    for pos, target in [(fcntl_fix, fcntl_at), (getfd_fix, getfd_at),
+                        (readonly_fix, getfd_at), (writable_resume_fix, write_resume_at),
+                        (getfd_resume_fix, write_resume_at),
+                        (readv_fix, readv_at), (readv_empty_fix, readv_done_at),
                         (readv_resume_fix, write_resume_at),
                         (chunk_fix, chunk_at), (chunk_resume_fix, write_resume_at),
                         (read_fix, read_eof_at), (read_resume_fix, write_resume_at),
