@@ -2,6 +2,7 @@
 import ctypes
 from pathlib import Path
 import platform
+import random
 import shutil
 import subprocess
 import tempfile
@@ -33,6 +34,13 @@ class RegisterXaddTests(unittest.TestCase):
             "extended": "mov %rdi,%r8; mov %rsi,%r9; xadd %r9,%r8; mov %r8,%rax; ret",
             "zero": "mov %rdi,%rax; xadd %rsi,%rax; sete %al; movzbl %al,%eax; ret",
             "sign": "mov %rdi,%rax; xadd %rsi,%rax; sets %al; movzbl %al,%eax; ret",
+            "carry": "mov %rdi,%rax; xadd %rsi,%rax; setb %al; movzbl %al,%eax; ret",
+            "signed_less": "mov %rdi,%rax; xadd %rsi,%rax; setl %al; movzbl %al,%eax; ret",
+            "signed_ge": "mov %rdi,%rax; xadd %rsi,%rax; setge %al; movzbl %al,%eax; ret",
+            "unsigned_le": "mov %rdi,%rax; xadd %rsi,%rax; setbe %al; movzbl %al,%eax; ret",
+            "parity": "mov %rdi,%rax; xadd %rsi,%rax; setp %al; movzbl %al,%eax; ret",
+            "branch": "mov %rdi,%rax; xadd %rsi,%rax; jb 1f; mov $0,%eax; ret; 1: mov $1,%eax; ret",
+            "alias_carry": "mov %rdi,%rax; xadd %rax,%rax; setb %al; movzbl %al,%eax; ret",
         }
         asm = ".text\n" + "".join(
             f".globl {name}\n.type {name},@function\n{name}:\n {body}\n.size {name},.-{name}\n"
@@ -46,11 +54,15 @@ class RegisterXaddTests(unittest.TestCase):
             subprocess.run(["gcc", "-shared", "-fPIC", str(src), "-o", str(so)], check=True)
             crate = lift_elf64_to_mom(obj.read_bytes(), module_name="xadd")
             lib = ctypes.CDLL(str(so))
+            rng = random.Random(0x58414444)
+            cases = [(0, 0), (1, 2), (2**64-1, 1), (2**63, 1),
+                     (2**63-1, 2), (2**63, 2**63), (2**64-1, 2)]
+            cases.extend((rng.getrandbits(64), rng.getrandbits(64)) for _ in range(16))
             for name in bodies:
                 fn = getattr(lib, name)
                 fn.argtypes = [ctypes.c_uint64, ctypes.c_uint64]
                 fn.restype = ctypes.c_int64
-                for a, b in ((0, 0), (1, 2), (2**64-1, 1), (2**63, 1), (2**63-1, 2)):
+                for a, b in cases:
                     with self.subTest(name=name, a=a, b=b):
                         expected = fn(a, b)
                         self.assertEqual(MicroopInterpreter().run(crate, name, [a, b]), expected)

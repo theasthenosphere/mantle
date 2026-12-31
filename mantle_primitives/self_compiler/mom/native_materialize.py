@@ -577,6 +577,8 @@ def _compute_flags_live_after(mops: List[Microop]) -> List[bool]:
 
             if k in (MicroopKind.BR_IF, MicroopKind.CALL_INDIRECT):
                 in_v = True
+            elif k is MicroopKind.ADD_R and len(ops) == 3:
+                in_v = False
             elif k in (
                 MicroopKind.CMP_R,
                 MicroopKind.TEST_R,
@@ -644,6 +646,7 @@ def _grouped_flag_edges(mops: List[Microop], live_after: List[bool]) -> set[int]
     def eligible(m: Microop) -> bool:
         return (
             not _is_virtual_identity_alu(m)
+            and not (m.kind is MicroopKind.ADD_R and len(m.operands) == 3)
             and m.kind in _GROUPABLE_ALU_KINDS and len(m.operands) >= 2
             and m.operands[0].tag == "reg"
             and isinstance(m.operands[0].value, PhysReg)
@@ -965,9 +968,13 @@ def _encode_function(
             k in (MicroopKind.SHL_R, MicroopKind.SHR_R, MicroopKind.SAR_R)
             and len(ops) == 3
         )
+        is_flag_setting_add = k is MicroopKind.ADD_R and len(ops) == 3
+        if is_flag_setting_add and (ops[2].tag != "imm" or ops[2].value != 8):
+            raise MaterializeError(f"{fn.name}@{mop_idx}: flag-setting ADD_R requires width 8")
         preserve_flags = (
             (k in _FLAG_CLOBBERING_KINDS)
             and (not is_flag_setting_shift)
+            and (not is_flag_setting_add)
             and not _is_virtual_identity_alu(mop)
             and _virtual_mul_constant(mop) is None
             and flags_live_after[mop_idx]

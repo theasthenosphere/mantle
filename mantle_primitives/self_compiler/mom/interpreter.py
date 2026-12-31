@@ -613,6 +613,24 @@ class MicroopInterpreter:
 
         # What: Integer arithmetic.
         if k == MicroopKind.ADD_R:
+            if len(ops) == 3:
+                if ops[2].tag != "imm" or ops[2].value != 8:
+                    raise MicroopRuntimeError("flag-setting ADD_R requires width 8")
+                dst = self._resolve_reg(ops[0])
+                a = self._read_gpr(dst) & _MASK64
+                b = (int(ops[1].value) if ops[1].tag == "imm"
+                     else self._read_gpr(self._resolve_reg(ops[1]))) & _MASK64
+                full = a + b
+                result = full & _MASK64
+                sign = bool(result & (1 << 63))
+                overflow = bool(~(a ^ b) & (a ^ result) & (1 << 63))
+                self._write_gpr(dst, result)
+                self._flags_zero = result == 0
+                self._flags_sign = sign
+                self._flags_less = sign != overflow
+                self._flags_below = full > _MASK64
+                self._set_parity_flag(result)
+                return None
             return self._binary_gpr(ops, lambda a, b: a + b)
         if k == MicroopKind.SUB_R:
             return self._binary_gpr(ops, lambda a, b: a - b)

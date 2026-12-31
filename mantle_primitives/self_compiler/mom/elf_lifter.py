@@ -918,7 +918,7 @@ def _alu_flags_are_dead(mops: List[Microop], start: int, cache: dict[int, bool])
         if k == MicroopKind.BR_IF or k in _FLAG_PATH_BARRIER_KINDS:
             result = False
             break
-        if k in _FLAG_SETTER_KINDS:
+        if k in _FLAG_SETTER_KINDS or (k == MicroopKind.ADD_R and len(mop.operands) == 3):
             result = True
             break
         if (
@@ -3668,11 +3668,12 @@ def lift_function_bytes(
                     if src != dst:
                         mops.append(Microop(MicroopKind.MOV_R, [
                             Operand.reg(_SCRATCH_TMP1), Operand.reg(dst)]))
-                    mops.append(Microop(MicroopKind.ADD_R, [Operand.reg(dst), Operand.reg(src)]))
+                    # Explicit width marks this ADD as an architectural flag setter.
+                    mops.append(Microop(MicroopKind.ADD_R, [
+                        Operand.reg(dst), Operand.reg(src), Operand.imm(8)]))
                     if src != dst:
                         mops.append(Microop(MicroopKind.MOV_R, [
                             Operand.reg(src), Operand.reg(_SCRATCH_TMP1)]))
-                    _emit_alu_flags_cmp(mops, dst, 64)
                     continue
                 base, index, scale, disp, pos = _decode_mem(pos, mod, rm, rex_b, rex_x, insn_off)
                 eff_base, eff_disp = _emit_mem_addr_begin(mops, base, index, scale, disp)
