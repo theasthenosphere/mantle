@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Bundle UBELoER source modules into a single compilation unit."""
+"""Bundle Mantle source modules into a single compilation unit."""
 import argparse
 from pathlib import Path
 import subprocess

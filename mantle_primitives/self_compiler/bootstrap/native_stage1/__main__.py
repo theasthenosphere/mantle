@@ -1,5 +1,5 @@
 """
-UBELoER v4.0.0 Phase 2.21 -- Native Stage 1 CLI Driver
+Mantle v4.0.0 Phase 2.21 -- Native Stage 1 CLI Driver
 ========================================================
 What: Command-line interface for building the native Stage 1 ELF binary.
 Why:  Provides a clean entry point for the operator or CI to build the
@@ -43,10 +43,10 @@ from mantle_primitives.self_compiler.bootstrap.native_stage1.builder import (
 def main() -> None:
     """
     What: Parse CLI arguments and invoke the native Stage 1 builder.
-    Why:  Single command to build the first real native UBELoER binary.
+    Why:  Single command to build the first real native Mantle binary.
     """
     parser = argparse.ArgumentParser(
-        description="UBELoER Native Stage 1 Builder (Phase 2.21)",
+        description="Mantle Native Stage 1 Builder (Phase 2.21)",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog=(
             "Examples:\n"
@@ -70,7 +70,7 @@ def main() -> None:
         nargs="*",
         default=None,
         help=(
-            "UBELoER .ub source file(s) to compile. "
+            "Mantle .ub source file(s) to compile. "
             "If omitted, uses the bundled sample_compiler.ub."
         ),
     )
@@ -111,7 +111,7 @@ def main() -> None:
     # What: Banner.
     if verbose:
         print("=" * 60)
-        print("UBELoER Native Stage 1 Builder (Phase 2.21)")
+        print("Mantle Native Stage 1 Builder (Phase 2.21)")
         print("=" * 60)
         print(f"Sources: {len(source_files)} file(s)")
         for sf in source_files:
@@ -150,9 +150,9 @@ if __name__ == "__main__":
 # exports: main (CLI entry point)
 # version: 0.1.0
 
-# [UBELoER] — File Metadata
+# [Mantle] — File Metadata
 # Author:     eta235
-# Project:    UBELoER — self-hosting native x86-64/ELF compiler for Sigil
+# Project:    Mantle — self-hosting native x86-64/ELF compiler for Sigil
 # Version:    1.0.0
 # Updated:    2026-07-25
 # Status:     active

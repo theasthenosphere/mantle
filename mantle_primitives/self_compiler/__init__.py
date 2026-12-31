@@ -1,7 +1,7 @@
 """
-UBELoER v4.0.0 Phase 2.1 -- Self-Compiler Bootstrap
+Mantle v4.0.0 Phase 2.1 -- Self-Compiler Bootstrap
 =====================================================
-What: Root package for the UBELoER self-hosted compiler.
+What: Root package for the Mantle self-hosted compiler.
 Why:  Stage 0 (Python) implementation that will eventually compile itself
-      into Stage 1 (native UBELoER).
+      into Stage 1 (native Mantle).
 """

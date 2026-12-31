@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Experimental verifier for a deliberately small, pure UBELoER i64 subset.
+"""Experimental verifier for a deliberately small, pure Mantle i64 subset.
 
 Specifications are mathematical integer predicates in // @... comments.
 Unsupported syntax is rejected. This tool does not verify the native compiler.
