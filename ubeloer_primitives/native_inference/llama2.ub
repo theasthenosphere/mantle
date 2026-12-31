@@ -736,8 +736,15 @@ pub fn infer_llama2_score_continuation(ids: &Vec<usize>, first_target: usize,
     let mut i: usize = 0;
     while i < ids.len() { if ids[i] >= vocab { return None; } i = i + 1; }
     let kv_dim: usize = (dim / cfg[3]) * cfg[4];
-    let cache_len: usize = layers * seq_len * kv_dim;
+    // The final ID is a target only. Allocate cache for the positions
+    // actually forwarded, using that length as the private layer stride.
+    let prefix_len: usize = ids.len() - 1;
+    let cache_len: usize = layers * prefix_len * kv_dim;
     if cache_len > 16777216 { return None; }
+    let mut compact_cfg: Vec<usize> = Vec::new();
+    i = 0;
+    while i < 8 { compact_cfg.push(cfg[i]); i = i + 1; }
+    compact_cfg[6] = prefix_len;
     let mut keys: Vec<f64> = Vec::new();
     let mut values: Vec<f64> = Vec::new();
     i = 0;
@@ -746,7 +753,7 @@ pub fn infer_llama2_score_continuation(ids: &Vec<usize>, first_target: usize,
     let mut pos: usize = 0;
     while pos + 1 < ids.len() {
         let project_logits: bool = pos + 1 >= first_target;
-        let logits = match llama2_forward_impl(ids[pos], pos, cfg, weights, &mut keys, &mut values, project_logits) {
+        let logits = match llama2_forward_impl(ids[pos], pos, &compact_cfg, weights, &mut keys, &mut values, project_logits) {
             Some(v) => v, None => { return None; },
         };
         if project_logits {
