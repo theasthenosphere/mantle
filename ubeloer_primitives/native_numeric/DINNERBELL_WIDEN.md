@@ -20,3 +20,10 @@ uses per-block digests, so it is not a proof of collision-free equality.
 The matching source snapshot is not bundled or identified by a verified Git
 revision. The currently available local checkout differs from the pinned hash.
 The portable oracle runs without that snapshot.
+
+For collision-free comparison of each compiled result, run
+`python3 tools/test_dinnerbell_widen_exact.py --compiler "$SEED"`.
+Add `--source /path/to/conversion_ops.c` to compare each result directly
+against the pinned C functions on the local ABI. Without the source, the
+checker uses the portable Python oracle. This checks 65536 inputs per format;
+it does not cover embedding lookup or GPU execution.
