@@ -322,6 +322,18 @@ pub fn chain_replay_headers_valid(records: &Vec<u8>, previous_height: u64,
     true
 }
 
+// Structural preflight for a proof whose endpoint metadata is already known.
+// This checks framing and exact height/time endpoints only. It cannot establish
+// ancestry or authenticate the records or either snapshot.
+pub fn chain_replay_endpoint_valid(records: &Vec<u8>, previous_height: u64,
+    previous_timestamp: u64, final_height: u64, final_timestamp: u64) -> bool {
+    if final_height <= previous_height || records.len() < 216 ||
+       records.len() > 216 * 64 || records.len() % 216 != 0 { return false; }
+    if final_height - previous_height != (records.len() / 216) as u64 { return false; }
+    if !chain_replay_headers_valid(records, previous_height, previous_timestamp) { return false; }
+    chain_read_u64(records, records.len() - 216 + 8) == final_timestamp
+}
+
 // Check account bounds and sender-key bindings before staging or verifying
 // signatures. The caller must authenticate the registry. This structural
 // check does not verify signatures, work, state, or ancestry.
@@ -1171,6 +1183,11 @@ pub fn chain_snapshot_adopt_fork_proven_supply_policy_ed25519(
        !chain_supply_matches(&ancestor_b, expected_supply) { return None; }
 
     if !identical {
+        // The current snapshot commits the endpoint. Reject an impossible
+        // proof span before signature, work and state-root verification.
+        if !chain_replay_endpoint_valid(current_records, base[0], base[1], tip[0], tip[1]) {
+            return None;
+        }
         let mut replay_b: Vec<u64> = Vec::new();
         let mut replay_n: Vec<u64> = Vec::new();
         let mut replay_head: [u32; 8] = [0u32; 8];
