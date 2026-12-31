@@ -13,14 +13,19 @@ contains the detailed syntax and operator behavior.
 
 ## Values and comparisons
 
-Scalar comparisons and string value comparisons are supported. User-defined
-enums compare discriminants only. Match explicitly to compare payloads.
+Scalar comparisons are supported. Strings compare by UTF-8 byte sequence,
+including lexicographic ordering. User-defined enums compare discriminants,
+including for ordering. Match explicitly to compare payloads.
+
 Option and Result comparisons and whole-array, tuple, vector and struct
-comparisons are unsupported. Compare individual fields or elements instead.
-The compiler rejects detected whole arrays, tuples, vectors and structs during
-lowering, including covered literals, function results and projections.
-Projected expressions and inferred types may not carry enough type
-information for this check, so this is not a complete type-safety guarantee.
+comparisons are unsupported. This applies to equality and ordering operators.
+Compare individual fields or elements instead. The native compiler rejects
+covered literals, locals, aliases, function results, references and projections.
+The fixed regression matrix checks both native `--check` and full compilation,
+with executable scalar, string and enum controls. It covers selected forms,
+including nested values and mismatched scalar types. Generic function
+instantiation and other untested type forms remain outside this bounded
+contract. This is not a general type-safety guarantee.
 
 ## Library behavior
 
