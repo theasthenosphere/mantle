@@ -1,0 +1,31 @@
+// Host lowering of ONNX Runtime CUDA IsAllFiniteMultiTensorImpl,
+// float32 scalar predicates and chunk reduction. Inputs are IEEE binary32 bits.
+fn classify(bits: u32, mode: i32) -> bool {
+    let exponent = bits & 0x7f800000;
+    let fraction = bits & 0x007fffff;
+    if mode == 1 { return !(exponent == 0x7f800000 && fraction == 0); }
+    if mode == 2 { return !(exponent == 0x7f800000 && fraction != 0); }
+    exponent != 0x7f800000
+}
+fn main() -> i32 {
+    let mut k: usize = 0;
+    while k < 16 {
+        let mut b: u32 = 0;
+        if k == 0 { b = 0; }
+        if k == 1 { b = 0x80000000; }
+        if k == 2 { b = 0x7f800000; }
+        if k == 3 { b = 0xff800000; }
+        if k == 4 { b = 0x7fc00001; }
+        if k == 5 { b = 0x7f800001; }
+        if k == 6 { b = 1; }
+        if k == 7 { b = 0x7f7fffff; }
+        if k >= 8 { b = ((k as i64)*2654435761 % 4294967296) as u32; }
+        let mut m: i32 = 0;
+        while m < 3 {
+            println!("{} {} {}", b as i64, m, classify(b,m) as i32);
+            m += 1;
+        }
+        k += 1;
+    }
+    0
+}
