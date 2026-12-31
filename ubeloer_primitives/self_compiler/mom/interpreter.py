@@ -1408,7 +1408,7 @@ class MicroopInterpreter:
                     or not 0 <= ops[0].value.idx <= 20 or ops[0].value.idx == 4):
                 raise MicroopRuntimeError("CALL_INDIRECT requires a non-RSP GPR")
             address = self._read_gpr(ops[0].value)
-            if len(self._indirect_addrs) > 32 or sum(
+            if len(self._indirect_addrs) > 128 or sum(
                     m.kind is MicroopKind.CALL_INDIRECT for m in fn.microops) > 64:
                 raise MicroopRuntimeError("indirect dispatch exceeds bounded function/site limit")
             if address not in self._indirect_addrs:

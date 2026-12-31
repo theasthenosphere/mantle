@@ -2316,8 +2316,9 @@ def _encode_function(
             if src == 4:
                 raise MaterializeError(f"{fn.name}@{mop_idx}: CALL_INDIRECT cannot use RSP")
             targets = tuple(fn_ids_to_name.values()) if indirect_targets is None else indirect_targets
-            if (len(targets) > 32 or len(set(targets)) != len(targets)
-                    or not set(targets).issubset(fn_ids_to_name.values()) or sum(
+            target_set = set(targets)
+            if (len(targets) > 128 or len(set(targets)) != len(targets)
+                    or tuple(name for name in fn_ids_to_name.values() if name in target_set) != targets or sum(
                     m.kind is MicroopKind.CALL_INDIRECT for m in fn.microops) > 64):
                 raise MaterializeError(f"{fn.name}@{mop_idx}: indirect dispatch exceeds bounded function/site limit")
             if not targets:
@@ -2334,7 +2335,15 @@ def _encode_function(
             else:
                 _emit_mov_r64_r64(buf, 10, src)
             done_fixups: List[int] = []
-            for target in targets:
+
+            def emit_dispatch(lo: int, hi: int) -> None:
+                # Function entries are laid out in declaration order. Search
+                # their addresses with unsigned comparisons and direct calls.
+                if lo == hi:
+                    buf.extend((0x0F, 0x0B))  # unknown target
+                    return
+                mid = (lo + hi) // 2
+                target = targets[mid]
                 buf.extend((0x4C, 0x8D, 0x1D))  # lea r11,[rip+target]
                 call_fixups.append((len(buf), target))
                 buf.extend(b"\x00" * 4)
@@ -2351,7 +2360,21 @@ def _encode_function(
                 done_fixups.append(len(buf))
                 buf.extend(b"\x00" * 4)
                 struct.pack_into("<i", buf, next_fix, len(buf) - (next_fix + 4))
-            buf.extend((0x0F, 0x0B))  # ud2: not a declared function
+                if lo < mid and mid + 1 < hi:
+                    buf.extend((0x0F, 0x82))  # jb lower half
+                    left_fix = len(buf)
+                    buf.extend(b"\x00" * 4)
+                    emit_dispatch(mid + 1, hi)
+                    struct.pack_into("<i", buf, left_fix, len(buf) - (left_fix + 4))
+                    emit_dispatch(lo, mid)
+                elif lo < mid:
+                    emit_dispatch(lo, mid)
+                elif mid + 1 < hi:
+                    emit_dispatch(mid + 1, hi)
+                else:
+                    buf.extend((0x0F, 0x0B))  # unknown target
+
+            emit_dispatch(0, len(targets))
             for pos in done_fixups:
                 struct.pack_into("<i", buf, pos, len(buf) - (pos + 4))
             continue

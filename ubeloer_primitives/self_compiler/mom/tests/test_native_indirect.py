@@ -31,6 +31,22 @@ def crate(main, *others):
 
 class NativeIndirectTests(unittest.TestCase):
     @unittest.skipUnless(platform.machine() == "x86_64", "requires x86-64")
+    def test_balanced_dispatch_at_target_limit(self):
+        leaves = [MicroopFn(name=f"f{i}", microops=[
+            Microop(K.LOAD_IMM, [g(0), O.imm(i)]), Microop(K.RET, []),
+        ]) for i in range(128)]
+        materialize = [Microop(K.LEA_SYM, [g(16), O.sym_ref(fn.name)]) for fn in leaves]
+        for index in (0, 1, 31, 63, 64, 126, 127):
+            main = MicroopFn(name="main", microops=[
+                *materialize, Microop(K.LEA_SYM, [g(16), O.sym_ref(f"f{index}")]),
+                Microop(K.CALL_INDIRECT, [g(16)]), Microop(K.RET, []),
+            ])
+            c = crate(main, *leaves)
+            with self.subTest(index=index):
+                self.assertEqual(MicroopInterpreter().run(c, "main", []), index)
+                self.assertEqual(_run_materialized_native(c, "main", []), index)
+
+    @unittest.skipUnless(platform.machine() == "x86_64", "requires x86-64")
     def test_many_untaken_functions_do_not_expand_dispatch(self):
         main = MicroopFn(name="main", microops=[
             Microop(K.LEA_SYM, [g(16), O.sym_ref("leaf")]),
@@ -46,13 +62,13 @@ class NativeIndirectTests(unittest.TestCase):
         self.assertEqual(_run_materialized_native(c, "main", []), 42)
 
     def test_address_taken_limit_and_shadowing(self):
-        leaves = [MicroopFn(name=f"f{i}", microops=[Microop(K.RET, [])]) for i in range(33)]
+        leaves = [MicroopFn(name=f"f{i}", microops=[Microop(K.RET, [])]) for i in range(129)]
         main = MicroopFn(name="main", microops=[
             *(Microop(K.LEA_SYM, [g(16), O.sym_ref(fn.name)]) for fn in leaves),
             Microop(K.CALL_INDIRECT, [g(16)]), Microop(K.RET, []),
         ])
-        self.assertEqual(len(address_taken_functions([main, *leaves], {})), 33)
-        self.assertEqual(len(address_taken_functions([main, *leaves], {"f0"})), 32)
+        self.assertEqual(len(address_taken_functions([main, *leaves], {})), 129)
+        self.assertEqual(len(address_taken_functions([main, *leaves], {"f0"})), 128)
         c = crate(main, *leaves)
         with self.assertRaisesRegex(MaterializeError, "bounded"):
             materialize_crate_to_elf64(c, "main", [])
@@ -81,7 +97,7 @@ class NativeIndirectTests(unittest.TestCase):
             MicroopInterpreter().run(crate(fn), "f", [123])
         for layout in (_LINUX_LAYOUT, _MANTLEOS_LAYOUT):
             with self.assertRaises(MaterializeError):
-                _encode_function(fn, {i: str(i) for i in range(33)}, layout)
+                _encode_function(fn, {i: str(i) for i in range(129)}, layout)
 
     @unittest.skipUnless(platform.machine() == "x86_64", "requires x86-64")
     def test_real_call_indirect_lowering_and_multiple_targets(self):
@@ -161,3 +177,26 @@ class NativeIndirectTests(unittest.TestCase):
             proc = subprocess.run([str(binary)], capture_output=True, preexec_fn=disable_core, timeout=10)
         self.assertEqual(proc.returncode, -signal.SIGILL)
         self.assertEqual(proc.stdout, b"")
+
+    @unittest.skipUnless(platform.system() == "Linux" and platform.machine() == "x86_64",
+                         "requires Linux x86-64")
+    def test_unknown_target_traps_on_both_sides_of_search_tree(self):
+        import resource
+
+        leaves = [MicroopFn(name=f"f{i}", microops=[Microop(K.RET, [])]) for i in range(7)]
+        main = MicroopFn(name="main", microops=[
+            *(Microop(K.LEA_SYM, [g(16), O.sym_ref(fn.name)]) for fn in leaves),
+            Microop(K.CALL_INDIRECT, [g(7)]), Microop(K.RET, []),
+        ])
+        c = crate(main, *leaves)
+        def disable_core():
+            resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+        with tempfile.TemporaryDirectory() as tmp:
+            for address in (0, 0x7fffffffffffffff):
+                with self.subTest(address=address):
+                    binary = Path(tmp) / "probe"
+                    binary.write_bytes(materialize_crate_to_elf64(c, "main", [address]))
+                    binary.chmod(0o700)
+                    proc = subprocess.run([str(binary)], capture_output=True, preexec_fn=disable_core, timeout=10)
+                    self.assertEqual(proc.returncode, -signal.SIGILL)
+                    self.assertEqual(proc.stdout, b"")
