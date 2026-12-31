@@ -11,7 +11,7 @@ All 31 original runnable modules reproduced their declared expected outcomes in 
 | [cuda-prefix-scan-host](experiments/cuda-prefix-scan-host/manifest.json) | 2,979,840 | Expected outcome reproduced |
 | [cuda-tiled-matmul-host](experiments/cuda-tiled-matmul-host/manifest.json) | 113,016 | Expected outcome reproduced |
 | [cuda-tiled-transpose-host](experiments/cuda-tiled-transpose-host/manifest.json) | 437,040 | Expected outcome reproduced |
-| [elf-strip-debug](experiments/elf-strip-debug/manifest.json) | 6 (latest replay) | Expected outcome reproduced |
+| [elf-strip-debug](experiments/elf-strip-debug/manifest.json) | 9 (latest replay) | Expected outcome reproduced |
 | [fzf-v1-native-differential](experiments/fzf-v1-native-differential/manifest.json) | 2,304 | Expected outcome reproduced |
 | [inih-native-differential](experiments/inih-native-differential/manifest.json) | 3,800 | Expected outcome reproduced |
 | [jsmn-native-differential](experiments/jsmn-native-differential/manifest.json) | 2,184 | Expected outcome reproduced |
@@ -58,3 +58,5 @@ The new [native -O3 comparison](experiments/native-o3-compiler-comparison/REPORT
 | [onnx-isfinite-host](experiments/onnx-isfinite-host/manifest.json) | 48 | Expected outcome reproduced |
 
 The latest ELF strip replay compares three inputs in both debug and full-symbol stripping modes. The fixture shrank from 21,296 to 16,032 and 14,520 bytes respectively. This is size evidence for one host fixture.
+
+The latest ELF strip replay also checks opt-in section removal. The fixture shrank to 12,664 bytes. Section inspecting tools require section headers.

@@ -74,6 +74,20 @@ class StripTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'file-backed executable'):
             elf.parse(bytes(changed))
 
+    def test_sectionless_rejects_overlapping_program_header_table(self):
+        # A malformed image with a program header inside the terminal
+        # section table must not be truncated into a broken executable.
+        data = bytearray(320)
+        ident = b'\x7fELF\x02\x01\x01' + bytes(9)
+        elf.EH.pack_into(data, 0, ident, 2, 62, 1, 0x400000, 192, 128,
+                         0, 64, 56, 1, 64, 3, 2)
+        data[96:99] = b'\0x\0'
+        elf.SH.pack_into(data, 256, 0, 3, 0, 0, 96, 3, 0, 0, 1, 0)
+        elf.PH.pack_into(data, 192, 1, 5, 0, 0x400000, 0, 64, 64, 1)
+        self.assertEqual(len(elf.parse(bytes(data))['segments']), 1)
+        with self.assertRaisesRegex(ValueError, 'program header table overlaps'):
+            elf.remove_section_headers(bytes(data))
+
     def test_reject_changed_load_bytes(self):
         original = self.exe.read_bytes()
         parsed = elf.parse(original)
@@ -132,9 +146,41 @@ class StripTests(unittest.TestCase):
         types = elf.parse(stripped.read_bytes())['section_types']
         self.assertNotIn(2, types)  # SHT_SYMTAB
         self.assertIn(11, types)  # SHT_DYNSYM
-        for binary in (original, debug, stripped):
+        sectionless = self.work / 'lookup.sectionless'
+        elf.optimize(original, sectionless, mode='sectionless')
+        for binary in (original, debug, stripped, sectionless):
             p = subprocess.run([str(binary)], capture_output=True, check=True)
             self.assertEqual((p.stdout, p.stderr), (b'42\n', b''))
+
+    def test_sectionless_executes_and_preserves_segments(self):
+        stripped, sectionless = (self.work / n for n in ('all-for-sectionless', 'sectionless'))
+        elf.optimize(self.exe, stripped, mode='strip-all')
+        report = elf.optimize(self.exe, sectionless, mode='sectionless')
+        original = stripped.read_bytes()
+        result = sectionless.read_bytes()
+        self.assertEqual(result, elf.remove_section_headers(original))
+        self.assertEqual(struct.unpack_from('<Q', result, 40)[0], 0)
+        self.assertEqual(struct.unpack_from('<HHH', result, 58), (0, 0, 0))
+        self.assertEqual(report['output_sections'], 0)
+        self.assertLess(len(result), len(original))
+        for binary in (self.exe, stripped, sectionless):
+            p = subprocess.run([str(binary), 'hello'], input=b'alpha\n', capture_output=True)
+            if binary == self.exe:
+                expected = (p.returncode, p.stdout, p.stderr)
+            else:
+                self.assertEqual((p.returncode, p.stdout, p.stderr), expected)
+
+    def test_section_removal_rejects_overlay_and_nonterminal_table(self):
+        stripped = self.work / 'all-for-overlay'
+        elf.optimize(self.exe, stripped, mode='strip-all')
+        with self.assertRaisesRegex(ValueError, 'end of file'):
+            elf.remove_section_headers(stripped.read_bytes() + b'overlay')
+        with self.assertRaisesRegex(ValueError, 'static symbol table'):
+            elf.remove_section_headers(self.exe.read_bytes())
+        overlay = self.work / 'overlay'
+        overlay.write_bytes(self.exe.read_bytes() + b'overlay')
+        with self.assertRaisesRegex(ValueError, 'end of file'):
+            elf.optimize(overlay, self.work / 'overlay-out', mode='sectionless')
 
     def test_strip_all_rejects_debug_only_tool(self):
         real_run = subprocess.run

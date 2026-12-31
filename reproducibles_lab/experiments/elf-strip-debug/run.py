@@ -27,10 +27,14 @@ def exercise(work):
     all_cli = [sys.executable, str(ROOT / 'tools/elf_strip.py'), str(original),
                str(all_binary), '--mode', 'strip-all']
     all_metrics = json.loads(run(all_cli).stdout)
+    sectionless = work / 'fixture.sectionless'
+    sectionless_cli = [sys.executable, str(ROOT / 'tools/elf_strip.py'), str(original),
+                       str(sectionless), '--mode', 'sectionless']
+    sectionless_metrics = json.loads(run(sectionless_cli).stdout)
     cases = []
     for args, data in [([], b''), (['hello'], b'alpha\n'), (['two', 'fail'], b'beta\n')]:
         observations = []
-        for binary in (original, stripped, all_binary):
+        for binary in (original, stripped, all_binary, sectionless):
             p = subprocess.run([str(binary), *args], input=data, capture_output=True, timeout=5)
             observations.append((p.returncode, p.stdout, p.stderr))
         if not all(observations[0] == observation for observation in observations[1:]):
@@ -42,10 +46,14 @@ def exercise(work):
         raise AssertionError('debug fixture did not shrink')
     if all_metrics['output_bytes'] >= metrics['output_bytes']:
         raise AssertionError('strip-all fixture did not shrink beyond debug stripping')
-    return dict(status='pass', metrics=metrics, all_metrics=all_metrics, cases=cases,
+    if sectionless_metrics['output_bytes'] >= all_metrics['output_bytes']:
+        raise AssertionError('sectionless fixture did not shrink beyond strip-all')
+    return dict(status='pass', metrics=metrics, all_metrics=all_metrics,
+                sectionless_metrics=sectionless_metrics, cases=cases,
                 gcc=run(['gcc', '--version']).stdout.decode().splitlines()[0],
                 objcopy=run(['objcopy', '--version']).stdout.decode().splitlines()[0],
-                build_argv=build, strip_argv=cli, strip_all_argv=all_cli)
+                build_argv=build, strip_argv=cli, strip_all_argv=all_cli,
+                sectionless_argv=sectionless_cli)
 
 
 def main():
@@ -55,8 +63,9 @@ def main():
     args = ap.parse_args()
     with tempfile.TemporaryDirectory(dir=args.work) as tmp:
         result = exercise(Path(tmp))
-    receipt = dict(status="pass", checks=2 * len(result["cases"]),
+    receipt = dict(status="pass", checks=3 * len(result["cases"]),
                    metrics=result["metrics"], all_metrics=result["all_metrics"],
+                   sectionless_metrics=result["sectionless_metrics"],
                    cases=result["cases"], gcc=result["gcc"], objcopy=result["objcopy"])
     args.receipt.write_text(json.dumps(receipt, indent=2) + "\n")
     print(json.dumps(receipt, sort_keys=True))

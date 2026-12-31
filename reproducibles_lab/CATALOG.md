@@ -6,9 +6,9 @@ Generated from module manifests. Run `python3 lab.py render` to refresh.
 
 ### [Guarded ELF debug stripping](experiments/elf-strip-debug/manifest.json) — runnable
 
-Three host executions agree after debug stripping and the fixture shrinks.
+Host executions agree after debug stripping, full symbol stripping and section removal, with decreasing fixture size.
 
-**Expected:** Three execution comparisons with a smaller debug fixture.
+**Expected:** Three input comparisons across three stripping modes, with smaller outputs.
 
 **Limits:** One host fixture only; no runtime speedup or general binary compatibility claim.
 

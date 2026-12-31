@@ -75,7 +75,7 @@ def parse(data: bytes) -> dict:
 def image_bytes(data: bytes, off: int, size: int) -> bytes:
     # Section table location/count/name index may change when debug sections go.
     result = bytearray(span(data, off, size))
-    for start, end in ((40, 48), (60, 64)):
+    for start, end in ((40, 48), (58, 64)):
         lo, hi = max(start, off), min(end, off + size)
         if lo < hi:
             result[lo - off:hi - off] = bytes(hi - lo)
@@ -92,15 +92,54 @@ def verify(before: bytes, after: bytes) -> None:
                 raise ValueError('program segment bytes changed')
 
 
+def remove_section_headers(data: bytes) -> bytes:
+    """Remove a verified, terminal section table from an already stripped image."""
+    parsed = parse(data)
+    if 2 in parsed['section_types']:
+        raise ValueError('static symbol table remains before section removal')
+    shoff = struct.unpack_from('<Q', data, 40)[0]
+    phoff = struct.unpack_from('<Q', data, 32)[0]
+    phnum = struct.unpack_from('<H', data, 56)[0]
+    shnum = struct.unpack_from('<H', data, 60)[0]
+    if shoff + shnum * SH.size != len(data):
+        raise ValueError('section table must be at end of file')
+    if phoff + phnum * PH.size > shoff:
+        raise ValueError('program header table overlaps section table')
+    for ptype, _, off, _, _, filesz, _, _ in parsed['segments']:
+        if ptype and filesz and off + filesz > shoff:
+            raise ValueError('program segment overlaps section table')
+    for i in range(shnum):
+        _, typ, _, _, off, size, _, _, _, _ = SH.unpack_from(data, shoff + i * SH.size)
+        if typ != 8 and size and off + size > shoff:
+            raise ValueError('section overlaps section table')
+    result = bytearray(data[:shoff])
+    struct.pack_into('<Q', result, 40, 0)
+    struct.pack_into('<HHH', result, 58, 0, 0, 0)
+    result = bytes(result)
+    for ptype, _, off, _, _, filesz, _, _ in parsed['segments']:
+        if ptype and filesz and image_bytes(data, off, filesz) != image_bytes(result, off, filesz):
+            raise ValueError('section removal changed program segment bytes')
+    return result
+
+
 def optimize(source: Path, output: Path, objcopy: str = 'objcopy', *,
              mode: str = 'strip-debug') -> dict:
-    if mode not in ('strip-debug', 'strip-all'):
+    if mode not in ('strip-debug', 'strip-all', 'sectionless'):
         raise ValueError('unsupported strip mode')
     info = source.stat()
     if not stat.S_ISREG(info.st_mode) or info.st_mode & (stat.S_ISUID | stat.S_ISGID):
         raise ValueError('input must be a regular file without set-ID bits')
     before = source.read_bytes()
     parsed = parse(before)
+    if mode == 'sectionless':
+        shoff = struct.unpack_from('<Q', before, 40)[0]
+        phoff = struct.unpack_from('<Q', before, 32)[0]
+        phnum = struct.unpack_from('<H', before, 56)[0]
+        shnum = struct.unpack_from('<H', before, 60)[0]
+        if shoff + shnum * SH.size != len(before):
+            raise ValueError('input section table must be at end of file')
+        if phoff + phnum * PH.size > shoff:
+            raise ValueError('input program header table overlaps section table')
     if output.exists() or output.is_symlink():
         raise ValueError('output already exists')
     tool = shutil.which(objcopy)
@@ -110,7 +149,7 @@ def optimize(source: Path, output: Path, objcopy: str = 'objcopy', *,
     with tempfile.TemporaryDirectory(dir=output.parent) as tmp:
         snapshot, result = Path(tmp) / 'input', Path(tmp) / 'output'
         snapshot.write_bytes(before)
-        proc = subprocess.run([tool, '--' + mode, str(snapshot), str(result)],
+        proc = subprocess.run([tool, '--' + ('strip-all' if mode == 'sectionless' else mode), str(snapshot), str(result)],
                               capture_output=True, timeout=120, check=False)
         if proc.returncode:
             raise ValueError('objcopy failed: ' + proc.stderr.decode(errors='replace').strip())
@@ -120,16 +159,19 @@ def optimize(source: Path, output: Path, objcopy: str = 'objcopy', *,
         remaining = parsed_after['names']
         if any(n.startswith(('.debug', '.zdebug', '.stab')) or n == '.gdb_index' for n in remaining):
             raise ValueError('debug sections remain after stripping')
-        if mode == 'strip-all' and 2 in parsed_after['section_types']:  # SHT_SYMTAB
+        if mode in ('strip-all', 'sectionless') and 2 in parsed_after['section_types']:  # SHT_SYMTAB
             raise ValueError('static symbol table remains after stripping')
         if len(after) > len(before):
             raise ValueError('stripping increased file size')
+        if mode == 'sectionless':
+            after = remove_section_headers(after)
+            result.write_bytes(after)
         result.chmod(stat.S_IMODE(info.st_mode) & 0o777)
         os.link(result, output)  # Atomic creation; never overwrite an existing path.
     return dict(input_bytes=len(before), output_bytes=len(after),
                 saved_bytes=len(before) - len(after), input_sha256=sha(before),
                 output_sha256=sha(after), input_sections=len(parsed['names']),
-                output_sections=len(parsed_after['names']), mode=mode,
+                output_sections=0 if mode == 'sectionless' else len(parsed_after['names']), mode=mode,
                 format='ELF64-LE-x86-64-ET_EXEC', verified=True)
 
 
@@ -138,7 +180,7 @@ def main() -> None:
     ap.add_argument('input', type=Path)
     ap.add_argument('output', type=Path)
     ap.add_argument('--objcopy', default='objcopy')
-    ap.add_argument('--mode', choices=('strip-debug', 'strip-all'), default='strip-debug')
+    ap.add_argument('--mode', choices=('strip-debug', 'strip-all', 'sectionless'), default='strip-debug')
     args = ap.parse_args()
     try:
         print(json.dumps(optimize(args.input, args.output, args.objcopy, mode=args.mode), sort_keys=True))

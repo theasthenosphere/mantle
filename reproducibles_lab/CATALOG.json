@@ -200,10 +200,10 @@
     "title": "Guarded ELF debug stripping",
     "category": "binary-optimization",
     "status": "runnable",
-    "claim": "Three host executions agree after debug stripping and the fixture shrinks.",
+    "claim": "Host executions agree after debug stripping, full symbol stripping and section removal, with decreasing fixture size.",
     "limits": "One host fixture only; no runtime speedup or general binary compatibility claim.",
-    "expected": "Three execution comparisons with a smaller debug fixture.",
-    "expected_checks": 3,
+    "expected": "Three input comparisons across three stripping modes, with smaller outputs.",
+    "expected_checks": 9,
     "dependencies": [
       "python3",
       "git",

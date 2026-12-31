@@ -7,10 +7,16 @@ ordinary symbols by default and does not change compiler defaults.
 The separate `--mode strip-all` option also removes the static symbol table.
 It retains the same segment checks and rejects output containing a static
 symbol table. Dynamic symbols needed by the loader must remain in the image.
+The opt-in `--mode sectionless` removes the terminal section header table
+after full symbol stripping. It requires the section table to be disjoint from
+program headers and segment data. Programs or tools that inspect section
+headers may be incompatible. Sectionless outputs cannot be processed again by
+this tool. The default remains `strip-debug`.
 
 ```sh
 python3 tools/elf_strip.py ./app ./app.stripped
 python3 tools/elf_strip.py ./app ./app.stripped-all --mode strip-all
+python3 tools/elf_strip.py ./app ./app.sectionless --mode sectionless
 python3 -m unittest discover -s reproducibles_lab/experiments/elf-strip-debug -v
 python3 reproducibles_lab/lab.py run elf-strip-debug --mantle /path/to/pinned/checkout
 ```
