@@ -3190,13 +3190,14 @@ def lift_function_bytes(
             if op2 == 0x05:
                 mops.append(Microop(MicroopKind.SYSCALL, []))
                 continue
-            # CRC32 r32/r64, r/m32/r/m64 (F2 0F 38 F1).
+            # CRC32 r32, r/m8 (F0) and r32/r64, r/m32/r/m64 (F1).
             # Keep the source intact until the accumulator is committed (including
             # when the destination participates in the source address).
             if op2 == 0x38 and has_f2:
-                if (pos >= n or code[pos] != 0xF1 or target is not Target.X86_64Linux
-                        or has_66 or has_f3 or has_lock or has_fs or has_gs):
+                if (pos >= n or code[pos] not in (0xF0, 0xF1) or target is not Target.X86_64Linux
+                        or n_f2 != 1 or has_66 or has_2e or has_f3 or has_lock or has_fs or has_gs):
                     raise ElfLiftError(f"{fn_name}+0x{insn_off:x}: unsupported CRC32 encoding")
+                crc_byte = code[pos] == 0xF0
                 pos += 1
                 if pos >= n:
                     raise ElfLiftError(f"{fn_name}+0x{insn_off:x}: truncated CRC32 ModRM")
@@ -3206,15 +3207,22 @@ def lift_function_bytes(
                 dst = _GPRS[reg_f | (rex_r << 3)]
                 src, acc, bit = _SCRATCH_VAL, _SCRATCH_TMP1, _SCRATCH_TMP2
                 if mod == 3:
-                    mops.append(Microop(MicroopKind.MOV_R, [Operand.reg(src), Operand.reg(_GPRS[rm | (rex_b << 3)])]))
+                    if crc_byte:
+                        src_reg, high = _decode_byte_reg(rm, has_rex, rex_b)
+                        _emit_read_byte_reg(mops, src, src_reg, high)
+                    else:
+                        mops.append(Microop(MicroopKind.MOV_R, [Operand.reg(src), Operand.reg(_GPRS[rm | (rex_b << 3)])]))
                 else:
                     base, index, scale, disp, pos = _decode_mem(pos, mod, rm, rex_b, rex_x, insn_off)
                     eff_base, eff_disp = _emit_mem_addr_begin(mops, base, index, scale, disp)
-                    mops.append(Microop(MicroopKind.LOAD_R, _load_mem_ops(src, eff_base, eff_disp, 8 if rex_w else 4)))
+                    if crc_byte:
+                        mops.append(Microop(MicroopKind.LOAD_BYTE_R, [Operand.reg(src), Operand.mem(eff_base, eff_disp)]))
+                    else:
+                        mops.append(Microop(MicroopKind.LOAD_R, _load_mem_ops(src, eff_base, eff_disp, 8 if rex_w else 4)))
                 mops.append(Microop(MicroopKind.MOV_R, [Operand.reg(acc), Operand.reg(dst)]))
                 mops.append(Microop(MicroopKind.AND_R, [Operand.reg(acc), Operand.imm(0xFFFFFFFF)]))
                 # Reflected Castagnoli polynomial, least significant bit first.
-                for _ in range(64 if rex_w else 32):
+                for _ in range(8 if crc_byte else 64 if rex_w else 32):
                     mops.append(Microop(MicroopKind.MOV_R, [Operand.reg(bit), Operand.reg(acc)]))
                     mops.append(Microop(MicroopKind.XOR_R, [Operand.reg(bit), Operand.reg(src)]))
                     mops.append(Microop(MicroopKind.AND_R, [Operand.reg(bit), Operand.imm(1)]))

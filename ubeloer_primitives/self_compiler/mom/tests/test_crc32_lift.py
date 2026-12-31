@@ -1,4 +1,4 @@
-"""Linux CRC32 dword/qword lift against a bitwise oracle and hardware."""
+"""Linux CRC32 byte/dword/qword lift against a bitwise oracle and hardware."""
 import ctypes
 from pathlib import Path
 import platform
@@ -27,7 +27,7 @@ def crc(seed, value, size):
 
 class Crc32LiftTests(unittest.TestCase):
     def test_reject(self):
-        for raw in ('f2 0f 38', 'f2 0f 38 f0 c1', 'f2 0f 38 f1',
+        for raw in ('f2 0f 38', 'f2 0f 38 f0', 'f2 f2 0f 38 f0 c1', 'f2 0f 38 f1',
                     '66 f2 0f 38 f1 c1', 'f3 0f 38 f1 c1',
                     'f0 f2 0f 38 f1 c1', '64 f2 0f 38 f1 c1'):
             with self.subTest(raw=raw), self.assertRaises(ElfLiftError):
@@ -39,6 +39,13 @@ class Crc32LiftTests(unittest.TestCase):
     @unittest.skipUnless(platform.machine() == 'x86_64' and shutil.which('gcc'), 'requires x86-64 gcc')
     def test_register_and_memory(self):
         bodies = {
+            'byte': 'mov %edi,%eax; crc32 %sil,%eax; ret',
+            'high': 'mov %rdi,%rax; crc32 %ah,%eax; ret',
+            'byte_mem': 'push %rsi; mov %edi,%eax; crc32b (%rsp),%eax; lea 8(%rsp),%rsp; ret',
+            'byte_rexw': 'mov %rdi,%rax; crc32 %sil,%rax; ret',
+            'byte_extended': 'mov %rdi,%r8; crc32 %sil,%r8d; mov %r8,%rax; ret',
+            'byte_alias': 'mov %rdi,%rax; crc32 %al,%eax; ret',
+            'byte_flags': 'cmp %rsi,%rdi; crc32 %sil,%eax; setl %al; movzbl %al,%eax; ret',
             'reg32': 'mov %edi,%eax; crc32 %esi,%eax; ret',
             'reg64': 'mov %rdi,%rax; crc32 %rsi,%rax; ret',
             'mem32': 'push %rsi; mov %edi,%eax; crc32l (%rsp),%eax; lea 8(%rsp),%rsp; ret',
@@ -59,6 +66,16 @@ class Crc32LiftTests(unittest.TestCase):
             if flags.exists() and 'sse4_2' in flags.read_text().split():
                 subprocess.run(['gcc', '-shared', str(root/'f.S'), '-o', str(root/'f.so')], check=True)
                 lib = ctypes.CDLL(str(root/'f.so'))
+            for name in ('byte', 'byte_mem', 'byte_rexw', 'byte_extended', 'byte_alias', 'high'):
+                seed, value = 0xfedcba9876543210, 0x0123456789abcdef
+                source = seed >> 8 if name == 'high' else seed if name == 'byte_alias' else value
+                expected = crc(seed, source, 1)
+                self.assertEqual(_run_materialized_native(crate, name, [seed, value]), expected)
+                if lib:
+                    fn = getattr(lib, name)
+                    fn.argtypes = [ctypes.c_uint64, ctypes.c_uint64]
+                    fn.restype = ctypes.c_uint64
+                    self.assertEqual(fn(seed, value), expected)
             for name in ('reg32', 'reg64', 'mem32', 'mem64', 'alias'):
                 seed, value = 0xfedcba9876543210, 0x0123456789abcdef
                 expected = crc(seed, seed if name == 'alias' else value,
@@ -73,6 +90,10 @@ class Crc32LiftTests(unittest.TestCase):
             cases += [(rng.getrandbits(64), rng.getrandbits(64)) for _ in range(25)]
             for seed, value in cases:
                 for name, expected in (
+                    ('byte', crc(seed, value, 1)), ('byte_mem', crc(seed, value, 1)),
+                    ('byte_rexw', crc(seed, value, 1)), ('byte_extended', crc(seed, value, 1)),
+                    ('high', crc(seed, seed >> 8, 1)), ('byte_alias', crc(seed, seed, 1)),
+                    ('byte_flags', int(ctypes.c_int64(seed).value < ctypes.c_int64(value).value)),
                     ('reg32', crc(seed, value, 4)), ('reg64', crc(seed, value, 8)),
                     ('mem32', crc(seed, value, 4)), ('mem64', crc(seed, value, 8)),
                     ('alias', crc(seed, seed, 8)),
