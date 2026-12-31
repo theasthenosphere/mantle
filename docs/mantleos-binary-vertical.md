@@ -2329,3 +2329,24 @@ The native test compares every bounded input and selected invalid inputs
 against a Python oracle. Guest boots cover selected boundaries and invalid
 inputs. This is a scalar integer feature calculation with four inputs, not
 general tensor execution or a persistent inference service.
+
+### Mantle-compiled linear trend fit
+
+`tools/probe_mantleos_signal_trend_guest.py` compiles the Mantle
+`signal_trend4` function with the pinned Anvil seed and runs it in a
+dropped-in guest. It fits a least-squares line at times 0, 1, 2 and 3 to
+four integer samples in `[-3, 3]`. The result packs three integer fields
+into a 64-bit value, with slope times 10 plus 24 in the low byte, intercept
+times 20 plus 132 in the next two bytes, and squared residual sum times 400
+in the next two bytes. Invalid samples return 255.
+
+Run `python3 tools/probe_mantleos_signal_trend_guest.py --os-root <os>
+--kernel <kernel.elf> --out <new-dir>`. The probe checks pinned compiler
+and kernel hashes, executable symbol bounds, full serial result, low-32-bit
+exit, artifact hashes, fault-free resume and a fresh shell challenge. Use the
+separate pinned kernel builder for source-to-kernel reproduction.
+
+The host test checks all 2,401 bounded inputs against rational normal
+equations and selected invalid inputs. The guest covers selected cases.
+This is a fixed four-sample integer fit, with no general tensor runtime or
+persistent stream.

@@ -1,0 +1,16 @@
+// Fit y = intercept + slope*t at t = 0,1,2,3 for samples in [-3,3].
+// Return 255 for invalid input. Low byte is 10*slope + 24, next two
+// bytes are 20*intercept + 132, next two bytes are 400*sum(residual^2).
+pub fn signal_trend4(a: i64, b: i64, c: i64, d: i64) -> i64 {
+    if a < -3 || a > 3 || b < -3 || b > 3 ||
+       c < -3 || c > 3 || d < -3 || d > 3 { return 255; }
+    let slope10: i64 = -3*a - b + c + 3*d;
+    let intercept20: i64 = 5*(a+b+c+d) - 3*slope10;
+    let r0: i64 = 20*a - intercept20;
+    let r1: i64 = 20*b - intercept20 - 2*slope10;
+    let r2: i64 = 20*c - intercept20 - 4*slope10;
+    let r3: i64 = 20*d - intercept20 - 6*slope10;
+    let error400: i64 = r0*r0 + r1*r1 + r2*r2 + r3*r3;
+    slope10 + 24 + 256*(intercept20+132) + 16777216*error400
+}
+fn main() -> i32 { signal_trend4(1, -2, 3, 0) as i32 }
