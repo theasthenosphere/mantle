@@ -2422,7 +2422,11 @@ def _emit_linux_process_syscall(buf: bytearray, layout: _MaterializeLayout) -> N
     buf.extend((0x0F, 0x84))
     group_exit_fix = len(buf)
     buf.extend(b"\x00" * 4)
-    # Linux x86-64 writev (20), limited to four vectors and 512 total bytes.
+    # Linux readv (19) supports only empty vectors on stdin.
+    buf.extend((0x48, 0x83, 0xF8, 0x13, 0x0F, 0x84))
+    readv_fix = len(buf)
+    buf.extend(b"\x00" * 4)
+    # Linux x86-64 writev (20), limited to four vectors and 4096 total bytes.
     buf.extend((0x48, 0x83, 0xF8, 0x14, 0x0F, 0x84))
     writev_fix = len(buf)
     buf.extend(b"\x00" * 4)
@@ -2494,6 +2498,34 @@ def _emit_linux_process_syscall(buf: bytearray, layout: _MaterializeLayout) -> N
     buf.extend((0x31, 0xC0, 0xE9))  # xor eax,eax; jmp shared resume
     read_resume_fix = len(buf)
     buf.extend(b"\x00" * 4)
+    readv_at = len(buf)
+    buf.extend((0x48, 0x85, 0xFF))  # test rdi,rdi: stdin only
+    reject_if(0x85)
+    buf.extend((0x48, 0x83, 0xFA, 0x04))  # cmp rdx,4
+    reject_if(0x87)
+    buf.extend((0x48, 0x85, 0xD2, 0x0F, 0x84))  # empty list ignores table
+    readv_empty_fix = len(buf)
+    buf.extend(b"\x00" * 4)
+    buf.extend((0x48, 0x81, 0xFE))  # cmp rsi,user lower
+    buf.extend(struct.pack("<I", MANTLEOS_CODE_VADDR))
+    reject_if(0x82)
+    buf.extend((0x49, 0xBB))  # r11 = user upper - count * 16
+    buf.extend(struct.pack("<Q", MANTLEOS_STACK_TOP))
+    buf.extend((0x48, 0x89, 0xD0, 0x48, 0xC1, 0xE0, 0x04,
+                0x49, 0x29, 0xC3, 0x4C, 0x39, 0xDE))
+    reject_if(0x87)
+    buf.extend((0x49, 0x89, 0xF3, 0x48, 0x89, 0xD0))  # cursor, count
+    readv_loop = len(buf)
+    buf.extend((0x49, 0x83, 0x7B, 0x08, 0x00))  # cmp qword [r11+8],0
+    reject_if(0x85)  # nonempty reads are unsupported
+    buf.extend((0x49, 0x83, 0xC3, 0x10, 0x48, 0xFF, 0xC8, 0x0F, 0x85))
+    readv_loop_fix = len(buf)
+    buf.extend(b"\x00" * 4)
+    struct.pack_into("<i", buf, readv_loop_fix, readv_loop - (readv_loop_fix + 4))
+    readv_empty_at = len(buf)
+    buf.extend((0x31, 0xC0, 0xE9))  # xor eax,eax; shared resume
+    readv_resume_fix = len(buf)
+    buf.extend(b"\x00" * 4)
     chunk_at = len(buf)
     # Validate the entire range before emitting any 512-byte ABI writes.
     buf.extend((0x48, 0x81, 0xFA))  # cmp rdx,4096
@@ -2529,7 +2561,9 @@ def _emit_linux_process_syscall(buf: bytearray, layout: _MaterializeLayout) -> N
     chunk_resume_fix = len(buf)
     buf.extend(b"\x00" * 4)
     done_at = len(buf)
-    for pos, target in [(chunk_fix, chunk_at), (chunk_resume_fix, write_resume_at),
+    for pos, target in [(readv_fix, readv_at), (readv_empty_fix, readv_empty_at),
+                        (readv_resume_fix, write_resume_at),
+                        (chunk_fix, chunk_at), (chunk_resume_fix, write_resume_at),
                         (read_fix, read_empty_at), (read_resume_fix, write_resume_at),
                         (group_exit_fix, exit_at), (writev_fix, writev_at),
                         (writev_resume_fix, write_resume_at), (empty_write_fix, write_resume_at),

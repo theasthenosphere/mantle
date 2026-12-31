@@ -1946,3 +1946,23 @@ passed mixed-vector 1024- and 4096-byte writes, including an empty vector.
 It rejected a 4097-byte total and a second vector crossing the user-window
 limit before any payload. The existing writev guest probe also passed.
 Reports and logs are in `~/Workspace/scratch/2026-12-30_codex_os_r24/`.
+
+### Empty stdin readv
+
+The Linux process adapter supports readv on descriptor 0 for up to four
+zero-length vectors. A zero vector count ignores the table pointer. A
+nonempty table must fit the user window and every vector length must be
+zero. Buffer pointers are ignored for zero-length entries. Unsupported
+requests trap without performing kernel input.
+
+Run `tools/probe_mantleos_readv_empty_guest.py --os-root <os> --kernel
+<kernel.elf> --out <new-dir>` with clang. On 2026-12-30 the scratch-corrected
+public-seed kernel
+`c52fbda1bab8003bcf389c41bc85ca051fff732f8a205a4beef6fa51959ab713`
+passed two positive QEMU/KVM boots and four expected adapter-trap boots
+for nonzero length, excess count, crossing table range and wrong descriptor.
+The existing empty-read probe also passed. Reports and logs are in
+`~/Workspace/scratch/2026-12-30_codex_os_r25/`.
+
+This path does not provide nonempty stdin reads or validate page mappings
+independently of the user-window range check.
