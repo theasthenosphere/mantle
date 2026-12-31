@@ -8,6 +8,7 @@ fi
 case "${1:-}" in
   inventory)
     python3 tools/test_corpus_inventory.py
+    python3 -m unittest tools.test_anvil_check
     python3 tools/test_proof_parallel.py
     python3 mantle_primitives/self_compiler/bootstrap/tests/selfhost_corpus/check_inventory.py --require-git-tracked
     python3 tools/check_native_surface_inventory.py
