@@ -186,6 +186,21 @@ class StripTests(unittest.TestCase):
             else:
                 self.assertEqual(observation, expected)
 
+    def test_named_native_output_matches_compact_sectionless(self):
+        compact, native = (self.work / n for n in ('compact-api', 'native-api'))
+        direct = elf.optimize(self.exe, compact, mode='compact-sectionless')
+        named = elf.optimize_native_output(self.exe, native)
+        self.assertEqual(named['mode'], 'compact-sectionless')
+        self.assertEqual(named['output_bytes'], direct['output_bytes'])
+        self.assertEqual(native.read_bytes(), compact.read_bytes())
+        self.assertEqual(named['output_sha256'], direct['output_sha256'])
+        original = self.exe.read_bytes()
+        parsed = elf.parse(original)
+        for typ, _, off, _, _, size, _, _ in parsed['segments']:
+            if typ and size:
+                self.assertEqual(elf.image_bytes(original, off, size),
+                                 elf.image_bytes(native.read_bytes(), off, size))
+
     def test_compaction_rejects_unclassified_tail(self):
         stripped = self.work / 'all-for-compact'
         elf.optimize(self.exe, stripped, mode='strip-all')

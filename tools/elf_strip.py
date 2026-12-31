@@ -209,6 +209,18 @@ def optimize(source: Path, output: Path, objcopy: str = 'objcopy', *,
                 format='ELF64-LE-x86-64-ET_EXEC', verified=True)
 
 
+def optimize_native_output(source: Path, output: Path, objcopy: str = 'objcopy') -> dict:
+    """Produce the smallest guarded native image supported by this tool.
+
+    Native launchers must not select a merely debug-stripped image by accident:
+    sectionless compaction removes metadata outside the load image while
+    ``optimize`` verifies every file-backed program segment before publishing.
+    Keep this as a named, fail-closed entry point rather than duplicating the
+    mode string at call sites.
+    """
+    return optimize(source, output, objcopy, mode='compact-sectionless')
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument('input', type=Path)
