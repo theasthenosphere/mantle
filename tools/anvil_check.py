@@ -813,7 +813,7 @@ def check_sources(
                 subprocess.run(
                     [
                         sys.executable,
-                        str(ROOT / "ubeloer_primitives/self_compiler/tools/bundle_sources.py"),
+                        str(ROOT / "mantle_primitives/self_compiler/tools/bundle_sources.py"),
                         str(bundle_out),
                         "--compact",
                     ],

@@ -40,7 +40,7 @@ def main():
     parser.add_argument('--compiler', type=Path, required=True)
     parser.add_argument('--baseline', required=True, help='Git revision of the baseline file')
     args = parser.parse_args()
-    target = 'ubeloer_primitives/native_numeric/format_binary_interval.ub'
+    target = 'mantle_primitives/native_numeric/format_binary_interval.ub'
     old = subprocess.check_output(['git', '-C', str(ROOT), 'show', f'{args.baseline}:{target}'], text=True)
     new = (ROOT / target).read_text()
 

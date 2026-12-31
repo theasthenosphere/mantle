@@ -71,7 +71,7 @@ def main():
     parser.add_argument('--baseline', required=True, help='Git revision of the baseline file')
     parser.add_argument('--workload', choices=('narrow', 'binary64'), default='narrow')
     args = parser.parse_args()
-    target = 'ubeloer_primitives/native_numeric/format_candidate.ub'
+    target = 'mantle_primitives/native_numeric/format_candidate.ub'
     old = subprocess.check_output(['git', '-C', str(ROOT), 'show', f'{args.baseline}:{target}'], text=True)
     new = (ROOT / target).read_text()
 

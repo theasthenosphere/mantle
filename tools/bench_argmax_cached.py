@@ -46,7 +46,7 @@ def main():
     args = p.parse_args()
     if args.pairs < 2:
         p.error("at least two pairs required")
-    path = "ubeloer_primitives/native_inference/inference.ub"
+    path = "mantle_primitives/native_inference/inference.ub"
     old = subprocess.check_output(["git", "-C", str(ROOT), "show", f"{args.baseline}:{path}"], text=True)
     new = (ROOT / path).read_text()
     rng = random.Random(36)

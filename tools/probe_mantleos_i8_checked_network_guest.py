@@ -13,9 +13,9 @@ from tools.build_mantleos_pinned_kernel import COMPILER_SHA256, KERNEL_SHA256
 from tools.probe_mantleos_compiled_console_guest import digest
 from mantle_primitives.self_compiler.mom.elf_lifter import parse_elf64
 
-NATIVE = ROOT / "ubeloer_primitives/native_inference/inference.ub"
+NATIVE = ROOT / "mantle_primitives/native_inference/inference.ub"
 SOURCE = ROOT / "tools/fixtures/mantleos_i8_checked_network.ub"
-SEED = ROOT / "ubeloer_primitives/self_compiler/bootstrap/seeds/rc2.seed"
+SEED = ROOT / "mantle_primitives/self_compiler/bootstrap/seeds/rc2.seed"
 from tools.i8_checked_network_oracle import encode_blob, oracle, signed_word, words
 from tools.i8_packed_network_oracle import encode_features
 from tools.test_i8_checked_network import native_unit

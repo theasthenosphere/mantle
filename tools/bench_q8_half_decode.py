@@ -67,7 +67,7 @@ def main():
     parser.add_argument("--baseline", required=True)
     parser.add_argument("--workload", choices=("decode", "matvec", "quantized"), default="matvec")
     args = parser.parse_args()
-    target = "ubeloer_primitives/native_inference/q8_0.ub"
+    target = "mantle_primitives/native_inference/q8_0.ub"
     old = subprocess.check_output(["git", "-C", str(ROOT), "show", f"{args.baseline}:{target}"], text=True)
     new = (ROOT / target).read_text()
     all_source = "\n".join((ROOT / f).read_text() for f in MODULES["native_inference"])

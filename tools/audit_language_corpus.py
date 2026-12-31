@@ -10,7 +10,7 @@ import re
 from collections import Counter
 
 ROOT = Path(__file__).resolve().parents[1]
-CORPUS = ROOT / "ubeloer_primitives/self_compiler/bootstrap/tests/selfhost_corpus"
+CORPUS = ROOT / "mantle_primitives/self_compiler/bootstrap/tests/selfhost_corpus"
 
 # Feature, Rust-like pattern, Sigil pattern. An empty pattern means no mapping
 # has been defined for that surface. Shared library methods use the same regex.

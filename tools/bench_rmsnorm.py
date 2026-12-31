@@ -14,7 +14,7 @@ from build_native_modules import bundle
 
 ROOT = Path(__file__).resolve().parents[1]
 BASE = "da9c6fcce6983a7cfc23452eeb80d28ce8c81d12"
-SOURCE = "ubeloer_primitives/native_inference/llama2.ub"
+SOURCE = "mantle_primitives/native_inference/llama2.ub"
 
 
 def sha(data):

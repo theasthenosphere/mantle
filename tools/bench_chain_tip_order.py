@@ -38,7 +38,7 @@ def main():
     parser.add_argument("--baseline", required=True)
     parser.add_argument("--word", type=int, choices=range(8), default=7)
     args = parser.parse_args()
-    path = "ubeloer_primitives/native_chain/state.ub"
+    path = "mantle_primitives/native_chain/state.ub"
     old = subprocess.check_output(["git", "-C", str(ROOT), "show", f"{args.baseline}:{path}"], text=True)
     new = (ROOT / path).read_text()
     with tempfile.TemporaryDirectory(prefix="mantle-tip-bench-") as tmp:

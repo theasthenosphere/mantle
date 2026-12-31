@@ -13,7 +13,7 @@ from tools.build_mantleos_pinned_kernel import COMPILER_SHA256, KERNEL_SHA256
 from mantle_primitives.self_compiler.mom.elf_lifter import parse_elf64
 
 SOURCE = ROOT / "tools/fixtures/mantleos_fixed_dot.ub"
-SEED = ROOT / "ubeloer_primitives/self_compiler/bootstrap/seeds/rc2.seed"
+SEED = ROOT / "mantle_primitives/self_compiler/bootstrap/seeds/rc2.seed"
 CASES = ((1, 2, 3, 4), (2, 1, 0, 4))
 
 

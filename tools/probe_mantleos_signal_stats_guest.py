@@ -14,7 +14,7 @@ from tools.probe_mantleos_writev_guest import observed_chunks
 from mantle_primitives.self_compiler.mom.elf_lifter import parse_elf64
 
 SOURCE = ROOT / "tools/fixtures/mantleos_signal_stats.ub"
-SEED = ROOT / "ubeloer_primitives/self_compiler/bootstrap/seeds/rc2.seed"
+SEED = ROOT / "mantle_primitives/self_compiler/bootstrap/seeds/rc2.seed"
 # Include boundary values and out-of-range rejection.
 CASES = ((1, -2, 3, 0), (-3, -3, -3, -3), (3, 3, 3, 3),
          (-3, 3, -2, 2), (0, 0, 0, 0), (-4, 0, 0, 0), (0, 0, 0, 4))

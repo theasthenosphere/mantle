@@ -19,7 +19,7 @@ from test_mantleos_binary_vertical import validate_elf_admission
 from mantle_primitives.self_compiler.mom.elf_lifter import parse_elf64
 
 SOURCE = ROOT / "tools/fixtures/mantleos_chain_signed_guest.ub"
-SEED = ROOT / "ubeloer_primitives/self_compiler/bootstrap/seeds/rc2.seed"
+SEED = ROOT / "mantle_primitives/self_compiler/bootstrap/seeds/rc2.seed"
 SIGNING_SEED = bytes.fromhex("9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60")
 OTHER_SEED = bytes.fromhex("4ccd089b28ff96da9db6c346ec114e0f5b8a319f35aba624da8cf6ed4fb8a6fb")
 
@@ -135,7 +135,7 @@ def run(out, os_root, kernel):
                   ROOT / "tools/test_native_modules.py", ROOT / "tools/build_native_modules.py",
                   ROOT / "tools/test_mantleos_binary_vertical.py",
                   ROOT / "tools/build_mantleos_pinned_kernel.py",
-                  ROOT / "ubeloer_primitives/self_compiler/mom/elf_lifter.py"]
+                  ROOT / "mantle_primitives/self_compiler/mom/elf_lifter.py"]
         inputs += [ROOT / name for files in MODULES.values() for name in files]
         input_hashes = {str(p.relative_to(ROOT)): digest(p.read_bytes()) for p in inputs}
         report["source_sha256"] = input_hashes

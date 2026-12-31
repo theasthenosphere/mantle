@@ -63,7 +63,7 @@ def main():
     args = parser.parse_args()
     if args.pairs < 2:
         parser.error("pairs must be at least two")
-    path = "ubeloer_primitives/native_inference/inference.ub"
+    path = "mantle_primitives/native_inference/inference.ub"
     old = subprocess.check_output(["git", "-C", str(ROOT), "show", f"{args.baseline}:{path}"], text=True)
     new = (ROOT / path).read_text()
     module = "\n".join((ROOT / f).read_text() for f in MODULES["native_inference"])

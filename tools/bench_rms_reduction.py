@@ -44,7 +44,7 @@ def main():
     parser.add_argument("--compiler", required=True, type=Path)
     parser.add_argument("--baseline", required=True)
     args = parser.parse_args()
-    path = "ubeloer_primitives/native_inference/llama2.ub"
+    path = "mantle_primitives/native_inference/llama2.ub"
     old = subprocess.check_output(["git", "-C", str(ROOT), "show", f"{args.baseline}:{path}"], text=True)
     new = (ROOT / path).read_text()
     module = "\n".join((ROOT / f).read_text() for f in MODULES["native_inference"])

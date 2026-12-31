@@ -39,7 +39,7 @@ def main():
     parser.add_argument("--compiler", required=True, type=Path)
     parser.add_argument("--baseline", required=True)
     args = parser.parse_args()
-    path = "ubeloer_primitives/native_chain/state.ub"
+    path = "mantle_primitives/native_chain/state.ub"
     old = subprocess.check_output(["git", "-C", str(ROOT), "show", f"{args.baseline}:{path}"], text=True)
     new = (ROOT / path).read_text()
     with tempfile.TemporaryDirectory(prefix="mantle-digest-bench-") as tmp:

@@ -64,7 +64,7 @@ def main():
     args = p.parse_args()
     if args.pairs < 2 or args.repeat_multiplier < 1:
         p.error("at least two pairs and a positive repeat multiplier required")
-    path = "ubeloer_primitives/native_inference/inference.ub"
+    path = "mantle_primitives/native_inference/inference.ub"
     old = subprocess.check_output(["git", "-C", str(ROOT), "show", f"{args.baseline}:{path}"], text=True)
     new = (ROOT / path).read_text()
     names = re.findall(r"\bfn\s+(\w+)\s*\(", new)

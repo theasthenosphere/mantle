@@ -26,8 +26,8 @@ from tools.test_mantleos_binary_vertical import (
 )
 from mantle_primitives.self_compiler.mom.elf_lifter import parse_elf64
 
-SEED = ROOT / "ubeloer_primitives/self_compiler/bootstrap/seeds/rc2.seed"
-SOURCE = ROOT / "ubeloer_primitives/native_inference/inference.ub"
+SEED = ROOT / "mantle_primitives/self_compiler/bootstrap/seeds/rc2.seed"
+SOURCE = ROOT / "mantle_primitives/native_inference/inference.ub"
 ASM = ROOT / "tools/fixtures/mantleos_i8_file_loader.S"
 LINK = ROOT / "tools/fixtures/mantleos_i8_file_loader.ld"
 FEATURES = encode_features((1, -2, 3, 0))

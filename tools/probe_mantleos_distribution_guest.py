@@ -14,7 +14,7 @@ from tools.probe_mantleos_writev_guest import observed_chunks
 from mantle_primitives.self_compiler.mom.elf_lifter import parse_elf64
 
 SOURCE = ROOT / "tools/fixtures/mantleos_fixed_distribution.ub"
-SEED = ROOT / "ubeloer_primitives/self_compiler/bootstrap/seeds/rc2.seed"
+SEED = ROOT / "mantle_primitives/self_compiler/bootstrap/seeds/rc2.seed"
 # All features are in [-3, 3], so intermediate signed arithmetic cannot overflow.
 CASES = ((3, 0, 0, 0), (0, 1, 3, 0), (0, 0, 0, 3), (-1, -3, -3, -2))
 
