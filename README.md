@@ -10,10 +10,11 @@ GEODE is maintained separately.
 ## Names and compatibility
 
 Mantle is the language, Sigil is its syntax, and Anvil is its compiler.
-Existing `.ub` source files, internal UBELoER module paths, and the
-`ubeloer_compile.py` and `ubeloer_build.py` command names remain supported for
-compatibility. New projects can use the `.sigil` source extension and the
-`anvil_compile.py` and `anvil_build.py` command names.
+New projects can use the `.sigil` source extension and the
+`mantle_compile.py` and `mantle_build.py` commands. The `anvil_compile.py` and
+`anvil_build.py` commands are also supported. Existing `.ub` sources,
+UBELoER module paths, and `ubeloer_compile.py` and `ubeloer_build.py`
+entry points remain supported for compatibility.
 
 ## Bootstrap
 
@@ -32,7 +33,7 @@ On Linux x86-64, use the checksum-pinned compiler wrapper from the repository
 root. Set the output path to a writable location in your workspace.
 
 ```sh
-python3 tools/anvil_compile.py path/to/program.sigil -o path/to/program
+python3 tools/mantle_compile.py path/to/program.sigil -o path/to/program
 ```
 
 The wrapper checks the seed checksum, enforces the native source-size limit,
@@ -43,7 +44,7 @@ separately trusted compiler. This wrapper does not sandbox source or output.
 For build tools and editors, request a JSON result.
 
 ```sh
-python3 tools/anvil_compile.py path/to/program.sigil -o path/to/program --diagnostics-format json
+python3 tools/mantle_compile.py path/to/program.sigil -o path/to/program --diagnostics-format json
 ```
 
 The wrapper writes one JSON object to stdout with `schema_version` 1,
@@ -68,7 +69,7 @@ entry = "main.sigil"
 inputs = ["main.sigil"]
 ```
 
-Run `python3 tools/anvil_build.py path/to/build.toml -o path/to/new-release`.
+Run `python3 tools/mantle_build.py path/to/build.toml -o path/to/new-release`.
 The new directory contains `program` and a versioned `build.json` with
 input, compiler and artifact hashes. List all inputs used to create the entry
 source. Existing output directories are preserved. See the
