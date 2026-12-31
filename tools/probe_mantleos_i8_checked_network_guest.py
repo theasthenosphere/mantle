@@ -2,6 +2,7 @@
 """Run a checksummed packed signed-byte network in MantleOS."""
 import argparse
 import json
+import re
 from pathlib import Path
 import subprocess
 import sys
@@ -10,7 +11,6 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from tools.build_mantleos_pinned_kernel import COMPILER_SHA256, KERNEL_SHA256
 from tools.probe_mantleos_compiled_console_guest import digest
-from tools.probe_mantleos_writev_guest import observed_chunks
 from ubeloer_primitives.self_compiler.mom.elf_lifter import parse_elf64
 
 NATIVE = ROOT / "ubeloer_primitives/native_inference/inference.ub"
@@ -60,6 +60,19 @@ def check_extracted(path):
             raise ValueError("function outside executable text")
 
 
+def observed_payload(tail, payload):
+    # Keyboard interrupts and heartbeat dots can occur around the raw output.
+    # Neither is required, and neither is removed from the payload itself.
+    launch = b"\n> spawn\n"
+    if len(payload) != 8 or tail.count(launch) != 1:
+        return False
+    output, marker, rest = tail.split(launch, 1)[1].partition(b"SP E=")
+    if not marker or re.fullmatch(rb"[.!]*" + re.escape(payload) + rb"[.!]*", output) is None:
+        return False
+    flat = (marker + rest).replace(b".", b"").replace(b"!", b"")
+    return len(re.findall(rb"SP E=[0-9A-Fa-f]+ X=[0-9A-Fa-f]+ K=1", flat)) == 1
+
+
 def check_evidence(guest, run, kernel_hash, input_hash, values, expected):
     tail = (run / "serial.log").read_bytes()[guest["serial_before_offset"]:]
     return bool(guest["passed"] and guest["entry_ok"] and guest["kernel_resumed"]
@@ -73,7 +86,7 @@ def check_evidence(guest, run, kernel_hash, input_hash, values, expected):
                 and digest(run / "dropped-in.bin") == input_hash
                 and guest["artifact_sha256"] == digest(run / "dropped-in.elf")
                 and guest["sidecar_sha256"] == digest(run / "guest.side")
-                and observed_chunks(tail, (expected.to_bytes(8, "little"),)))
+                and observed_payload(tail, expected.to_bytes(8, "little")))
 
 
 def run(out, os_root, kernel):

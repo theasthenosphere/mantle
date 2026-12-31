@@ -42,7 +42,21 @@ def cases():
     return result
 
 
+def test_guest_framing():
+    from probe_mantleos_i8_checked_network_guest import observed_payload
+    payload = bytes.fromhex("4800db7f04400000")
+    launch = b"\n> spawn\n"
+    exit_line = b"SP E=04000110 X=7FDB0048 K=1\n"
+    assert observed_payload(launch + payload + exit_line, payload)
+    assert observed_payload(launch + b".!" + payload + b".." + exit_line, payload)
+    assert not observed_payload(payload + exit_line, payload)
+    assert not observed_payload(launch + payload[:-1] + exit_line, payload)
+    assert not observed_payload(launch + payload + b"extra" + exit_line, payload)
+    assert not observed_payload(launch + payload + exit_line + launch + payload + exit_line, payload)
+
+
 def main():
+    test_guest_framing()
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--compiler", type=Path, required=True)
     args = p.parse_args()
