@@ -10,8 +10,9 @@ GEODE is maintained separately.
 **Built for and by AI–human collaboration.** Mantle is developed through
 collaboration between people and AI agents. The language and its tooling are
 intended to support both human programmers and AI-assisted workflows. Humans
-review contributions and remain responsible for project decisions. External
-material requires license review and developer permission before inclusion.
+review contributions and remain responsible for project decisions. Before
+including external material, we review its license and ask the original author
+for permission to use their work in Mantle.
 
 ## Names and compatibility
 

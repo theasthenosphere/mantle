@@ -1,7 +1,7 @@
 # Adding a reproducible experiment
 
 External code, ports, fixtures, and oracles follow the repository's
-[license review and developer permission process](../CONTRIBUTING.md#external-repository-contributions)
+[license review and original-author permission process](../CONTRIBUTING.md#external-repository-contributions)
 before inclusion. Record the approved scope in the manifest provenance.
 
 Use `python3 lab.py new <stable-id> --title ... --category ...`. A module owns its files, inputs and oracle. No registry changes are needed. Keep prior pins and failures; add a new module for a different historical property, or introduce a versioned comparison instead of silently overwriting evidence.

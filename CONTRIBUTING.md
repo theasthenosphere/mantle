@@ -17,8 +17,9 @@ Before using material from another developer's repository, check the license
 at the exact revision and review its terms and notices. This includes code,
 ports, test fixtures, reference oracles, and assets.
 
-Then contact the developer through an appropriate channel and obtain their
-permission before including the material. Record the license, revision,
+Then we contact the original author of the external code through an
+appropriate channel and ask for permission to include their work in Mantle.
+Obtain that permission before inclusion and record the license, revision,
 permission scope, and required attribution in the contribution's provenance.
 If the license is unclear, permission is declined, or no response arrives,
 leave the material out. Use independently developed work where appropriate.
