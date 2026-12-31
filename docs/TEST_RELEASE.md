@@ -1,0 +1,63 @@
+# Experimental Mantle tester release
+
+Use reviewable PRs for changes, then choose a full commit SHA of green main.
+Do not package a moving branch name or an uncommitted local tree. The packager
+uses the exact Git tree at the selected commit and retains the original
+license, notices, language specification and reproducible labs.
+
+## Maintainer build
+On Linux x86-64 with Git, Python 3.11 and tar, from a checkout containing the
+reviewed commit:
+
+```sh
+COMMIT=$(git rev-parse HEAD)
+python3 tools/package_test_release.py --commit "$COMMIT" --output-dir ./test-release-out
+python3 tools/test_package_test_release.py
+```
+
+The new directory contains a deterministic `mantle-test-<commit>-linux-x86_64.tar.gz`
+and a separately distributable `SHA256SUMS`. The archive contains the precise
+tracked source tree under `source/`, a pinned executable Anvil seed, two
+relocatable launchers, trusted Sigil samples, `RELEASE.json`, a file checksum
+manifest and a smoke test. User worktree changes and Git metadata are excluded.
+No third-party source is imported by the packager. The released archive is
+content-addressed by its checksum; it is not a signature or proof of the
+publisher's identity. Preserve the upstream release's license files.
+
+## Tester walkthrough
+Download both release assets from the project's official release, place them
+together, check the expected archive checksum, and extract into a new directory:
+
+```sh
+sha256sum -c SHA256SUMS
+tar -xzf mantle-test-<commit>-linux-x86_64.tar.gz
+cd mantle-test-<commit>-linux-x86_64
+python3 smoke_test.py
+./anvil examples/hello.sigil -o hello
+./hello
+```
+
+No installation, root privileges, LLVM, GCC, assembler or linker are required
+to run these trusted native examples. Python 3.11+ and Linux x86-64 are
+required. WSL2 may work but is not independently validated by this smoke test.
+Do not execute untrusted programs; the compiler driver is not a sandbox.
+For deeper testing, see `source/README.md` and `source/reproducibles_lab/README.md`.
+
+## First release checklist
+- [ ] Select a reviewed, green, fixed commit; independent test receipts match it.
+- [ ] Generate the archive, verify checksum, and run the clean extraction smoke test.
+- [ ] Independently run release-contract, inventory, proof, and any claim-specific
+      corpus/lab gates that are needed for the release; disclose incomplete gates.
+- [ ] Inspect release archive and third-party notices. Confirm no private artifacts,
+      installer side effects, unrelated experimental weights, or local changes.
+- [ ] Create a GitHub tag at that exact commit, mark the release as a prerelease,
+      attach the archive and SHA256SUMS, publish only with owner approval.
+- [ ] Verify downloads and checksums from the public release.
+
+Suggested release wording: **Mantle experimental Linux x86-64 test preview**.
+This is a self-hosted native ELF compiler for trusted programs, not a production
+security guarantee, complete OS, or universal binary lifting system. Bare-metal,
+inference, cryptographic primitives and MOM experiments retain the documented
+bounds and independent test-receipt distinctions. No claim of GPU speed or
+arbitrary Linux/Windows application compatibility should be made from the
+packaging smoke test.
