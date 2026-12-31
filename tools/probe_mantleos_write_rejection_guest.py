@@ -39,7 +39,7 @@ length:
     syscall
     jmp fail
 descriptor:
-    mov $2,%edi
+    mov $3,%edi
     mov $1,%edx
     mov $1,%eax
     syscall
@@ -117,12 +117,12 @@ def adapter_traps(path: Path) -> list[tuple[int, int]]:
                 raise ValueError("unexpected syscall dispatch trap or exit")
             # Decode descriptor and length guards, then the optional zero-write
             # shortcut and the nonempty buffer range guards.
-            if (code[write:write + 4] != bytes.fromhex("48 83 ff 01")
-                    or code[write + 4:write + 6] != b"\x0f\x85"
-                    or code[write + 10:write + 17] != bytes.fromhex("48 81 fa 00 02 00 00")
-                    or code[write + 17:write + 19] != b"\x0f\x87"):
+            if (code[write:write + 10] != bytes.fromhex("48 83 ff 01 74 0a 48 83 ff 02")
+                    or code[write + 10:write + 12] != b"\x0f\x85"
+                    or code[write + 16:write + 23] != bytes.fromhex("48 81 fa 00 02 00 00")
+                    or code[write + 23:write + 25] != b"\x0f\x87"):
                 raise ValueError("unexpected write guards")
-            cursor = write + 23
+            cursor = write + 29
             empty_resume = None
             if code[cursor:cursor + 8] == bytes.fromhex("48 85 d2 75 07 31 c0 e9"):
                 empty_resume = cursor + 12 + struct.unpack_from("<i", code, cursor + 8)[0]
@@ -133,15 +133,19 @@ def adapter_traps(path: Path) -> list[tuple[int, int]]:
                         "49 bb 00 00 1f 04 00 00 00 00 49 29 d3 4c 39 de")
                     or code[cursor + 29:cursor + 31] != b"\x0f\x87"):
                 raise ValueError("unexpected write buffer guards")
-            if (code[cursor + 35:cursor + 42] != bytes.fromhex("b8 01 00 00 00 cd 80")
-                    or (empty_resume is not None and empty_resume != cursor + 42)):
+            io = cursor + 35
+            if (code[io:io + 4] != bytes.fromhex("48 89 3c 25")
+                    or code[io + 8:io + 20] != bytes.fromhex("bf 01 00 00 00 b8 01 00 00 00 cd 80")
+                    or code[io + 20:io + 24] != bytes.fromhex("48 8b 3c 25")
+                    or code[io + 4:io + 8] != code[io + 24:io + 28]
+                    or (empty_resume is not None and empty_resume != io + 28)):
                 raise ValueError("unexpected write resume target")
-            branch_ends = (write + 10, cursor + 13, cursor + 35)
+            branch_ends = (write + 16, cursor + 13, cursor + 35)
             targets = [end + struct.unpack_from("<i", code, end - 4)[0] for end in branch_ends]
             trap = targets[0]
             if len(set(targets)) != 1 or code[trap:trap + 2] != b"\x0f\x0b":
                 raise ValueError("write guards do not target the same trap")
-            chunk = write + 23 + struct.unpack_from("<i", code, write + 19)[0]
+            chunk = write + 29 + struct.unpack_from("<i", code, write + 25)[0]
             if (code[chunk:chunk + 7] != bytes.fromhex("48 81 fa 00 10 00 00")
                     or code[chunk + 7:chunk + 9] != b"\x0f\x87"
                     or code[chunk + 13:chunk + 20] != bytes.fromhex("48 81 fe 00 00 00 04")

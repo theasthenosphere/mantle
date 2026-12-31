@@ -1984,3 +1984,15 @@ with scratch-corrected public-seed kernel
 The probes cover nonzero EOF requests, invalid buffer pointers, the
 4096-byte boundary, aggregate overflow and expected adapter traps.
 Reports and logs are in `~/Workspace/scratch/2026-12-30_codex_os_r26/`.
+
+### Console stderr writes
+
+The MantleOS process profile routes Linux write descriptors 1 and 2 to the
+same kernel console. The adapter preserves the original descriptor in the
+returned syscall state. The two streams are inseparable in the serial log.
+The existing 4096-byte bound and full-range validation apply to both.
+
+The 2026-12-30 QEMU/KVM stderr probe passed 4-, 512-, 513- and 4096-byte
+writes and verified exact rejection traps for descriptor 3 and a crossing
+range. The write rejection probe also passed. Reports and logs are in
+`~/Workspace/scratch/2026-12-30_codex_os_r27/`.

@@ -2456,8 +2456,9 @@ def _emit_linux_process_syscall(buf: bytearray, layout: _MaterializeLayout) -> N
     buf.extend(b"\x00" * 4)
     buf.extend((0x0F, 0x0B))  # ud2
     write_at = len(buf)
-    # Only stdout, wholly inside the mapped user window.
-    buf.extend((0x48, 0x83, 0xFF, 0x01))  # cmp rdi,1
+    # stdout and stderr share the MantleOS console.
+    buf.extend((0x48, 0x83, 0xFF, 0x01, 0x74, 0x0A))  # cmp rdi,1; je accepted
+    buf.extend((0x48, 0x83, 0xFF, 0x02))  # cmp rdi,2
     reject_if(0x85)  # jne
     buf.extend((0x48, 0x81, 0xFA))
     buf.extend(struct.pack("<I", 512))  # cmp rdx,512
@@ -2477,7 +2478,10 @@ def _emit_linux_process_syscall(buf: bytearray, layout: _MaterializeLayout) -> N
     buf.extend(struct.pack("<Q", MANTLEOS_STACK_TOP))
     buf.extend((0x49, 0x29, 0xD3, 0x4C, 0x39, 0xDE))  # sub r11,rdx; cmp rsi,r11
     reject_if(0x87)  # ja
+    _emit_mov_abs32_store(buf, layout.scratch_base + 192, 7)  # save original fd
+    buf.extend((0xBF, 0x01, 0x00, 0x00, 0x00))  # kernel console fd 1
     buf.extend((0xB8, 0x01, 0x00, 0x00, 0x00, 0xCD, 0x80))
+    _emit_mov_abs32_load(buf, 7, layout.scratch_base + 192)
     write_resume_at = len(buf)
     _emit_restore_flags_with_layout(buf, layout)
     _emit_mov_abs32_load(buf, 11, layout.flags_slot_addr)  # R11 = incoming flags
@@ -2569,7 +2573,8 @@ def _emit_linux_process_syscall(buf: bytearray, layout: _MaterializeLayout) -> N
     buf.extend((0x4C, 0x89, 0xCA, 0x48, 0x81, 0xFA))  # mov rdx,r9; cmp rdx,512
     buf.extend(struct.pack("<I", 512))
     buf.extend((0x76, 0x05, 0xBA, 0x00, 0x02, 0x00, 0x00))  # jbe size_ready; mov edx,512
-    buf.extend((0x4C, 0x89, 0xC6, 0xB8, 0x01, 0x00, 0x00, 0x00, 0xCD, 0x80))
+    buf.extend((0x4C, 0x89, 0xC6, 0xBF, 0x01, 0x00, 0x00, 0x00,
+                0xB8, 0x01, 0x00, 0x00, 0x00, 0xCD, 0x80))
     buf.extend((0x48, 0x39, 0xD0))  # cmp rax,rdx
     reject_if(0x85)
     buf.extend((0x49, 0x01, 0xD0, 0x49, 0x29, 0xD1))  # cursor += size; remaining -= size

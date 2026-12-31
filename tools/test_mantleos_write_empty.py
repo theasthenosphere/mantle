@@ -27,6 +27,16 @@ class EmptyWriteTests(unittest.TestCase):
         self.assertIn(bytes.fromhex("48 83 ff 01"), body[:at])
         self.assertIn(bytes.fromhex("48 81 fa 00 02 00 00"), body[:at])
 
+    def test_console_descriptor_mapping_preserves_original(self):
+        body = bytearray()
+        _emit_linux_process_syscall(body, _MANTLEOS_LAYOUT)
+        at = body.index(bytes.fromhex("48 83 ff 01 74 0a 48 83 ff 02"))
+        self.assertEqual(body[at + 10:at + 12], bytes.fromhex("0f 85"))
+        io = body.index(bytes.fromhex("bf 01 00 00 00 b8 01 00 00 00 cd 80"), at)
+        self.assertEqual(body[io - 8:io - 4], bytes.fromhex("48 89 3c 25"))
+        self.assertEqual(body[io + 12:io + 16], bytes.fromhex("48 8b 3c 25"))
+        self.assertEqual(body[io - 4:io], body[io + 16:io + 20])
+
     def test_serial_evidence(self):
         prefix, suffix = b"\n> spawn\n", b"SP E=04000000"
         for output in (b"", b"!", b"..!.."):
