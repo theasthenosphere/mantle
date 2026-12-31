@@ -207,3 +207,23 @@ pub fn decimal_inc(digits: &mut [u8; 1100], n: usize) -> usize {
 pub fn decimal_is_zero(digits: &[u8; 1100], n: usize) -> bool {
     n == 1 && digits[0] == 0
 }
+
+// Parse exactly n ASCII decimal bytes as an unsigned 64-bit integer.
+// Leading zeroes are accepted. Empty input, n > 1100, non-digits and
+// overflow are rejected without changing out. Bytes after n are ignored.
+pub fn decimal_parse_u64(out: &mut u64, bytes: &[u8; 1100], n: usize) -> bool {
+    if n == 0 || n > 1100 { return false; }
+    let mut value: u64 = 0;
+    let mut i: usize = 0;
+    while i < n {
+        let c = bytes[i];
+        if c < 48 || c > 57 { return false; }
+        let digit = (c - 48) as u64;
+        if value > 1844674407370955161u64 ||
+           (value == 1844674407370955161u64 && digit > 5) { return false; }
+        value = value * 10 + digit;
+        i = i + 1;
+    }
+    *out = value;
+    true
+}
