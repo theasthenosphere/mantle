@@ -20,11 +20,10 @@ Run from the repository root with Python 3, a C11 compiler named `cc`, and
 Linux x86-64 support for the pinned Anvil seed:
 
 ```sh
-python3 conversions/jsmn-string-sigil/run.py
+python3 reproducibles_lab/lab.py run jsmn-string-sigil --mantle /path/to/clean/b08b900-checkout
 ```
 
-The runner builds both programs in a temporary directory inside this
-experiment and removes it afterward. It compares complete output byte for byte,
+The runner builds both programs in a temporary directory and removes it afterward. It compares complete output byte for byte,
 checks the expected row count, rejects two damaged traces, and prints a JSON
 result. `result.json` records the successful run.
 

@@ -1,0 +1,28 @@
+{
+  "schema": 1,
+  "id": "jsmn-string-sigil",
+  "title": "JSMN string scanner in Sigil",
+  "category": "native-ports",
+  "claim": "The Sigil string scanner matches the pinned JSMN C helper on bounded byte inputs.",
+  "limits": "Fixed parser initial state, bounded string cases and three token modes. No full JSON parser or performance claim.",
+  "status": "runnable",
+  "expected": "18,432 trace rows match and two corrupted traces are rejected.",
+  "expected_checks": 18432,
+  "dependencies": [
+    "git",
+    "cc",
+    "python3"
+  ],
+  "mantle": {
+    "commit": "b08b9001b5fce1eb5269fdf3bcfd9b532265192d",
+    "seed_path": "mantle_primitives/self_compiler/bootstrap/seeds/rc2.seed",
+    "seed_sha256": "8496df30c6aee917f71a17cd4ddb761a73620c23d771c4fb118b001c862b0299"
+  },
+  "provenance": [
+    {
+      "upstream": "https://github.com/zserge/jsmn/tree/25647e692c7906b96ffd2b05ca54c097948e879c",
+      "license": "MIT",
+      "source": "reproducibles_lab/experiments/jsmn-native-differential/jsmn/jsmn.h"
+    }
+  ]
+}

@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Compile the pinned JSMN C scanner and its Sigil adaptation and compare traces."""
+import argparse
 import hashlib
 import json
 from pathlib import Path
@@ -8,7 +9,7 @@ import sys
 import tempfile
 
 HERE = Path(__file__).resolve().parent
-ROOT = HERE.parents[1]
+ROOT = HERE.parents[2]
 BASE = "b08b9001b5fce1eb5269fdf3bcfd9b532265192d"
 PINS = {
     "reproducibles_lab/experiments/jsmn-native-differential/jsmn/jsmn.h":
@@ -38,17 +39,23 @@ def compare(actual, expected):
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--mantle", required=True, type=Path)
+    parser.add_argument("--work", required=True, type=Path)
+    parser.add_argument("--receipt", required=True, type=Path)
+    args = parser.parse_args()
+    root = args.mantle.resolve()
     for name, expected in PINS.items():
-        if digest((ROOT / name).read_bytes()) != expected:
+        if digest((root / name).read_bytes()) != expected:
             raise ValueError(f"pin mismatch: {name}")
-    with tempfile.TemporaryDirectory(prefix=".build-", dir=HERE) as tmp:
+    with tempfile.TemporaryDirectory(prefix=".build-", dir=args.work) as tmp:
         tmp = Path(tmp)
         subprocess.run(["cc", "-std=c11", "-O2", "-Wall", "-Wextra",
                         str(HERE / "oracle.c"), "-o", str(tmp / "oracle")],
                        check=True, timeout=120)
-        subprocess.run([sys.executable, str(ROOT / "tools/anvil_compile.py"),
+        subprocess.run([sys.executable, str(root / "tools/anvil_compile.py"),
                         str(HERE / "scan.sigil"), "-o", str(tmp / "native"),
-                        "--compiler", str(ROOT / SEED)],
+                        "--compiler", str(root / SEED)],
                        check=True, timeout=120, stdout=subprocess.DEVNULL)
         expected = subprocess.check_output([str(tmp / "oracle")], timeout=120)
         actual = subprocess.check_output([str(tmp / "native")], timeout=120)
@@ -66,6 +73,7 @@ def main():
         "oracle_sha256": digest((HERE / "oracle.c").read_bytes()),
         "trace_sha256": digest(actual),
     }
+    args.receipt.write_text(json.dumps(result, indent=2) + "\n")
     print(json.dumps(result, indent=2))
 
 
