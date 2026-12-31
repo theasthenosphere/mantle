@@ -77,6 +77,10 @@ case "${1:-}" in
     python3 tools/test_mantleos_chain_fat_signed_guest.py
     python3 tools/test_mantleos_chain_fat_sequential_guest.py
     python3 tools/test_mantleos_mom_fat_source_abi.py
+    python3 tools/test_mantleos_mom_fat_lifecycle.py
+    python3 tools/test_mantleos_chain_fat_checkpoint_guest.py
+    python3 tools/test_mantleos_i8_variable_guest.py
+    python3 tools/test_i8_variable_guest.py --compiler mantle_primitives/self_compiler/bootstrap/seeds/rc2.seed
     python3 tools/test_i8_sha256_40_guest.py --compiler mantle_primitives/self_compiler/bootstrap/seeds/rc2.seed
     python3 tools/test_mantleos_i8_auth_file_guest.py
     python3 tools/test_mantleos_i8_multishape_guest.py

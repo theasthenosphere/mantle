@@ -1,0 +1,2 @@
+# Preserve the upstream source byte-for-byte.
+lj_char.c whitespace=-blank-at-eof

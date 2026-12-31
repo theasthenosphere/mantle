@@ -274,6 +274,14 @@ Native tokenizer matches original MIT JSMN C token state and output under four p
 
 **Limits:** Finite 546 sequences per mode; tokenizer is not complete standards validator, no general C ABI or arbitrary fabricated parser state safety.
 
+### [LuaJIT byte character classification](experiments/luajit-char-differential/manifest.json) — runnable
+
+Sigil character classification and case conversion match the pinned LuaJIT C implementation.
+
+**Expected:** 257 inputs, 771 values and two rejected corruptions.
+
+**Limits:** EOF and byte classification only. Lexer integration and performance are untested.
+
 ### [ONNX Runtime binary16 classification](experiments/onnx-fp16-classify/manifest.json) — runnable
 
 Sigil classification, absolute value and negation match the upstream Float16Impl for every binary16 bit pattern.

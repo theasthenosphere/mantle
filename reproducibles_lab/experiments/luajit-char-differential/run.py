@@ -66,7 +66,7 @@ def main():
             except ValueError:
                 continue
             raise ValueError("corruption accepted")
-    receipt = dict(status="pass", cases=257, fields_per_case=3,
+    receipt = dict(status="pass", checks=771, cases=257, fields_per_case=3,
                    negative_controls=2, upstream_sha256=HASHES,
                    seed_sha256=SEED_SHA, sigil_sha256=digest((HERE / "char.sigil").read_bytes()),
                    output_sha256=digest(native))

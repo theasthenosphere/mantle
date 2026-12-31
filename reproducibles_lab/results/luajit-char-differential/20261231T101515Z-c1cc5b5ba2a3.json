@@ -1,0 +1,11 @@
+{
+  "schema": 1,
+  "id": "luajit-char-differential",
+  "recorded_at": "20261231T101515Z",
+  "commit": "20d0460d7adba4a7f6c61e8d27c498e4a5d7cc42",
+  "seed_sha256": "8496df30c6aee917f71a17cd4ddb761a73620c23d771c4fb118b001c862b0299",
+  "status": "expected-outcome-reproduced",
+  "observations": 771,
+  "unit": "257 inputs, 771 values and two rejected corruptions.",
+  "receipt_canonical_sha256": "c1cc5b5ba2a3caf3b697cfbb91210fbe7cd9d1bc49e58dfa7e5d60c3ef65e0b0"
+}
