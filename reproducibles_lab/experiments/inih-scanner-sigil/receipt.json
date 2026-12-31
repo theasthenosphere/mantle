@@ -1,0 +1,9 @@
+{
+  "status": "pass",
+  "cases": 557056,
+  "negative_controls": 2,
+  "source_sha256": "817eb7cc6c7854dc0e619c6a9c79ec27e46256aeeba1e279f0b7f647d8ca9aba",
+  "seed_sha256": "8496df30c6aee917f71a17cd4ddb761a73620c23d771c4fb118b001c862b0299",
+  "sigil_sha256": "27ba8f5c1e071b3d0813682bad1ba3c2dabfd4d5d0c3f5ff73c90662e5e7fd06",
+  "output_sha256": "818e85d14fe5e3a14e2cfd84c238ca6f077aca7c24398b3bc5acbdfac6452339"
+}

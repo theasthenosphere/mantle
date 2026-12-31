@@ -1,0 +1,95 @@
+// Adaptation of inih ini_find_chars_or_comment, BSD-3-Clause.
+// Return the offset into a NUL-terminated byte buffer.
+fn space(c: u8) -> bool { c == 32 || (c >= 9 && c <= 13) }
+
+fn contains(chars: &Vec<u8>, c: u8) -> bool {
+    let mut i: usize = 0;
+    while i < chars.len() {
+        if chars[i] == 0 { return false; }
+        if chars[i] == c { return true; }
+        i = i + 1;
+    }
+    false
+}
+
+fn scan(s: &Vec<u8>, chars: &Vec<u8>, no_chars: bool, inline_comments: bool) -> usize {
+    let mut p: usize = 0;
+    let mut was_space = false;
+    while p < s.len() {
+        let c = s[p];
+        if c == 0 { break; }
+        if !no_chars && contains(chars, c) { break; }
+        if inline_comments && was_space && c == 59 { break; }
+        was_space = space(c);
+        p = p + 1;
+    }
+    p
+}
+
+fn main() -> i32 {
+    let mut s: Vec<u8> = Vec::new();
+    s.push(0); s.push(0); s.push(0);
+    let empty: Vec<u8> = Vec::new();
+    let mut equals: Vec<u8> = Vec::new();
+    equals.push(61);
+    let mut delimiters: Vec<u8> = Vec::new();
+    delimiters.push(59); delimiters.push(58);
+    let mut a: i32 = 0;
+    while a < 256 {
+        s[0] = a as u8;
+        let mut b: i32 = 0;
+        while b < 256 {
+            s[1] = b as u8;
+            let mut mode: i32 = 0;
+            while mode < 4 {
+                let mut enabled: i32 = 0;
+                while enabled < 2 {
+                    let mut pos: usize = 0;
+                    if mode == 0 { pos = scan(&s, &empty, true, enabled == 1); }
+                    if mode == 1 { pos = scan(&s, &empty, false, enabled == 1); }
+                    if mode == 2 { pos = scan(&s, &equals, false, enabled == 1); }
+                    if mode == 3 { pos = scan(&s, &delimiters, false, enabled == 1); }
+                    println!("{} {} {} {} {}", a, b, mode, enabled, pos);
+                    enabled = enabled + 1;
+                }
+                mode = mode + 1;
+            }
+            b = b + 1;
+        }
+        a = a + 1;
+    }
+    let mut alphabet: Vec<u8> = Vec::new();
+    alphabet.push(0); alphabet.push(9); alphabet.push(10); alphabet.push(11);
+    alphabet.push(12); alphabet.push(13); alphabet.push(32); alphabet.push(35);
+    alphabet.push(59); alphabet.push(61); alphabet.push(58); alphabet.push(65);
+    alphabet.push(127); alphabet.push(128); alphabet.push(255); alphabet.push(66);
+    let mut long: Vec<u8> = Vec::new();
+    let mut j: i32 = 0;
+    while j < 17 { long.push(0); j = j + 1; }
+    let mut state: i32 = 12345;
+    let mut case_id: i32 = 0;
+    while case_id < 4096 {
+        j = 0;
+        while j < 16 {
+            state = (state * 25173 + 13849) % 65521;
+            long[j as usize] = alphabet[(state % 16) as usize];
+            j = j + 1;
+        }
+        let mut mode: i32 = 0;
+        while mode < 4 {
+            let mut enabled: i32 = 0;
+            while enabled < 2 {
+                let mut pos: usize = 0;
+                if mode == 0 { pos = scan(&long, &empty, true, enabled == 1); }
+                if mode == 1 { pos = scan(&long, &empty, false, enabled == 1); }
+                if mode == 2 { pos = scan(&long, &equals, false, enabled == 1); }
+                if mode == 3 { pos = scan(&long, &delimiters, false, enabled == 1); }
+                println!("L {} {} {} {}", case_id, mode, enabled, pos);
+                enabled = enabled + 1;
+            }
+            mode = mode + 1;
+        }
+        case_id = case_id + 1;
+    }
+    0
+}
