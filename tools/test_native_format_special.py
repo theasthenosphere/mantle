@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Compare special-value formatting with the pinned C implementation."""
+"""Compare special-value formatting with C and check binary64 decomposition."""
 import argparse
 import ctypes
 import hashlib
@@ -38,7 +38,9 @@ unsigned long oracle(uint64_t bits, char *out) {{
         # and finite values adjacent to zero and infinity.
         magnitudes = [
             0, 1, 0x000fffffffffffff, 0x0010000000000000,
-            0x3ff0000000000000, 0x7fefffffffffffff,
+            0x0010000000000001, 0x0020000000000000,
+            0x3fefffffffffffff, 0x3ff0000000000000,
+            0x3ff0000000000001, 0x7fefffffffffffff,
             0x7ff0000000000000, 0x7ff0000000000001,
             0x7ff7ffffffffffff, 0x7ff8000000000000,
             0x7ff8000000000001, 0x7fffffffffffffff,
@@ -51,10 +53,32 @@ unsigned long oracle(uint64_t bits, char *out) {{
                 length = oracle(bits, out)
                 expected = ' || '.join(f'out[{i}] != {byte}' for i, byte in enumerate(out))
                 case_number = len(checks) + 1
+                # Derive the decomposition from the IEEE encoding. The lower
+                # boundary is asymmetric only at normal powers of two above
+                # the smallest normal value.
+                exponent, fraction = divmod(magnitude, 1 << 52)
+                if exponent == 2047:
+                    kind = 3 if fraction else 2
+                    significand, biased, asymmetric = 0, 0, 0
+                elif exponent == 0:
+                    kind = 1 if fraction else 0
+                    significand, biased, asymmetric = fraction, 0, 0
+                else:
+                    kind = 1
+                    significand = (1 << 52) + fraction
+                    biased = exponent - 1
+                    asymmetric = int(fraction == 0 and exponent > 1)
+                fields = (sign >> 63, significand, biased, asymmetric)
+                parts_check = ' || '.join(
+                    f'fields[{i}] != {value}u64' for i, value in enumerate(fields)
+                )
                 checks.append(f'''    {{
         let mut out: [u8; 5] = [165; 5];
         let n = native_numeric::format_f64_special(0x{bits:016x}u64, &mut out);
         if n != {length} || {expected} {{ return {case_number}; }}
+        let mut fields: [u64; 4] = [165u64; 4];
+        let kind = native_numeric::binary64_format_parts(0x{bits:016x}u64, &mut fields);
+        if kind != {kind}u32 || {parts_check} {{ return {case_number + 64}; }}
     }}''')
         # Exercise a wider payload sample for both signs as well.
         digest = 0
@@ -80,7 +104,7 @@ unsigned long oracle(uint64_t bits, char *out) {{
         }}
         case = case + 1;
     }}
-    if digest != {digest} {{ return 25; }}
+    if digest != {digest} {{ return 127; }}
 """
         entry = 'fn main() -> i32 {\n' + '\n'.join(checks) + sample + '\n    0\n}\n'
         source, binary = root / 'test.ub', root / 'test.elf'
@@ -90,7 +114,7 @@ unsigned long oracle(uint64_t bits, char *out) {{
                        check=True, timeout=120)
         binary.chmod(0o700)
         subprocess.run([str(binary)], check=True, timeout=60)
-    print(f'Passed {len(checks)} boundary C oracle cases and 520 NaN payload samples')
+    print(f'Passed {len(checks)} boundary formatting and decomposition cases and 520 NaN payload samples')
 
 
 if __name__ == '__main__':
