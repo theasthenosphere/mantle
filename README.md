@@ -13,15 +13,18 @@ Mantle is the language, Sigil is its syntax, and Anvil is its compiler.
 New projects can use the `.sigil` source extension and the
 `mantle_compile.py` and `mantle_build.py` commands. The `anvil_compile.py` and
 `anvil_build.py` commands are also supported. Existing `.ub` sources,
-UBELoER module paths, and `ubeloer_compile.py` and `ubeloer_build.py`
-entry points remain supported for compatibility.
+the historical `ubeloer_primitives` module and directory paths, and `ubeloer_compile.py` and `ubeloer_build.py`
+entry points remain supported for compatibility. The legacy directory is a
+relative symlink. Windows checkouts need Git symlink support to use those
+legacy paths. Native ABI markers, seed artifacts and historical receipts retain
+their original bytes.
 
 ## Bootstrap
 
 Verify the Linux x86-64 RC2 seed from its directory.
 
 ```sh
-cd ubeloer_primitives/self_compiler/bootstrap/seeds
+cd mantle_primitives/self_compiler/bootstrap/seeds
 sha256sum -c SHA256SUMS
 ```
 
@@ -101,7 +104,7 @@ Unsupported shell syntax fails before any test starts. Parallel runs can
 increase peak resource use, so reduce the job count on constrained hosts.
 
 The full self-host corpus requires Linux x86-64 and additional resources.
-See the language reference under `ubeloer_primitives/self_compiler/docs/`.
+See the language reference under `mantle_primitives/self_compiler/docs/`.
 The optional Python bootstrap lane is frozen.
 
 ## License
@@ -115,8 +118,8 @@ On Linux x86-64, set `SCRATCH` to an existing writable scratch directory and
 `TMPDIR` to the same directory. From the repository root run
 
 ```sh
-SEED="$PWD/ubeloer_primitives/self_compiler/bootstrap/seeds/rc2.seed"
-CORPUS=ubeloer_primitives/self_compiler/bootstrap/tests/selfhost_corpus
+SEED="$PWD/mantle_primitives/self_compiler/bootstrap/seeds/rc2.seed"
+CORPUS=mantle_primitives/self_compiler/bootstrap/tests/selfhost_corpus
 bash "$CORPUS/run_corpus.sh" "$SEED" "$SCRATCH/corpus"
 bash "$CORPUS/run_reject.sh" "$SEED"
 python3 tools/test_native_modules.py --compiler "$SEED"
@@ -132,7 +135,7 @@ For a compiler rebuild, bundle the source and pass it to the seed. This can
 require substantial memory and several minutes on a Linux x86-64 machine.
 
 ```sh
-python3 ubeloer_primitives/self_compiler/tools/bundle_sources.py "$SCRATCH/compiler.ub" --compact
+python3 mantle_primitives/self_compiler/tools/bundle_sources.py "$SCRATCH/compiler.ub" --compact
 "$SEED" "$SCRATCH/compiler.ub" "$SCRATCH/next-compiler"
 sha256sum "$SEED" "$SCRATCH/next-compiler"
 ```

@@ -18,7 +18,7 @@ import sys
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
-COMPILER_ROOT = ROOT / "ubeloer_primitives/self_compiler"
+COMPILER_ROOT = ROOT / "mantle_primitives/self_compiler"
 MAX_SOURCE_BYTES = 16777212
 _CACHE_SCHEMA_VERSION = "ubeloer-compile-cache-v1"
 _SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
