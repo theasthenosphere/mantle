@@ -266,6 +266,14 @@ The Sigil scanner matches the pinned inih C function over bounded byte inputs an
 
 **Limits:** C locale, default semicolon inline prefix, NUL-terminated byte inputs; excludes full parser and performance.
 
+### [iPXE base64 encoding in Sigil](experiments/ipxe-base64-sigil/manifest.json) — runnable
+
+Fixed-width Sigil base64 encoding agrees with the pinned iPXE C function.
+
+**Expected:** 69,888 ordered output cases match the pinned C oracle.
+
+**Limits:** All one- and two-byte inputs and 4096 deterministic three-byte samples. No decoding, streaming, or performance claim.
+
 ### [JSMN JSON tokenizer native port differential](experiments/jsmn-native-differential/manifest.json) — runnable
 
 Native tokenizer matches original MIT JSMN C token state and output under four parsing modes, including incomplete and malformed input.

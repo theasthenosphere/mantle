@@ -1,0 +1,33 @@
+{
+  "schema": 1,
+  "id": "ipxe-base64-sigil",
+  "title": "iPXE base64 encoding in Sigil",
+  "category": "native-ports",
+  "claim": "Fixed-width Sigil base64 encoding agrees with the pinned iPXE C function.",
+  "limits": "All one- and two-byte inputs and 4096 deterministic three-byte samples. No decoding, streaming, or performance claim.",
+  "status": "runnable",
+  "expected": "69,888 ordered output cases match the pinned C oracle.",
+  "expected_checks": 69888,
+  "dependencies": [
+    "git",
+    "cc",
+    "python3"
+  ],
+  "mantle": {
+    "commit": "2d98ca5c3a2ad9d23762e3b2dc4d6665d9e11df3",
+    "seed_path": "mantle_primitives/self_compiler/bootstrap/seeds/rc2.seed",
+    "seed_sha256": "8496df30c6aee917f71a17cd4ddb761a73620c23d771c4fb118b001c862b0299"
+  },
+  "provenance": [
+    {
+      "project": "iPXE",
+      "commit": "b54689abd6f88460954954993835399dd816dc39",
+      "url": "https://github.com/ipxe/ipxe/blob/b54689abd6f88460954954993835399dd816dc39/src/core/base64.c",
+      "source": "reproducibles_lab/experiments/ipxe-base64-sigil/upstream-base64.c",
+      "source_sha256": "05420ba41c0e8035f20501b6af4b4f19f0b8d005afde9c31eb716adb3e3df066",
+      "license": "GPL-2.0-or-later",
+      "license_path": "reproducibles_lab/experiments/ipxe-base64-sigil/LICENSE",
+      "license_sha256": "8177f97513213526df2cf6184d8ff986c675afb514d4e68a404010521b880643"
+    }
+  ]
+}

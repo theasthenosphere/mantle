@@ -1,0 +1,11 @@
+{
+  "schema": 1,
+  "id": "ipxe-base64-sigil",
+  "recorded_at": "20261231T120615Z",
+  "commit": "2d98ca5c3a2ad9d23762e3b2dc4d6665d9e11df3",
+  "seed_sha256": "8496df30c6aee917f71a17cd4ddb761a73620c23d771c4fb118b001c862b0299",
+  "status": "expected-outcome-reproduced",
+  "observations": 69888,
+  "unit": "69,888 ordered output cases match the pinned C oracle.",
+  "receipt_canonical_sha256": "c4f29245e4c6799c856426ed14ebcf7a8a756201b4caf7d7a40394f8aac006cf"
+}
