@@ -2647,6 +2647,29 @@ def lift_function_bytes(
             ]))
             continue
 
+        # MOVSX r16, r8: preserve destination bits 63:16. Keep this
+        # subset register-only and exclude legacy high-byte sources.
+        if has_66 and op == 0x0F and pos < n and code[pos] == 0xBE:
+            if (target is not Target.X86_64Linux or n_66 != 1 or rex_w or rex_x
+                    or has_f2 or has_f3 or has_lock or has_fs or has_gs):
+                raise ElfLiftError(f"{fn_name}+0x{insn_off:x}: unsupported MOVSX16 prefix or target")
+            pos += 1
+            if pos >= n:
+                raise ElfLiftError(f"{fn_name}+0x{insn_off:x}: truncated MOVSX16 ModRM")
+            modrm = code[pos]
+            pos += 1
+            mod, reg_f, rm = (modrm >> 6) & 3, (modrm >> 3) & 7, modrm & 7
+            if mod != 3 or (not has_rex and rm >= 4):
+                raise ElfLiftError(f"{fn_name}+0x{insn_off:x}: unsupported MOVSX16 source")
+            dst = _GPRS[reg_f | (rex_r << 3)]
+            src = _GPRS[rm | (rex_b << 3)]
+            tmp = _SCRATCH_VAL
+            mops.append(Microop(MicroopKind.MOV_R, [Operand.reg(tmp), Operand.reg(src)]))
+            _emit_sext_width(mops, tmp, 8, 64)
+            mops.append(Microop(MicroopKind.AND_R, [Operand.reg(tmp), Operand.imm(0xffff)]))
+            _emit_set_low_word_reg(mops, dst, tmp)
+            continue
+
         # CBW / CWD: the 16-bit forms preserve the rest of RAX / RDX.
         if has_66 and op in (0x98, 0x99):
             if (target is not Target.X86_64Linux or n_66 != 1 or rex_w
