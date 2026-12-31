@@ -900,40 +900,49 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument("--json", action="store_true", help="Emit structured JSON report")
     args = parser.parse_args(argv)
 
-    compiler = args.compiler.resolve() if args.compiler else default_compiler()
-    if args.self_compiler:
-        sys.path.insert(0, str(ROOT))
-        from ubeloer_primitives.self_compiler.tools.bundle_sources import collect_bundle
-        sources = collect_bundle()
-        cache_file = args.cache_dir / "self_compiler_check_cache.json"
-        rel_root = ROOT
-        bundle_mode = True
-    else:
-        if not args.sources:
-            parser.error("provide at least one source file or --self-compiler")
-        sources = [s.resolve() for s in args.sources]
-        key = _sha256_str("\n".join(str(s) for s in sorted(sources)))[:16]
-        cache_file = args.cache_dir / f"check_{key}.json"
-        rel_root = None
-        bundle_mode = False
+    try:
+        compiler = args.compiler.resolve() if args.compiler else default_compiler()
+        if args.self_compiler:
+            sys.path.insert(0, str(ROOT))
+            from ubeloer_primitives.self_compiler.tools.bundle_sources import collect_bundle
+            sources = collect_bundle()
+            cache_file = args.cache_dir / "self_compiler_check_cache.json"
+            rel_root = ROOT
+            bundle_mode = True
+        else:
+            if not args.sources:
+                parser.error("provide at least one source file or --self-compiler")
+            sources = [s.resolve() for s in args.sources]
+            key = _sha256_str("\n".join(str(s) for s in sorted(sources)))[:16]
+            cache_file = args.cache_dir / f"check_{key}.json"
+            rel_root = None
+            bundle_mode = False
 
-    test_files: Optional[List[Path]] = None
-    if args.test_dir:
-        test_files = sorted(
-            p for p in args.test_dir.rglob("*") if p.suffix in (".ub", ".sigil", ".rs") and p.is_file()
+        test_files: Optional[List[Path]] = None
+        if args.test_dir:
+            test_files = sorted(
+                p for p in args.test_dir.rglob("*") if p.suffix in (".ub", ".sigil", ".rs") and p.is_file()
+            )
+
+        report = check_sources(
+            sources=sources,
+            compiler=compiler,
+            cache_file=cache_file,
+            rel_root=rel_root,
+            force=args.force,
+            bundle_mode=bundle_mode,
+            timeout=args.timeout,
+            test_files=test_files,
+            jobs=args.jobs,
         )
-
-    report = check_sources(
-        sources=sources,
-        compiler=compiler,
-        cache_file=cache_file,
-        rel_root=rel_root,
-        force=args.force,
-        bundle_mode=bundle_mode,
-        timeout=args.timeout,
-        test_files=test_files,
-        jobs=args.jobs,
-    )
+    except (OSError, ValueError, subprocess.SubprocessError) as exc:
+        # The check could not run (missing source, bad compiler, timeout).
+        # Report it like any other result instead of printing a traceback.
+        if args.json:
+            print(json.dumps({"ok": False, "error": str(exc)}, indent=2))
+        else:
+            print(f"ANVIL-CHECK [ERROR] {exc}", file=sys.stderr)
+        return 2
 
     if args.json:
         print(json.dumps(report, indent=2))
