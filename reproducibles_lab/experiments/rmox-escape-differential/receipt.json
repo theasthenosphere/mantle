@@ -1,0 +1,9 @@
+{
+  "status": "pass",
+  "cases": 256,
+  "negative_controls": 2,
+  "upstream_sha256": "5d1a59e5450020991e78191fda00069503fb7936f913fd134ab7f576790845ae",
+  "seed_sha256": "8496df30c6aee917f71a17cd4ddb761a73620c23d771c4fb118b001c862b0299",
+  "sigil_sha256": "bfaf0ff9fc0bd44aa72a2ec7b53c83868d6df4af341e5ce52844abd2fbfc678d",
+  "output_sha256": "ba0a0447beeb6708fd9f997f0f94ea25ac58440a07f4afe52ba28e721a7023cc"
+}

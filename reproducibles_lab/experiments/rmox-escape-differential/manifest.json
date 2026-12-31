@@ -1,0 +1,22 @@
+{
+  "upstream": {
+    "url": "https://github.com/SpawnC/rmox",
+    "commit": "5b263e7e8981e63cedb4be9c5f90f75f408d0059",
+    "path": "src/lexer.c",
+    "function": "escape_value",
+    "sha256": "5d1a59e5450020991e78191fda00069503fb7936f913fd134ab7f576790845ae",
+    "license": "MIT",
+    "license_sha256": "6353ccfe1715f8a0e8cf973f8ef3e60d940d39e76672888d1c36f0991a8447cc"
+  },
+  "compiler": {
+    "seed": "ubeloer_primitives/self_compiler/bootstrap/seeds/rc2.seed",
+    "sha256": "8496df30c6aee917f71a17cd4ddb761a73620c23d771c4fb118b001c862b0299"
+  },
+  "base": "9153ef1d56006df14352703404f9eed554789569",
+  "dependencies": [
+    "Python 3",
+    "C11 compiler (cc)",
+    "x86_64 Linux for pinned Mantle seed"
+  ],
+  "scope": "escape_value only, byte inputs 0..255"
+}
