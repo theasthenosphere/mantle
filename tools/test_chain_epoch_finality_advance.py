@@ -104,6 +104,15 @@ fn advance(state: &Vec<u8>, trusted: &[u32; 8], validators: &Vec<u8>, start: &Ve
 }}
 fn main() -> i32 {{
     {hashes}
+    // Digest-boundary regression: valid prime-order keys remain accepted,
+    // while a malformed/non-prime-order all-zero key is rejected before any
+    // validator state can commit its digest.
+    let valid_validators = make_validators();
+    if native_chain::chain_finality_validator_digest(77, &valid_validators).is_none() {{ return 12; }}
+    let mut invalid_validator: Vec<u8> = Vec::new();
+    let mut invalid_i: usize = 0;
+    while invalid_i < 32 {{ invalid_validator.push(0u8); invalid_i = invalid_i + 1; }}
+    if native_chain::chain_finality_validator_digest(77, &invalid_validator).is_some() {{ return 13; }}
     let initial = make_initial(); let advanced = make_advanced(); let final_state = make_final();
     let start = make_start(); let mid = make_mid(); let end = make_end();
     let first = make_first(); let second = make_second(); let validators = make_validators();
