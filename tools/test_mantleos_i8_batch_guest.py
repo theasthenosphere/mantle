@@ -5,6 +5,7 @@ from pathlib import Path
 import struct
 import random
 import sys
+import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -12,7 +13,7 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tools"))
 from tools.i8_batch_fat_oracle import SKIPPED, encode_batch, evaluate, model_result
 from tools.i8_variable_network_oracle import encode_variable, oracle
-from tools.probe_mantleos_i8_batch_guest import attributable_payload, cases
+from tools.probe_mantleos_i8_batch_guest import attributable_payload, cases, finalize_serial_evidence
 
 
 class BatchGuestTests(unittest.TestCase):
@@ -64,6 +65,24 @@ class BatchGuestTests(unittest.TestCase):
         self.assertEqual(outputs[9][1:3], (0, SKIPPED))
         self.assertEqual(outputs[10][1], 1)
         self.assertEqual(outputs[11][0], (-2) & 0xffffffff)
+
+    def test_post_shutdown_serial_rejects_late_fault_or_missing_log(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            serial = Path(tmp) / "serial.log"
+            serial.write_bytes(b"SP E=04000030 X=0000002A K=1\nRDY>\n")
+            report = {"passed": True}
+            finalize_serial_evidence(report, serial)
+            self.assertTrue(report["passed"])
+            # A fault can arrive between the live check and QEMU shutdown.
+            with serial.open("ab") as f:
+                f.write(b"F V=0E")
+            finalize_serial_evidence(report, serial)
+            self.assertFalse(report["passed"])
+            self.assertIn("complete guest serial", report["error"])
+            serial.unlink()
+            report = {"passed": True}
+            finalize_serial_evidence(report, serial)
+            self.assertFalse(report["passed"])
 
     def test_evidence_requires_exact_payload_and_exit(self):
         expected = (34, 1, 17, 0, 4, 100, 200, 300, 400)

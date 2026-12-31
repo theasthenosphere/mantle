@@ -83,6 +83,17 @@ def attributable_payload(tail, filename, entry, expected):
     return payload if check["passed"] else None
 
 
+def finalize_serial_evidence(report, serial):
+    """Check the complete serial log after QEMU has stopped."""
+    if not report["passed"]:
+        return
+    try:
+        if b"F V=" in serial.read_bytes():
+            raise ValueError("fault in complete guest serial log")
+    except (OSError, ValueError) as exc:
+        report.update(passed=False, error=str(exc))
+
+
 def run(out, os_root, kernel):
     validate_output_path(out)
     out.mkdir(parents=True, exist_ok=False)
@@ -255,6 +266,8 @@ def run(out, os_root, kernel):
                 proc.wait(timeout=5)
         if err is not None:
             err.close()
+        # QEMU may have written additional bytes after the earlier check.
+        finalize_serial_evidence(report, out / "serial.log")
         (out / "probe-report.json").write_text(json.dumps(report, indent=2, sort_keys=True) + "\n")
     return report
 
