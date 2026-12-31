@@ -44,6 +44,7 @@ def materialize_dropin_binary(
     fn_filter: Optional[List[str]] = None,
     *,
     os_profile: str = "linux",
+    source_abi: str = "auto",
     data_base: Optional[int] = None,
     process_argv: Optional[List[str]] = None,
     process_env: Optional[List[str]] = None,
@@ -76,9 +77,10 @@ def materialize_dropin_binary(
         module_name=module_name,
         fn_filter=fn_filter,
         data_base=lift_data_base,
+        source_abi=source_abi,
     )
     return materialize_crate_to_elf64(
-        crate, entry, args, os_profile=os_profile, process_argv=process_argv,
+        crate, entry, args, os_profile=os_profile, source_abi=source_abi, process_argv=process_argv,
         process_env=process_env, process_auxv=process_auxv,
         process_random=process_random, process_image_auxv=process_image_auxv,
         process_execfn=process_execfn,

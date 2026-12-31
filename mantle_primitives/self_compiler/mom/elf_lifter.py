@@ -1737,6 +1737,7 @@ def lift_function_bytes(
     switch_expansion_budget: Optional[SwitchExpansionBudget] = None,
     relocatable_switch_tables: bool = False,
     target: Target = Target.X86_64Windows,
+    source_abi: str = "auto",
 ) -> MicroopFn:
     """Decode x86-64 machine code for one function into a MOM MicroopFn. Fail-closed.
 
@@ -1746,6 +1747,10 @@ def lift_function_bytes(
     lift_elf64_to_mom explicitly passes Target.X86_64Linux for SysV policy
     (all XMM0..XMM15 volatile).
     """
+    if source_abi not in ("auto", "mantleos-fat-v1"):
+        raise ElfLiftError("unsupported source ABI")
+    if source_abi != "auto" and target is not Target.X86_64Linux:
+        raise ElfLiftError("MantleOS FAT source ABI requires ELF x86-64")
     mops: List[Microop] = []
     # Map byte offset within `code` -> starting microop index
     off_to_mop: Dict[int, int] = {}
@@ -3209,6 +3214,16 @@ def lift_function_bytes(
             mops.append(Microop(MicroopKind.CALL_DIRECT, [Operand.fn_ref(callee_id)]))
             continue
 
+        # Native FAT source ABI explicitly admits only the unprefixed INT 80.
+        # Linux input retains its existing rejection of software interrupts.
+        if op == 0xCD and source_abi == "mantleos-fat-v1":
+            if (has_66 or has_f2 or has_f3 or has_lock or has_fs or has_gs
+                    or has_rex or pos >= n or code[pos] != 0x80):
+                raise ElfLiftError(f"{fn_name}+0x{insn_off:x}: unsupported MantleOS interrupt encoding")
+            pos += 1
+            mops.append(Microop(MicroopKind.MANTLEOS_FAT_READ, []))
+            continue
+
         # Two-byte opcodes (0x0F ...)
         if op == 0x0F:
             if pos >= n:
@@ -3217,6 +3232,8 @@ def lift_function_bytes(
             pos += 1
             # SYSCALL (0F 05): Linux x86-64 syscall; interpreter simulates common calls.
             if op2 == 0x05:
+                if source_abi != "auto":
+                    raise ElfLiftError(f"{fn_name}+0x{insn_off:x}: Linux syscall in MantleOS source ABI")
                 mops.append(Microop(MicroopKind.SYSCALL, []))
                 continue
             # CRC32 r32, r/m8 (F0) and r32/r64, r/m32/r/m64 (F1).
@@ -4729,8 +4746,11 @@ def lift_elf64_to_mom(
     fn_filter: Optional[List[str]] = None,
     *,
     data_base: Optional[int] = None,
+    source_abi: str = "auto",
 ) -> MicroopCrate:
     """Parse an x86-64 ELF64 object/executable and lift its functions into a MOM MicroopCrate."""
+    if source_abi not in ("auto", "mantleos-fat-v1"):
+        raise ElfLiftError("unsupported source ABI")
     if data_base is not None:
         if isinstance(data_base, bool) or not isinstance(data_base, int):
             raise ElfLiftError(f"Explicit data_base must be an int (got {type(data_base).__name__})")
@@ -5049,6 +5069,7 @@ def lift_elf64_to_mom(
                     readonly_data_ranges=readonly_data_ranges,
                     relocatable_switch_tables=not linked,
                     target=Target.X86_64Linux,
+                    source_abi=source_abi,
                 )
             except ElfLiftError as exc:
                 raise ElfLiftError(
@@ -5109,6 +5130,7 @@ def lift_elf64_to_mom(
             switch_expansion_budget=switch_expansion_budget,
             relocatable_switch_tables=not linked,
             target=Target.X86_64Linux,
+            source_abi=source_abi,
         )
         functions.append(fn)
 

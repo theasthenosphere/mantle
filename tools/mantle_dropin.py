@@ -352,6 +352,7 @@ def _cmd_materialize(args: argparse.Namespace) -> int:
         args=int_args,
         module_name=Path(args.binary).stem or "dropin",
         os_profile=os_profile,
+        source_abi=args.source_abi,
         data_base=data_base,
         process_argv=args.process_arg,
         process_env=args.process_env,
@@ -391,6 +392,7 @@ def _cmd_materialize(args: argparse.Namespace) -> int:
         "binary": str(args.binary),
         "format": fmt_name,
         "os_profile": os_profile,
+        "source_abi": args.source_abi,
         "entry": args.entry,
         "args": int_args,
         "output": str(out_path),
@@ -791,6 +793,10 @@ def _build_parser() -> argparse.ArgumentParser:
         choices=_VALID_OS_PROFILES,
         default="linux",
         help="Target OS materialization profile: 'linux' (default, host Linux) or 'mantleos' (MantleOS guest ABI v1, not host-runnable).",
+    )
+    p_mat.add_argument(
+        "--source-abi", choices=("auto", "mantleos-fat-v1"), default="auto",
+        help="Input syscall ABI. MantleOS FAT v1 requires --os-profile mantleos.",
     )
     p_mat.add_argument(
         "--data-base",

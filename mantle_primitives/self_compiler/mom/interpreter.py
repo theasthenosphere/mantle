@@ -1450,6 +1450,9 @@ class MicroopInterpreter:
             self._write_gpr(dst, addr)
             return None
 
+        if k == MicroopKind.MANTLEOS_FAT_READ:
+            raise MicroopRuntimeError("MantleOS FAT read requires a native guest")
+
         # What: Syscall (simulated).
         if k == MicroopKind.SYSCALL:
             return self._handle_syscall()

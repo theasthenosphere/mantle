@@ -242,6 +242,8 @@ class MicroopKind(IntEnum):
     TRAP = 0x91
     BRK = 0x92           # What: software breakpoint
     NOP = 0x93
+    # Native MantleOS FAT read. Its runtime accepts only ABI number 30.
+    MANTLEOS_FAT_READ = 0xA5
 
     # What: Address-of-symbol (0x94) -- Closure Stage 0 fn-as-value reification.
     # Why:  LEA_SYM = `lea dst, [rip+disp32]` + R_X86_64_PC32 reloc against the

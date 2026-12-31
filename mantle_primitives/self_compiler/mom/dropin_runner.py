@@ -62,13 +62,19 @@ def lift_dropin_binary(
     fn_filter: Optional[List[str]] = None,
     *,
     data_base: Optional[int] = None,
+    source_abi: str = "auto",
 ) -> Tuple[BinaryFormat, MicroopCrate]:
     """Auto-detect format and lift a dropped-in binary into a MOM MicroopCrate."""
+    if source_abi not in ("auto", "mantleos-fat-v1"):
+        raise DropinError("unsupported source ABI")
     fmt = detect_binary_format(data)
+    if source_abi != "auto" and fmt is not BinaryFormat.ELF64_LINUX:
+        raise DropinError("MantleOS FAT source ABI requires ELF x86-64")
     if fmt is BinaryFormat.ELF64_LINUX:
         try:
             crate = lift_elf64_to_mom(
-                data, module_name=module_name, fn_filter=fn_filter, data_base=data_base
+                data, module_name=module_name, fn_filter=fn_filter, data_base=data_base,
+                source_abi=source_abi,
             )
         except ElfLiftError as exc:
             raise DropinError(f"ELF64 lift failed: {exc}") from exc

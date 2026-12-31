@@ -122,6 +122,7 @@ class _MaterializeLayout:
     gs_tls_base: Optional[int]
     load_limit: Optional[int]
     process_start: bool = False
+    source_abi: str = "auto"
 
     def scratch_addr(self, idx: int) -> int:
         if 16 <= idx <= 19:
@@ -2293,6 +2294,17 @@ def _encode_function(
                 raise MaterializeError(f"{fn.name}@{mop_idx}: unsupported TEST_R rhs {ops[1]!r}")
             continue
 
+        if k is MicroopKind.MANTLEOS_FAT_READ and layout.source_abi == "mantleos-fat-v1":
+            if ops:
+                raise MaterializeError(f"{fn.name}@{mop_idx}: MANTLEOS_FAT_READ takes no operands")
+            # Admit only the explicitly requested native FAT read ABI. Preserve
+            # all input registers and flags while checking the full RAX value.
+            _emit_save_flags_with_layout(buf, layout)
+            buf.extend((0x48, 0x83, 0xF8, 0x1E, 0x74, 0x02, 0x0F, 0x0B))
+            _emit_restore_flags_with_layout(buf, layout)
+            buf.extend((0xCD, 0x80))
+            continue
+
         if k is MicroopKind.SYSCALL and layout.process_start:
             if ops:
                 raise MaterializeError(f"{fn.name}@{mop_idx}: SYSCALL takes no operands")
@@ -2936,6 +2948,7 @@ def materialize_crate_to_elf64(
     args: Optional[List[int]] = None,
     *,
     os_profile: str = "linux",
+    source_abi: str = "auto",
     process_argv: Optional[List[str]] = None,
     process_env: Optional[List[str]] = None,
     process_auxv: bool = False,
@@ -2965,6 +2978,14 @@ def materialize_crate_to_elf64(
             f"Unsupported os_profile {os_profile!r} (expected 'linux' or 'mantleos')"
         )
     layout = _PROFILE_LAYOUTS[os_profile]
+    if source_abi not in ("auto", "mantleos-fat-v1"):
+        raise MaterializeError("unsupported source ABI")
+    if source_abi != "auto":
+        if os_profile != "mantleos" or crate.target is not Target.X86_64Linux:
+            raise MaterializeError("MantleOS FAT source ABI requires MantleOS ELF x86-64 output")
+        if process_argv is not None:
+            raise MaterializeError("MantleOS FAT source ABI does not support Linux process startup")
+        layout = replace(layout, source_abi=source_abi)
     if type(omit_zero_data_tail) is not bool:
         raise MaterializeError("omit_zero_data_tail must be boolean")
     if omit_zero_data_tail and os_profile != "linux":
