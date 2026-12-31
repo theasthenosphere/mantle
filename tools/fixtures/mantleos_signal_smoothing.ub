@@ -1,0 +1,18 @@
+// Causal EWMA for four samples in [-3,3]. The initial state is a;
+// each subsequent state is (3*previous + sample)/4.
+// Return 255 for invalid input. Four 9-bit fields hold 64*state + 192;
+// the next two bits count changes in the predicate state > 0.
+pub fn signal_smoothing4(a: i64, b: i64, c: i64, d: i64) -> i64 {
+    if a < -3 || a > 3 || b < -3 || b > 3 ||
+       c < -3 || c > 3 || d < -3 || d > 3 { return 255; }
+    let n1: i64 = 3*a + b;
+    let n2: i64 = 3*n1 + 4*c;
+    let n3: i64 = 3*n2 + 16*d;
+    let mut crossings: i64 = 0;
+    if (a > 0 && n1 <= 0) || (a <= 0 && n1 > 0) { crossings = crossings + 1; }
+    if (n1 > 0 && n2 <= 0) || (n1 <= 0 && n2 > 0) { crossings = crossings + 1; }
+    if (n2 > 0 && n3 <= 0) || (n2 <= 0 && n3 > 0) { crossings = crossings + 1; }
+    (64*a + 192) + 512*(16*n1 + 192) + 262144*(4*n2 + 192) +
+        134217728*(n3 + 192) + 68719476736*crossings
+}
+fn main() -> i32 { signal_smoothing4(1, -2, 3, 0) as i32 }

@@ -2350,3 +2350,23 @@ The host test checks all 2,401 bounded inputs against rational normal
 equations and selected invalid inputs. The guest covers selected cases.
 This is a fixed four-sample integer fit, with no general tensor runtime or
 persistent stream.
+
+### Mantle-compiled causal smoothing
+
+`tools/probe_mantleos_signal_smoothing_guest.py` compiles
+`signal_smoothing4` with the pinned Anvil seed and executes it in a
+dropped-in guest. Four samples in `[-3, 3]` initialize the first state to
+the first sample, then update the state as `(3*previous + sample)/4`.
+The result contains four exact 9-bit fields, each representing
+`64*state + 192`, followed by a two-bit count of changes in `state > 0`.
+Invalid inputs return 255.
+
+Run `python3 tools/probe_mantleos_signal_smoothing_guest.py --os-root <os>
+--kernel <kernel.elf> --out <new-dir>`. The probe checks pinned compiler and
+kernel hashes, function bounds, full serial output, low-32-bit exit,
+artifact hashes, resume and a fresh shell challenge. The pinned kernel
+builder separately reproduces the scratch-corrected kernel.
+
+The native test checks all 2,401 bounded inputs against decimal arithmetic,
+along with invalid cases. The guest boots cover selected states and
+rejections. This is a fixed four-sample filter, without a persistent stream.
