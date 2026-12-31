@@ -1,0 +1,38 @@
+# ELF debug stripping lab
+
+`tools/elf_strip.py` is an opt-in postprocessor. It invokes GNU objcopy with
+`--strip-debug` on a snapshot, verifies the result, and creates a new output
+without replacing an existing file. The input is never rewritten. It preserves
+ordinary symbols; it does not use `--strip-all` or change compiler defaults.
+
+```sh
+python3 tools/elf_strip.py ./app ./app.stripped
+python3 -m unittest discover -s reproducibles_lab/experiments/elf-strip-debug -v
+python3 reproducibles_lab/lab.py run elf-strip-debug --mantle /path/to/pinned/checkout
+```
+
+The lab requires Python 3, GCC and GNU objcopy on x86-64 Linux. The lab builds
+and executes only its own C fixture. It compares stdout, stderr and exit status
+for three inputs, and prints a JSON receipt with sizes, hashes and tool versions. Temporary binaries are removed after
+the run. Use the lab command with `--receipt NEW_PATH` to retain a receipt. Compiler version, source path and
+build directory can affect debug information and hashes.
+
+## Contract and limits
+
+Only ELF64 little endian x86-64 version 1 ET_EXEC with ordinary section and
+program header tables is admitted. PIE/ET_DYN, relocatable objects, other
+architectures, extended numbering and sectionless files are rejected. Set-ID
+inputs are rejected. The output directory must support hard links. Input
+permissions are copied without special bits; ownership, ACLs, capabilities,
+extended attributes and signatures are not preserved. Do not use this tool to
+process privileged or untrusted binaries.
+
+The verifier requires the same ELF header fields (except section table
+location/count/name index), identical program headers, and identical bytes in
+each nonempty program segment, excluding those section table fields in the ELF
+header. It validates table and file ranges. This deliberately rejects valid
+files that objcopy rewrites in other ways. No program is executed by the
+postprocessor. Structural checks do not prove application behavior, security,
+debugger compatibility, or acceptance by MantleOS. The lab measures one host
+fixture; it makes no runtime speed or general size savings claim. Debug data is
+removed, so source level debugging may require retaining the original.

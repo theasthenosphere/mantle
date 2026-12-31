@@ -1,0 +1,24 @@
+// Host conversion of DinnerBell expand_int2_fp16; outputs IEEE binary16 bits.
+fn decode(packed: u32, lane: usize) -> u32 {
+    let mut shift: u32 = 0;
+    let mut i: usize = 0;
+    while i < lane { shift += 2; i += 1; }
+    let code = (packed >> shift) & 3;
+    if code == 1 { return 15360; }
+    if code == 2 { return 48128; }
+    0
+}
+fn main() -> i32 {
+    let sizes: [usize; 8] = [0,1,2,3,4,5,1021,1024];
+    let mut s: usize = 0;
+    while s < 8 {
+        let mut i: usize = 0;
+        while i < sizes[s] {
+            let packed = ((i / 4 * 73 + s * 19) % 256) as u32;
+            println!("{} {} {}", s, i, decode(packed, i % 4));
+            i += 1;
+        }
+        s += 1;
+    }
+    0
+}

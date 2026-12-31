@@ -34,6 +34,17 @@
   },
   {
     "schema": 1,
+    "id": "cuda-int2-expand-host",
+    "recorded_at": "20261231T025738Z",
+    "commit": "1f132276b8138f1977bb6f6b1e51fc125bcb8de3",
+    "seed_sha256": "8496df30c6aee917f71a17cd4ddb761a73620c23d771c4fb118b001c862b0299",
+    "status": "expected-outcome-reproduced",
+    "observations": 2060,
+    "unit": "2060 binary16 values match an independent Python oracle.",
+    "receipt_canonical_sha256": "0fa87386ee19f022bafc6403077fc819b8853c27103f596cf82658564957652a"
+  },
+  {
+    "schema": 1,
     "id": "cuda-prefix-scan-host",
     "recorded_at": "20261229T041200Z",
     "commit": "66accfacceb34b1bd0435faa3244feaf2425bd93",
@@ -64,6 +75,17 @@
     "observations": 437040,
     "unit": "36 digests match; 437,040 internal payload/write-count checks.",
     "receipt_file_sha256": "a83ec01845f5b2d0077dd74b4967f711799dd09a5351448ef01014827f9eea72"
+  },
+  {
+    "schema": 1,
+    "id": "elf-strip-debug",
+    "recorded_at": "20261231T025807Z",
+    "commit": "1f132276b8138f1977bb6f6b1e51fc125bcb8de3",
+    "seed_sha256": "8496df30c6aee917f71a17cd4ddb761a73620c23d771c4fb118b001c862b0299",
+    "status": "expected-outcome-reproduced",
+    "observations": 3,
+    "unit": "Three execution comparisons with a smaller debug fixture.",
+    "receipt_canonical_sha256": "b13cbb680c33525c3194f3567bae4e4415965bf9498f0fa84008e53635c7a43b"
   },
   {
     "schema": 1,

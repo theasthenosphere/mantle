@@ -1,0 +1,136 @@
+#!/usr/bin/env python3
+"""Opt-in ELF64 x86-64 debug stripping with strict image checks."""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import shutil
+import stat
+import struct
+import subprocess
+import tempfile
+
+EH = struct.Struct('<16sHHIQQQIHHHHHH')
+PH = struct.Struct('<IIQQQQQQ')
+SH = struct.Struct('<IIQQQQIIQQ')
+
+
+def sha(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def span(data: bytes, offset: int, size: int) -> bytes:
+    if offset > len(data) or size > len(data) - offset:
+        raise ValueError('file range exceeds ELF bounds')
+    return data[offset:offset + size]
+
+
+def parse(data: bytes) -> dict:
+    if len(data) < EH.size:
+        raise ValueError('truncated ELF header')
+    (ident, typ, machine, version, entry, phoff, shoff, flags, ehsize,
+     phsize, phnum, shsize, shnum, shstr) = EH.unpack_from(data)
+    if ident[:7] != b'\x7fELF\x02\x01\x01' or (typ, machine, version) != (2, 62, 1):
+        raise ValueError('requires ELF64 little-endian x86-64 ET_EXEC version 1')
+    if (ehsize, phsize, shsize) != (EH.size, PH.size, SH.size):
+        raise ValueError('unsupported ELF header sizes')
+    if not 0 < phnum < 0xffff or not 0 < shnum < 0xff00 or not 0 < shstr < shnum:
+        raise ValueError('missing or extended ELF tables unsupported')
+    if phoff < EH.size or shoff < EH.size:
+        raise ValueError('invalid ELF table offsets')
+    phbytes = span(data, phoff, phnum * PH.size)
+    span(data, shoff, shnum * SH.size)
+    segments = [PH.unpack_from(phbytes, i * PH.size) for i in range(phnum)]
+    sections = [SH.unpack_from(data, shoff + i * SH.size) for i in range(shnum)]
+    if sections[shstr][1] != 3:
+        raise ValueError('invalid section name table')
+    names = span(data, sections[shstr][4], sections[shstr][5])
+    section_names = []
+    for name, typ_s, _, _, off, size, _, _, _, _ in sections:
+        if typ_s != 8:  # SHT_NOBITS occupies no file bytes
+            span(data, off, size)
+        end = names.find(b'\0', name)
+        if name >= len(names) or end < 0:
+            raise ValueError('invalid section name')
+        section_names.append(names[name:end].decode('ascii', 'replace'))
+    loads = [p for p in segments if p[0] == 1]
+    if not loads or not any(p[1] & 1 and p[3] <= entry < p[3] + p[5] for p in loads):
+        raise ValueError('no executable load segment containing entry')
+    for ptype, _, off, _, _, filesz, memsz, _ in segments:
+        if ptype != 0:
+            span(data, off, filesz)
+        if ptype == 1 and filesz > memsz:
+            raise ValueError('load file size exceeds memory size')
+    return dict(header=(ident, typ, machine, version, entry, phoff, flags, ehsize,
+                        phsize, phnum, shsize), segments=segments, names=section_names)
+
+
+def image_bytes(data: bytes, off: int, size: int) -> bytes:
+    # Section table location/count/name index may change when debug sections go.
+    result = bytearray(span(data, off, size))
+    for start, end in ((40, 48), (60, 64)):
+        lo, hi = max(start, off), min(end, off + size)
+        if lo < hi:
+            result[lo - off:hi - off] = bytes(hi - lo)
+    return bytes(result)
+
+
+def verify(before: bytes, after: bytes) -> None:
+    a, b = parse(before), parse(after)
+    if a['header'] != b['header'] or a['segments'] != b['segments']:
+        raise ValueError('ELF header or program headers changed')
+    for ptype, _, off, _, _, filesz, _, _ in a['segments']:
+        if ptype != 0 and filesz:
+            if image_bytes(before, off, filesz) != image_bytes(after, off, filesz):
+                raise ValueError('program segment bytes changed')
+
+
+def optimize(source: Path, output: Path, objcopy: str = 'objcopy') -> dict:
+    info = source.stat()
+    if not stat.S_ISREG(info.st_mode) or info.st_mode & (stat.S_ISUID | stat.S_ISGID):
+        raise ValueError('input must be a regular file without set-ID bits')
+    before = source.read_bytes()
+    parsed = parse(before)
+    if output.exists() or output.is_symlink():
+        raise ValueError('output already exists')
+    tool = shutil.which(objcopy)
+    if not tool:
+        raise ValueError('objcopy not found')
+    # Work on a snapshot; publish only a fully verified result, without replacement.
+    with tempfile.TemporaryDirectory(dir=output.parent) as tmp:
+        snapshot, result = Path(tmp) / 'input', Path(tmp) / 'output'
+        snapshot.write_bytes(before)
+        proc = subprocess.run([tool, '--strip-debug', str(snapshot), str(result)],
+                              capture_output=True, timeout=120, check=False)
+        if proc.returncode:
+            raise ValueError('objcopy failed: ' + proc.stderr.decode(errors='replace').strip())
+        after = result.read_bytes()
+        verify(before, after)
+        if len(after) > len(before):
+            raise ValueError('stripping increased file size')
+        result.chmod(stat.S_IMODE(info.st_mode) & 0o777)
+        os.link(result, output)  # Atomic creation; never overwrite an existing path.
+    return dict(input_bytes=len(before), output_bytes=len(after),
+                saved_bytes=len(before) - len(after), input_sha256=sha(before),
+                output_sha256=sha(after), input_sections=len(parsed['names']),
+                output_sections=len(parse(after)['names']), mode='strip-debug',
+                format='ELF64-LE-x86-64-ET_EXEC', verified=True)
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument('input', type=Path)
+    ap.add_argument('output', type=Path)
+    ap.add_argument('--objcopy', default='objcopy')
+    args = ap.parse_args()
+    try:
+        print(json.dumps(optimize(args.input, args.output, args.objcopy), sort_keys=True))
+    except (ValueError, OSError, subprocess.SubprocessError) as exc:
+        ap.exit(1, f'elf_strip: {exc}\n')
+
+
+if __name__ == '__main__':
+    main()

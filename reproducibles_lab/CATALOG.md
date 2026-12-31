@@ -2,6 +2,16 @@
 
 Generated from module manifests. Run `python3 lab.py render` to refresh.
 
+## binary-optimization
+
+### [Guarded ELF debug stripping](experiments/elf-strip-debug/manifest.json) — runnable
+
+Three host executions agree after debug stripping and the fixture shrinks.
+
+**Expected:** Three execution comparisons with a smaller debug fixture.
+
+**Limits:** One host fixture only; no runtime speedup or general binary compatibility claim.
+
 ## cuda-host-semantics
 
 ### [Two-pass byte histogram host phase model](experiments/cuda-byte-histogram-host/manifest.json) — runnable
@@ -11,6 +21,14 @@ Native Sigil matches independent serial Python counts for 180 cases and 46080 bi
 **Expected:** 180 cases and 46080 exact bin comparisons, plus rejection of deliberately corrupted output.
 
 **Limits:** Authored CPU phase model; no GPU execution, real atomics, CUDA runtime, performance or upstream sample parity claim.
+
+### [DinnerBell INT2 expansion host semantics](experiments/cuda-int2-expand-host/manifest.json) — runnable
+
+Sigil expands packed INT2 codes to binary16 bits for 2060 values.
+
+**Expected:** 2060 binary16 values match an independent Python oracle.
+
+**Limits:** Host semantics only; no CUDA compilation, GPU execution or performance evidence. Private source is not distributed.
 
 ### [Batched exclusive scan host phase model](experiments/cuda-prefix-scan-host/manifest.json) — runnable
 

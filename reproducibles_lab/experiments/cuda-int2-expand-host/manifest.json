@@ -1,0 +1,26 @@
+{
+  "schema": 1,
+  "id": "cuda-int2-expand-host",
+  "title": "DinnerBell INT2 expansion host semantics",
+  "category": "cuda-host-semantics",
+  "status": "runnable",
+  "claim": "Sigil expands packed INT2 codes to binary16 bits for 2060 values.",
+  "limits": "Host semantics only; no CUDA compilation, GPU execution or performance evidence. Private source is not distributed.",
+  "expected": "2060 binary16 values match an independent Python oracle.",
+  "expected_checks": 2060,
+  "dependencies": [
+    "python3",
+    "git"
+  ],
+  "provenance": [
+    {
+      "kind": "Semantic port of local DinnerBell expand_int2_fp16; source SHA-256 fae918a00ec6e1902015f03eafbac345da7f9f43a281e62fbce9834e59f9dfb6; source revision unverified",
+      "license": "Operator-owned local source; no source excerpt distributed"
+    }
+  ],
+  "mantle": {
+    "commit": "1f132276b8138f1977bb6f6b1e51fc125bcb8de3",
+    "seed_path": "ubeloer_primitives/self_compiler/bootstrap/seeds/rc2.seed",
+    "seed_sha256": "8496df30c6aee917f71a17cd4ddb761a73620c23d771c4fb118b001c862b0299"
+  }
+}

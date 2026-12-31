@@ -2604,6 +2604,30 @@ def lift_function_bytes(
             ]))
             continue
 
+        # POPCNT r16, r/m16 (66 F3 0F B8). The destination's upper
+        # bits survive; POPCNT_R supplies the architectural flags.
+        if has_66 and has_f3 and op == 0x0F and pos < n and code[pos] == 0xB8:
+            if (target is not Target.X86_64Linux or n_66 != 1 or rex_w
+                    or has_f2 or has_lock or has_fs or has_gs):
+                raise ElfLiftError(f"{fn_name}+0x{insn_off:x}: unsupported POPCNT16 prefix")
+            pos += 1
+            if pos >= n:
+                raise ElfLiftError(f"{fn_name}+0x{insn_off:x}: truncated POPCNT16 ModRM")
+            modrm = code[pos]
+            pos += 1
+            mod, reg_f, rm = (modrm >> 6) & 3, (modrm >> 3) & 7, modrm & 7
+            dst = _GPRS[reg_f | (rex_r << 3)]
+            tmp = _SCRATCH_VAL
+            if mod == 3:
+                mops.append(Microop(MicroopKind.MOV_R, [Operand.reg(tmp), Operand.reg(_GPRS[rm | (rex_b << 3)])]))
+            else:
+                base, index, scale, disp, pos = _decode_mem(pos, mod, rm, rex_b, rex_x, insn_off)
+                eff_base, eff_disp = _emit_mem_addr_begin(mops, base, index, scale, disp)
+                mops.append(Microop(MicroopKind.LOAD_R, _load_mem_ops(tmp, eff_base, eff_disp, 2)))
+            mops.append(Microop(MicroopKind.AND_R, [Operand.reg(tmp), Operand.imm(0xffff)]))
+            mops.append(Microop(MicroopKind.POPCNT_R, [Operand.reg(tmp), Operand.reg(tmp), Operand.imm(4)]))
+            _emit_set_low_word_reg(mops, dst, tmp)
+            continue
         if has_66 and op not in _STRING_OPCODES:
             _WORD_ALU_RM_R = {
                 0x01: MicroopKind.ADD_R,
