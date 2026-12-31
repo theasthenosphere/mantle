@@ -91,6 +91,7 @@ case "${1:-}" in
     python3 tools/test_mantleos_signal_stats.py
     python3 tools/test_mantleos_signal_trend.py
     python3 tools/test_mantleos_signal_smoothing.py
+    python3 tools/test_mantleos_signal_lag.py
     python3 tools/test_mantleos_kernel_provenance.py
     python3 tools/test_mantleos_respawn.py
     python3 tools/test_mantleos_write_rejection_decoder.py

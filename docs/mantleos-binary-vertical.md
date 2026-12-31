@@ -2370,3 +2370,24 @@ builder separately reproduces the scratch-corrected kernel.
 The native test checks all 2,401 bounded inputs against decimal arithmetic,
 along with invalid cases. The guest boots cover selected states and
 rejections. This is a fixed four-sample filter, without a persistent stream.
+
+### Mantle-compiled lag-one correlation terms
+
+`tools/probe_mantleos_signal_lag_guest.py` compiles `signal_lag4` using the
+pinned Anvil seed. For four samples in `[-3, 3]`, it computes the exact
+integer terms for Pearson correlation of `(a,b,c)` and `(b,c,d)`.
+The packed result contains the numerator plus 72, both scaled variances,
+their product, and a zero-variance flag. The correlation is the numerator
+divided by the square root of that product when the flag is clear.
+Invalid inputs return 255.
+
+Run `python3 tools/probe_mantleos_signal_lag_guest.py --os-root <os>
+--kernel <kernel.elf> --out <new-dir>`. The probe checks pinned compiler and
+kernel hashes, function bounds, full serial output, low-32-bit exit, artifact
+hashes, resume and a fresh shell challenge. The pinned builder separately
+reproduces the scratch-corrected kernel.
+
+The native test checks all 2,401 bounded inputs against a pairwise-difference
+oracle. Guest boots cover selected correlations and rejections. This returns
+exact terms for three paired observations, without computing a floating-point
+square root or supporting arbitrary window lengths.

@@ -1,0 +1,19 @@
+// Lag-one Pearson terms for four bounded integer samples.
+// For x=(a,b,c), y=(b,c,d), the numerator is 3*sum(x*y)-sum(x)*sum(y).
+// Variance terms use the same scaling. The correlation is numerator/sqrt(vx*vy)
+// when both variances are positive. Return 255 for invalid input.
+// Fields are numerator+72 (8 bits), vx (8), vy (8), vx*vy (13),
+// and a zero-variance flag (1).
+pub fn signal_lag4(a: i64, b: i64, c: i64, d: i64) -> i64 {
+    if a < -3 || a > 3 || b < -3 || b > 3 ||
+       c < -3 || c > 3 || d < -3 || d > 3 { return 255; }
+    let sx: i64 = a+b+c;
+    let sy: i64 = b+c+d;
+    let numerator: i64 = 3*(a*b + b*c + c*d) - sx*sy;
+    let vx: i64 = 3*(a*a + b*b + c*c) - sx*sx;
+    let vy: i64 = 3*(b*b + c*c + d*d) - sy*sy;
+    let mut degenerate: i64 = 0;
+    if vx == 0 || vy == 0 { degenerate = 1; }
+    numerator + 72 + 256*vx + 65536*vy + 16777216*vx*vy + 137438953472*degenerate
+}
+fn main() -> i32 { signal_lag4(1, -2, 3, 0) as i32 }
