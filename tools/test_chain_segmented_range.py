@@ -78,6 +78,32 @@ fn same(a: &Vec<u8>, b: &Vec<u8>) -> bool {{
     while i < a.len() {{ if a[i] != b[i] {{ return false; }} i = i + 1; }}
     true
 }}
+fn live(start: &Vec<u8>, start_hash: &[u32; 8], records: &Vec<u8>,
+    expected: &Vec<u8>, supply: u64, accept: bool) -> bool {{
+    let mut head: [u32; 8] = [0u32; 8];
+    let mut balances: Vec<u64> = Vec::new();
+    let mut nonces: Vec<u64> = Vec::new();
+    let mut registry: Vec<u8> = Vec::new();
+    let base = match native_chain::chain_snapshot_load(start, 77, start_hash, &mut head,
+        &mut balances, &mut nonces, &mut registry) {{
+        Some(m) => m, None => {{ return false; }},
+    }};
+    let target: [u32; 8] = [4294967295u32; 8];
+    let result = native_chain::chain_replay_segmented_supply_policy_ed25519(&mut balances,
+        &mut nonces, &mut head, 77, base[0], base[1], &target, &registry, records, supply, 165, 1);
+    let (height, timestamp) = match result {{
+        Some(m) => {{
+            if !accept || m[0] != 65 || m[1] != 165 {{ return false; }}
+            (m[0], m[1])
+        }},
+        None => {{ if accept {{ return false; }} (base[0], base[1]) }},
+    }};
+    let encoded = match native_chain::chain_snapshot_encode(77, height, timestamp, &head,
+        &balances, &nonces, &registry) {{
+        Some(s) => s, None => {{ return false; }},
+    }};
+    if accept {{ same(&encoded, expected) }} else {{ same(&encoded, start) }}
+}}
 fn main() -> i32 {{
     {packed_vector("start", start + bytes((-len(start)) % 8))}
     // Remove padding by constructing the exact snapshot length.
@@ -97,6 +123,8 @@ fn main() -> i32 {{
         Some(snapshot) => {{ if !same(&snapshot, &expected) {{ return 7; }} }},
         None => {{ return 7; }},
     }}
+    if !live(&exact, &start_hash, &records, &expected, 100, true) ||
+       !live(&exact, &start_hash, &records, &expected, 99, false) {{ return 8; }}
     // The legacy API continues to reject a range longer than 64.
     if native_chain::chain_verify_snapshot_range_supply_policy_ed25519(
         &exact, &start_hash, &end_hash, 77, &target, &records, 100, 165, 1) {{ return 2; }}
@@ -118,6 +146,7 @@ fn main() -> i32 {{
     records[p] = records[p] ^ 1u8;
     if native_chain::chain_snapshot_replay_segmented_supply_policy_ed25519(
         &exact, &start_hash, &end_hash, 77, &target, &records, 100, 165, 1).is_some() {{ return 4; }}
+    if !live(&exact, &start_hash, &records, &expected, 100, false) {{ return 9; }}
     records[p] = records[p] ^ 1u8;
     records.push(0u8);
     if native_chain::chain_verify_snapshot_range_segmented_supply_policy_ed25519(

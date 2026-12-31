@@ -1118,6 +1118,50 @@ pub fn chain_snapshot_replay_ed25519_supply_policy(snapshot: &Vec<u8>, digest: &
     Some(result)
 }
 
+// Execute 1..256 signed blocks under fixed supply and time policies. The
+// caller authenticates the initial state, head, registry, target and policy.
+// Stage all batches privately: even a failure in the final batch leaves every
+// caller output unchanged. On success return the final height and timestamp.
+pub fn chain_replay_segmented_supply_policy_ed25519(balances: &mut Vec<u64>,
+    nonces: &mut Vec<u64>, head: &mut [u32; 8], chain_id: u64, previous_height: u64,
+    previous_timestamp: u64, target: &[u32; 8], registry: &Vec<u8>, records: &Vec<u8>,
+    expected_supply: u64, max_timestamp: u64, max_step: u64) -> Option<[u64; 2]> {
+    if max_step == 0 || records.len() < 216 || records.len() > 216 * 256 ||
+       records.len() % 216 != 0 || balances.len() != nonces.len() ||
+       balances.len() > 65536 || registry.len() != balances.len() * 32 ||
+       !chain_supply_matches(balances, expected_supply) { return None; }
+    let mut staged_b: Vec<u64> = Vec::new();
+    let mut staged_n: Vec<u64> = Vec::new();
+    let mut staged_head: [u32; 8] = [0u32; 8];
+    let mut i: usize = 0;
+    while i < balances.len() {
+        staged_b.push(balances[i]); staged_n.push(nonces[i]); i = i + 1;
+    }
+    i = 0;
+    while i < 8 { staged_head[i] = head[i]; i = i + 1; }
+    let mut meta: [u64; 2] = [previous_height, previous_timestamp];
+    let mut offset: usize = 0;
+    while offset < records.len() {
+        let mut batch: Vec<u8> = Vec::new();
+        let mut count: usize = 0;
+        while count < 216 * 64 && offset < records.len() {
+            batch.push(records[offset]); offset = offset + 1; count = count + 1;
+        }
+        meta = match chain_replay_ed25519_supply_policy(&mut staged_b, &mut staged_n,
+            &mut staged_head, chain_id, meta[0], meta[1], target, registry, &batch,
+            expected_supply, max_timestamp, max_step) {
+            Some(m) => m, None => { return None; },
+        };
+    }
+    i = 0;
+    while i < balances.len() {
+        balances[i] = staged_b[i]; nonces[i] = staged_n[i]; i = i + 1;
+    }
+    i = 0;
+    while i < 8 { head[i] = staged_head[i]; i = i + 1; }
+    Some(meta)
+}
+
 // Reconstruct and return the authenticated endpoint snapshot after up to
 // 256 consecutive signed blocks in bounded 64-record batches.
 // No intermediate snapshot is trusted or supplied. State, head, height and
@@ -1138,22 +1182,11 @@ pub fn chain_snapshot_replay_segmented_supply_policy_ed25519(start: &Vec<u8>,
         &mut balances, &mut nonces, &mut registry) {
         Some(m) => m, None => { return None; },
     };
-    if !chain_supply_matches(&balances, expected_supply) { return None; }
-    let mut offset: usize = 0;
-    while offset < records.len() {
-        let mut batch: Vec<u8> = Vec::new();
-        let mut count: usize = 0;
-        while count < 216 * 64 && offset < records.len() {
-            batch.push(records[offset]);
-            offset = offset + 1;
-            count = count + 1;
-        }
-        meta = match chain_replay_ed25519_supply_policy(&mut balances, &mut nonces, &mut head,
-            chain_id, meta[0], meta[1], target, &registry, &batch, expected_supply,
-            max_timestamp, max_step) {
-            Some(m) => m, None => { return None; },
-        };
-    }
+    meta = match chain_replay_segmented_supply_policy_ed25519(&mut balances, &mut nonces,
+        &mut head, chain_id, meta[0], meta[1], target, &registry, records, expected_supply,
+        max_timestamp, max_step) {
+        Some(m) => m, None => { return None; },
+    };
     let end = match chain_snapshot_encode(chain_id, meta[0], meta[1], &head,
         &balances, &nonces, &registry) {
         Some(s) => s, None => { return None; },
