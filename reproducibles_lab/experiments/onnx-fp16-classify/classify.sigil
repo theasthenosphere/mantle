@@ -1,0 +1,26 @@
+// Adapted from ONNX Runtime Float16Impl classification methods.
+fn classify(bits: u32) -> i32 {
+    let abs = bits & 0x7fff;
+    let mut mask: i32 = 0;
+    if (bits & 0x8000) != 0 { mask += 1; }
+    if abs > 0x7c00 { mask += 2; }
+    if abs < 0x7c00 { mask += 4; }
+    if bits == 0x7c00 { mask += 8; }
+    if bits == 0xfc00 { mask += 16; }
+    if abs == 0x7c00 { mask += 32; }
+    if abs == 0 || abs > 0x7c00 { mask += 64; }
+    if abs < 0x7c00 && abs != 0 && (abs & 0x7c00) != 0 { mask += 128; }
+    if abs < 0x7c00 && abs != 0 && (abs & 0x7c00) == 0 { mask += 256; }
+    mask
+}
+fn main() -> i32 {
+    let mut i: u32 = 0;
+    while i < 65536 {
+        let abs = i & 0x7fff;
+        let mut neg = i ^ 0x8000;
+        if abs > 0x7c00 { neg = i; }
+        println!("{} {} {}", classify(i), abs, neg);
+        i += 1;
+    }
+    0
+}
