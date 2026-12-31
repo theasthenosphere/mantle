@@ -746,6 +746,50 @@ pub fn chain_proposal_batch_headers_valid(requests: &Vec<u8>, registry: &Vec<u8>
     true
 }
 
+// Lazily stage only accounts touched by a proposal batch. A batch has at most
+// 64 transfers, so the working set is at most 128 accounts.
+fn chain_proposal_account_slot(account: usize, balances: &Vec<u64>, nonces: &Vec<u64>,
+    ids: &mut Vec<usize>, staged_b: &mut Vec<u64>, staged_n: &mut Vec<u64>) -> usize {
+    let mut i: usize = 0;
+    while i < ids.len() {
+        if ids[i] == account { return i; }
+        i = i + 1;
+    }
+    ids.push(account); staged_b.push(balances[account]); staged_n.push(nonces[account]);
+    i
+}
+
+// Preflight the deterministic transfer state machine for the entire batch
+// before any signature verification or work search. This checks structural
+// bindings, balances and nonce sequence only. Signatures and work still
+// require full validation. Caller state is never modified.
+pub fn chain_proposal_batch_state_valid(requests: &Vec<u8>, registry: &Vec<u8>,
+    balances: &Vec<u64>, nonces: &Vec<u64>, previous_height: u64,
+    previous_timestamp: u64) -> bool {
+    if balances.len() != nonces.len() ||
+       !chain_proposal_batch_headers_valid(requests, registry, balances.len(),
+           previous_height, previous_timestamp) { return false; }
+    let mut ids: Vec<usize> = Vec::new();
+    let mut staged_b: Vec<u64> = Vec::new();
+    let mut staged_n: Vec<u64> = Vec::new();
+    let mut offset: usize = 0;
+    while offset < requests.len() {
+        let sender = chain_read_u64(requests, offset + 16) as usize;
+        let recipient = chain_read_u64(requests, offset + 24) as usize;
+        let nonce = chain_read_u64(requests, offset + 32);
+        let amount = chain_read_u64(requests, offset + 40);
+        let s = chain_proposal_account_slot(sender, balances, nonces, &mut ids, &mut staged_b, &mut staged_n);
+        let r = chain_proposal_account_slot(recipient, balances, nonces, &mut ids, &mut staged_b, &mut staged_n);
+        if staged_n[s] != nonce || staged_b[s] < amount ||
+           staged_b[r] > 18446744073709551615u64 - amount { return false; }
+        staged_b[s] = staged_b[s] - amount;
+        staged_b[r] = staged_b[r] + amount;
+        staged_n[s] = nonce + 1;
+        offset = offset + 144;
+    }
+    true
+}
+
 // Build 1..64 signed proposals without changing caller state. Each request
 // contains timestamp, start nonce, sender, recipient, transfer nonce, amount
 // (u64 big endian), public key (32 bytes), signature (64 bytes). Each request
@@ -755,8 +799,8 @@ pub fn chain_proposal_batch_headers_valid(requests: &Vec<u8>, registry: &Vec<u8>
 pub fn chain_propose_batch_ed25519(balances: &Vec<u64>, nonces: &Vec<u64>, chain_id: u64,
     previous_height: u64, previous_timestamp: u64, parent: &[u32; 8], target: &[u32; 8],
     registry: &Vec<u8>, requests: &Vec<u8>, attempts: usize) -> Option<Vec<u8>> {
-    if balances.len() != nonces.len() || attempts == 0 || attempts > 4096 ||
-       !chain_proposal_batch_headers_valid(requests, registry, balances.len(),
+    if attempts == 0 || attempts > 4096 ||
+       !chain_proposal_batch_state_valid(requests, registry, balances, nonces,
            previous_height, previous_timestamp) { return None; }
     let mut staged_b: Vec<u64> = Vec::new();
     let mut staged_n: Vec<u64> = Vec::new();
