@@ -87,12 +87,25 @@ pub fn infer_softmax(x: &Vec<f64>) -> Option<Vec<f64>> {
         return Some(out);
     }
     let mut mx: f64 = x[0];
+    let mut equal: bool = true;
     let mut i: usize = 0;
     while i < x.len() {
         if x[i] - x[i] != 0.0 { return None; }
         let order: f64 = x[i] - mx;
-        if order != 0.0 && order > 0.0 { mx = x[i]; }
+        if order != 0.0 {
+            equal = false;
+            if order > 0.0 { mx = x[i]; }
+        }
         i = i + 1;
+    }
+    // Equal finite logits have unit exponentials and an exact integer
+    // normalizer. Signed zeros compare equal as in the general path.
+    if equal {
+        let probability: f64 = 1.0 / (x.len() as f64);
+        let mut uniform: Vec<f64> = Vec::new();
+        let mut j: usize = 0;
+        while j < x.len() { uniform.push(probability); j = j + 1; }
+        return Some(uniform);
     }
     let mut out: Vec<f64> = Vec::new();
     let mut total: f64 = 0.0;

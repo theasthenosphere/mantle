@@ -112,6 +112,25 @@ match native_inference::infer_softmax(&x) {
     None => { return false; },
 }
 x = Vec::new();
+x.push(-0.0); x.push(0.0); x.push(-0.0);
+match native_inference::infer_softmax(&x) {
+    Some(p) => {
+        if p.len() != 3 || p[0] != 1.0 / 3.0 || p[1] != p[0] || p[2] != p[0] { return false; }
+    },
+    None => { return false; },
+}
+x = Vec::new();
+let mut equal_i: usize = 0;
+while equal_i < 4096 { x.push(7.0); equal_i = equal_i + 1; }
+match native_inference::infer_softmax(&x) {
+    Some(p) => {
+        if p.len() != 4096 { return false; }
+        equal_i = 0;
+        while equal_i < p.len() { if p[equal_i] != 1.0 / 4096.0 { return false; } equal_i = equal_i + 1; }
+    },
+    None => { return false; },
+}
+x = Vec::new();
 x.push(zero / zero); x.push(1.0);
 if native_inference::infer_softmax(&x).is_some() { return false; }
 x[0] = 1.0; x[1] = 1.0 / zero;
