@@ -2287,3 +2287,24 @@ including the order of all three records, plus malformed arguments. Guest
 boots cover selected valid and invalid inputs. Each startup stack is
 materialized on the host. This demonstrates bounded in-process repeated
 inference, without a persistent service or arbitrary runtime input stream.
+
+### Independent classifier records
+
+`tools/probe_mantleos_record_classifier_guest.py` runs three independent
+four-feature records in one dropped-in process. Its single argument must
+contain exactly 12 ASCII digits from 0 through 6. Each digit encodes a
+feature by subtracting three. The guest writes the three class-and-score
+records in input order and exits with the sum of their class codes. Invalid
+lengths, digits or argument counts exit 9 without output.
+
+Run `python3 tools/probe_mantleos_record_classifier_guest.py --os-root <os>
+--kernel <kernel.elf> --out <new-dir>`. The probe checks the full 24-byte
+serial payload, exit, fault-free resume, shell challenge, pinned kernel and
+artifact hashes, and records the host Clang identity. The kernel rebuild is
+the separate pinned provenance check.
+
+The native test sweeps all 2,401 inputs at each record position against a
+matrix oracle and adds independently varied batches and malformed cases.
+Guest boots cover selected batches and rejections. The startup argument is
+materialized on the host for each boot. The interface has a fixed batch size
+and does not establish a persistent input stream.
