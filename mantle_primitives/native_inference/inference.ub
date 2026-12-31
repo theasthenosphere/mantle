@@ -1255,3 +1255,29 @@ pub fn infer_i8_checked_network4(features: u64, w0: u64, w1: u64, w2: u64, w3: u
     infer_i8_packed_network4(features, t0, t1, t2, t3, t4)
 }
 // End checked packed network.
+
+// Decode exactly one versioned model from a byte vector. Length is checked
+// before any indexing. The checked decoder validates version and checksum.
+// This API consumes bytes supplied by its caller and performs no filesystem I/O.
+pub fn infer_i8_blob_network4(features: u64, blob: &Vec<u8>) -> i64 {
+    if blob.len() != 40 { return 255; }
+    let mut w0: u64 = 0u64;
+    let mut w1: u64 = 0u64;
+    let mut w2: u64 = 0u64;
+    let mut w3: u64 = 0u64;
+    let mut w4: u64 = 0u64;
+    let mut i: usize = 0;
+    while i < 40 {
+        let byte: u64 = blob[i] as u64;
+        let shift: usize = (i % 8) * 8;
+        let index: usize = i / 8;
+        if index == 0 { w0 = w0 | (byte << shift); }
+        if index == 1 { w1 = w1 | (byte << shift); }
+        if index == 2 { w2 = w2 | (byte << shift); }
+        if index == 3 { w3 = w3 | (byte << shift); }
+        if index == 4 { w4 = w4 | (byte << shift); }
+        i = i + 1;
+    }
+    infer_i8_checked_network4(features, w0, w1, w2, w3, w4)
+}
+// End byte-vector model loader.

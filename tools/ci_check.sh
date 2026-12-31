@@ -103,6 +103,7 @@ case "${1:-}" in
     python3 tools/test_chain_linked_rsa.py --compiler mantle_primitives/self_compiler/bootstrap/seeds/rc2.seed
     python3 tools/test_q8_decoder_validation.py --compiler mantle_primitives/self_compiler/bootstrap/seeds/rc2.seed
     python3 tools/test_q8_gqa_reference.py --compiler mantle_primitives/self_compiler/bootstrap/seeds/rc2.seed
+    python3 tools/test_i8_blob_network.py --compiler mantle_primitives/self_compiler/bootstrap/seeds/rc2.seed
     python3 tools/test_i8_checked_network.py --compiler mantle_primitives/self_compiler/bootstrap/seeds/rc2.seed
     python3 tools/test_i8_packed_network.py --compiler mantle_primitives/self_compiler/bootstrap/seeds/rc2.seed
     python3 tools/test_i8_network.py --compiler mantle_primitives/self_compiler/bootstrap/seeds/rc2.seed
