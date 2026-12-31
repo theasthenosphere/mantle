@@ -78,6 +78,11 @@ class ConstEmitter:
 
     ALIGNMENT = 8  # What: 8-byte alignment for all entries.
 
+    def __init__(self, *, pool_strings: bool = False):
+        # Pooling changes addresses. Enable only for immutable strings whose
+        # identity is unobservable and whose consumers use the offset map.
+        self.pool_strings = pool_strings
+
     def emit(
         self, consts: List[ConstEntry],
     ) -> Tuple[DataSegment, List[DataEntry], dict]:
@@ -92,15 +97,16 @@ class ConstEmitter:
         buf = bytearray()
         entries: List[DataEntry] = []
         offset_map: dict = {}
+        string_pool: dict[bytes, int] = {}
 
         for idx, const in enumerate(consts):
             # What: Record the current offset.
-            offset = len(buf)
-            offset_map[idx] = offset
-
-            # What: Serialize the constant value.
             data = self._serialize_const(const)
             size = len(data)
+            pooled = self.pool_strings and const.kind == ConstKind.STRING
+            existing = string_pool.get(data) if pooled else None
+            offset = len(buf) if existing is None else existing
+            offset_map[idx] = offset
 
             entries.append(DataEntry(
                 const_index=idx,
@@ -109,6 +115,10 @@ class ConstEmitter:
                 kind=const.kind,
             ))
 
+            if existing is not None:
+                continue
+            if pooled:
+                string_pool[data] = offset
             buf.extend(data)
 
             # What: Pad to alignment boundary.
