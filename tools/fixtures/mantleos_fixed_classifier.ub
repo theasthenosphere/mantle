@@ -1,0 +1,19 @@
+// Four signed, bounded integer features, three ReLU units, three scores.
+// Return 40 + the first maximum class to keep guest exit codes distinct.
+pub fn classify4(a: i64, b: i64, c: i64, d: i64) -> i64 {
+    let mut h0: i64 = 2 * a - b;
+    let mut h1: i64 = b + 2 * c;
+    let mut h2: i64 = d - c;
+    if h0 < 0 { h0 = 0; }
+    if h1 < 0 { h1 = 0; }
+    if h2 < 0 { h2 = 0; }
+    let s0: i64 = 3 * h0 + h2;
+    let s1: i64 = 2 * h1 + h0;
+    let s2: i64 = 4 * h2 + h1;
+    let mut winner: i64 = 0;
+    let mut best: i64 = s0;
+    if s1 > best { best = s1; winner = 1; }
+    if s2 > best { winner = 2; }
+    40 + winner
+}
+fn main() -> i32 { classify4(3, 0, 0, 0) as i32 }

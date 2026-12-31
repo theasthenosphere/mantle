@@ -82,6 +82,7 @@ case "${1:-}" in
     python3 tools/test_mantleos_compiled_console.py
     python3 tools/test_mantleos_compiled_startup.py
     python3 tools/test_mantleos_fixed_dot.py
+    python3 tools/test_mantleos_classifier.py
     python3 tools/test_mantleos_kernel_provenance.py
     python3 tools/test_mantleos_respawn.py
     python3 tools/test_mantleos_write_rejection_decoder.py

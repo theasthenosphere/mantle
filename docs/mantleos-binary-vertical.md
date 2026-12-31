@@ -2200,3 +2200,25 @@ Run `python3 tools/probe_mantleos_fixed_dot_guest.py --os-root <os>
 --kernel <kernel.elf> --out <new-dir>`. This establishes a bounded integer
 linear-score example. It does not establish floating-point model execution,
 general Sigil binary lifting, or GPU inference.
+
+### Bounded two-layer classifier guest
+
+The classifier probe compiles a Sigil function with four signed integer
+features, three ReLU hidden units and three output scores. The first maximum
+wins ties. The probe supplies four cases covering each class and a signed
+nonzero tie, and checks the returned eight-byte value and exit status
+(40 through 42), artifact and sidecar hashes, kernel resume, zero faults and
+a fresh shell challenge. The host test compares the compiled function across
+all 2,401 inputs in the bounded domain `[-3, 3]^4` against a separate matrix
+oracle.
+
+Run `python3 tools/probe_mantleos_classifier_guest.py --os-root <os>
+--kernel <kernel.elf> --out <new-dir>`. The kernel and compiler must match
+the pinned hashes in `tools/build_mantleos_pinned_kernel.py`. Use that
+builder to reproduce the scratch-corrected kernel from pinned inputs.
+
+The 2026-12-31 QEMU/KVM replay passed all four boots with zero faults and
+successful shell challenges. Reports and serial logs are in
+`~/Workspace/scratch/2026-12-31_codex_os-r36-review/guest2/`.
+This is a small integer classifier with bounded inputs. It does not establish
+floating-point inference, training, general model loading or GPU execution.
