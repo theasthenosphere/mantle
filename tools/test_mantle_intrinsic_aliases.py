@@ -107,6 +107,42 @@ fn main() -> i32 {
                 artifacts.append(out.read_bytes())
             self.assertEqual(*artifacts)
 
+    def test_syscall_aliases_match_native_legacy(self):
+        source = """fn main() -> i32 {
+  if __ubeloer_syscall0(39) <= 0 { return 1; }
+  if __ubeloer_syscall1(3, -1) != -9 { return 2; }
+  if __ubeloer_syscall2(11, 0, 0) != -22 { return 3; }
+  let page = __ubeloer_syscall6(9, 0, 4096, 3, 34, -1, 0) as usize;
+  __ubeloer_volatile_write8(page, 65);
+  if __ubeloer_syscall3(1, 1, page, 1) != 1 { return 4; }
+  42
+}
+"""
+        canonical = source.replace("__ubeloer_syscall", "__mantle_syscall")
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            artifacts = []
+            for name, contents in (("legacy", source), ("canonical", canonical)):
+                src, out = root / (name + ".ub"), root / name
+                src.write_text(contents)
+                result = subprocess.run([sys.executable, str(DRIVER), str(src), "-o", str(out)],
+                                        capture_output=True, text=True, timeout=60)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                executed = subprocess.run([str(out)], capture_output=True, timeout=10)
+                self.assertEqual((executed.returncode, executed.stdout), (42, b"A"))
+                artifacts.append(out.read_bytes())
+            self.assertEqual(*artifacts)
+
+    def test_syscall_aliases_reject_non_calls(self):
+        for arity in (0, 1, 2, 3, 6):
+            alias = f"__mantle_syscall{arity}"
+            for expression in (f"missing::{alias}(0)", f"let f = {alias}; 0"):
+                with self.subTest(expression=expression), tempfile.TemporaryDirectory() as directory:
+                    src = Path(directory) / "source.ub"
+                    src.write_text(f"fn main() -> i32 {{ {expression} }}")
+                    with self.assertRaises(mantle_compile.BuildError):
+                        mantle_compile._lower_intrinsic_aliases(src)
+
     def test_new_widths_reject_qualified_and_value_uses(self):
         for width in (16, 32, 64):
             for operation in ("read", "write"):

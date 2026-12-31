@@ -15,7 +15,7 @@ eight-byte array slots for each 32-bit word.
 Run the host checks with
 
 ```sh
-PYTHONDONTWRITEBYTECODE=1 python3 tools/test_i8_sha256_40_guest.py --compiler ubeloer_primitives/self_compiler/bootstrap/seeds/rc2.seed
+PYTHONDONTWRITEBYTECODE=1 python3 tools/test_i8_sha256_40_guest.py --compiler mantle_primitives/self_compiler/bootstrap/seeds/rc2.seed
 PYTHONDONTWRITEBYTECODE=1 python3 tools/test_mantleos_i8_auth_file_guest.py
 ```
 

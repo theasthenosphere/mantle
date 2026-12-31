@@ -16,7 +16,7 @@ megabytes of binary churn to every commit.
 2. **Compiler behavior changes are batched into milestones.**
    Work that changes accepted syntax, diagnostics, or emitted code is developed
    on a feature branch. During development the candidate compiler is built in
-   scratch and supplied through `UBELOER_TEST_COMPILER`; intermediate commits do
+   scratch and supplied through `MANTLE_TEST_COMPILER`; intermediate commits do
    not carry a new seed. New tests that require the new compiler behavior land
    in the same milestone commit as the seed promotion, so no published commit
    has tests that cannot run against its checked-in seed.

@@ -4,7 +4,7 @@ Run from a full Git checkout (the historical commit must be available):
 
 ```sh
 python3 tools/bench_rmsnorm.py \
-  --compiler ubeloer_primitives/self_compiler/bootstrap/seeds/rc2.seed \
+  --compiler mantle_primitives/self_compiler/bootstrap/seeds/rc2.seed \
   --dims 64,256,1024,4096 --elements 4194304 --rounds 9
 ```
 

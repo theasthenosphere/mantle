@@ -19,6 +19,15 @@ relative symlink. Windows checkouts need Git symlink support to use those
 legacy paths. Native ABI markers, seed artifacts and historical receipts retain
 their original bytes.
 
+For single-file programs built through Anvil's compiler driver, the canonical
+intrinsic spellings include `__mantle_syscall0/1/2/3/6` and
+`__mantle_volatile_read/write8/16/32/64`. The driver lowers these direct calls
+to the pinned seed's legacy spellings. Existing spellings still work. Direct
+seed invocation accepts the legacy spellings only. Programs using external
+modules must retain legacy intrinsics until module-aware lowering is supported.
+Direct compile caching rejects external modules because it cannot fingerprint
+their dependencies. The build manifest workflow can list inputs explicitly.
+
 ## Bootstrap
 
 Verify the Linux x86-64 RC2 seed from its directory.

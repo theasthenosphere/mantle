@@ -29,6 +29,10 @@ _INTRINSIC_ALIASES = {
     for operation in ("read", "write")
     for width in (8, 16, 32, 64)
 }
+_INTRINSIC_ALIASES.update({
+    f"__mantle_syscall{arity}": f"__ubeloer_syscall{arity}"
+    for arity in (0, 1, 2, 3, 6)
+})
 _SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 _MAX_METADATA_BYTES = 1024 * 1024
 _HASH_CHUNK_BYTES = 65536
