@@ -78,6 +78,23 @@ def source():
             body.append(f"if out[{i}] != out[{i}] || out[{i}] < {value - 1e-8:.12f} || out[{i}] > {value + 1e-8:.12f} {{ return false; }}")
         body += ["}, None => { return false; }, }", "}"]
         checks.append("\n".join(body))
+        # Compare each cached step with the independent full-prefix oracle.
+        cached = ["{", vec("x", list(map(repr, x))), vec("w", list(map(repr, weights))),
+                  "let mut ck: Vec<f64> = Vec::new(); let mut cv: Vec<f64> = Vec::new();"]
+        for token in range(tokens):
+            prefix = x[:(token + 1) * dim]
+            for layer in range(layers):
+                prefix = reference(prefix, weights[layer * size:(layer + 1) * size],
+                                   dim, heads, ff, 1e-5)
+            cached += ["{ let mut row: Vec<f64> = Vec::new();"]
+            cached += [f"row.push(x[{token * dim + c}]);" for c in range(dim)]
+            cached += [f"match native_inference::infer_cached_stack_step(&row, &w, &mut ck, &mut cv, {dim}, {heads}, {ff}, {layers}, 0.00001) {{",
+                       f"Some(out) => {{ if out.len() != {dim} {{ return false; }}"]
+            for c, value in enumerate(prefix[-dim:]):
+                cached.append(f"if out[{c}] != out[{c}] || out[{c}] < {value - 1e-8:.12f} || out[{c}] > {value + 1e-8:.12f} {{ return false; }}")
+            cached += ["}, None => { return false; }, }", "}"]
+        cached += ["}"]
+        checks.append("\n".join(cached))
     return "fn check() -> bool {\n" + "\n".join(checks) + """
 let mut x: Vec<f64> = Vec::new(); x.push(1.0); x.push(-1.0);
 let mut w: Vec<f64> = Vec::new(); let mut i: usize = 0;
@@ -111,6 +128,15 @@ w[16] = 2.0; w[17] = 0.0; w[18] = huge * 1.5;
 if native_inference::infer_cached_stack_step(&x, &w, &mut ck, &mut cv, 2, 2, 1, 1, 0.00001).is_some() ||
    ck.len() != 2 || cv.len() != 2 || ck[0] != 0.25 || ck[1] != -0.25 ||
    cv[0] != 0.5 || cv[1] != -0.5 { return false; }
+// Generation validates immutable weights before reusing them.
+let mut ids: Vec<usize> = Vec::new(); ids.push(0);
+let mut embedding: Vec<f64> = Vec::new(); embedding.push(1.0); embedding.push(-1.0);
+let mut positions: Vec<f64> = Vec::new();
+positions.push(0.0); positions.push(0.0); positions.push(0.0); positions.push(0.0);
+w[19] = zero / zero;
+if native_inference::infer_generate_greedy(&ids, &embedding, &w, &embedding, &positions,
+        2, 2, 1, 1, 1, 0.00001).is_some() { return false; }
+w[19] = 0.0;
 // A nonfinite value in a later block must still reject the stack.
 let mut stack: Vec<f64> = Vec::new();
 i = 0;

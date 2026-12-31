@@ -783,6 +783,13 @@ pub fn infer_model_q8_next(ids: &Vec<usize>, blob: &Vec<u8>, epsilon: f64) -> Op
 pub fn infer_cached_stack_step(x: &Vec<f64>, weights: &Vec<f64>,
     cache_k: &mut Vec<f64>, cache_v: &mut Vec<f64>, dim: usize, heads: usize,
     ff: usize, layers: usize, epsilon: f64) -> Option<Vec<f64>> {
+    infer_cached_stack_step_checked(x, weights, cache_k, cache_v, dim, heads, ff, layers, epsilon, false)
+}
+
+// Private entry for generation after validating its immutable weights once.
+fn infer_cached_stack_step_checked(x: &Vec<f64>, weights: &Vec<f64>,
+    cache_k: &mut Vec<f64>, cache_v: &mut Vec<f64>, dim: usize, heads: usize,
+    ff: usize, layers: usize, epsilon: f64, weights_validated: bool) -> Option<Vec<f64>> {
     if dim == 0 || dim > 4096 || heads == 0 || heads > dim || dim % heads != 0 ||
        ff == 0 || ff > 16384 || layers == 0 || layers > 256 || epsilon <= 0.0 {
         return None;
@@ -794,7 +801,7 @@ pub fn infer_cached_stack_step(x: &Vec<f64>, weights: &Vec<f64>,
     let up: usize = dim * ff;
     let block: usize = 4 * square + 2 * up;
     if weights.len() % block != 0 || weights.len() / block != layers { return None; }
-    if !infer_all_finite(weights) { return None; }
+    if !weights_validated && !infer_all_finite(weights) { return None; }
     let past: usize = cache_k.len() / stride;
     let width: usize = dim / heads;
     let mut pending_k: Vec<f64> = Vec::new();
@@ -913,6 +920,9 @@ pub fn infer_generate_greedy(ids: &Vec<usize>, embeddings: &Vec<f64>,
        head.len() != embeddings.len() || positions.len() != (ids.len() + steps) * dim {
         return None;
     }
+    // Weights are immutable throughout generation. Validate once before
+    // calling the private cached step for each position.
+    if !infer_all_finite(weights) { return None; }
     let vocab: usize = embeddings.len() / dim;
     if vocab > 65536 { return None; }
     let mut t: usize = 0;
@@ -931,7 +941,7 @@ pub fn infer_generate_greedy(ids: &Vec<usize>, embeddings: &Vec<f64>,
             row.push(embeddings[token * dim + c] + positions[pos * dim + c]);
             c = c + 1;
         }
-        match infer_cached_stack_step(&row, weights, &mut k, &mut v, dim, heads, ff, layers, epsilon) {
+        match infer_cached_stack_step_checked(&row, weights, &mut k, &mut v, dim, heads, ff, layers, epsilon, true) {
             Some(hidden) => {
                 if pos + 1 >= ids.len() {
                     match infer_last_logits(&hidden, head, dim) {
