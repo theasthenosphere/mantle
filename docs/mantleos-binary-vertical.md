@@ -2415,3 +2415,20 @@ QEMU, `mkfs.vfat`, `mcopy` and `objcopy`. This exercises the existing
 read and launch path for root directory 8.3 files. It does not establish
 general filesystem write support, argument passing through the shell, process
 concurrency, or a new kernel build.
+
+### Native signed-byte projection in MantleOS
+
+`infer_i8_dot4` is a bounded integer projection for four signed inputs and
+four packed signed-byte weights, with a signed-16-bit bias. Inputs must be in
+`[-127, 127]`, and invalid arguments return the reserved sentinel
+`-1000000000`. The guest classifier calls this native kernel three times,
+then returns the first maximum and the three biased score bytes.
+
+Run `python3 tools/probe_mantleos_i8_classifier_guest.py --os-root <os>
+--kernel <kernel.elf> --out <new-dir>` with the pinned compiler and kernel.
+The probe extracts the native kernel from its canonical inference source,
+compiles it with the classifier wrapper and checks the dropped-in executable
+against an independent Python matrix oracle. It checks raw output, exit,
+artifact hashes, fault-free resume and a fresh shell challenge. Four valid
+and two rejected inputs are exercised. This is a bounded integer classifier,
+with no floating-point, arbitrary model loading or GPU execution claim.

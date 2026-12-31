@@ -1,3 +1,27 @@
+// A bounded signed-int8 linear projection. Four weights are packed in
+// little-endian byte order. Inputs use the symmetric range [-127, 127],
+// bias uses signed 16-bit range, and -1000000000 signals invalid input.
+pub fn infer_i8_dot4(a: i64, b: i64, c: i64, d: i64, packed: u64, bias: i64) -> i64 {
+    if a < -127 || a > 127 || b < -127 || b > 127 ||
+       c < -127 || c > 127 || d < -127 || d > 127 ||
+       packed > 4294967295u64 || bias < -32768 || bias > 32767 {
+        return -1000000000;
+    }
+    let mut sum: i64 = bias;
+    let mut i: usize = 0;
+    while i < 4 {
+        let mut weight: i64 = ((packed >> (i * 8)) & 255u64) as i64;
+        if weight >= 128 { weight = weight - 256; }
+        let mut value: i64 = a;
+        if i == 1 { value = b; }
+        if i == 2 { value = c; }
+        if i == 3 { value = d; }
+        sum = sum + value * weight;
+        i = i + 1;
+    }
+    sum
+}
+
 // Reference CPU inference operations. Inputs are finite f64, row-major.
 // Shape errors and nonfinite values return None. This is a small dense-network runtime.
 // Neumaier summation reduces cancellation error. Its rounding can differ from

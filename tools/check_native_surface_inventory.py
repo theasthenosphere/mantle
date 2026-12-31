@@ -26,7 +26,7 @@ def main():
         ROOT/"tools/test_q8_mixed_slice.py", ROOT/"tools/test_chain_linked_block.py",
         ROOT/"tools/test_chain_linked_ed25519.py", ROOT/"tools/test_chain_linked_rsa.py",
         ROOT/"tools/test_chain_registered_ed25519.py", ROOT/"tools/test_chain_replay_ed25519.py",
-        ROOT/"tools/test_q8_generation.py", ROOT/"tools/test_q8_quantize_validation.py", ROOT/"tools/test_q8_gqa_reference.py", ROOT/"tools/test_chain_checkpoint_replay_ed25519.py",
+        ROOT/"tools/test_q8_generation.py", ROOT/"tools/test_q8_quantize_validation.py", ROOT/"tools/test_q8_gqa_reference.py", ROOT/"tools/test_chain_checkpoint_replay_ed25519.py", ROOT/"tools/test_i8_dot4.py",
         ROOT/"tools/test_chain_fork_adoption.py", ROOT/"tools/test_llama2_topk_sampling.py",
         ROOT/"tools/test_chain_snapshot.py", ROOT/"tools/test_llama2_scoring.py",
         ROOT/"tools/test_chain_snapshot_replay.py", ROOT/"tools/test_llama2_continuation.py",

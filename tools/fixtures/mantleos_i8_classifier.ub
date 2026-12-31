@@ -1,0 +1,15 @@
+// The guest wrapper applies a three-class model to four bounded features.
+// Each score is biased by 128 in the corresponding output byte.
+pub fn i8_classifier4(a: i64, b: i64, c: i64, d: i64) -> i64 {
+    if a < -3 || a > 3 || b < -3 || b > 3 ||
+       c < -3 || c > 3 || d < -3 || d > 3 { return 255; }
+    let s0 = native_inference::infer_i8_dot4(a, b, c, d, 261890u64, 1);
+    let s1 = native_inference::infer_i8_dot4(a, b, c, d, 16777981u64, -2);
+    let s2 = native_inference::infer_i8_dot4(a, b, c, d, 67108353u64, 3);
+    let mut winner: i64 = 0;
+    let mut best: i64 = s0;
+    if s1 > best { winner = 1; best = s1; }
+    if s2 > best { winner = 2; }
+    winner + 256*(s0 + 128) + 65536*(s1 + 128) + 16777216*(s2 + 128)
+}
+fn main() -> i32 { i8_classifier4(1, -2, 3, 0) as i32 }
