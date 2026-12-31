@@ -148,6 +148,8 @@ case "${1:-}" in
     python3 tools/test_chain_snapshot.py --compiler ubeloer_primitives/self_compiler/bootstrap/seeds/rc2.seed
     python3 tools/test_logprob_stability.py --compiler ubeloer_primitives/self_compiler/bootstrap/seeds/rc2.seed
     python3 tools/test_llama2_scoring.py --compiler ubeloer_primitives/self_compiler/bootstrap/seeds/rc2.seed
+    python3 tools/test_mom_register_cmpxchg.py
+    python3 tools/test_dinnerbell_widen.py --compiler ubeloer_primitives/self_compiler/bootstrap/seeds/rc2.seed
     python3 tools/test_dinnerbell_round.py --compiler ubeloer_primitives/self_compiler/bootstrap/seeds/rc2.seed
     python3 tools/test_llama2_candidates.py --compiler ubeloer_primitives/self_compiler/bootstrap/seeds/rc2.seed
     python3 tools/test_log_probabilities.py --compiler ubeloer_primitives/self_compiler/bootstrap/seeds/rc2.seed

@@ -64,3 +64,17 @@ pub fn binary32_bits_to_bfloat16(bits: u32) -> u16 {
     let increment = 0x7fffu32 + ((bits >> 16u32) & 1u32);
     ((bits + increment) >> 16u32) as u16
 }
+
+// Raw widening used by the DinnerBell conversion path. Unlike the numeric
+// conversion above, these preserve signaling NaN encodings without quieting.
+pub fn binary16_bits_to_binary32_raw(bits: u16) -> u32 {
+    let x = bits as u32;
+    if (x & 0x7c00u32) == 0x7c00u32 {
+        return ((x & 0x8000u32) << 16u32) | 0x7f800000u32 | ((x & 1023u32) << 13u32);
+    }
+    binary16_bits_to_binary32(bits)
+}
+
+pub fn bfloat16_bits_to_binary32_raw(bits: u16) -> u32 {
+    (bits as u32) << 16u32
+}
