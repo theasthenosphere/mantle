@@ -71,7 +71,7 @@ class RegisterXchgTests(unittest.TestCase):
             self.assertEqual(_run_materialized_native(program, "exchange", [a, b]), int(a < b))
 
     def test_invalid_encodings_rejected(self):
-        for raw in ("f0 48 87 d0 c3", "66 87 d0 c3", "48 87", "64 49 90 c3", "64 91 c3"):
+        for raw in ("f0 48 87 d0 c3", "66 f0 87 d0 c3", "48 87", "64 49 90 c3", "64 91 c3"):
             with self.subTest(raw=raw), self.assertRaises(ElfLiftError):
                 lift(bytes.fromhex(raw))
 

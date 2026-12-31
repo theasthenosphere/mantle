@@ -2568,8 +2568,7 @@ def lift_function_bytes(
                 _emit_write_byte_reg(mops, src, True, atomic_src)
             continue
 
-        # Word-sized memory atomics. Register forms and other prefixes remain
-        # outside this bounded decoder.
+        # Word-sized atomics and register exchange.
         word_atomic = (op == 0x87 or
                        (op == 0x0F and pos < n and code[pos] in (0xB1, 0xC1)))
         if has_66 and word_atomic:
@@ -2586,7 +2585,18 @@ def lift_function_bytes(
             pos += 1
             mod, reg_f, rm = (modrm >> 6) & 3, (modrm >> 3) & 7, modrm & 7
             if mod == 3:
-                raise ElfLiftError(f"{fn_name}+0x{insn_off:x}: word atomic requires memory fail-closed")
+                if op != 0x87 or has_lock:
+                    raise ElfLiftError(f"{fn_name}+0x{insn_off:x}: unsupported word register atomic fail-closed")
+                dst, src = _GPRS[rm | (rex_b << 3)], _GPRS[reg_f | (rex_r << 3)]
+                if dst.idx == 4 or src.idx == 4:
+                    raise ElfLiftError(f"{fn_name}+0x{insn_off:x}: word XCHG involving RSP fail-closed")
+                if dst != src:
+                    for tmp, reg in ((_SCRATCH_ADDR, dst), (_SCRATCH_VAL, src)):
+                        mops.append(Microop(MicroopKind.MOV_R, [Operand.reg(tmp), Operand.reg(reg)]))
+                        mops.append(Microop(MicroopKind.AND_R, [Operand.reg(tmp), Operand.imm(0xFFFF)]))
+                    _emit_set_low_word_reg(mops, dst, _SCRATCH_VAL)
+                    _emit_set_low_word_reg(mops, src, _SCRATCH_ADDR)
+                continue
             base, index, scale, disp, pos = _decode_mem(pos, mod, rm, rex_b, rex_x, insn_off)
             eff_base, eff_disp = _emit_mem_addr_begin(mops, base, index, scale, disp)
             mops.append(Microop(kind, [

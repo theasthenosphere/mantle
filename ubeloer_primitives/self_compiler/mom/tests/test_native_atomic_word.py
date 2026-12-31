@@ -28,6 +28,35 @@ def signed(value):
 
 class AtomicWordTests(unittest.TestCase):
     @unittest.skipUnless(platform.machine() == "x86_64", "requires x86-64")
+    def test_register_word_xchg_extended(self):
+        fn = lift("48 89 f0 66 44 87 c0 4c 89 c0 c3")
+        c = crate(fn)
+        args = [0, 0x12345678, 0, 0, 0x112233445566abcd]
+        want = 0x1122334455665678
+        self.assertEqual(MicroopInterpreter().run(c, "f", args), want)
+        self.assertEqual(_run_materialized_native(c, "f", args), want)
+
+    @unittest.skipUnless(platform.machine() == "x86_64", "requires x86-64")
+    def test_register_word_xchg_preserves_upper_bits_and_flags(self):
+        for src in (0, 2):
+            for dst in (0, 2):
+                insn = f"66 87 {0xc0 | (src << 3) | dst:02x}"
+                for suffix, result in (("c3", "rax"), ("48 89 d0 c3", "rdx"),
+                                       ("74 06 b8 00 00 00 00 c3 b8 01 00 00 00 c3", "zf")):
+                    fn = lift(f"48 89 f0 48 89 fa 48 39 f7 {insn} {suffix}")
+                    c = crate(fn)
+                    for a, b in ((0x123456789abc1234, 0x112233445566abcd), (42, 42)):
+                        regs = [b, a]
+                        si, di = src // 2, dst // 2
+                        sv, dv = regs[si] & 0xffff, regs[di] & 0xffff
+                        regs[si] = (regs[si] & ~0xffff) | dv
+                        regs[di] = (regs[di] & ~0xffff) | sv
+                        want = {"rax": regs[0], "rdx": regs[1], "zf": int(a == b)}[result]
+                        with self.subTest(src=src, dst=dst, result=result, a=a):
+                            self.assertEqual(MicroopInterpreter().run(c, "f", [a, b]), want)
+                            self.assertEqual(_run_materialized_native(c, "f", [a, b]), want)
+
+    @unittest.skipUnless(platform.machine() == "x86_64", "requires x86-64")
     def test_lifted_atomic_words_match_native_and_arithmetic(self):
         # Initial memory = RDI, source = RSI, expected accumulator = RDX.
         # The qword readback checks that adjacent bytes remain untouched.
@@ -75,7 +104,7 @@ class AtomicWordTests(unittest.TestCase):
                         self.assertEqual(_run_materialized_native(c, "f", args), signed(want))
 
     def test_rejects_unhandled_word_encodings(self):
-        for raw in ("66 87 c0 c3", "66 0f c1 c0 c3", "66 0f b1 c0 c3",
+        for raw in ("66 f0 87 c0 c3", "66 87 e0 c3", "66 0f c1 c0 c3", "66 0f b1 c0 c3",
                     "66 48 87 37 c3", "66 66 87 37 c3", "66 64 87 37 c3",
                     "66 f3 0f c1 37 c3", "66 0f b1", "66 87"):
             with self.subTest(raw=raw), self.assertRaises(ElfLiftError):
