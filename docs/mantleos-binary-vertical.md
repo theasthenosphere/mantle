@@ -2308,3 +2308,24 @@ matrix oracle and adds independently varied batches and malformed cases.
 Guest boots cover selected batches and rejections. The startup argument is
 materialized on the host for each boot. The interface has a fixed batch size
 and does not establish a persistent input stream.
+
+### Mantle-compiled signal statistics
+
+`tools/probe_mantleos_signal_stats_guest.py` compiles
+`tools/fixtures/mantleos_signal_stats.ub` with the pinned Anvil seed and
+runs the bounded `signal_stats4` function as a dropped-in guest. Four signed
+samples in `[-3, 3]` produce a packed 64-bit result. Its low five bytes
+contain sum plus 12, sum of squares, minimum plus 3, maximum plus 3, and
+the number of positive samples. Out-of-range inputs return 255.
+
+Run `python3 tools/probe_mantleos_signal_stats_guest.py --os-root <os>
+--kernel <kernel.elf> --out <new-dir>`. The probe checks the compiler and
+kernel hashes, the extracted function's text bounds, the complete serial
+return value, low-32-bit exit, artifact hashes, kernel resume and a fresh
+shell challenge. Use the pinned kernel builder separately to reproduce its
+scratch-corrected source build.
+
+The native test compares every bounded input and selected invalid inputs
+against a Python oracle. Guest boots cover selected boundaries and invalid
+inputs. This is a scalar integer feature calculation with four inputs, not
+general tensor execution or a persistent inference service.

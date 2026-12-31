@@ -88,6 +88,7 @@ case "${1:-}" in
     python3 tools/test_mantleos_argv_classifier.py
     python3 tools/test_mantleos_batch_classifier.py
     python3 tools/test_mantleos_record_classifier.py
+    python3 tools/test_mantleos_signal_stats.py
     python3 tools/test_mantleos_kernel_provenance.py
     python3 tools/test_mantleos_respawn.py
     python3 tools/test_mantleos_write_rejection_decoder.py

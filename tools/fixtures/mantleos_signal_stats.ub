@@ -1,0 +1,25 @@
+// Four bounded signed samples. Return 255 for an invalid sample.
+// The low five bytes hold sum+12, sum of squares, min+3, max+3,
+// and the count of strictly positive samples.
+pub fn signal_stats4(a: i64, b: i64, c: i64, d: i64) -> i64 {
+    if a < -3 || a > 3 || b < -3 || b > 3 ||
+       c < -3 || c > 3 || d < -3 || d > 3 { return 255; }
+    let mut lo: i64 = a;
+    let mut hi: i64 = a;
+    let mut positives: i64 = 0;
+    if b < lo { lo = b; }
+    if c < lo { lo = c; }
+    if d < lo { lo = d; }
+    if b > hi { hi = b; }
+    if c > hi { hi = c; }
+    if d > hi { hi = d; }
+    if a > 0 { positives = positives + 1; }
+    if b > 0 { positives = positives + 1; }
+    if c > 0 { positives = positives + 1; }
+    if d > 0 { positives = positives + 1; }
+    let sum: i64 = a + b + c + d;
+    let squares: i64 = a*a + b*b + c*c + d*d;
+    sum + 12 + 256*squares + 65536*(lo+3) +
+        16777216*(hi+3) + 4294967296*positives
+}
+fn main() -> i32 { signal_stats4(1, -2, 3, 0) as i32 }
