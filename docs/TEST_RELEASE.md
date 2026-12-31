@@ -127,3 +127,24 @@ python3 tools/verify_test_release.py --bundle-dir /path/to/assets \
 
 This runs the extracted smoke test. Use only trusted bundles. The receipt
 path must not already exist.
+
+After the language checks pass on a push to `main`, GitHub Actions also builds
+and smoke-tests the exact main commit on its hosted Linux runner. The
+`mantle-main-linux-x86_64-<commit>` Actions artifact contains the archive,
+`SHA256SUMS` and `VERIFY.json`. Download it from the successful Language
+checks run for that commit. Actions artifacts may require sign-in and expire
+after seven days. They are development previews, with no release tag or
+official support commitment.
+
+To download an Actions artifact with GitHub CLI, set `RUN_ID` to the successful
+run ID and `SHA` to its full main commit SHA, then run
+
+```sh
+gh run download "$RUN_ID" --repo theasthenosphere/mantle \
+  --name "mantle-main-linux-x86_64-$SHA" --dir mantle-assets
+cd mantle-assets
+sha256sum -c SHA256SUMS
+```
+
+The CLI extracts the Actions ZIP. Continue with the installation steps above
+from this directory.
