@@ -723,3 +723,26 @@ pub fn ed25519_verify(pubkey: &Vec<u8>, msg: &Vec<u8>, sig: &Vec<u8>) -> bool {
     }
     eq
 }
+
+// Require a canonical, nonidentity point in the prime-order subgroup.
+// This is suitable for validator-set admission. Ordinary signature verification
+// alone does not exclude low-order or mixed-order public keys.
+pub fn ed25519_public_key_prime_order(key: &Vec<u8>) -> bool {
+    if key.len() != 32 { return false; }
+    let point = match pt_unpack(key) {
+        Some(p) => p, None => { return false; },
+    };
+    let mut neutral: bool = key[0] == 1;
+    let mut i: usize = 1;
+    while i < 32 { if key[i] != 0 { neutral = false; } i = i + 1; }
+    if neutral { return false; }
+    // The unreduced scalar L is the Ed25519 prime subgroup order.
+    let mut order: Vec<u8> = Vec::new();
+    i = 0;
+    while i < 32 { order.push(sc_L(i) as u8); i = i + 1; }
+    let packed = pt_pack(&pt_scalarmult(&point, &order));
+    if packed[0] != 1 { return false; }
+    i = 1;
+    while i < 32 { if packed[i] != 0 { return false; } i = i + 1; }
+    true
+}

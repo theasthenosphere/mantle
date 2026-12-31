@@ -1695,3 +1695,120 @@ pub fn chain_snapshot_adopt_fork_segmented_paths_ed25519(
     chain_snapshot_encode(chain_id, candidate[0], candidate[1], &ancestor_head,
         &ancestor_b, &ancestor_n, &ancestor_r)
 }
+
+// Canonical validator sets contain 1..64 strictly increasing compressed
+// Ed25519 public keys. The digest commits the chain ID and the complete set.
+// Key subgroup membership is checked when validating a certificate.
+fn chain_finality_word(out: &mut Vec<u8>, word: u32) {
+    let mut i: usize = 0;
+    while i < 4 { out.push(((word >> ((3 - i) * 8)) & 255) as u8); i = i + 1; }
+}
+
+pub fn chain_finality_validator_digest(chain_id: u64, validators: &Vec<u8>) -> Option<[u32; 8]> {
+    if validators.len() < 32 || validators.len() > 32 * 64 || validators.len() % 32 != 0 {
+        return None;
+    }
+    let count = validators.len() / 32;
+    let mut index: usize = 1;
+    while index < count {
+        let mut j: usize = 0;
+        let mut less: bool = false;
+        let mut greater: bool = false;
+        while j < 32 && !less && !greater {
+            let a = validators[(index - 1) * 32 + j];
+            let b = validators[index * 32 + j];
+            if a < b { less = true; }
+            if a > b { greater = true; }
+            j = j + 1;
+        }
+        if !less { return None; }
+        index = index + 1;
+    }
+    let mut bytes: Vec<u8> = Vec::new();
+    // UBEL-VALSET-v1 followed by a zero byte.
+    bytes.push(85); bytes.push(66); bytes.push(69); bytes.push(76); bytes.push(45);
+    bytes.push(86); bytes.push(65); bytes.push(76); bytes.push(83); bytes.push(69);
+    bytes.push(84); bytes.push(45); bytes.push(118); bytes.push(49); bytes.push(0);
+    chain_u64(&mut bytes, chain_id); chain_u64(&mut bytes, count as u64);
+    index = 0;
+    while index < validators.len() { bytes.push(validators[index]); index = index + 1; }
+    Some(native_ledger::sha256(&bytes))
+}
+
+fn chain_finality_vote(chain_id: u64, height: u64, snapshot_digest: &[u32; 8],
+    validator_digest: &[u32; 8]) -> Vec<u8> {
+    let mut bytes: Vec<u8> = Vec::new();
+    // UBEL-FINAL-v1 followed by a zero byte.
+    bytes.push(85); bytes.push(66); bytes.push(69); bytes.push(76); bytes.push(45);
+    bytes.push(70); bytes.push(73); bytes.push(78); bytes.push(65); bytes.push(76);
+    bytes.push(45); bytes.push(118); bytes.push(49); bytes.push(0);
+    chain_u64(&mut bytes, chain_id); chain_u64(&mut bytes, height);
+    let mut i: usize = 0;
+    while i < 8 { chain_finality_word(&mut bytes, snapshot_digest[i]); i = i + 1; }
+    i = 0;
+    while i < 8 { chain_finality_word(&mut bytes, validator_digest[i]); i = i + 1; }
+    bytes
+}
+
+// Verify a fixed-set finality certificate for an authenticated snapshot.
+// Each 65-byte vote is an index byte followed by an Ed25519 signature.
+// The signed message is ASCII "UBEL-FINAL-v1", a zero byte, big-endian
+// u64 chain ID and height, then the 32-byte snapshot and validator digests.
+// The validator digest hashes "UBEL-VALSET-v1" plus a zero byte, big-endian
+// u64 chain ID and count, and the sorted concatenated 32-byte public keys.
+// Indices must be strictly increasing. Require strictly more than two thirds
+// of the caller-authenticated validator set. The caller authenticates the
+// validator digest and policy; this does not establish validator-set rotation,
+// network agreement, or ancestry of the certified snapshot.
+pub fn chain_snapshot_finality_certificate_valid(snapshot: &Vec<u8>, snapshot_digest: &[u32; 8],
+    chain_id: u64, validators: &Vec<u8>, trusted_validator_digest: &[u32; 8],
+    certificate: &Vec<u8>) -> bool {
+    if certificate.len() < 65 || certificate.len() > 65 * 64 || certificate.len() % 65 != 0 {
+        return false;
+    }
+    let actual_set = match chain_finality_validator_digest(chain_id, validators) {
+        Some(h) => h, None => { return false; },
+    };
+    if !native_ledger::ledger_equal(&actual_set, trusted_validator_digest) { return false; }
+    let count = validators.len() / 32;
+    let votes = certificate.len() / 65;
+    if votes > count || votes < (2 * count) / 3 + 1 { return false; }
+    let mut i: usize = 0;
+    let mut previous: usize = 0;
+    while i < votes {
+        let signer = certificate[i * 65] as usize;
+        if signer >= count || (i != 0 && signer <= previous) { return false; }
+        previous = signer; i = i + 1;
+    }
+    let mut head: [u32; 8] = [0u32; 8];
+    let mut balances: Vec<u64> = Vec::new();
+    let mut nonces: Vec<u64> = Vec::new();
+    let mut registry: Vec<u8> = Vec::new();
+    let meta = match chain_snapshot_load(snapshot, chain_id, snapshot_digest, &mut head,
+        &mut balances, &mut nonces, &mut registry) {
+        Some(m) => m, None => { return false; },
+    };
+    // Validate every key, including nonvoters, before counting any vote.
+    i = 0;
+    while i < count {
+        let mut key: Vec<u8> = Vec::new();
+        let mut j: usize = 0;
+        while j < 32 { key.push(validators[i * 32 + j]); j = j + 1; }
+        if !native_crypto::ed25519_public_key_prime_order(&key) { return false; }
+        i = i + 1;
+    }
+    let message = chain_finality_vote(chain_id, meta[0], snapshot_digest, &actual_set);
+    i = 0;
+    while i < votes {
+        let signer = certificate[i * 65] as usize;
+        let mut key: Vec<u8> = Vec::new();
+        let mut signature: Vec<u8> = Vec::new();
+        let mut j: usize = 0;
+        while j < 32 { key.push(validators[signer * 32 + j]); j = j + 1; }
+        j = 0;
+        while j < 64 { signature.push(certificate[i * 65 + 1 + j]); j = j + 1; }
+        if !native_crypto::ed25519_verify(&key, &message, &signature) { return false; }
+        i = i + 1;
+    }
+    true
+}
