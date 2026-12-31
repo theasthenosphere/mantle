@@ -3019,7 +3019,10 @@ def lift_function_bytes(
         # PAUSE (F3 90) is a scheduling hint with no architectural state.
         # Treat it as a MOM NOP so bounded native spin-loop lifts remain
         # executable while preserving fail-closed handling for other F3 forms.
-        if has_f3 and op != 0x0F and op not in _STRING_OPCODES and not (op == 0x90):
+        if has_f3 and op != 0x0F and op not in _STRING_OPCODES and not (
+            op == 0x90 and n_f3 == 1 and not has_rex and not has_66
+            and not has_2e and not has_fs and not has_gs and not has_lock
+        ):
             raise ElfLiftError(f"{fn_name}+0x{insn_off:x}: unsupported 0xf3 prefix before opcode 0x{op:02x}")
         if has_f2 and op not in _STRING_OPCODES and not (op == 0x0F and pos < n and code[pos] == 0x38):
             raise ElfLiftError(f"{fn_name}+0x{insn_off:x}: unsupported 0xf2 prefix before opcode 0x{op:02x}")
