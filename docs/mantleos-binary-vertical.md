@@ -2097,3 +2097,25 @@ logs are in `~/Workspace/scratch/2026-12-31_codex_os_r32/probe-verified/`.
 This covers a statically linked freestanding C fixture with the bounded
 process ABI. It does not establish general libc, dynamic linking, or
 interactive stdin support.
+
+### Repeated guest launches in one boot
+
+The respawn probe launches the same compiled freestanding console ELF twice
+in one QEMU process. Each launch checks its initial BSS, writes the expected
+console payload, exits 42, and is followed by an out-of-band kernel-state
+check and a fresh shell challenge. The probe attributes evidence to each
+launch interval and rechecks after the challenge. It records the input,
+artifact, sidecar and kernel hashes and checks them again after boot.
+
+Run `python3 tools/probe_mantleos_respawn_guest.py --os-root <os> --kernel
+<kernel.elf> --out <new-dir>` with clang, ld and QEMU. Use a short output
+path without QEMU option separators because the QMP Unix socket lives in
+that directory. The 2026-12-31 QEMU/KVM replay on scratch-corrected
+public-seed kernel
+`c52fbda1bab8003bcf389c41bc85ca051fff732f8a205a4beef6fa51959ab713`
+passed both launches with zero faults and fresh shell challenges. Reports
+and serial logs are in
+`~/Workspace/scratch/2026-12-31_codex_os_r33/verified/`.
+
+This tests sequential reload of one static image. It does not establish
+concurrent processes, scheduling, or general process isolation.
