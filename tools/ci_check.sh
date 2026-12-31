@@ -86,6 +86,7 @@ case "${1:-}" in
     python3 tools/test_mantleos_bss_reset_guest.py
     python3 tools/test_mantle_intrinsic_aliases.py
     python3 tools/test_mantle_module_build.py
+    python3 -m unittest mantle_primitives.self_compiler.mom.tests.test_movsx16_register_lift mantle_primitives.self_compiler.mom.tests.test_native_entry_alignment
     python3 tools/test_native_layout_optimizations.py
     python3 tools/test_mantleos_mom_fat_lifecycle.py
     python3 tools/test_mantleos_chain_fat_checkpoint_guest.py

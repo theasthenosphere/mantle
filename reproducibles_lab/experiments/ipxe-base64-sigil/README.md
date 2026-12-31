@@ -13,7 +13,7 @@ The C oracle compiles the original table and base64_encode function verbatim
 with standard headers and a driver. The driver uses a five byte output buffer.
 
 From the repository root:
-    python3 reproducibles_lab/experiments/ipxe-base64-sigil/run.py --mantle .
+    python3 reproducibles_lab/lab.py run ipxe-base64-sigil --mantle /path/to/pinned/checkout
 
 Requires Python 3, cc and the repository Anvil toolchain and rc2.seed
 (SHA256 8496df30c6aee917f71a17cd4ddb761a73620c23d771c4fb118b001c862b0299).
