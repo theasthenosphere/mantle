@@ -371,5 +371,157 @@ class AnvilCheckTests(unittest.TestCase):
             self.assertTrue(r3["ok"], r3)
 
 
+class AnvilCliReliabilityTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(prefix="anvil-cli-test-")
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        self.source = self.root / "app.sigil"
+        self.source.write_text("fn main() -> i32 { 7 }\n")
+        self.compiler = self.root / "compiler"
+        self.compiler.write_text(
+            f"#!{sys.executable}\n"
+            "import os, sys, time\n"
+            "mode = os.environ.get('ANVIL_FIXTURE_MODE', '')\n"
+            "probe = '--check' in sys.argv and any(a.endswith('probe.sigil') for a in sys.argv)\n"
+            "preflight = '--check' in sys.argv\n"
+            "if (mode == 'probe-timeout' and probe) or (mode == 'check-timeout' and preflight and not probe) or (mode == 'compile-timeout' and not preflight): time.sleep(5)\n"
+            "if (mode == 'reject-check' and preflight and not probe) or (mode == 'reject-compile' and not preflight):\n"
+            "    print('error: fixture source diagnostic', file=sys.stderr); sys.exit(1)\n"
+        )
+        self.compiler.chmod(0o700)
+        self.cache = self.root / "cache"
+
+    def cli(self, *extra, mode="", json_mode=True):
+        import os
+        env = dict(os.environ, ANVIL_FIXTURE_MODE=mode)
+        cmd = [sys.executable, str(TOOLS_DIR / "anvil_check.py"),
+               str(self.source), "--compiler", str(self.compiler),
+               "--cache-dir", str(self.cache), "--timeout", "1"]
+        if json_mode:
+            cmd.append("--json")
+        return subprocess.run(cmd + list(extra), capture_output=True, text=True,
+                              env=env, timeout=15)
+
+    def assert_failure(self, result, code, json_mode):
+        self.assertEqual(result.returncode, code, result.stdout + result.stderr)
+        self.assertNotIn("Traceback", result.stdout + result.stderr)
+        if json_mode:
+            report = json.loads(result.stdout)
+            self.assertFalse(report["ok"])
+            self.assertTrue(report["errors"])
+            self.assertTrue(all(e.get("stderr") for e in report["errors"]))
+        else:
+            self.assertTrue((result.stdout + result.stderr).strip())
+
+    def test_missing_files_and_nonexecutable_compiler(self):
+        for json_mode in (False, True):
+            with self.subTest(json=json_mode):
+                self.source.unlink()
+                self.assert_failure(self.cli(json_mode=json_mode), 2, json_mode)
+                self.source.write_text("fn main() -> i32 { 7 }\n")
+                self.compiler.chmod(0o600)
+                self.assert_failure(self.cli(json_mode=json_mode), 2, json_mode)
+                self.compiler.chmod(0o700)
+                self.compiler.unlink()
+                self.assert_failure(self.cli(json_mode=json_mode), 2, json_mode)
+                self.compiler.write_text(f"#!{sys.executable}\n")
+                self.compiler.chmod(0o700)
+        self.assertFalse(self.cache.exists())
+
+    def test_timeouts_and_compiler_diagnostics(self):
+        for mode, code in (("probe-timeout", 2), ("check-timeout", 2),
+                           ("compile-timeout", 2), ("reject-check", 1),
+                           ("reject-compile", 1)):
+            for json_mode in (False, True):
+                with self.subTest(mode=mode, json=json_mode):
+                    self.assert_failure(self.cli(mode=mode, json_mode=json_mode), code, json_mode)
+                    self.assertFalse(list(self.cache.glob("*.json")))
+
+    def test_success_warm_cache_and_parallel_failure_preservation(self):
+        first = self.cli()
+        self.assertEqual(first.returncode, 0, first.stderr)
+        self.assertTrue(json.loads(first.stdout)["ok"])
+        cache_file, = self.cache.glob("*.json")
+        original = cache_file.read_bytes()
+        warm = self.cli()
+        self.assertEqual(json.loads(warm.stdout)["files_checked"], [])
+        self.assertEqual(cache_file.read_bytes(), original)
+        with ThreadPoolExecutor(max_workers=6) as pool:
+            results = list(pool.map(lambda _: self.cli("--force"), range(12)))
+        self.assertTrue(all(r.returncode == 0 and json.loads(r.stdout)["ok"] for r in results))
+        original = cache_file.read_bytes()
+        self.source.write_text("fn main() -> i32 { 8 }\n")
+        self.assert_failure(self.cli(mode="reject-compile"), 1, True)
+        self.assert_failure(self.cli(mode="compile-timeout"), 2, True)
+        self.assertEqual(cache_file.read_bytes(), original)
+        json.loads(original)
+
+    def test_default_selection_and_discovery_failure_do_not_publish(self):
+        from contextlib import redirect_stdout, redirect_stderr
+        import io
+        for json_mode in (False, True):
+            args = [str(self.source), "--cache-dir", str(self.cache)]
+            if json_mode:
+                args.append("--json")
+            out, err = io.StringIO(), io.StringIO()
+            with patch.object(anvil_check, "default_compiler", side_effect=FileNotFoundError("compiler missing")), \
+                 redirect_stdout(out), redirect_stderr(err):
+                code = anvil_check.main(args)
+            self.assertEqual(code, 2)
+            self.assertNotIn("Traceback", out.getvalue() + err.getvalue())
+            if json_mode:
+                self.assertFalse(json.loads(out.getvalue())["ok"])
+        good = self.cli()
+        self.assertEqual(good.returncode, 0)
+        cache_file, = self.cache.glob("*.json")
+        original = cache_file.read_bytes()
+        self.source.write_text("fn main() -> i32 { 9 }\n")
+        out, err = io.StringIO(), io.StringIO()
+        with patch.object(anvil_check, "find_affected_tests", side_effect=OSError("test discovery failed")), \
+             redirect_stdout(out), redirect_stderr(err):
+            code = anvil_check.main([str(self.source), "--compiler", str(self.compiler),
+                                     "--cache-dir", str(self.cache), "--test-dir", str(self.root),
+                                     "--json", "--force"])
+        self.assertEqual(code, 2)
+        self.assertFalse(json.loads(out.getvalue())["ok"])
+        self.assertEqual(cache_file.read_bytes(), original)
+
+    def test_bundle_setup_failure_reports_without_publishing(self):
+        from contextlib import redirect_stdout, redirect_stderr
+        import io
+        from mantle_primitives.self_compiler.tools import bundle_sources
+        real_run = subprocess.run
+        self.cache.mkdir()
+        cache_file = self.cache / "self_compiler_check_cache.json"
+        original = b'{"previous": "valid"}\n'
+        cache_file.write_bytes(original)
+
+        def fail_bundle(cmd, *args, **kwargs):
+            if any(str(part).endswith("bundle_sources.py") for part in cmd):
+                raise subprocess.CalledProcessError(7, cmd, stderr="bundle setup failed")
+            return real_run(cmd, *args, **kwargs)
+
+        for json_mode in (False, True):
+            args = ["--self-compiler", "--compiler", str(self.compiler),
+                    "--cache-dir", str(self.cache), "--force"]
+            if json_mode:
+                args.append("--json")
+            out, err = io.StringIO(), io.StringIO()
+            with patch.object(bundle_sources, "collect_bundle", return_value=[TOOLS_DIR / "anvil_check.py"]), \
+                 patch.object(subprocess, "run", side_effect=fail_bundle), \
+                 redirect_stdout(out), redirect_stderr(err):
+                code = anvil_check.main(args)
+            self.assertEqual(code, 2)
+            self.assertNotIn("Traceback", out.getvalue() + err.getvalue())
+            if json_mode:
+                report = json.loads(out.getvalue())
+                self.assertFalse(report["ok"])
+                self.assertIn("bundle setup failed", report["errors"][0]["stderr"])
+            else:
+                self.assertIn("bundle setup failed", err.getvalue())
+            self.assertEqual(cache_file.read_bytes(), original)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -580,17 +580,15 @@ def compute_invalidation(
     return body_dirty, sig_dirty, invalidated_callers
 
 
-def probe_supports_native_check(compiler: Path) -> bool:
+def probe_supports_native_check(compiler: Path, timeout: int = 15) -> bool:
     """Detect whether `compiler` supports `--check` (exits 0 on a minimal valid program)."""
     with tempfile.TemporaryDirectory(prefix="anvil-check-probe-") as td:
         src = Path(td) / "probe.sigil"
         src.write_text("fn main() -> i32 { 0 }\n", encoding="utf-8")
-        r = subprocess.run(
-            [str(compiler), "--check", str(src)],
-            capture_output=True,
-            text=True,
-            timeout=15,
-        )
+        r = subprocess.run([str(compiler), "--check", str(src)], capture_output=True,
+                           text=True, errors="replace", timeout=timeout)
+        if r.returncode < 0:
+            raise RuntimeError(f"compiler capability probe terminated by signal {-r.returncode}")
         return r.returncode == 0
 
 
@@ -611,6 +609,8 @@ def run_anvil_check_on_file(
             errors="replace",
             timeout=timeout,
         )
+        if r.returncode < 0:
+            raise RuntimeError(f"compiler preflight terminated by signal {-r.returncode}")
         if r.returncode != 0:
             return r.returncode, r.stdout, r.stderr
     with tempfile.TemporaryDirectory(prefix="anvil-check-fb-") as td:
@@ -622,6 +622,8 @@ def run_anvil_check_on_file(
             errors="replace",
             timeout=timeout,
         )
+        if r.returncode < 0:
+            raise RuntimeError(f"compiler terminated by signal {-r.returncode}")
         return r.returncode, r.stdout, r.stderr
 
 
@@ -789,7 +791,7 @@ def check_sources(
             "elapsed_ms": elapsed_ms,
         }
 
-    use_native_check = cached_probe if cached_probe is not None else probe_supports_native_check(compiler)
+    use_native_check = cached_probe if cached_probe is not None else probe_supports_native_check(compiler, timeout=timeout)
     prev_defs = cache_entry["defs"] if cache_entry is not None else {}
 
     curr_defs: List[DefRecord] = []
@@ -820,6 +822,7 @@ def check_sources(
                     check=True,
                     capture_output=True,
                     text=True,
+                    timeout=timeout,
                 )
                 rc, out, err = run_anvil_check_on_file(compiler, bundle_out, use_native_check, timeout=timeout)
                 checked_files = sorted(dirty_files)
@@ -853,6 +856,12 @@ def check_sources(
             if rc != 0:
                 errors.append({"file": rel_path, "exit_code": rc, "stderr": err.strip()})
 
+    affected_tests = (
+        [str(p) for p in find_affected_tests(all_dirty, curr_defs, test_files, rel_root=rel_root)]
+        if test_files
+        else []
+    )
+
     if not errors:
         save_cache(
             cache_file,
@@ -861,12 +870,6 @@ def check_sources(
             file_hashes=file_hashes,
             supports_native_check=use_native_check,
         )
-
-    affected_tests = (
-        [str(p) for p in find_affected_tests(all_dirty, curr_defs, test_files, rel_root=rel_root)]
-        if test_files
-        else []
-    )
 
     elapsed_ms = int((time.monotonic() - t0) * 1000)
     return {
@@ -887,7 +890,7 @@ def check_sources(
     }
 
 
-def main(argv: Optional[List[str]] = None) -> int:
+def _main(argv: Optional[List[str]] = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("sources", nargs="*", type=Path, help="Source files (.sigil/.ub/.rs) to check")
     parser.add_argument("--self-compiler", action="store_true", help="Check the bundled 55-file self-compiler")
@@ -900,7 +903,17 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument("--json", action="store_true", help="Emit structured JSON report")
     args = parser.parse_args(argv)
 
+    # Reject invalid operational inputs before touching the cache or spawning
+    # Anvil.  This keeps CLI failures deterministic and prevents a malformed
+    # invocation from leaving partial cache state behind.
+    if args.timeout <= 0:
+        parser.error("--timeout must be a positive number of seconds")
+    if args.jobs < 0:
+        parser.error("--jobs must be non-negative (0=auto)")
+
     compiler = args.compiler.resolve() if args.compiler else default_compiler()
+    if not compiler.is_file() or not os.access(compiler, os.X_OK):
+        raise OSError(f"compiler is missing or not executable: {compiler}; supply --compiler")
     if args.self_compiler:
         sys.path.insert(0, str(ROOT))
         from mantle_primitives.self_compiler.tools.bundle_sources import collect_bundle
@@ -912,6 +925,9 @@ def main(argv: Optional[List[str]] = None) -> int:
         if not args.sources:
             parser.error("provide at least one source file or --self-compiler")
         sources = [s.resolve() for s in args.sources]
+        missing = [str(s) for s in sources if not s.is_file()]
+        if missing:
+            raise FileNotFoundError("source file not found: " + ", ".join(missing))
         key = _sha256_str("\n".join(str(s) for s in sorted(sources)))[:16]
         cache_file = args.cache_dir / f"check_{key}.json"
         rel_root = None
@@ -955,6 +971,34 @@ def main(argv: Optional[List[str]] = None) -> int:
             print(f"  affected_tests ({len(report['affected_tests'])}): {', '.join(report['affected_tests'][:10])}")
 
     return 0 if report["ok"] else 1
+
+
+def main(argv: Optional[List[str]] = None) -> int:
+    """Run the CLI, reporting operational failures in the selected format."""
+    try:
+        return _main(argv)
+    except (OSError, subprocess.SubprocessError, UnicodeError, ValueError,
+            RuntimeError, ImportError) as exc:
+        if isinstance(exc, subprocess.TimeoutExpired):
+            detail = f"command timed out after {exc.timeout}s: {exc.cmd}"
+        elif isinstance(exc, subprocess.CalledProcessError):
+            detail = f"command failed (exit {exc.returncode}): {exc.cmd}"
+            if exc.stderr:
+                detail += f"; {exc.stderr.strip()}"
+        else:
+            detail = f"{type(exc).__name__}: {exc}"
+        report = {
+            "ok": False, "check_mode": "infrastructure-error", "total_defs": 0,
+            "cached_defs": 0, "body_dirty_defs": [], "sig_dirty_defs": [],
+            "invalidated_callers": [], "files_checked": [], "files_skipped": [],
+            "affected_tests": [], "elapsed_ms": 0,
+            "errors": [{"file": "<anvil-check>", "exit_code": 2, "stderr": detail}],
+        }
+        if "--json" in (sys.argv[1:] if argv is None else argv):
+            print(json.dumps(report, indent=2))
+        else:
+            print(f"ANVIL-CHECK [FAILED]: {detail}", file=sys.stderr)
+        return 2
 
 
 if __name__ == "__main__":
