@@ -78,6 +78,8 @@ case "${1:-}" in
     python3 tools/test_mantleos_chain_fat_sequential_guest.py
     python3 tools/test_mantleos_mom_fat_source_abi.py
     python3 tools/test_mantleos_fragmented_exec_guest.py
+    python3 tools/test_mantleos_chain_persist_guest.py
+    python3 tools/test_mantleos_i8_batch_guest.py
     python3 tools/test_mantle_intrinsic_aliases.py
     python3 tools/test_native_layout_optimizations.py
     python3 tools/test_mantleos_mom_fat_lifecycle.py
