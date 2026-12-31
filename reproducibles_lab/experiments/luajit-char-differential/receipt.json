@@ -1,0 +1,14 @@
+{
+  "status": "pass",
+  "cases": 257,
+  "fields_per_case": 3,
+  "negative_controls": 2,
+  "upstream_sha256": {
+    "lj_char.c": "1be9582f89b0209f7b7b0e7f31dd4aec957e25187434cf9751198822674a7dab",
+    "lj_char.h": "3b86cfeaa81c37e05dc24c0799a38fa83b74f698314df5a5084ad6d2b1a0d917",
+    "COPYRIGHT": "6cda3076a8c09b31bb1f90da614ea89e7ee194589626eeac613e522849604e47"
+  },
+  "seed_sha256": "8496df30c6aee917f71a17cd4ddb761a73620c23d771c4fb118b001c862b0299",
+  "sigil_sha256": "05bb0d60e5621655bd54d4f10475146638845e4744fe827211b34b3e1494e2bf",
+  "output_sha256": "b240e45e308ee16491385d545695e045cd3e7e5393d7d81614221a77c296fd29"
+}

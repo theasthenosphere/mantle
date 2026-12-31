@@ -1,0 +1,33 @@
+{
+  "schema": 1,
+  "id": "luajit-char-differential",
+  "status": "runnable",
+  "upstream": {
+    "url": "https://github.com/LuaJIT/LuaJIT",
+    "commit": "9d145d2ca3db58493859c495489a0f08f627834f",
+    "paths": [
+      "src/lj_char.c",
+      "src/lj_char.h",
+      "COPYRIGHT"
+    ],
+    "character_data_license": "public domain",
+    "sha256": {
+      "lj_char.c": "1be9582f89b0209f7b7b0e7f31dd4aec957e25187434cf9751198822674a7dab",
+      "lj_char.h": "3b86cfeaa81c37e05dc24c0799a38fa83b74f698314df5a5084ad6d2b1a0d917",
+      "COPYRIGHT": "6cda3076a8c09b31bb1f90da614ea89e7ee194589626eeac613e522849604e47"
+    }
+  },
+  "mantle": {
+    "base": "20d0460d7adba4a7f6c61e8d27c498e4a5d7cc42",
+    "seed": "mantle_primitives/self_compiler/bootstrap/seeds/rc2.seed",
+    "seed_sha256": "8496df30c6aee917f71a17cd4ddb761a73620c23d771c4fb118b001c862b0299"
+  },
+  "dependencies": [
+    "python3",
+    "cc (C11)",
+    "Linux x86-64",
+    "repository Anvil and pinned seed"
+  ],
+  "scope": "lj_char_bits, lj_char_toupper and lj_char_tolower for -1 and bytes 0..255",
+  "expected": "257 inputs, 771 values, 2 rejected corruptions"
+}

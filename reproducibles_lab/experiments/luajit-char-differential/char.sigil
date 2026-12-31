@@ -1,0 +1,31 @@
+// LuaJIT lj_char_bits and lj_char_toupper/tolower, for EOF (-1) and bytes.
+fn char_bits(c: i32) -> i32 {
+    if c < 0 { return 0; }
+    if c >= 128 { return 128; }
+    if c >= 97 && c <= 102 { return 208; }
+    if c >= 103 && c <= 122 { return 192; }
+    if c >= 65 && c <= 70 { return 176; }
+    if c >= 71 && c <= 90 { return 160; }
+    if c == 95 { return 132; }
+    if c >= 48 && c <= 57 { return 152; }
+    if c == 32 { return 2; }
+    if c >= 9 && c <= 13 { return 3; }
+    if c < 32 || c == 127 { return 1; }
+    4
+}
+fn char_upper(c: i32) -> i32 {
+    if c >= 97 && c <= 122 { return c - 32; }
+    c
+}
+fn char_lower(c: i32) -> i32 {
+    if c >= 65 && c <= 90 { return c + 32; }
+    c
+}
+fn main() -> i32 {
+    let mut c: i32 = -1;
+    while c < 256 {
+        println!("{} {} {} {}", c, char_bits(c), char_upper(c), char_lower(c));
+        c += 1;
+    }
+    0
+}
