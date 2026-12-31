@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Exercise empty stdin readv vectors through a dropped-in static ELF."""
+"""Exercise bounded EOF stdin readv vectors through a dropped-in static ELF."""
 import argparse
 import hashlib
 import json
@@ -39,8 +39,19 @@ _start:
     jmp ready
 check_nonzero:
     cmpl $0x5a4e4f4e,(%rbx)
-    jne check_many
+    jne check_over
     movq $1,24(%rsp)
+    jmp ready
+check_over:
+    cmpl $0x5245564f,(%rbx)
+    jne check_max
+    movq $4096,8(%rsp)
+    movq $1,24(%rsp)
+    jmp ready
+check_max:
+    cmpl $0x5858414d,(%rbx)
+    jne check_many
+    movq $4096,8(%rsp)
     jmp ready
 check_many:
     cmpl $0x594e414d,(%rbx)
@@ -123,7 +134,7 @@ def main():
         validate_input(binary.read_bytes())
         report["input_sha256"] = digest(binary)
         for value, expected in (("ZERO", b""), ("ALLZ", b""), ("NONZ", b""),
-                                ("MANY", b""), ("EDGE", b""), ("BADF", b"")):
+                                ("MAXX", b""), ("OVER", b""), ("MANY", b""), ("EDGE", b""), ("BADF", b"")):
             run = out / value
             cmd = [sys.executable, str(ROOT / "tools/test_mantleos_binary_vertical.py"),
                    "--os-root", str(args.os_root.resolve()), "--kernel", str(args.kernel.resolve()),
@@ -134,7 +145,7 @@ def main():
             proc = subprocess.run(cmd, capture_output=True, text=True, timeout=180)
             case = {"value": value, "command": cmd, "gate_exit": proc.returncode}
             report["cases"].append(case)
-            if value in ("NONZ", "MANY", "EDGE", "BADF"):
+            if value in ("OVER", "MANY", "EDGE", "BADF"):
                 guest = json.loads((run / "report.json").read_text())
                 artifact = run / "dropped-in.elf"
                 traps = adapter_traps(artifact)

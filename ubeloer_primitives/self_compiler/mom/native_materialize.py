@@ -2435,7 +2435,7 @@ def _emit_linux_process_syscall(buf: bytearray, layout: _MaterializeLayout) -> N
     buf.extend((0x0F, 0x84))
     group_exit_fix = len(buf)
     buf.extend(b"\x00" * 4)
-    # Linux readv (19) supports only empty vectors on stdin.
+    # Linux readv (19) supplies bounded EOF on stdin.
     buf.extend((0x48, 0x83, 0xF8, 0x13, 0x0F, 0x84))
     readv_fix = len(buf)
     buf.extend(b"\x00" * 4)
@@ -2443,7 +2443,7 @@ def _emit_linux_process_syscall(buf: bytearray, layout: _MaterializeLayout) -> N
     buf.extend((0x48, 0x83, 0xF8, 0x14, 0x0F, 0x84))
     writev_fix = len(buf)
     buf.extend(b"\x00" * 4)
-    # Linux read (0) is supported only for an empty stdin request.
+    # Linux read (0) supplies bounded EOF on stdin.
     buf.extend((0x48, 0x85, 0xC0, 0x0F, 0x84))  # test rax,rax; je read_empty
     read_fix = len(buf)
     buf.extend(b"\x00" * 4)
@@ -2503,11 +2503,14 @@ def _emit_linux_process_syscall(buf: bytearray, layout: _MaterializeLayout) -> N
     buf.append(0xE9)
     writev_resume_fix = len(buf)
     buf.extend(b"\x00" * 4)
-    read_empty_at = len(buf)
+    read_eof_at = len(buf)
     buf.extend((0x48, 0x85, 0xFF))  # test rdi,rdi: stdin only
     reject_if(0x85)
-    buf.extend((0x48, 0x85, 0xD2))  # test rdx,rdx: zero length only
-    reject_if(0x85)
+    # The process profile supplies EOF on stdin. Bound requests and leave
+    # the destination untouched, including for nonzero lengths.
+    buf.extend((0x48, 0x81, 0xFA))  # cmp rdx,4096
+    buf.extend(struct.pack("<I", 4096))
+    reject_if(0x87)
     buf.extend((0x31, 0xC0, 0xE9))  # xor eax,eax; jmp shared resume
     read_resume_fix = len(buf)
     buf.extend(b"\x00" * 4)
@@ -2528,14 +2531,21 @@ def _emit_linux_process_syscall(buf: bytearray, layout: _MaterializeLayout) -> N
                 0x49, 0x29, 0xC3, 0x4C, 0x39, 0xDE))
     reject_if(0x87)
     buf.extend((0x49, 0x89, 0xF3, 0x48, 0x89, 0xD0))  # cursor, count
+    buf.extend((0x31, 0xFF))  # xor edi,edi: bounded total, original fd is zero
     readv_loop = len(buf)
-    buf.extend((0x49, 0x83, 0x7B, 0x08, 0x00))  # cmp qword [r11+8],0
-    reject_if(0x85)  # nonempty reads are unsupported
+    buf.extend((0x49, 0x81, 0x7B, 0x08))  # cmp qword [r11+8],4096
+    buf.extend(struct.pack("<I", 4096))
+    reject_if(0x87)
+    buf.extend((0x49, 0x03, 0x7B, 0x08))  # add rdi,[r11+8]
+    buf.extend((0x48, 0x81, 0xFF))  # cmp rdi,4096
+    buf.extend(struct.pack("<I", 4096))
+    reject_if(0x87)
     buf.extend((0x49, 0x83, 0xC3, 0x10, 0x48, 0xFF, 0xC8, 0x0F, 0x85))
     readv_loop_fix = len(buf)
     buf.extend(b"\x00" * 4)
     struct.pack_into("<i", buf, readv_loop_fix, readv_loop - (readv_loop_fix + 4))
-    readv_empty_at = len(buf)
+    buf.extend((0x31, 0xFF))  # restore fd 0
+    readv_done_at = len(buf)
     buf.extend((0x31, 0xC0, 0xE9))  # xor eax,eax; shared resume
     readv_resume_fix = len(buf)
     buf.extend(b"\x00" * 4)
@@ -2574,10 +2584,10 @@ def _emit_linux_process_syscall(buf: bytearray, layout: _MaterializeLayout) -> N
     chunk_resume_fix = len(buf)
     buf.extend(b"\x00" * 4)
     done_at = len(buf)
-    for pos, target in [(readv_fix, readv_at), (readv_empty_fix, readv_empty_at),
+    for pos, target in [(readv_fix, readv_at), (readv_empty_fix, readv_done_at),
                         (readv_resume_fix, write_resume_at),
                         (chunk_fix, chunk_at), (chunk_resume_fix, write_resume_at),
-                        (read_fix, read_empty_at), (read_resume_fix, write_resume_at),
+                        (read_fix, read_eof_at), (read_resume_fix, write_resume_at),
                         (group_exit_fix, exit_at), (writev_fix, writev_at),
                         (writev_resume_fix, write_resume_at), (empty_write_fix, write_resume_at),
                         (write_fix, write_at), (exit_fix, exit_at),

@@ -1966,3 +1966,21 @@ The existing empty-read probe also passed. Reports and logs are in
 
 This path does not provide nonempty stdin reads or validate page mappings
 independently of the user-window range check.
+
+### EOF-only stdin
+
+The MantleOS Linux process profile supplies a fixed EOF on descriptor 0.
+A read of up to 4096 bytes returns zero without touching the destination.
+Readv accepts up to four vectors with an aggregate length at most 4096,
+validates the vector table and lengths, and returns zero without touching
+the buffers. A zero vector count ignores the table pointer. Invalid
+descriptors, excessive lengths or counts, and out-of-window tables trap.
+This supersedes the earlier empty-only read/readv restriction. No interactive
+input, buffering or kernel stdin service is provided.
+
+On 2026-12-30 the updated read and readv guest probes passed on QEMU/KVM
+with scratch-corrected public-seed kernel
+`c52fbda1bab8003bcf389c41bc85ca051fff732f8a205a4beef6fa51959ab713`.
+The probes cover nonzero EOF requests, invalid buffer pointers, the
+4096-byte boundary, aggregate overflow and expected adapter traps.
+Reports and logs are in `~/Workspace/scratch/2026-12-30_codex_os_r26/`.

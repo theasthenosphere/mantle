@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Exercise zero-length stdin reads through a dropped-in static ELF."""
+"""Exercise bounded EOF stdin reads through a dropped-in static ELF."""
 import argparse
 import hashlib
 import json
@@ -31,11 +31,17 @@ check_badptr:
     cmpl $0x50444142,(%r12)
     jne check_nonzero
     mov $-1,%rsi
+    mov $4096,%edx
     jmp ready
 check_nonzero:
     cmpl $0x5a4e4f4e,(%r12)
-    jne check_fd
+    jne check_over
     mov $1,%edx
+    jmp ready
+check_over:
+    cmpl $0x5245564f,(%r12)
+    jne check_fd
+    mov $4097,%edx
     jmp ready
 check_fd:
     cmpl $0x46444142,(%r12)
@@ -51,7 +57,7 @@ ready:
     cmp $0,%rax
     syscall
     jne fail
-    cmp %r14,%rax
+    test %rax,%rax
     jne fail
     test %rdi,%rdi
     jne fail
@@ -106,7 +112,7 @@ def main():
                        check=True, timeout=30)
         validate_input(binary.read_bytes())
         report["input_sha256"] = digest(binary)
-        for value, expected in (("NULL", b""), ("BADP", b""), ("DATA", b""), ("NONZ", b""), ("BADF", b"")):
+        for value, expected in (("NULL", b""), ("BADP", b""), ("DATA", b""), ("NONZ", b""), ("OVER", b""), ("BADF", b"")):
             run = out / value
             cmd = [sys.executable, str(ROOT / "tools/test_mantleos_binary_vertical.py"),
                    "--os-root", str(args.os_root.resolve()), "--kernel", str(args.kernel.resolve()),
@@ -117,7 +123,7 @@ def main():
             proc = subprocess.run(cmd, capture_output=True, text=True, timeout=180)
             case = {"value": value, "command": cmd, "gate_exit": proc.returncode}
             report["cases"].append(case)
-            if value in ("NONZ", "BADF"):
+            if value in ("OVER", "BADF"):
                 guest = json.loads((run / "report.json").read_text())
                 artifact = run / "dropped-in.elf"
                 traps = adapter_traps(artifact)

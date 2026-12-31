@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Validate empty readv dispatch and fail-closed guard targets."""
+"""Validate bounded EOF readv dispatch and fail-closed guard targets."""
 from pathlib import Path
 import struct
 import sys
@@ -22,8 +22,10 @@ class ReadvTests(unittest.TestCase):
         self.assertEqual(body[readv + 28:readv + 35], bytes.fromhex("48 81 fe 00 00 00 04"))
         self.assertEqual(body[readv + 51:readv + 64], bytes.fromhex(
             "48 89 d0 48 c1 e0 04 49 29 c3 4c 39 de"))
-        self.assertEqual(body[readv + 76:readv + 81], bytes.fromhex("49 83 7b 08 00"))
-        for end in (9, 19, 41, 70, 87):
+        self.assertEqual(body[readv + 78:readv + 86], bytes.fromhex("49 81 7b 08 00 10 00 00"))
+        self.assertEqual(body[readv + 92:readv + 96], bytes.fromhex("49 03 7b 08"))
+        self.assertEqual(body[readv + 96:readv + 103], bytes.fromhex("48 81 ff 00 10 00 00"))
+        for end in (9, 19, 41, 70, 92, 109):
             trap = readv + end + struct.unpack_from("<i", body, readv + end - 4)[0]
             self.assertEqual(body[trap:trap + 2], b"\x0f\x0b")
         empty = readv + 28 + struct.unpack_from("<i", body, readv + 24)[0]
