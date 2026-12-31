@@ -334,6 +334,21 @@ def _emit_mov_r64_imm64(buf: bytearray, hw_reg: int, imm: int) -> None:
     buf.extend(struct.pack("<Q", value))
 
 
+def _emit_start_constant(buf: bytearray, reg: int, imm: int, compact: bool) -> None:
+    """Load a Linux harness constant without changing flags or the final RSP."""
+    value = _u64(imm)
+    signed = value if value < (1 << 63) else value - (1 << 64)
+    if compact and -128 <= signed <= 127:
+        # PUSH imm8 sign-extends to 64 bits. POP restores RSP. The temporary
+        # stack slot is below RSP and outside the entry function's arguments.
+        buf.extend((0x6A, signed & 0xFF))
+        if reg >= 8:
+            buf.append(0x41)
+        buf.append(0x58 + (reg & 7))
+    else:
+        _emit_mov_r64_imm64(buf, reg, imm)
+
+
 def _emit_mov_r64_r64(buf: bytearray, dst: int, src: int) -> None:
     if dst == src:
         return
@@ -2840,6 +2855,7 @@ def _emit_start_harness(
     target: Target,
     args: List[int],
     layout: _MaterializeLayout = _LINUX_LAYOUT,
+    compact_constants: bool = False,
 ) -> Tuple[bytes, int]:
     """Emit `_start` ABI harness for Linux SysV or Windows Win64 calling convention.
 
@@ -2859,7 +2875,7 @@ def _emit_start_harness(
             _emit_mov_r64_imm64(buf, 0, sa)
             buf.append(0x50)  # push rax
         for reg_idx, val in zip(reg_order, args[:6]):
-            _emit_mov_r64_imm64(buf, reg_idx, val)
+            _emit_start_constant(buf, reg_idx, val, compact_constants)
     elif target is Target.X86_64Windows:
         reg_order = [1, 2, 8, 9]  # RCX, RDX, R8, R9
         stack_args = args[4:]
@@ -2890,15 +2906,15 @@ def _emit_start_harness(
 
     if layout.os_profile == "linux":
         # sys_write(fd=1, buf=result_addr, count=8)
-        _emit_mov_r64_imm64(buf, 0, 1)                   # rax = SYS_write
-        _emit_mov_r64_imm64(buf, 7, 1)                   # rdi = stdout (1)
-        _emit_mov_r64_imm64(buf, 6, layout.result_addr)  # rsi = &result_addr
-        _emit_mov_r64_imm64(buf, 2, 8)                   # rdx = 8 bytes
+        _emit_start_constant(buf, 0, 1, compact_constants)  # SYS_write
+        _emit_start_constant(buf, 7, 1, compact_constants)  # stdout
+        _emit_start_constant(buf, 6, layout.result_addr, compact_constants)
+        _emit_start_constant(buf, 2, 8, compact_constants)
         buf.extend((0x0F, 0x05))                         # syscall
 
         # sys_exit(0)
-        _emit_mov_r64_imm64(buf, 0, 60)                  # rax = SYS_exit
-        _emit_mov_r64_imm64(buf, 7, 0)                   # rdi = 0
+        _emit_start_constant(buf, 0, 60, compact_constants)  # SYS_exit
+        _emit_start_constant(buf, 7, 0, compact_constants)
         buf.extend((0x0F, 0x05))                         # syscall
     elif layout.os_profile == "mantleos":
         # MantleOS ABI v1 write(1, result_addr, 8) via int 0x80
@@ -2963,6 +2979,7 @@ def materialize_crate_to_elf64(
     process_execfn: Optional[str] = None,
     function_alignment: int = 16,
     omit_zero_data_tail: bool = False,
+    compact_start_constants: bool = False,
 ) -> bytes:
     """Materialize a supported MOM MicroopCrate into a standalone x86-64 ELF64 binary.
 
@@ -2974,6 +2991,8 @@ def materialize_crate_to_elf64(
     functions. The default is 16 bytes; unaligned entries can affect speed.
     `omit_zero_data_tail=True` omits trailing zeros from the Linux writable
     data segment's file image. Its memory size and addresses remain unchanged.
+    `compact_start_constants=True` uses flag-preserving push/pop loads for
+    small Linux x86-64 harness constants. This requires a writable stack.
     """
     if type(function_alignment) is not int or function_alignment not in (1, 16):
         raise MaterializeError("function_alignment must be 1 or 16")
@@ -2996,6 +3015,10 @@ def materialize_crate_to_elf64(
         raise MaterializeError("omit_zero_data_tail must be boolean")
     if omit_zero_data_tail and os_profile != "linux":
         raise MaterializeError("omit_zero_data_tail requires os_profile='linux'")
+    if type(compact_start_constants) is not bool:
+        raise MaterializeError("compact_start_constants must be boolean")
+    if compact_start_constants and (os_profile != "linux" or crate.target is not Target.X86_64Linux):
+        raise MaterializeError("compact_start_constants requires Linux x86-64 output and target")
 
     if not crate.modules:
         raise MaterializeError("MicroopCrate contains no modules")
@@ -3037,7 +3060,8 @@ def materialize_crate_to_elf64(
         start_stub, start_call_pos = _emit_linux_process_start(
             process_argv, process_env, process_auxv, process_random, image_auxv, process_execfn)
     else:
-        start_stub, start_call_pos = _emit_start_harness(crate.target, call_args, layout=layout)
+        start_stub, start_call_pos = _emit_start_harness(
+            crate.target, call_args, layout=layout, compact_constants=compact_start_constants)
 
     data_bytes = mod.data_segment.data if mod.data_segment else b""
     explicit_base = getattr(mod.data_segment, "data_base", None) if mod.data_segment else None
