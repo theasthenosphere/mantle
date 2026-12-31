@@ -26,9 +26,15 @@ def check_extracted(path):
     image = parse_elf64(path.read_bytes())
     sections = [s for s in image.sections if s.index and s.sh_flags & 2 and s.sh_size]
     functions = [s for s in image.symbols if s.st_type == 2]
-    if (len(sections) != 1 or sections[0].name != ".text" or
-            len(functions) != 1 or functions[0].name != "dot4"):
-        raise ValueError("extraction must contain only the named function and text")
+    if len(sections) != 1 or len(functions) != 1:
+        raise ValueError("expected one allocated section and one function symbol")
+    text, fn = sections[0], functions[0]
+    if (text.name != ".text" or not text.sh_flags & 4 or fn.name != "dot4"
+            or fn.st_shndx != text.index or fn.st_size <= 0
+            or fn.st_value < text.sh_addr
+            or fn.st_size > text.sh_size - (fn.st_value - text.sh_addr)):
+        raise ValueError("dot4 must occupy a bounded range in executable text")
+
 
 
 def run(out, os_root, kernel):

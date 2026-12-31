@@ -2187,7 +2187,9 @@ trustworthy, or establish that the uncorrected kernel sources compile.
 
 `tools/probe_mantleos_fixed_dot_guest.py` compiles a four-feature fixed
 linear score from Sigil using the pinned public seed, extracts its named
-text-only function, and lifts it through MOM into two MantleOS guests.
+function symbol from a text-only ELF, and lifts it through MOM into two
+MantleOS guests. The text section also retains other code bytes. The probe
+checks the selected symbol’s section and bounds.
 The independently computed scores are 42 and 32 for distinct inputs.
 Each boot checks the exit, fault-free kernel resume and a fresh shell
 challenge. The probe requires the pinned kernel hash documented by
