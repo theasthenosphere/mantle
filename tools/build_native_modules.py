@@ -7,7 +7,8 @@ import re
 
 ROOT = Path(__file__).resolve().parents[1]
 MODULES = {
-    "native_numeric": ["ubeloer_primitives/native_numeric/half.ub",
+    "native_numeric": ["ubeloer_primitives/native_numeric/dinnerbell_round.ub",
+                       "ubeloer_primitives/native_numeric/half.ub",
                        "ubeloer_primitives/native_numeric/decimal.ub",
                        "ubeloer_primitives/native_numeric/format_special.ub",
                        "ubeloer_primitives/native_numeric/format_decimal.ub",

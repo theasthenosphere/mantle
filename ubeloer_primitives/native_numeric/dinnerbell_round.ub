@@ -1,0 +1,22 @@
+// Scalar default preset of DinnerBell formula_cpu_round, on binary32 bits.
+// Index and layer are interpreted modulo 2^32; only parity of layer is used.
+// Arithmetic right shift of the signed perturbation is implemented explicitly.
+pub fn dinnerbell_default_round(bits: u32, index: u32, layer: u32) -> u16 {
+    let trunc = bits >> 16u32;
+    let frac = bits & 65535u32;
+    if (trunc & 0x7f80u32) == 0x7f80u32 { return trunc as u16; }
+    let rand_low = (index * 0x9e3779b9u32) & 65535u32;
+    let mode = (index ^ layer) & 1u32;
+    let dist = if frac < 65535u32 - frac { frac } else { 65535u32 - frac };
+    let product = 512u32 * dist;
+    // Negative signed shift rounds downward on the source target.
+    let threshold = if mode == 0u32 {
+        let magnitude = (product + 32767u32) >> 15u32;
+        if magnitude > frac { 0u32 } else { frac - magnitude }
+    } else {
+        let sum = frac + (product >> 15u32);
+        if sum > 65535u32 { 65535u32 } else { sum }
+    };
+    if rand_low < threshold { return (trunc + 1u32) as u16; }
+    trunc as u16
+}
