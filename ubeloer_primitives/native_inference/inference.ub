@@ -164,9 +164,25 @@ pub fn infer_top_k(x: &Vec<f64>, k: usize) -> Option<Vec<usize>> {
             continue;
         }
         let mut pos: usize = best.len() - 1;
-        while pos > 0 && value > x[best[pos - 1]] {
-            best[pos] = best[pos - 1];
-            pos = pos - 1;
+        if k >= 16 {
+            // Find the stable insertion point before moving IDs. Equal
+            // scores remain ahead of this later candidate.
+            let mut lo: usize = 0;
+            let mut hi: usize = pos;
+            while lo < hi {
+                let mid: usize = lo + (hi - lo) / 2;
+                if value > x[best[mid]] { hi = mid; }
+                else { lo = mid + 1; }
+            }
+            while pos > lo {
+                best[pos] = best[pos - 1];
+                pos = pos - 1;
+            }
+        } else {
+            while pos > 0 && value > x[best[pos - 1]] {
+                best[pos] = best[pos - 1];
+                pos = pos - 1;
+            }
         }
         best[pos] = i;
         // Rejected candidates are compared with the cached weakest score.

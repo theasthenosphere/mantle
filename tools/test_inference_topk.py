@@ -59,6 +59,46 @@ match native_inference::infer_top_k(&many, 256) {
 if native_inference::infer_top_k(&many, 257).is_some() { return false; }
 while i < 65537 { many.push(0.0); i = i + 1; }
 if native_inference::infer_top_k(&many, 1).is_some() { return false; }
+// Independently rank each selected ID by counting all higher scores and
+// earlier equal scores. Exercise both sides of the insertion threshold.
+let mut pattern: usize = 0;
+while pattern < 3 {
+    let mut values: Vec<f64> = Vec::new();
+    let mut j: usize = 0;
+    while j < 257 {
+        let mut v: f64 = j as f64;
+        if pattern == 1 { v = 257.0 - j as f64; }
+        if pattern == 2 { v = ((j * 13) % 17) as f64; }
+        values.push(v);
+        j = j + 1;
+    }
+    let mut k: usize = 15;
+    while k <= 256 {
+        match native_inference::infer_top_k(&values, k) {
+            Some(ids) => {
+                if ids.len() != k { return false; }
+                let mut r: usize = 0;
+                while r < k {
+                    let id: usize = ids[r];
+                    if id >= values.len() { return false; }
+                    let mut rank: usize = 0;
+                    let mut t: usize = 0;
+                    while t < values.len() {
+                        if values[t] > values[id] || (values[t] == values[id] && t < id) {
+                            rank = rank + 1;
+                        }
+                        t = t + 1;
+                    }
+                    if rank != r { return false; }
+                    r = r + 1;
+                }
+            },
+            None => { return false; },
+        }
+        if k == 15 { k = 16; } else { k = k * 2; }
+    }
+    pattern = pattern + 1;
+}
 true
 }
 fn main() -> i32 { if check() { 0 } else { 1 } }
@@ -78,7 +118,7 @@ def main():
                        check=True, timeout=120)
         binary.chmod(0o700)
         subprocess.run([str(binary)], check=True, timeout=120)
-    print("Top-k: 16 ordering cases, input preservation, boundaries and nonfinite rejection passed")
+    print("Top-k: ordering, input preservation, boundaries and nonfinite rejection passed")
 
 
 if __name__ == "__main__":
