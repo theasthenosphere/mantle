@@ -61,3 +61,38 @@ inference, cryptographic primitives and MOM experiments retain the documented
 bounds and independent test-receipt distinctions. No claim of GPU speed or
 arbitrary Linux/Windows application compatibility should be made from the
 packaging smoke test.
+
+## Publishing a preview draft
+
+The **Mantle preview release** GitHub Actions workflow is manually dispatched
+from `main`. First create a reviewed tag named like `v0.1.0-preview.1` on a
+commit reachable from `main`. Select the tag in the workflow and optionally
+enable **Create a draft prerelease**. The workflow runs inventory, proof and
+packaging checks, builds from the pinned tag, verifies the archive and runs
+the extracted smoke test. The resulting Actions artifact is available even
+when draft creation is disabled. Draft creation checks that the tag still
+resolves to the verified commit. It never publishes the draft automatically.
+Review the assets and release notes before publishing. A checksum checks
+integrity and does not authenticate the publisher.
+
+## Install and test a downloaded preview
+
+Download the archive and `SHA256SUMS` from the same release into a new
+directory. On Linux x86-64 with Python 3.11 or newer, run the following there.
+
+```sh
+set -e
+sha256sum -c SHA256SUMS
+mkdir mantle-preview
+tar -xzf mantle-test-*-linux-x86_64.tar.gz -C mantle-preview
+cd mantle-preview/mantle-test-*-linux-x86_64
+python3 smoke_test.py
+./anvil examples/hello.sigil -o hello
+./hello
+```
+
+The last command should print `Hello, Mantle!`. The launchers run from the
+extracted directory and require no system installation. To use them from
+another project, invoke the absolute path to `anvil` or `mantle-build`.
+Use trusted source and artifacts only. The bundle does not provide Windows
+or macOS native execution.
