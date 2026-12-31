@@ -1,0 +1,16 @@
+{
+  "schema": 1,
+  "id": "cuda-byte-histogram-host",
+  "title": "Two-pass byte histogram host phase model",
+  "category": "cuda-host-semantics",
+  "status": "runnable",
+  "claim": "Native Sigil matches independent serial Python counts for 180 cases and 46080 bins.",
+  "limits": "Authored CPU phase model; no GPU execution, real atomics, CUDA runtime, performance or upstream sample parity claim.",
+  "mantle": {
+    "commit": "1f132276b8138f1977bb6f6b1e51fc125bcb8de3",
+    "seed_path": "ubeloer_primitives/self_compiler/bootstrap/seeds/rc2.seed",
+    "seed_sha256": "8496df30c6aee917f71a17cd4ddb761a73620c23d771c4fb118b001c862b0299"
+  },
+  "dependencies": ["python3", "x86-64 Linux"],
+  "expected_checks": 46080
+}

@@ -1,0 +1,65 @@
+// CPU phase model of a two-pass CUDA-style 256-bin byte histogram.
+// Each simulated block owns 256 counters. The merge follows all block updates.
+fn sample(i: usize, pattern: usize) -> u32 {
+    if pattern == 0 { return 0; }
+    if pattern == 1 { return 255; }
+    if pattern == 2 { return (i % 256) as u32; }
+    if pattern == 3 { return ((i * 17 + i / 7) % 5) as u32; }
+    (((i as i64) * 2654435761 + 12345) % 4294967296 / 16777216) as u32
+}
+fn histogram(src: &Vec<u8>, blocks: usize, lanes: usize, pattern: usize) -> i32 {
+    let n: usize = src.len();
+    let mut partial: Vec<u32> = Vec::new();
+    let mut j: usize = 0;
+    while j < blocks * 256 { partial.push(0); j += 1; }
+    let mut block: usize = 0;
+    while block < blocks {
+        let mut lane: usize = 0;
+        while lane < lanes {
+            let mut i = block * lanes + lane;
+            while i < n {
+                let bin = src[i] as usize;
+                let pos = block * 256 + bin;
+                partial[pos] = partial[pos] + 1;
+                i += blocks * lanes;
+            }
+            lane += 1;
+        }
+        block += 1;
+    }
+    // Every block-local update is complete before the global merge.
+    let mut bin: usize = 0;
+    while bin < 256 {
+        let mut total: u32 = 0;
+        block = 0;
+        while block < blocks {
+            total = total + partial[block * 256 + bin];
+            block += 1;
+        }
+        println!("{} {} {} {} {}", n, blocks, pattern, bin, total);
+        bin += 1;
+    }
+    0
+}
+fn main() -> i32 {
+    let sizes: [usize; 12] = [0,1,31,32,255,256,257,1023,1024,1025,4099,65539];
+    let grids: [usize; 3] = [1,3,17];
+    let widths: [usize; 3] = [32,64,128];
+    let mut s: usize = 0;
+    while s < 12 {
+        let mut g: usize = 0;
+        while g < 3 {
+            let mut p: usize = 0;
+            while p < 5 {
+                let mut src: Vec<u8> = Vec::new();
+                let mut i: usize = 0;
+                while i < sizes[s] { src.push(sample(i, p) as u8); i += 1; }
+                if histogram(&src, grids[g], widths[g], p) != 0 { return 1; }
+                p += 1;
+            }
+            g += 1;
+        }
+        s += 1;
+    }
+    0
+}
