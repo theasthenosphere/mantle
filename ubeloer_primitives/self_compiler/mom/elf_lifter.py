@@ -2545,7 +2545,19 @@ def lift_function_bytes(
             mod, reg_f, rm = (modrm >> 6) & 3, (modrm >> 3) & 7, modrm & 7
             src, high = _decode_byte_reg(reg_f, has_rex, rex_r)
             if mod == 3:
-                raise ElfLiftError(f"{fn_name}+0x{insn_off:x}: byte atomic requires memory fail-closed")
+                if op != 0x86 or has_lock:
+                    raise ElfLiftError(f"{fn_name}+0x{insn_off:x}: unsupported register byte atomic fail-closed")
+                dst, dst_high = _decode_byte_reg(rm, has_rex, rex_b)
+                if dst.idx == 4 or src.idx == 4:
+                    raise ElfLiftError(f"{fn_name}+0x{insn_off:x}: byte XCHG involving RSP fail-closed")
+                if dst != src or dst_high != high:
+                    # Capture both bytes before writing, including AH/AL
+                    # aliases. The byte helpers use GPR18 as a temporary.
+                    _emit_read_byte_reg(mops, _SCRATCH_ADDR, dst, dst_high)
+                    _emit_read_byte_reg(mops, _SCRATCH_VAL, src, high)
+                    _emit_write_byte_reg(mops, dst, dst_high, _SCRATCH_VAL)
+                    _emit_write_byte_reg(mops, src, high, _SCRATCH_ADDR)
+                continue
             base, index, scale, disp, pos = _decode_mem(pos, mod, rm, rex_b, rex_x, insn_off)
             eff_base, eff_disp = _emit_mem_addr_begin(mops, base, index, scale, disp)
             atomic_src = _SCRATCH_TMP1 if high else src

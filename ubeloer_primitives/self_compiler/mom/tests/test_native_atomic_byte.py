@@ -19,6 +19,40 @@ def crate(fn):
 
 class AtomicByteTests(unittest.TestCase):
     @unittest.skipUnless(platform.machine() == "x86_64", "requires x86-64")
+    def test_register_byte_xchg_rex_extended(self):
+        # REX.R selects R8B and REX presence selects AL for the other byte.
+        fn = lift("48 89 f0 44 86 c0 4c 89 c0 c3")
+        c = crate(fn)
+        args = [0, 0x1234, 0, 0, 0x5678]
+        self.assertEqual(MicroopInterpreter().run(c, "f", args), 0x5634)
+        self.assertEqual(_run_materialized_native(c, "f", args), 0x5634)
+
+    @unittest.skipUnless(platform.machine() == "x86_64", "requires x86-64")
+    def test_register_byte_xchg_aliases_and_flags(self):
+        # AL/DL/AH/DH cover same-parent aliases as well as distinct GPRs.
+        fields = (0, 2, 4, 6)
+        locations = {0: (0, 0), 2: (1, 0), 4: (0, 8), 6: (1, 8)}
+        for src in fields:
+            for dst in fields:
+                insn = f"86 {0xc0 | (src << 3) | dst:02x}"
+                # RAX=RSI, RDX=RDI; CMP precedes XCHG and must survive.
+                for suffix, result in (("c3", "rax"), ("48 89 d0 c3", "rdx"),
+                                       ("74 06 b8 00 00 00 00 c3 b8 01 00 00 00 c3", "zf")):
+                    fn = lift(f"48 89 f0 48 89 fa 48 39 f7 {insn} {suffix}")
+                    c = crate(fn)
+                    for a, b in ((0x1122334455667788, 0x123456789abcdeff), (0x1234, 0x1234)):
+                        regs = [b, a]
+                        si, ss = locations[src]
+                        di, ds = locations[dst]
+                        sv, dv = (regs[si] >> ss) & 255, (regs[di] >> ds) & 255
+                        regs[si] = (regs[si] & ~(255 << ss)) | (dv << ss)
+                        regs[di] = (regs[di] & ~(255 << ds)) | (sv << ds)
+                        want = {"rax": regs[0], "rdx": regs[1], "zf": int(a == b)}[result]
+                        with self.subTest(src=src, dst=dst, result=result, a=a):
+                            self.assertEqual(MicroopInterpreter().run(c, "f", [a, b]), want)
+                            self.assertEqual(_run_materialized_native(c, "f", [a, b]), want)
+
+    @unittest.skipUnless(platform.machine() == "x86_64", "requires x86-64")
     def test_high_byte_atomic_live_flags_with_indexed_address(self):
         branch = "74 06 b8 00 00 00 00 c3 b8 01 00 00 00 c3"
         for insn, cases in (
@@ -153,8 +187,8 @@ class AtomicByteTests(unittest.TestCase):
                         self.assertEqual(_run_materialized_native(c, "f", [mem, src, acc]), want)
 
     def test_refuses_high_byte_register_and_other_forms(self):
-        for raw in ("86 e4 c3", "f0 0f c0 e4 c3", "f0 0f b0 e4 c3",
-                    "40 86 c0 c3", "66 86 07 c3", "64 86 07 c3", "0f b0", "86"):
+        for raw in ("f0 86 e4 c3", "f0 0f c0 e4 c3", "f0 0f b0 e4 c3",
+                    "40 86 e0 c3", "66 86 07 c3", "64 86 07 c3", "0f b0", "86"):
             with self.subTest(raw=raw), self.assertRaises(ElfLiftError):
                 lift(raw)
         with self.assertRaises(ElfLiftError):
