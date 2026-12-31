@@ -55,3 +55,8 @@ postprocessor. Structural checks do not prove application behavior, security,
 debugger compatibility, or acceptance by MantleOS. The lab measures one host
 fixture; it makes no runtime speed or general size savings claim. Debug data is
 removed, so source level debugging may require retaining the original.
+
+The lab verifies the current checkout's postprocessor against the SHA-256 in
+the manifest and records it in the raw receipt. The historical Mantle checkout
+pin verifies the reference seed; this experiment runs the postprocessor from
+the lab checkout.

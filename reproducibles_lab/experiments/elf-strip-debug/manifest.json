@@ -24,5 +24,9 @@
     "commit": "1f132276b8138f1977bb6f6b1e51fc125bcb8de3",
     "seed_path": "ubeloer_primitives/self_compiler/bootstrap/seeds/rc2.seed",
     "seed_sha256": "8496df30c6aee917f71a17cd4ddb761a73620c23d771c4fb118b001c862b0299"
+  },
+  "implementation": {
+    "path": "tools/elf_strip.py",
+    "sha256": "8f5f038ed6164d7c86b4b0116a945d47901477b67cde4fb6dfdf476cf83b3df7"
   }
 }

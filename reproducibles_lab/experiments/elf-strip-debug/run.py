@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Rebuild a local fixture and compare its execution before and after stripping."""
 import argparse
+import hashlib
 import json
 from pathlib import Path
 import subprocess
@@ -9,8 +10,15 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[3]
 HERE = Path(__file__).resolve().parent
-sys.path.insert(0, str(ROOT / 'tools'))
-import elf_strip
+TOOL = ROOT / 'tools/elf_strip.py'
+
+
+def verify_implementation():
+    pin = json.loads((HERE / 'manifest.json').read_text())['implementation']
+    actual = hashlib.sha256(TOOL.read_bytes()).hexdigest()
+    if pin['path'] != 'tools/elf_strip.py' or actual != pin['sha256']:
+        raise ValueError('ELF strip implementation hash mismatch')
+    return actual
 
 
 def run(cmd, **kwargs):
@@ -61,9 +69,12 @@ def main():
     for name in ("mantle", "work", "receipt"):
         ap.add_argument("--" + name, type=Path, required=True)
     args = ap.parse_args()
+    tool_sha256 = verify_implementation()
     with tempfile.TemporaryDirectory(dir=args.work) as tmp:
         result = exercise(Path(tmp))
-    receipt = dict(status="pass", checks=3 * len(result["cases"]),
+    if verify_implementation() != tool_sha256:
+        raise ValueError("ELF strip implementation changed")
+    receipt = dict(status="pass", tool_sha256=tool_sha256, checks=3 * len(result["cases"]),
                    metrics=result["metrics"], all_metrics=result["all_metrics"],
                    sectionless_metrics=result["sectionless_metrics"],
                    cases=result["cases"], gcc=result["gcc"], objcopy=result["objcopy"])
