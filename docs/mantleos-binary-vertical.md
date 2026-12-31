@@ -2222,3 +2222,22 @@ successful shell challenges. Reports and serial logs are in
 `~/Workspace/scratch/2026-12-31_codex_os-r36-review/guest2/`.
 This is a small integer classifier with bounded inputs. It does not establish
 floating-point inference, training, general model loading or GPU execution.
+
+### Bounded integer distribution guest
+
+`tools/probe_mantleos_distribution_guest.py` compiles a four-feature, three-hidden-unit
+Sigil model and runs its normalized three-class output through the same
+drop-in process ABI. Each score has a positive offset. Integer division
+rounds the first two shares down to units out of 100 and assigns the remainder
+to the third. The result packs the three shares in successive low bytes of a
+64-bit return value. The probe checks the complete serial payload, exit value,
+input and artifact hashes, fault-free resume and a fresh shell challenge.
+Inputs are bounded to `[-3, 3]` by the probe, so the arithmetic stays in range.
+
+Run `python3 tools/probe_mantleos_distribution_guest.py --os-root <os>
+--kernel <kernel.elf> --out <new-dir>` with the pinned kernel and compiler
+described above. The host test checks all 2,401 inputs against a separate
+matrix formulation and compares native compiled samples including corners.
+The QEMU/KVM probe covers four inputs. This is integer score normalization,
+with a deliberate remainder policy, and does not implement exponential
+softmax or arbitrary model loading.
