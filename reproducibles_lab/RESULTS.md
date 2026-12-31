@@ -60,3 +60,12 @@ The new [native -O3 comparison](experiments/native-o3-compiler-comparison/REPORT
 The latest ELF strip replay compares three inputs in both debug and full-symbol stripping modes. The fixture shrank from 21,296 to 16,032 and 14,520 bytes respectively. This is size evidence for one host fixture.
 
 The latest ELF strip replay also checks opt-in section removal. The fixture shrank to 12,664 bytes. Section inspecting tools require section headers.
+
+## DinnerBell Q4_K host coefficient replay
+
+At Mantle commit `681e8d456daf4de7200c6076f4a8d7aadd2352cf`, the pinned
+external C source and compiled Sigil port agreed on 2,072 scale/minimum
+pairs and 66,304 lane coefficients across 259 synthetic complete blocks.
+Finite half-scale reconstruction also matched the C output. This covers
+host decoding only. The external DinnerBell source is supplied separately
+and remains subject to its noncommercial license.

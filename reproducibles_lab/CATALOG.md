@@ -12,6 +12,16 @@ Host executions agree after debug stripping, full symbol stripping and section r
 
 **Limits:** One host fixture only; no runtime speedup or general binary compatibility claim.
 
+## conversion-host
+
+### [DinnerBell Q4_K block coefficients](experiments/dinnerbell-q4k-host/manifest.json) — runnable
+
+Compiled Sigil Q4_K integer scale/minimum and lane coefficients agree with the pinned DinnerBell C decoder.
+
+**Expected:** 2072 scale/minimum pairs and 66304 lane coefficients agree with the pinned C decoder, including finite-scale reconstruction.
+
+**Limits:** 259 full synthetic host blocks with finite half scales. No GPU, GGUF parser, nonfinite scales or model inference. External source is required.
+
 ## cuda-host-semantics
 
 ### [Two-pass byte histogram host phase model](experiments/cuda-byte-histogram-host/manifest.json) — runnable

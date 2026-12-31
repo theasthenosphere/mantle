@@ -1,0 +1,11 @@
+{
+  "schema": 1,
+  "id": "dinnerbell-q4k-host",
+  "recorded_at": "20261231T085235Z",
+  "commit": "681e8d456daf4de7200c6076f4a8d7aadd2352cf",
+  "seed_sha256": "8496df30c6aee917f71a17cd4ddb761a73620c23d771c4fb118b001c862b0299",
+  "status": "expected-outcome-reproduced",
+  "observations": 68376,
+  "unit": "2072 scale/minimum pairs and 66304 lane coefficients agree with the pinned C decoder, including finite-scale reconstruction.",
+  "receipt_canonical_sha256": "d92f79a854798f0bb4c6c3bf6b902cec512e8ab20c666ac1fcc3e2935b96512c"
+}

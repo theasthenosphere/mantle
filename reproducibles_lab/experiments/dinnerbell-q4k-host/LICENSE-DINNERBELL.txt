@@ -1,0 +1,114 @@
+
+Polyform Noncommercial License 1.0.0
+
+Copyright 2026 eta235
+
+<https://polyformproject.org/licenses/noncommercial/1.0.0>
+
+
+Acceptance
+----------
+
+In order to get any license under these terms, you must agree to
+them as both strict obligations and conditions to all your licenses.
+
+
+Copyright License
+-----------------
+
+The licensor grants you a copyright license for the software to do
+everything you might do with the software that would otherwise
+infringe the licensor's copyright in it for any permitted purpose.
+However, you may only distribute the software according to
+Distribution License and you may not alter, remove, or obscure any
+licensing, copyright, or other notices of the licensor in the
+software. Any use of the licensor's trademarks is subject to
+applicable law.
+
+
+Distribution License
+--------------------
+
+The licensor grants you an additional copyright license to distribute
+copies of the software. Your license to distribute covers distributing
+the software with changes and new works permitted by the copyright
+license.
+
+
+Notices
+-------
+
+You must ensure that anyone who gets a copy of any part of the
+software from you also gets a copy of these terms.
+
+
+No Other Rights
+---------------
+
+These terms do not allow you to sublicense or transfer any of your
+licenses to anyone else, or prevent the licensor from granting
+licenses to anyone else. These terms do not imply any other licenses.
+
+
+Patent
+------
+
+If you make any written claim that the software infringes or
+contributes to infringement of any patent, your licenses for the
+software granted under these terms end immediately. If your company
+makes such a claim, your licenses end immediately for work on behalf
+of your company.
+
+
+No Liability
+------------
+
+As far as the law allows, the software comes as is, without any
+warranty or condition, and the licensor will not be liable to you
+for any damages arising out of these terms or the use or nature of
+the software, under any kind of legal claim.
+
+
+Noncommercial Purposes
+----------------------
+
+Any noncommercial purpose is a permitted purpose.
+
+
+Commercial Purposes
+-------------------
+
+Any purpose is a permitted purpose if it is not a commercial purpose.
+
+A purpose is a commercial purpose if it involves providing the
+software to others, including as part of a paid product or service,
+or using the software to develop a paid product or service. A purpose
+is also a commercial purpose if it is for or on behalf of a commercial
+entity.
+
+Use by any charitable organization, educational institution, public
+research organization, public safety or health organization,
+environmental protection organization, or government institution is
+not a commercial purpose regardless of the source of funding or
+obligations resulting from the funding.
+
+
+==========================================================
+Patent Grant Addendum
+==========================================================
+
+In addition to the rights granted above, each contributor to this
+software hereby grants you a perpetual, worldwide, non-exclusive,
+no-charge, royalty-free patent license to make, have made, use, and
+otherwise operate this software, where such license applies only to
+those patent claims licensable by such contributor that are
+necessarily infringed by their contributions alone or by combination
+of their contributions with this software. This patent grant covers
+the original research algorithms implemented in this software,
+including SH (Self-Healing) Rounding, TRBE (Ternary Residual Bit
+Encoding), Dual-Pair Prime Ratio error feedback, INT2
+stacked-ternary encoding, and per-row Lloyd-Max iterative threshold
+quantization. If you institute patent litigation against any entity
+alleging that this software or any contribution to it constitutes
+patent infringement, all patent licenses granted to you under this
+addendum terminate immediately.

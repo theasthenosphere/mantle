@@ -9,7 +9,7 @@ The caller retains the two binary16 block scales and computes
 ## Provenance
 
 The checked local source is
-`~/Workspace/projects/DinnerBell-BBQ-Dev/src/engine/moe_expert_loader.c`,
+`DinnerBell-BBQ-Dev/src/engine/moe_expert_loader.c`,
 SHA-256 `0de42a3a78ceb3466b4860252efbd124530bb7e7210f0065bd94d2cf8b6a104b`.
 Its header attributes Q4_K decoding to llama.cpp's ggml-quants.c. The
 local DinnerBell directory has no Git revision available, so the file
@@ -25,11 +25,12 @@ From the Mantle repository root on little-endian Linux x86-64, with Python
 3 and a C compiler named `cc`:
 
 ```sh
-python3 reproducibles_lab/experiments/dinnerbell-q4k-host/check.py --mantle . \
-  --source "$HOME/Workspace/projects/DinnerBell-BBQ-Dev/src/engine/moe_expert_loader.c"
+python3 reproducibles_lab/lab.py run dinnerbell-q4k-host --mantle /path/to/clean/pinned/mantle \
+  --input dinnerbell_source=/path/to/DinnerBell-BBQ-Dev/src/engine/moe_expert_loader.c \
+  --receipt /path/to/scratch/q4k-receipt.json
 ```
 
-The checker verifies both hashes, extracts the upstream half conversion,
+The lab pins the Mantle checkout and seed. The checker verifies both hashes, extracts the upstream half conversion,
 scale unpacker and Q4_K dequantizer into a temporary C library, compiles
 Sigil with the seed, and compares every scale pair and lane coefficient.
 It also reconstructs each lane with the supplied finite half scales and
@@ -47,3 +48,12 @@ including signed zero and subnormals. NaNs, infinities, GPU execution,
 other quantization formats, partial blocks, GGUF parsing and model
 inference are outside the test. The C source uses native half-word loads,
 so replay requires a little-endian host with suitable alignment.
+
+## License
+
+The supplied DinnerBell source is Copyright 2026 eta235 and distributed under
+Polyform Noncommercial 1.0.0. Its terms are included in
+[LICENSE-DINNERBELL.txt](LICENSE-DINNERBELL.txt). The source attributes its
+Q4_K algorithm to llama.cpp's `ggml-quants.c`; no exact upstream revision was
+established. The external C source is not bundled. Review the source terms
+before commercial use or redistribution.

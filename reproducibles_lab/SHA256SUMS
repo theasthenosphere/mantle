@@ -1,11 +1,11 @@
 00fb65625cbd29eb624f7935b08bc5ba4d295886b72ee5c24952c40ae34dd92a  ./.gitignore
-4ebbbe8f7b541bb410d891ae380e99908b9fdc6a0962d449b0504bc228abd714  ./CATALOG.json
-063339966a8736d4c0db88c4f19f3f67e838e66f167cd1faab6dd31a41c025c6  ./CATALOG.md
+c75678073dba82095bdf49814d3c7baa4f7a54acfc6aa14e74424d957ab2b151  ./CATALOG.json
+84af5018c15d0db9d3cfc4210a09cc1e2e4bb45cb918af984bb91a85b2434fd7  ./CATALOG.md
 03bc3994155fd665cf97ec226e2aedc9d344d938cec80544e9797c56c999e65f  ./CONTRIBUTING.md
 b366f90d0a27c9f06f36127d5a24eea2f429931620cedc2831a49fe00c84f874  ./LICENSE-REVIEW.md
 03a0dca74cab60faae6c5cc68dec184d7da67e91e045996c5b9192f589f7890d  ./README.md
-884bd84012bb6d9ed6416f48fa1b725081300e90531e6f87906b52db438237fc  ./RESULTS.json
-56c98454e36ebd775c5b14dbb45132c632dce9a40186e773c3300156b280aecc  ./RESULTS.md
+73bfdef61a7230b90cb4fdb5babcc96f9208c1ac7ab3a583a644fba489dc7d73  ./RESULTS.json
+73a08a867e9b5ebe4f1df676237338fa9bbe51fcd9c801c286bb7e40ef4cdcce  ./RESULTS.md
 7570f0cd08a8cbf917443a7486f8b343c0b2a459683aaef1ba2bc05e9df05d0b  ./experiments/borrow-escape-appendix/manifest.json
 7eafea162f5dccecd011605c55a5b8c867c584fc22266f8806aeb3183e1f2c13  ./experiments/borrow-escape-appendix/run.py
 5fc1c830a6d6985b927f3558e3320a892d79ce6ebc118718010adbdfb6021592  ./experiments/checker-cache-20261228/manifest.json
@@ -41,6 +41,12 @@ f390854851c01ed40259736c3327d411ab22abc2e2d75bb7fbd68b0240a642ae  ./experiments/
 5d7f214cf1db755af3860943c4fdcc42f1ca30ad61b2e25dbe9397df9891e4d8  ./experiments/cuda-tiled-transpose-host/oracle.py
 dffb465e87d750dc9d1ebbd0b9abed424f9de5a33eb974693460e2b87e8daffa  ./experiments/cuda-tiled-transpose-host/run.py
 497db3cbcbdd22d4892a47334ab57b522b994379b9bec09f24456ced989e5750  ./experiments/cuda-tiled-transpose-host/transpose.sigil
+e911d577738ab1fd7199587bab1ba79efe2df4d91dbd9809c41823735d1dd169  ./experiments/dinnerbell-q4k-host/LICENSE-DINNERBELL.txt
+e9fd974e8554488338e5d21c3260abe9273c985e92c5ca2d68d0b7827c730ed6  ./experiments/dinnerbell-q4k-host/README.md
+3526fae05cba933e75ec13195f6b4eb8c59a3a8019282656c2f28e1b2919cd39  ./experiments/dinnerbell-q4k-host/check.py
+2788eb15b4895be5cf2517e6b320491293bdfa233a3f3db643c6a4b61ac79c68  ./experiments/dinnerbell-q4k-host/manifest.json
+50116f4d55e3d739fd525c2faed4b83b45d7d8a40079463540a6126fd915a079  ./experiments/dinnerbell-q4k-host/q4k.sigil
+e86c21a1391eac230c84c9f707dcd7c9c58cbdbe431bba7a103fdfb2c757ad16  ./experiments/dinnerbell-q4k-host/run.py
 cf6378eeb8a39b0dbb8e877797576bef603df64bd963f93869bca398d192e10b  ./experiments/elf-strip-debug/README.md
 c28d73a16c59b38c0440364b1a07382991af4ae4551304519203193d97f23afe  ./experiments/elf-strip-debug/fixture.c
 549822fc57b558e0da1a8599b8b154b27ba15a3865db19a31ee5fb98b04487cf  ./experiments/elf-strip-debug/manifest.json
@@ -420,6 +426,7 @@ d45def435a841e1259fe3bce6f5db722ba840e1bf5b6dc276e415682086f5dd2  ./results/borr
 305c18839c45aab7f8a50c741fb82f4d0857b6795beec4d505f69db8cd8c767a  ./results/cuda-prefix-scan-host/20261229T041200Z-55d32ef6f75d.json
 b84e2556a1b11a4cd426b41a9b9c2f431d66b41ad5305299e1cf8c4dc7f29285  ./results/cuda-tiled-matmul-host/20261229T041200Z-65a84366f965.json
 3110882e33b13f305aec797ceb79784a3d8eb94c49d0bfff54238ddd3296bd10  ./results/cuda-tiled-transpose-host/20261229T041200Z-a83ec01845f5.json
+ccd6151f574a3fe7e8cec3dec0f7ec8383389ede0f55c0562af9924e3ce72d84  ./results/dinnerbell-q4k-host/20261231T085235Z-d92f79a85479.json
 bb819cf2249e8b2f0755d9c53c7343899e12b96237b27a989bd042bb03da7e0b  ./results/elf-strip-debug/20261231T025807Z-b13cbb680c33.json
 fe98240bd92f709ea30bcd7262c6012ef9fc7e322fa7e21ea40b83efd8bd4abc  ./results/elf-strip-debug/20261231T031558Z-1ae7cfd2ed3d.json
 5c208cb1411072958dc7678644d7def47be523d853440034bdfc88b698a3a84e  ./results/elf-strip-debug/20261231T080828Z-0bfe5d753c47.json

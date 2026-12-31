@@ -2,19 +2,31 @@
   "schema": 1,
   "id": "dinnerbell-q4k-host",
   "title": "DinnerBell Q4_K block coefficients",
+  "category": "conversion-host",
+  "claim": "Compiled Sigil Q4_K integer scale/minimum and lane coefficients agree with the pinned DinnerBell C decoder.",
+  "limits": "259 full synthetic host blocks with finite half scales. No GPU, GGUF parser, nonfinite scales or model inference. External source is required.",
   "status": "runnable",
-  "claim": "Compiled Sigil coefficients match the pinned DinnerBell C dequantizer on 259 blocks.",
-  "limits": "Host integer coefficients only. Finite half scales are reconstructed in the checker. GPU and model execution are untested.",
-  "provenance": {
-    "source": "DinnerBell-BBQ-Dev/src/engine/moe_expert_loader.c",
-    "functions": ["get_scale_min_k4", "dequant_q4_k_block", "fp16_to_f32"],
-    "sha256": "0de42a3a78ceb3466b4860252efbd124530bb7e7210f0065bd94d2cf8b6a104b",
-    "revision": null
-  },
   "mantle": {
-    "base": "681e8d456daf4de7200c6076f4a8d7aadd2352cf",
-    "seed_path": "ubeloer_primitives/self_compiler/bootstrap/seeds/rc2.seed",
-    "seed_sha256": "8496df30c6aee917f71a17cd4ddb761a73620c23d771c4fb118b001c862b0299"
+    "commit": "681e8d456daf4de7200c6076f4a8d7aadd2352cf",
+    "seed_sha256": "8496df30c6aee917f71a17cd4ddb761a73620c23d771c4fb118b001c862b0299",
+    "seed_path": "ubeloer_primitives/self_compiler/bootstrap/seeds/rc2.seed"
   },
-  "dependencies": ["python3", "cc", "little-endian Linux x86-64", "pinned local DinnerBell source"]
+  "dependencies": [
+    "git",
+    "cc"
+  ],
+  "inputs": {
+    "dinnerbell_source": "DinnerBell moe_expert_loader.c, SHA-256 0de42a3a78ceb3466b4860252efbd124530bb7e7210f0065bd94d2cf8b6a104b; little-endian host."
+  },
+  "expected": "2072 scale/minimum pairs and 66304 lane coefficients agree with the pinned C decoder, including finite-scale reconstruction.",
+  "expected_checks": 68376,
+  "provenance": [
+    {
+      "source": "DinnerBell-BBQ-Dev/src/engine/moe_expert_loader.c",
+      "sha256": "0de42a3a78ceb3466b4860252efbd124530bb7e7210f0065bd94d2cf8b6a104b",
+      "revision": null,
+      "license": "Polyform Noncommercial 1.0.0, Copyright 2026 eta235; see LICENSE-DINNERBELL.txt. Source attributes Q4_K decoding to llama.cpp ggml-quants.c; exact upstream revision not established.",
+      "kind": "Independent Sigil coefficient implementation and synthetic fixtures; C source is supplied separately and extracted only in scratch."
+    }
+  ]
 }
