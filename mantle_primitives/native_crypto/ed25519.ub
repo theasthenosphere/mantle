@@ -283,9 +283,9 @@ fn gf_sub(a: &Vec<i64>, b: &Vec<i64>) -> Vec<i64> {
 }
 
 fn gf_mul(a: &Vec<i64>, b: &Vec<i64>) -> Vec<i64> {
-    let mut t: Vec<i64> = Vec::new();
-    let mut k: usize = 0;
-    while k < 31 { t.push(0i64); k = k + 1; }
+    // Fixed-size scratch avoids growing a temporary Vec. The compiler may
+    // heap-back arrays. The result remains independently allocated.
+    let mut t: [i64; 31] = [0i64; 31];
     let mut i: usize = 0;
     while i < 16 {
         let mut j: usize = 0;
@@ -300,9 +300,9 @@ fn gf_mul(a: &Vec<i64>, b: &Vec<i64>) -> Vec<i64> {
         t[m] = t[m] + 38i64 * t[m + 16];
         m = m + 1;
     }
-    let mut o = gf_zero();
+    let mut o: Vec<i64> = Vec::with_capacity(16);
     let mut n: usize = 0;
-    while n < 16 { o[n] = t[n]; n = n + 1; }
+    while n < 16 { o.push(t[n]); n = n + 1; }
     gf_car(&mut o);
     gf_car(&mut o);
     o
