@@ -588,6 +588,16 @@ pub fn infer_log_probability(logits: &Vec<f64>, target: usize) -> Option<f64> {
     }
     let delta: f64 = logits[target] - peak;
     if delta - delta != 0.0 { return None; }
+    let log_total: f64 = llama2_log_total(logits, peak, peak_index);
+    let result: f64 = delta - log_total;
+    if result - result != 0.0 { return None; }
+    Some(result)
+}
+
+// Compute the shared centered log normalizer after finite logits and their
+// first peak have been validated. Keep tiny mass separate from the peak.
+fn llama2_log_total(logits: &Vec<f64>, peak: f64, peak_index: usize) -> f64 {
+    let mut i: usize = 0;
     // Remove one exact peak contribution. Keeping the remaining mass separate
     // preserves the log correction even when 1 + mass rounds to 1.
     let mut mass: f64 = 0.0;
@@ -626,9 +636,40 @@ pub fn infer_log_probability(logits: &Vec<f64>, target: usize) -> Option<f64> {
         // Correct for the rounding in forming 1 + mass.
         log_total = rounded.ln() * (mass / (rounded - 1.0));
     } else { log_total = rounded.ln(); }
-    let result: f64 = delta - log_total;
-    if result - result != 0.0 { return None; }
-    Some(result)
+    log_total
+}
+
+// Score multiple candidate IDs under one vocabulary distribution. Preserve
+// candidate order and duplicates. Reject empty inputs, oversized vectors,
+// out-of-range IDs and nonfinite or unrepresentable results.
+pub fn infer_log_probabilities(logits: &Vec<f64>, targets: &Vec<usize>) -> Option<Vec<f64>> {
+    if logits.len() == 0 || logits.len() > 131072 ||
+       targets.len() == 0 || targets.len() > 131072 { return None; }
+    let mut i: usize = 0;
+    while i < targets.len() {
+        if targets[i] >= logits.len() { return None; }
+        i = i + 1;
+    }
+    let mut peak: f64 = logits[0];
+    let mut peak_index: usize = 0;
+    i = 0;
+    while i < logits.len() {
+        let value: f64 = logits[i];
+        if value != value || value - value != 0.0 { return None; }
+        if value > peak { peak = value; peak_index = i; }
+        i = i + 1;
+    }
+    let log_total: f64 = llama2_log_total(logits, peak, peak_index);
+    let mut scores: Vec<f64> = Vec::new();
+    i = 0;
+    while i < targets.len() {
+        let delta: f64 = logits[targets[i]] - peak;
+        let result: f64 = delta - log_total;
+        if delta - delta != 0.0 || result - result != 0.0 { return None; }
+        scores.push(result);
+        i = i + 1;
+    }
+    Some(scores)
 }
 
 // Score each next token given its preceding tokens. The first ID supplies

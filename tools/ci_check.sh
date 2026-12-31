@@ -147,6 +147,7 @@ case "${1:-}" in
     python3 tools/test_chain_snapshot.py --compiler ubeloer_primitives/self_compiler/bootstrap/seeds/rc2.seed
     python3 tools/test_logprob_stability.py --compiler ubeloer_primitives/self_compiler/bootstrap/seeds/rc2.seed
     python3 tools/test_llama2_scoring.py --compiler ubeloer_primitives/self_compiler/bootstrap/seeds/rc2.seed
+    python3 tools/test_log_probabilities.py --compiler ubeloer_primitives/self_compiler/bootstrap/seeds/rc2.seed
     python3 tools/test_llama2_decoder_validation.py --compiler ubeloer_primitives/self_compiler/bootstrap/seeds/rc2.seed
     ;;
   *) echo "Usage: bash tools/ci_check.sh inventory|proof" >&2; exit 2 ;;
