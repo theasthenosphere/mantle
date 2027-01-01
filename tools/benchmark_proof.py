@@ -31,12 +31,14 @@ def benchmark(repo, output, jobs=(1, 2, 3, 4)):
     runs = []
     ok = True
     for count in jobs:
+        print(f"Starting proof with {count} worker(s)", flush=True)
         report = run_proof(repo, output / f"jobs-{count}", count)
         actual = [r["command"] for r in report["results"]]
         unchanged = git(repo, "rev-parse", "HEAD") == head and not git(repo, "status", "--porcelain")
         passed = actual == commands and all(r["exit"] == 0 for r in report["results"]) and unchanged
         runs.append(dict(jobs=count, seconds=report["seconds"], commands=len(actual),
                          passed=passed, unchanged=unchanged))
+        print(f"Proof with {count} worker(s): {report['seconds']}s, passed={passed}", flush=True)
         ok = ok and passed
         if not unchanged:
             break

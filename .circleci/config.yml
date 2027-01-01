@@ -25,7 +25,10 @@ jobs:
             sudo apt-get update
             sudo apt-get install -y --no-install-recommends clang
       - run: "python3 -m pip install --require-hashes --only-binary=:all: -r tools/ci-requirements.txt"
-      - run: python3 tools/benchmark_proof.py --out /tmp/mantle-proof-benchmark
+      - run:
+          name: Compare full proof runs
+          command: python3 tools/benchmark_proof.py --out /tmp/mantle-proof-benchmark
+          no_output_timeout: 60m
       - store_artifacts:
           path: /tmp/mantle-proof-benchmark/summary.json
           destination: proof-benchmark/summary.json
