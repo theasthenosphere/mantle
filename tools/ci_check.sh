@@ -47,6 +47,7 @@ case "${1:-}" in
     python3 tools/test_ubeloer_compile.py
     python3 tools/test_ubeloer_build.py
     python3 tools/test_language_contract.py
+    python3 tools/test_checked_value_ordering.py
     python3 tools/test_integer_inference.py --compiler mantle_primitives/self_compiler/bootstrap/seeds/rc2.seed
     python3 tools/test_native_system.py --compiler mantle_primitives/self_compiler/bootstrap/seeds/rc2.seed
     python3 tools/test_north_star_extensions.py --compiler mantle_primitives/self_compiler/bootstrap/seeds/rc2.seed

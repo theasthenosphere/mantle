@@ -5810,6 +5810,31 @@ pub {struct: FnLowerer}
     !do : (call self push_stmt (field self current_block) (fcall Statement::Assign (new Place local word projection (fcall Vec::new)) (fcall Rvalue::Use (fcall Operand::Copy (new Place local local projection proj)))))
     ~result (fcall Operand::Copy (new Place local word projection (fcall Vec::new)))
   {/fn: eqne_deref_word}
+  // A dereferenced string expression needs the string reference itself for
+  // the runtime comparator. Lower the inner expression once, before the
+  // comparison, so calls and indexed projections retain their side effects.
+  {fn: lower_comparison_operand}
+    {params}
+      @self :: refmutself :
+      @e :: &ast::Expr :
+    {/params}
+    @ret :: Option<Place> :
+    {flow: stmt}
+      !kind : iflet
+      !pat : ast::Expr::Unary(ast::UnaryOp::Deref, inner)
+      !scrut : e
+      {then}
+        {flow: result}
+          !kind : if
+          !cond : (and (call self eqne_operand_is_stringy e) (match (ref (deref (deref inner))) (arm ast::Expr::Path(_) true) (arm ast::Expr::Field(_, _) true) (arm ast::Expr::Index(_, _) true) (arm _ false)))
+          {then}
+            !return : (call self lower_expr (ref (deref (deref inner))))
+          {/then}
+        {/flow: result}
+      {/then}
+    {/flow: stmt}
+    ~result (call self lower_expr e)
+  {/fn: lower_comparison_operand}
   {fn: eqne_str_operand}
     {params}
       @self :: refmutself :
@@ -5818,48 +5843,8 @@ pub {struct: FnLowerer}
       @result_ty :: &Ty :
     {/params}
     @ret :: Operand :
-    {flow: stmt}
-      !kind : iflet
-      !pat : ast::Expr::Unary(ast::UnaryOp::Deref, inner)
-      !scrut : e
-      {then}
-        {flow: peel}
-          !kind : match
-          !scrut : (ref (deref (deref inner)))
-          {arm}
-            !pat : ast::Expr::Path(_p)
-            ~body : true
-          {/arm}
-          {arm}
-            !pat : ast::Expr::Field(_fbase, _fname)
-            ~body : true
-          {/arm}
-          {arm}
-            !pat : ast::Expr::Index(_ibase, _iidx)
-            ~body : true
-          {/arm}
-          {arm}
-            !pat : _
-            ~body : false
-          {/arm}
-        {/flow: peel}
-        {flow: result}
-          !kind : if
-          !cond : peel
-          {then}
-            @ip (call self lower_expr (ref (deref (deref inner))))
-            {flow: result}
-              !kind : iflet
-              !pat : Some(p)
-              !scrut : ip
-              {then}
-                !return : (fcall Operand::Copy (new Place local (field p local) projection (call (field p projection) clone)))
-              {/then}
-            {/flow: result}
-          {/then}
-        {/flow: result}
-      {/then}
-    {/flow: stmt}
+    // The caller has already lowered the expression. Reuse that place so
+    // dereferenced calls and projections are evaluated exactly once.
     {flow: result}
       !kind : match
       !scrut : place
@@ -7859,14 +7844,14 @@ pub {struct: FnLowerer}
       {arm}
         !pat : ast::BinOp::And
         {body}
-          @lhs_place (call self lower_expr lhs)
+          @lhs_place (call self lower_comparison_operand lhs)
           !return : (call self lower_short_circuit lhs_place rhs true)
         {/body}
       {/arm}
       {arm}
         !pat : ast::BinOp::Or
         {body}
-          @lhs_place (call self lower_expr lhs)
+          @lhs_place (call self lower_comparison_operand lhs)
           !return : (call self lower_short_circuit lhs_place rhs false)
         {/body}
       {/arm}
@@ -8045,7 +8030,7 @@ pub {struct: FnLowerer}
         {/flow: result}
       {/then}
     {/flow: stmt}
-    @lhs_place (call self lower_expr lhs)
+    @lhs_place (call self lower_comparison_operand lhs)
     @rhs_inline (call self c2_binop_rhs_inline_const op rhs)
     {flow: rhs_place}
       !kind : match
@@ -8056,7 +8041,7 @@ pub {struct: FnLowerer}
       {/arm}
       {arm}
         !pat : None
-        ~body : (call self lower_expr rhs)
+        ~body : (call self lower_comparison_operand rhs)
       {/arm}
     {/flow: rhs_place}
     @mir_op (fcall ast_binop_to_mir op)
@@ -8079,6 +8064,127 @@ pub {struct: FnLowerer}
       !scrut : (call self try_emit_wide mop lhs rhs (ref lhs_place) (ref rhs_place) (ref rhs_inline) (ref result_ty))
       {then}
         !return : wide_place
+      {/then}
+    {/flow: stmt}
+    // Ordering on whole aggregates and Option/Result has no scalar meaning.
+    // Apply the same operand classification used for equality before emitting
+    // a machine-word comparison. Scalar and enum ordering retain their paths.
+    {flow: is_ordering}
+      !kind : match
+      !scrut : mop
+      {arm}
+        !pat : MirBinOp::Lt
+        ~body : true
+      {/arm}
+      {arm}
+        !pat : MirBinOp::Le
+        ~body : true
+      {/arm}
+      {arm}
+        !pat : MirBinOp::Gt
+        ~body : true
+      {/arm}
+      {arm}
+        !pat : MirBinOp::Ge
+        ~body : true
+      {/arm}
+      {arm}
+        !pat : _
+        ~body : false
+      {/arm}
+    {/flow: is_ordering}
+    {flow: stmt}
+      !kind : if
+      !cond : is_ordering
+      {then}
+        @left_ctor (call self cmb_ctor_kind lhs)
+        @right_ctor (call self cmb_ctor_kind rhs)
+        {flow: stmt}
+          !kind : if
+          !cond : (or (or (not (call left_ctor is_empty)) (not (call right_ctor is_empty))) (or (or (call self eqne_place_needs_structural_compare (ref lhs_place)) (call self eqne_place_needs_structural_compare (ref rhs_place))) (or (call self eqne_operand_needs_structural_compare lhs) (call self eqne_operand_needs_structural_compare rhs))))
+          {then}
+            !do : (mac eprintln "ubeloer: error: Option and Result ordering is unsupported; use match")
+            !do : (mac eprintln "  while lowering {}" (field self current_fn_name))
+            !do : (fcall exit_group 67)
+          {/then}
+        {/flow: stmt}
+        {flow: stmt}
+          !kind : if
+          !cond : (or (or (or (call self eqne_operand_is_aggregate_projection lhs) (call self eqne_operand_is_aggregate_projection rhs)) (or (call self eqne_operand_is_unsupported_aggregate_rvalue lhs) (call self eqne_operand_is_unsupported_aggregate_rvalue rhs))) (and (and (fcall Self::eqne_operand_is_local_name lhs) (fcall Self::eqne_operand_is_local_name rhs)) (or (call self eqne_place_is_unsupported_aggregate (ref lhs_place)) (call self eqne_place_is_unsupported_aggregate (ref rhs_place)))))
+          {then}
+            !do : (mac eprintln "ubeloer: error: aggregate ordering is unsupported; compare elements explicitly")
+            !do : (mac eprintln "  while lowering {}" (field self current_fn_name))
+            !do : (fcall exit_group 67)
+          {/then}
+        {/flow: stmt}
+        {flow: stmt}
+          !kind : if
+          !cond : (and (call self eqne_place_is_enum (ref lhs_place)) (call self eqne_place_is_enum (ref rhs_place)))
+          {then}
+            {flow: stmt}
+              !kind : iflet
+              !pat : Some(elp)
+              !scrut : (ref lhs_place)
+              {then}
+                {flow: stmt}
+                  !kind : iflet
+                  !pat : Some(erp)
+                  !scrut : (ref rhs_place)
+                  {then}
+                    @eld (call self new_temp (fcall Ty::Int IntTy::I32))
+                    !do : (call self push_stmt (field self current_block) (fcall Statement::Assign (new Place local eld projection (fcall Vec::new)) (fcall Rvalue::Discriminant (call elp clone))))
+                    @erd (call self new_temp (fcall Ty::Int IntTy::I32))
+                    !do : (call self push_stmt (field self current_block) (fcall Statement::Assign (new Place local erd projection (fcall Vec::new)) (fcall Rvalue::Discriminant (call erp clone))))
+                    !do : (call self assign_binop (field self current_block) tmp mop eld erd)
+                    !return : (new Place local tmp projection (fcall Vec::new))
+                  {/then}
+                {/flow: stmt}
+              {/then}
+            {/flow: stmt}
+          {/then}
+        {/flow: stmt}
+        // Strings are ordered by UTF-8 bytes, not by their addresses.
+        @ls (call self eqne_operand_is_stringy lhs)
+        @rs (call self eqne_operand_is_stringy rhs)
+        {flow: stmt}
+          !kind : if
+          !cond : (and ls rs)
+          {then}
+            @a (match (ref lhs_place) (arm Some(p) (fcall Operand::Copy (new Place local (field p local) projection (call (field p projection) clone)))) (arm None (fcall Operand::Constant (fcall Const::Scalar 0 result_ty))))
+            @b (match (ref rhs_place) (arm Some(p) (fcall Operand::Copy (new Place local (field p local) projection (call (field p projection) clone)))) (arm None (fcall Operand::Constant (fcall Const::Scalar 0 result_ty))))
+            @reverse (match mop (arm MirBinOp::Gt true) (arm MirBinOp::Le true) (arm _ false))
+            @negate (match mop (arm MirBinOp::Le true) (arm MirBinOp::Ge true) (arm _ false))
+            @args :: Vec<Operand> : (fcall Vec::new)
+            {flow: stmt}
+              !kind : if
+              !cond : reverse
+              {then}
+                !do : (call args push b)
+                !do : (call args push a)
+              {/then}
+              {else}
+                !do : (call args push a)
+                !do : (call args push b)
+              {/else}
+            {/flow: stmt}
+            @seq (call self new_temp Ty::Bool)
+            @func_op (fcall Operand::Constant (fcall Const::Unevaluated (fcall String::from "__ubeloer_str_lt")))
+            @cont (call self new_block)
+            !do : (call self set_terminator (field self current_block) (fcall Terminator::Call func_op args (fcall Some (new Place local seq projection (fcall Vec::new))) (fcall Some cont)))
+            !set (field self current_block) : cont
+            {flow: stmt}
+              !kind : if
+              !cond : negate
+              {then}
+                !do : (call self push_stmt (field self current_block) (fcall Statement::Assign (new Place local tmp projection (fcall Vec::new)) (fcall Rvalue::BinaryOp MirBinOp::Eq (fcall Operand::Copy (new Place local seq projection (fcall Vec::new))) (fcall Operand::Constant (fcall Const::Scalar 0 Ty::Bool)))))
+              {/then}
+              {else}
+                !do : (call self push_stmt (field self current_block) (fcall Statement::Assign (new Place local tmp projection (fcall Vec::new)) (fcall Rvalue::Use (fcall Operand::Copy (new Place local seq projection (fcall Vec::new))))))
+              {/else}
+            {/flow: stmt}
+            !return : (new Place local tmp projection (fcall Vec::new))
+          {/then}
+        {/flow: stmt}
       {/then}
     {/flow: stmt}
     {flow: is_eq_ne}
