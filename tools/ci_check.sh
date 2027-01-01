@@ -114,6 +114,7 @@ case "${1:-}" in
     python3 tools/test_mantleos_stream_sync.py
     python3 tools/test_mantleos_compiled_console.py
     python3 tools/test_mantleos_compiled_startup.py
+    python3 tools/test_mantleos_startup_bounds.py
     python3 tools/test_mantleos_fixed_dot.py
     python3 tools/test_mantleos_classifier.py
     python3 tools/test_mantleos_distribution.py
