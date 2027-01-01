@@ -27,6 +27,14 @@ including nested values and mismatched scalar types. Generic function
 instantiation and other untested type forms remain outside this bounded
 contract. This is not a general type-safety guarantee.
 
+Native `--check` also validates executable linking in memory. A generic call
+that cannot be specialized and linked is rejected by both checking and
+compilation. Generic scalar comparisons are covered by the regression matrix.
+Generic string specialization and whole-aggregate comparisons remain
+unsupported. Checking does not write an executable.
+The native check now runs code generation and linking, so cold checks can
+take longer. Unchanged-file cache hits can still avoid this work.
+
 ## Library behavior
 
 The native string surface uses UTF-8. Byte length and Unicode scalar count

@@ -640,21 +640,6 @@ Exit codes: 5 = no input file argument (argc < 2), 10 = argv[1] null, 11 = canno
   {/flow: stmt}
   @t3 :: usize : (if __timings_mode (fcall monotonic_ms) 0)
   !set __t_mir_ms : (sub t3 t2)
-  {flow: stmt}
-    !kind : if
-    !cond : __check_only_mode
-    {then}
-      {flow: stmt}
-        !kind : if
-        !cond : __timings_mode
-        {then}
-          @tot_chk :: usize : (sub t3 t0)
-          !do : (mac eprintln "anvil-timings: mode=check lex={}ms parse={}ms mir={}ms total={}ms" __t_lex_ms __t_parse_ms __t_mir_ms tot_chk)
-        {/then}
-      {/flow: stmt}
-      !return : 0
-    {/then}
-  {/flow: stmt}
   @bc :: usize : (fcall pipeline_codegen mir)
   {flow: stmt}
     !kind : if
@@ -1332,6 +1317,40 @@ Exit codes: 5 = no input file argument (argc < 2), 10 = argv[1] null, 11 = canno
     !kind : if
     !cond : __check_only_mode
     {then}
+      @check_t0 :: usize : (if __timings_mode (fcall monotonic_ms) 0)
+      // Lowering alone can leave unresolved generic calls. Validate the same
+      // executable link used by compilation without opening an output file.
+      @check_mom :: usize : __pipeline_mom_crate
+      {flow: stmt}
+        !kind : if
+        !cond : (ne check_mom 0)
+        {then}
+          @check_entry :: usize : (fcall alloc::alloc 8 4)
+          !do : (fcall store_u32 check_entry 4)
+          !do : (fcall store_byte (add check_entry 4) 109)
+          !do : (fcall store_byte (add check_entry 5) 97)
+          !do : (fcall store_byte (add check_entry 6) 105)
+          !do : (fcall store_byte (add check_entry 7) 110)
+          @check_elf :: usize : (fcall crate_to_elf_executable check_mom (cast check_entry &str))
+          {flow: stmt}
+            !kind : if
+            !cond : (or (eq check_elf 0) (or (eq (fcall ptr::read check_elf) 0) (eq (fcall ptr::read (add check_elf 8)) 0)))
+            {then}
+              !do : (mac eprintln "ubeloer: error: ELF emission failed (unresolved symbol or link error)")
+              !return : 91
+            {/then}
+          {/flow: stmt}
+        {/then}
+      {/flow: stmt}
+      {flow: stmt}
+        !kind : if
+        !cond : __timings_mode
+        {then}
+          @check_ms :: usize : (sub (fcall monotonic_ms) check_t0)
+          @check_total :: usize : (add (add (add __t_lex_ms __t_parse_ms) (add __t_mir_ms __t_codegen_ms)) (add __t_mom_ms check_ms))
+          !do : (mac eprintln "anvil-timings: mode=check lex={}ms parse={}ms mir={}ms codegen={}ms mom={}ms link={}ms total={}ms" __t_lex_ms __t_parse_ms __t_mir_ms __t_codegen_ms __t_mom_ms check_ms check_total)
+        {/then}
+      {/flow: stmt}
       !return : 0
     {/then}
   {/flow: stmt}
