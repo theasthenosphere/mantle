@@ -39,8 +39,8 @@ def proof_commands(text):
 
 
 def run_proof(repo, output, jobs):
-    if jobs not in (1, 2, 3):
-        raise ValueError("jobs must be 1, 2, or 3")
+    if jobs not in (1, 2, 3, 4):
+        raise ValueError("jobs must be 1, 2, 3, or 4")
     repo, output = Path(repo).resolve(), Path(output).resolve()
     commands = proof_commands((repo / "tools/ci_check.sh").read_text())
     output.mkdir(parents=True, exist_ok=False)
@@ -69,7 +69,7 @@ def run_proof(repo, output, jobs):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--jobs", type=int, choices=(1, 2, 3), required=True)
+    parser.add_argument("--jobs", type=int, choices=(1, 2, 3, 4), required=True)
     parser.add_argument("--out", type=Path, required=True, help="new directory for logs and report")
     args = parser.parse_args()
     repo = Path(__file__).resolve().parents[1]

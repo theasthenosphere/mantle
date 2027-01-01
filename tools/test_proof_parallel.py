@@ -88,7 +88,7 @@ class ProofParallelTests(unittest.TestCase):
             with self.assertRaises(FileExistsError):
                 run_proof(root, root / "logs", 2)
             with self.assertRaises(ValueError):
-                run_proof(root, root / "other", 4)
+                run_proof(root, root / "other", 5)
 
     def test_launch_error_is_reported_as_failure(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -127,7 +127,7 @@ exit 0
             self.assertEqual([r["command"] for r in report["results"]], proof_commands(SCRIPT.read_text()))
             self.assertEqual([r["exit"] for r in report["results"]].count(7), 1)
             self.assertIn("test stderr", Path(report["results"][0]["log"]).read_text())
-            env["MANTLE_PROOF_JOBS"] = "4"
+            env["MANTLE_PROOF_JOBS"] = "5"
             result = subprocess.run(["bash", str(SCRIPT), "proof"], env=env, capture_output=True)
             self.assertNotEqual(result.returncode, 0)
             del env["MANTLE_PROOF_LOG_DIR"]
