@@ -126,6 +126,74 @@ class CheckedValueComparisons(unittest.TestCase):
                         self.assertIn("mismatched types", r.stderr)
                         self.assertFalse(exe.exists())
 
+    def test_generic_comparisons_check_link_parity(self):
+        # Some generic arguments cannot yet be specialized by the native
+        # compiler. A successful check must never hide the resulting link error.
+        cases = [
+            ("scalar", "fn cmp<T>(a:T,b:T)->bool { a < b }",
+             "if cmp(1,2) { 42 } else { 7 }", True),
+            ("equal", "fn cmp<T>(a:T,b:T)->bool { a == b }",
+             "if cmp(2,2) { 42 } else { 7 }", True),
+            ("array", "fn cmp<T>(a:T,b:T)->bool { a < b }",
+             "if cmp([1,2],[1,3]) { 42 } else { 7 }", False),
+            ("option", "fn cmp<T>(a:T,b:T)->bool { a == b }",
+             "if cmp(Some(1),Some(2)) { 7 } else { 42 }", False),
+            ("string", "fn cmp<T>(a:T,b:T)->bool { a < b }",
+             'if cmp("a","z") { 42 } else { 7 }', False),
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for name, definition, body, supported in cases:
+                with self.subTest(case=name):
+                    src, exe = root / "generic.ub", root / "generic"
+                    src.write_text(definition + " fn main()->i32 { " + body + " }")
+                    exe.unlink(missing_ok=True)
+                    check = subprocess.run([COMPILER, "--check", str(src)],
+                                           capture_output=True, text=True, timeout=30)
+                    build = subprocess.run([COMPILER, str(src), str(exe)],
+                                           capture_output=True, text=True, timeout=30)
+                    self.assertEqual(check.returncode == 0, supported, check.stderr)
+                    self.assertEqual(build.returncode == 0, supported, build.stderr)
+                    if supported:
+                        self.assertEqual(subprocess.run([str(exe)], timeout=10).returncode, 42)
+                    else:
+                        self.assertIn("unresolved symbol", check.stderr)
+                        self.assertFalse(exe.exists())
+
+    def test_generic_scalar_operator_matrix(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            src, exe = root / "scalar.ub", root / "scalar"
+            for ty, a, b in (("integer", "1", "2"), ("bool", "false", "true"),
+                             ("float", "1.0", "2.0")):
+                for op, expected in zip(("==", "!=", "<", "<=", ">", ">="),
+                                        (False, True, True, True, False, False)):
+                    with self.subTest(type=ty, op=op):
+                        src.write_text(
+                            f"fn cmp<T>(a:T,b:T)->bool {{ a {op} b }} "
+                            f"fn main()->i32 {{ if cmp({a},{b}) {{42}} else {{7}} }}"
+                        )
+                        exe.unlink(missing_ok=True)
+                        check = subprocess.run([COMPILER, "--check", str(src)],
+                                               capture_output=True, text=True, timeout=30)
+                        self.assertEqual(check.returncode, 0, check.stderr)
+                        build = subprocess.run([COMPILER, str(src), str(exe)],
+                                               capture_output=True, text=True, timeout=30)
+                        self.assertEqual(build.returncode, 0, build.stderr)
+                        self.assertEqual(subprocess.run([str(exe)], timeout=10).returncode,
+                                         42 if expected else 7)
+
+    def test_check_timings(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            src = Path(tmp) / "timed.ub"
+            src.write_text("fn main()->i32 { 42 }")
+            check = subprocess.run([COMPILER, "--check", "--timings", str(src)],
+                                   capture_output=True, text=True, timeout=30)
+            self.assertEqual(check.returncode, 0, check.stderr)
+            self.assertIn("anvil-timings: mode=check", check.stderr)
+            self.assertIn("link=", check.stderr)
+            self.assertIn("total=", check.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -313,11 +313,12 @@ class AnvilCheckTests(unittest.TestCase):
             compiler = default_compiler()
             cache = root / "cache.json"
 
-            # Document the native front-end gap: raw --check exits 0, full compile rejects.
+            # Native checking and full compilation must both reject link errors.
             check_proc = subprocess.run(
                 [str(compiler), "--check", str(f)], capture_output=True, text=True
             )
-            self.assertEqual(check_proc.returncode, 0)
+            self.assertNotEqual(check_proc.returncode, 0)
+            self.assertIn("unresolved symbol", check_proc.stderr)
             out = root / "unresolved.elf"
             full_proc = subprocess.run(
                 [str(compiler), str(f), str(out)], capture_output=True, text=True
