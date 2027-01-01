@@ -26,5 +26,7 @@ jobs:
         if: always()
         with:
           name: proof-benchmark-${{ github.sha }}
-          path: ${{ runner.temp }}/proof-benchmark/summary.json
+          path: |
+            ${{ runner.temp }}/proof-benchmark/summary.json
+            ${{ runner.temp }}/proof-benchmark/failures
           if-no-files-found: warn

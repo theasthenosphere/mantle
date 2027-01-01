@@ -48,6 +48,17 @@ class BenchmarkTests(unittest.TestCase):
             result = bench.benchmark(self.repo, self.root / "out", (1,))
         self.assertFalse(result["passed"])
 
+    def test_preserves_failure_log(self):
+        log = self.root / "failed.log"
+        log.write_text("fixture failure")
+        report = dict(seconds=1, results=[dict(command=["python3", "tools/test_a.py"],
+                                              exit=2, log=str(log))])
+        with patch.object(bench, "run_proof", return_value=report):
+            result = bench.benchmark(self.repo, self.root / "out", (1,))
+        failure = result["runs"][0]["failures"][0]
+        self.assertEqual(failure["exit"], 2)
+        self.assertEqual((self.root / "out" / failure["log"]).read_text(), "fixture failure")
+
 
 if __name__ == "__main__":
     unittest.main()

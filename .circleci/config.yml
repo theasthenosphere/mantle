@@ -32,6 +32,9 @@ jobs:
       - store_artifacts:
           path: /tmp/mantle-proof-benchmark/summary.json
           destination: proof-benchmark/summary.json
+      - store_artifacts:
+          path: /tmp/mantle-proof-benchmark/failures
+          destination: proof-benchmark/failures
 workflows:
   verify:
     jobs:

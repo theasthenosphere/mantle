@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import platform
+import shutil
 import subprocess
 import sys
 
@@ -36,8 +37,23 @@ def benchmark(repo, output, jobs=(1, 2, 3, 4)):
         actual = [r["command"] for r in report["results"]]
         unchanged = git(repo, "rev-parse", "HEAD") == head and not git(repo, "status", "--porcelain")
         passed = actual == commands and all(r["exit"] == 0 for r in report["results"]) and unchanged
+        failures = []
+        for index, result in enumerate(report["results"]):
+            if result["exit"] == 0:
+                continue
+            failure = dict(command=result["command"], exit=result["exit"])
+            log = result.get("log")
+            if log and Path(log).is_file():
+                directory = output / "failures"
+                directory.mkdir(exist_ok=True)
+                name = f"jobs-{count}-{index:03d}.log"
+                shutil.copyfile(log, directory / name)
+                failure["log"] = "failures/" + name
+                print(f"Failed {result['command']} (exit {result['exit']}):\n"
+                      + Path(log).read_text(errors="replace")[-4000:], flush=True)
+            failures.append(failure)
         runs.append(dict(jobs=count, seconds=report["seconds"], commands=len(actual),
-                         passed=passed, unchanged=unchanged))
+                         passed=passed, unchanged=unchanged, failures=failures))
         print(f"Proof with {count} worker(s): {report['seconds']}s, passed={passed}", flush=True)
         ok = ok and passed
         if not unchanged:
