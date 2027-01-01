@@ -2474,3 +2474,36 @@ challenge and successful retry of the same file. The probe also exercises
 a malformed ELF and repeated valid launches. The default kernel pin remains
 unchanged. This covers a single injected read failure on the bounded FAT
 execution path.
+
+
+### Static process startup at the documented bounds
+
+The bounded startup materializer supports 1–8 ASCII arguments and 0–8
+unique ASCII environment entries. Each string is limited to 64 bytes without
+its terminator. Optional auxiliary entries include page size, generated ELF
+header metadata, a supplied 16-byte random value and a bounded executable
+name. The materializer constructs the initial stack in one page. Random bytes
+are supplied by the caller for this test and are not a source of entropy.
+
+`tools/test_mantleos_startup_bounds.py` checks the input limits and receipt
+validation on the host. To verify the maximum frame in a real guest, rebuild
+the pinned FAT syscall kernel with `tools/build_mantleos_pinned_kernel.py
+--fat-read-syscall`, then run
+
+```sh
+python3 tools/probe_mantleos_startup_bounds_guest.py \
+  --os-root <authorized-os-root> --kernel <pinned-kernel.elf> \
+  --compiler <pinned-rc2.seed> --out <new-directory>
+```
+
+The probe independently rebuilds and compares the kernel, compiles a
+freestanding fixture, lifts and materializes it, and checks the guest's
+out-of-band exit, exact output, fault-free resume and shell challenge. It
+records the input, toolchain, kernel and materialized artifact hashes.
+The fixture checks all eight maximum-length arguments and environment values,
+the auxiliary vector, random bytes and executable name.
+
+This verifies the materialized static startup frame in the bounded guest
+loader. It does not establish a general kernel exec syscall, dynamic linking,
+process isolation or arbitrary Linux ABI compatibility. The kernel source
+and QEMU toolchain must be supplied by an authorized operator.
