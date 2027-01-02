@@ -1162,15 +1162,11 @@ pub fn chain_replay_segmented_supply_policy_ed25519(balances: &mut Vec<u64>,
     Some(meta)
 }
 
-// Reconstruct and return the authenticated endpoint snapshot after up to
-// 256 consecutive signed blocks in bounded 64-record batches.
-// No intermediate snapshot is trusted or supplied. State, head, height and
-// timestamp carry across batch boundaries. The caller authenticates the start
-// and end digests, target, issuance and time policy. Registry changes remain
-// unsupported. A malformed or incomplete batch rejects the entire range and
-// no partial snapshot is returned.
-pub fn chain_snapshot_replay_segmented_supply_policy_ed25519(start: &Vec<u8>,
-    start_digest: &[u32; 8], end_digest: &[u32; 8], chain_id: u64, target: &[u32; 8],
+// Internal reconstruction shared by journal append and authenticated replay.
+// The caller must authenticate the endpoint digest or compute it for a new
+// journal entry. This helper is deliberately not a public verification API.
+fn chain_snapshot_compute_segmented_supply_policy_ed25519(start: &Vec<u8>,
+    start_digest: &[u32; 8], chain_id: u64, target: &[u32; 8],
     records: &Vec<u8>, expected_supply: u64, max_timestamp: u64, max_step: u64) -> Option<Vec<u8>> {
     if max_step == 0 || records.len() < 216 || records.len() > 216 * 256 ||
        records.len() % 216 != 0 { return None; }
@@ -1187,8 +1183,21 @@ pub fn chain_snapshot_replay_segmented_supply_policy_ed25519(start: &Vec<u8>,
         max_timestamp, max_step) {
         Some(m) => m, None => { return None; },
     };
-    let end = match chain_snapshot_encode(chain_id, meta[0], meta[1], &head,
-        &balances, &nonces, &registry) {
+    chain_snapshot_encode(chain_id, meta[0], meta[1], &head, &balances, &nonces, &registry)
+}
+
+// Reconstruct and return the authenticated endpoint snapshot after up to
+// 256 consecutive signed blocks in bounded 64-record batches.
+// No intermediate snapshot is trusted or supplied. State, head, height and
+// timestamp carry across batch boundaries. The caller authenticates the start
+// and end digests, target, issuance and time policy. Registry changes remain
+// unsupported. A malformed or incomplete batch rejects the entire range and
+// no partial snapshot is returned.
+pub fn chain_snapshot_replay_segmented_supply_policy_ed25519(start: &Vec<u8>,
+    start_digest: &[u32; 8], end_digest: &[u32; 8], chain_id: u64, target: &[u32; 8],
+    records: &Vec<u8>, expected_supply: u64, max_timestamp: u64, max_step: u64) -> Option<Vec<u8>> {
+    let end = match chain_snapshot_compute_segmented_supply_policy_ed25519(start,
+        start_digest, chain_id, target, records, expected_supply, max_timestamp, max_step) {
         Some(s) => s, None => { return None; },
     };
     let actual = native_ledger::sha256(&end);
@@ -2504,7 +2513,7 @@ fn chain_journal_copy_words(dst: &mut [u32; 8], src: &[u32; 8]) {
 
 fn chain_journal_read_len_bytes(data: &Vec<u8>, cursor: usize, limit: usize,
     max_len: usize, out: &mut Vec<u8>) -> Option<usize> {
-    if limit < cursor || limit - cursor < 8 { return None; }
+    if limit > data.len() || limit < cursor || limit - cursor < 8 { return None; }
     let len_u64 = chain_read_u64(data, cursor);
     if len_u64 > max_len as u64 { return None; }
     let len = len_u64 as usize;
@@ -2577,7 +2586,8 @@ fn chain_journal_replay_internal(journal: &Vec<u8>, chain_id: u64,
     out_state: &mut Vec<u8>, out_anchor: &mut Vec<u8>, out_tip: &mut Vec<u8>,
     out_clean_journal: &mut Vec<u8>, out_tip_records: &mut Vec<u8>,
     out_head_digest: &mut [u32; 8]) -> Option<[u64; 2]> {
-    if max_step == 0 || journal.len() < 276 || journal.len() > 16777216 { return None; }
+    if max_step == 0 || min_sequence > 64 || journal.len() < 276 ||
+       journal.len() > 16777216 { return None; }
     if out_state.len() != 0 || out_anchor.len() != 0 || out_tip.len() != 0 ||
        out_clean_journal.len() != 0 || out_tip_records.len() != 0 {
         return None;
@@ -2953,21 +2963,9 @@ pub fn chain_journal_append_finality_advance(journal: &Vec<u8>,
     if new_anchor_to_tip_records.len() == 0 {
         chain_journal_copy_words(&mut new_tip_digest, &new_anchor_digest);
     } else {
-        let mut r_head: [u32; 8] = [0u32; 8];
-        let mut r_b: Vec<u64> = Vec::new();
-        let mut r_n: Vec<u64> = Vec::new();
-        let mut r_r: Vec<u8> = Vec::new();
-        let base = match chain_snapshot_load(new_anchor, chain_id, &new_anchor_digest, &mut r_head,
-            &mut r_b, &mut r_n, &mut r_r) {
-            Some(m) => m, None => { return None; },
-        };
-        let end_meta = match chain_replay_segmented_supply_policy_ed25519(&mut r_b, &mut r_n,
-            &mut r_head, chain_id, base[0], base[1], target, &r_r, new_anchor_to_tip_records,
+        let new_tip = match chain_snapshot_compute_segmented_supply_policy_ed25519(
+            new_anchor, &new_anchor_digest, chain_id, target, new_anchor_to_tip_records,
             expected_supply, max_timestamp, max_step) {
-            Some(m) => m, None => { return None; },
-        };
-        let new_tip = match chain_snapshot_encode(chain_id, end_meta[0], end_meta[1], &r_head,
-            &r_b, &r_n, &r_r) {
             Some(t) => t, None => { return None; },
         };
         let computed = native_ledger::sha256(&new_tip);
