@@ -21,10 +21,19 @@ EXECFN = "x" * 64
 
 
 def check_evidence(guest, run, kernel_hash, input_hash):
+    if not isinstance(guest, dict):
+        return False
     drop = guest.get("dropin", {})
-    tail = (run / "serial.log").read_bytes()[guest["serial_before_offset"]:]
-    return bool(guest.get("passed") and guest.get("entry_ok") and guest.get("kernel_resumed")
-                and guest.get("shell_challenge_ok") and guest.get("faults") == 0
+    if not isinstance(drop, dict):
+        return False
+    serial = (run / "serial.log").read_bytes()
+    offset = guest.get("serial_before_offset")
+    if type(offset) is not int or not 0 <= offset <= len(serial):
+        return False
+    tail = serial[offset:]
+    return bool(guest.get("passed") is True and guest.get("entry_ok") is True
+                and guest.get("kernel_resumed") is True
+                and guest.get("shell_challenge_ok") is True and guest.get("faults") == 0
                 and guest.get("observed_exit") == 42 and guest.get("kernel_sha256") == kernel_hash
                 and drop.get("input_sha256") == input_hash
                 and digest(run / "dropped-in.bin") == input_hash
@@ -34,6 +43,15 @@ def check_evidence(guest, run, kernel_hash, input_hash):
                 and guest.get("artifact_sha256") == digest(run / "dropped-in.elf")
                 and guest.get("sidecar_sha256") == digest(run / "guest.side")
                 and observed_chunks(tail, (b"BOUND",)))
+
+
+def tool_version(path):
+    version = subprocess.check_output([str(path), "--version"], text=True,
+                                      encoding="utf-8", errors="replace", timeout=30)
+    lines = version.splitlines()
+    if not lines or not lines[0].strip():
+        raise ValueError(f"{path.name} returned an empty version")
+    return lines[0]
 
 
 def run(os_root, kernel, compiler, out):
@@ -56,8 +74,7 @@ def run(os_root, kernel, compiler, out):
             if executable is None:
                 raise ValueError(f"{tool} not found")
             path = Path(executable).resolve()
-            version = subprocess.check_output([str(path), "--version"], text=True, timeout=30)
-            report["toolchain"][tool] = {"sha256": digest(path), "version": version.splitlines()[0]}
+            report["toolchain"][tool] = {"sha256": digest(path), "version": tool_version(path)}
         report["linker_script_sha256"] = digest(ROOT / "tools/fixtures/mantleos_startup_session.ld")
         commands = [
             ["clang", "-O1", "-ffreestanding", "-fno-builtin", "-fno-stack-protector",
@@ -84,9 +101,10 @@ def run(os_root, kernel, compiler, out):
                "--expect-exit", "42", "--expect-output-hex", b"BOUND".hex(),
                "--out", str(guest_dir)]
         report["commands"].append(cmd)
-        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=180)
-        (out / "guest.stdout").write_text(proc.stdout)
-        (out / "guest.stderr").write_text(proc.stderr)
+        proc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8",
+                              errors="replace", timeout=180)
+        (out / "guest.stdout").write_text(proc.stdout, encoding="utf-8")
+        (out / "guest.stderr").write_text(proc.stderr, encoding="utf-8")
         if proc.returncode:
             raise ValueError(f"guest gate exit {proc.returncode}")
         guest = json.loads((guest_dir / "report.json").read_text())

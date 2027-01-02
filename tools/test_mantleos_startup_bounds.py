@@ -7,10 +7,11 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from tools.probe_mantleos_startup_bounds_guest import (
-    ARGS, ENV, EXECFN, RANDOM, ROOT, check_evidence, check_input,
+    ARGS, ENV, EXECFN, RANDOM, ROOT, check_evidence, check_input, tool_version,
 )
 from mantle_primitives.self_compiler.mom import native_materialize as native
 
@@ -67,11 +68,40 @@ class StartupBoundsTests(unittest.TestCase):
             self.assertTrue(check_evidence(guest, run, "kernel", sha(b"input")))
             for key, value in (("process_argv", ARGS[:-1]), ("process_env", ENV[:-1]),
                                ("process_random_hex", "00"), ("process_image_auxv", False),
+                               ("process_auxv", False), ("input_sha256", "wrong"),
                                ("process_execfn", "wrong")):
                 self.assertFalse(check_evidence(dict(guest, dropin=dict(drop, **{key: value})),
                                                 run, "kernel", sha(b"input")))
+            for key, value in (
+                ("passed", False), ("passed", 1), ("entry_ok", False), ("kernel_resumed", False),
+                ("shell_challenge_ok", False), ("faults", 1), ("observed_exit", 9),
+                ("kernel_sha256", "wrong"), ("artifact_sha256", "wrong"),
+                ("sidecar_sha256", "wrong"), ("serial_before_offset", -1),
+                ("serial_before_offset", len(serial.read_bytes()) + 1),
+                ("serial_before_offset", "0"), ("serial_before_offset", True),
+                ("dropin", None),
+            ):
+                with self.subTest(key=key, value=value):
+                    self.assertFalse(check_evidence(dict(guest, **{key: value}),
+                                                    run, "kernel", sha(b"input")))
+            self.assertFalse(check_evidence(None, run, "kernel", sha(b"input")))
+            self.assertFalse(check_evidence(dict(guest, serial_before_offset=len(serial.read_bytes())),
+                                            run, "kernel", sha(b"input")))
             serial.write_bytes(b"\n> spawn\n!BADBOUND.SP E=123 X=2A K=1\n")
             self.assertFalse(check_evidence(guest, run, "kernel", sha(b"input")))
+
+
+    def test_tool_version_receipt(self):
+        path = Path("/example/clang")
+        with patch("tools.probe_mantleos_startup_bounds_guest.subprocess.check_output",
+                   return_value="clang version test\nother details") as output:
+            self.assertEqual(tool_version(path), "clang version test")
+            output.assert_called_once_with([str(path), "--version"], text=True,
+                                           encoding="utf-8", errors="replace", timeout=30)
+        with patch("tools.probe_mantleos_startup_bounds_guest.subprocess.check_output",
+                   return_value=""):
+            with self.assertRaisesRegex(ValueError, "empty version"):
+                tool_version(path)
 
 
 if __name__ == "__main__":
