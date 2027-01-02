@@ -8,6 +8,7 @@ import sys
 import tempfile
 import threading
 import time
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -100,6 +101,79 @@ class ProofParallelTests(unittest.TestCase):
             result = report["results"][0]
             self.assertEqual(result["exit"], 127)
             self.assertIn("Could not start", Path(result["log"]).read_text())
+
+    def test_large_chain_tests_are_exclusive_and_release_capacity(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "tools").mkdir()
+            commands = ["test_a", "test_b", "test_chain_segmented_range",
+                        "test_c", "test_chain_segmented_fork_paths", "test_d"]
+            (root / "tools/ci_check.sh").write_text(
+                "proof)\n" + "".join(f"python3 tools/{name}.py\n" for name in commands)
+                + ";;\n")
+            active = set()
+            lock = threading.Lock()
+            seen_large = []
+            large_names = {commands[2], commands[4]}
+
+            class BoundedCondition(threading.Condition):
+                def wait_for(self, predicate, timeout=None):
+                    if not super().wait_for(predicate, timeout=2):
+                        raise AssertionError("proof scheduler did not release capacity")
+                    return True
+
+            def fake_run(command, **kwargs):
+                name = Path(command[1]).stem
+                with lock:
+                    if name in large_names:
+                        self.assertFalse(active)
+                        seen_large.append(name)
+                    else:
+                        self.assertFalse(active & large_names)
+                    active.add(name)
+                try:
+                    time.sleep(0.025)
+                    if name == commands[4]:
+                        raise OSError("fixture launch failed")
+                    return subprocess.CompletedProcess(command, 7 if name == commands[2] else 0)
+                finally:
+                    with lock:
+                        active.remove(name)
+
+            with patch("proof_parallel.threading", SimpleNamespace(Condition=BoundedCondition)), \
+                 patch("proof_parallel.subprocess.run", side_effect=fake_run):
+                report = run_proof(root, root / "logs", 3)
+            self.assertEqual(set(seen_large), large_names)
+            self.assertEqual([r["exit"] for r in report["results"]], [0, 0, 7, 0, 127, 0])
+            self.assertFalse(active)
+
+    def test_interrupted_large_wait_releases_pending_reservation(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "tools").mkdir()
+            (root / "tools/ci_check.sh").write_text(
+                "proof)\npython3 tools/test_chain_segmented_range.py\n"
+                "python3 tools/test_a.py\n;;\n")
+
+            class InterruptedCondition(threading.Condition):
+                first = True
+
+                def wait_for(self, predicate, timeout=None):
+                    if self.first:
+                        self.first = False
+                        raise OSError("fixture interrupted wait")
+                    # Fail fast instead of hanging if the pending-large count leaks.
+                    if not super().wait_for(predicate, timeout=0.2):
+                        raise AssertionError("pending large reservation leaked")
+                    return True
+
+            def fake_run(command, **kwargs):
+                return subprocess.CompletedProcess(command, 0)
+
+            with patch("proof_parallel.threading", SimpleNamespace(Condition=InterruptedCondition)), \
+                 patch("proof_parallel.subprocess.run", side_effect=fake_run):
+                report = run_proof(root, root / "logs", 1)
+            self.assertEqual([r["exit"] for r in report["results"]], [127, 0])
 
     def test_shell_opt_in_propagates_failure(self):
         with tempfile.TemporaryDirectory() as tmp:
