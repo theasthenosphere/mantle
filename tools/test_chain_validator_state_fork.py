@@ -102,6 +102,20 @@ fn main() -> i32 {{
         &high_wire, &low_wire, &low, 1, 99, 1, false) ||
        !check(&state, &state_hash, &start, &first, &mid, &mid_hash, &high, &high_hash,
         &high_wire, &low_wire, &low, 1, 100, 0, false) {{ return 3; }}
+    // Check the public entry point's input framing limits independently.
+    let mut oversize: Vec<u8> = Vec::new();
+    let mut i: usize = 0;
+    while i < 216 * 257 {{ oversize.push(0u8); i = i + 1; }}
+    let mut partial = make_low_wire(); partial.push(0u8);
+    let mut bad_state = make_state(); bad_state.push(0u8);
+    if !check(&state, &state_hash, &start, &first, &mid, &mid_hash, &high, &high_hash,
+        &high_wire, &oversize, &low, 1, 100, 1, false) ||
+       !check(&state, &state_hash, &start, &first, &mid, &mid_hash, &high, &high_hash,
+        &high_wire, &partial, &low, 1, 100, 1, false) ||
+       !check(&state, &state_hash, &start, &first, &mid, &mid_hash, &high, &high_hash,
+        &high_wire, &empty, &low, 1, 100, 1, false) ||
+       !check(&bad_state, &state_hash, &start, &first, &mid, &mid_hash, &high, &high_hash,
+        &high_wire, &low_wire, &low, 1, 100, 1, false) {{ return 11; }}
     let wrong_height = make_wrong_height(); let pending = make_pending();
     if !check(&wrong_height, &wrong_height_hash, &start, &first, &mid, &mid_hash,
         &high, &high_hash, &high_wire, &low_wire, &low, 1, 100, 1, false) ||
