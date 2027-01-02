@@ -61,7 +61,7 @@ The lab pins the reference Mantle checkout and compiler seed separately from
 the lab checkout's postprocessor. It runs the latter and verifies its SHA-256
 against the manifest before and after replay, recording the hash in the receipt.
 The runner independently compares file-backed program segments for both
-sectionless outputs and runs the 19 focused tests, including rejection cases.
+sectionless outputs and runs the 23 focused tests, including rejection cases.
 
 ## Compact sectionless output
 

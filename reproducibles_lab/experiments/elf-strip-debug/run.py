@@ -113,7 +113,7 @@ def main():
                                 '-p', 'test_strip.py', '-v'], capture_output=True,
                                text=True, timeout=120)
         if (tests.returncode or 'skipped=' in tests.stderr or '\nOK\n' not in tests.stderr
-                or not re.search(r'Ran 19 tests? in ', tests.stderr)):
+                or not re.search(r'Ran 23 tests? in ', tests.stderr)):
             raise RuntimeError("ELF rejection tests failed: " + tests.stderr)
     if verify_implementation() != tool_sha256:
         raise ValueError("ELF strip implementation changed")
@@ -122,7 +122,7 @@ def main():
                    sectionless_metrics=result["sectionless_metrics"],
                    compact_metrics=result["compact_metrics"],
                    segment_verification=result["segment_verification"],
-                   rejection_suite="passed", rejection_tests=19, cases=result["cases"], gcc=result["gcc"], objcopy=result["objcopy"])
+                   rejection_suite="passed", rejection_tests=23, cases=result["cases"], gcc=result["gcc"], objcopy=result["objcopy"])
     args.receipt.write_text(json.dumps(receipt, indent=2) + "\n")
     print(json.dumps(receipt, sort_keys=True))
 

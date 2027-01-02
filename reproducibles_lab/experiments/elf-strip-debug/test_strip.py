@@ -14,7 +14,8 @@ import elf_strip as elf
 
 
 def compile_fixture(command):
-    result = subprocess.run(command, capture_output=True, text=True)
+    result = subprocess.run(command, capture_output=True, text=True,
+                            encoding='utf-8', errors='replace', timeout=60)
     if result.returncode:
         raise AssertionError(
             f"Fixture compilation failed (exit {result.returncode}): {command!r}\n"
@@ -26,14 +27,11 @@ class StripTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.tmp = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(cls.tmp.cleanup)
         cls.work = Path(cls.tmp.name)
         cls.exe = cls.work / 'app'
         compile_fixture(['gcc', '-g', '-O2', '-fno-pie', '-no-pie', str(HERE / 'fixture.c'),
                          '-o', str(cls.exe)])
-
-    @classmethod
-    def tearDownClass(cls):
-        cls.tmp.cleanup()
 
     def test_roundtrip_and_no_overwrite(self):
         out = self.work / 'stripped'
@@ -139,10 +137,36 @@ class StripTests(unittest.TestCase):
         self.assertFalse((self.work / 'unused').exists())
 
     def test_fixture_compiler_failure_reports_stderr(self):
-        failure = subprocess.CompletedProcess(['gcc'], 1, '', 'linker: missing library')
-        with patch.object(subprocess, 'run', return_value=failure):
-            with self.assertRaisesRegex(AssertionError, 'linker: missing library'):
+        command = ['gcc']
+        failure = subprocess.CompletedProcess(command, 1, 'compiler output', 'linker: missing library')
+        with patch.object(subprocess, 'run', return_value=failure) as run:
+            with self.assertRaises(AssertionError) as caught:
+                compile_fixture(command)
+        self.assertEqual(
+            str(caught.exception),
+            "Fixture compilation failed (exit 1): ['gcc']\n"
+            "stdout:\ncompiler output\nstderr:\nlinker: missing library"
+        )
+        run.assert_called_once_with(command, capture_output=True, text=True,
+                                    encoding='utf-8', errors='replace', timeout=60)
+
+    def test_fixture_compiler_timeout_propagates(self):
+        with patch.object(subprocess, 'run', side_effect=subprocess.TimeoutExpired(['gcc'], 60)):
+            with self.assertRaises(subprocess.TimeoutExpired):
                 compile_fixture(['gcc'])
+
+    def test_fixture_setup_failure_cleans_temporary_directory(self):
+        class FailingFixture(StripTests):
+            pass
+
+        with patch.dict(StripTests.setUpClass.__func__.__globals__,
+                        compile_fixture=lambda command: self.fail('fixture build failed')):
+            with self.assertRaisesRegex(AssertionError, 'fixture build failed'):
+                FailingFixture.setUpClass()
+        work = FailingFixture.work
+        self.assertTrue(work.exists())
+        FailingFixture.doClassCleanups()
+        self.assertFalse(work.exists())
 
     def test_strip_all_and_dynamic_lookup(self):
         source = self.work / 'lookup.c'
