@@ -137,12 +137,15 @@ after seven days. They are development previews, with no release tag or
 official support commitment.
 
 To download an Actions artifact with GitHub CLI, set `RUN_ID` to the successful
-run ID and `SHA` to its full main commit SHA, then run
+run ID and `SHA` to its full main commit SHA. Use a new, empty download
+directory; the following commands intentionally fail if `mantle-assets`
+already exists. Then run
 
 ```sh
+mkdir mantle-assets && \
 gh run download "$RUN_ID" --repo theasthenosphere/mantle \
-  --name "mantle-main-linux-x86_64-$SHA" --dir mantle-assets
-cd mantle-assets
+  --name "mantle-main-linux-x86_64-$SHA" --dir mantle-assets && \
+cd mantle-assets && \
 sha256sum -c SHA256SUMS
 ```
 
