@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
 """Run the literal proof commands with bounded concurrency and separate logs."""
 import argparse
+from contextlib import contextmanager
 from concurrent.futures import ThreadPoolExecutor
 import json
 from pathlib import Path
 import re
 import subprocess
+import threading
 import time
 
 # Accept only the forms currently used in ci_check.sh. Reject shell syntax,
@@ -39,12 +41,40 @@ def proof_commands(text):
 
 
 def run_proof(repo, output, jobs):
-    if jobs not in (1, 2, 3):
-        raise ValueError("jobs must be 1, 2, or 3")
+    if jobs not in (1, 2, 3, 4):
+        raise ValueError("jobs must be 1, 2, 3, or 4")
     repo, output = Path(repo).resolve(), Path(output).resolve()
     commands = proof_commands((repo / "tools/ci_check.sh").read_text())
     output.mkdir(parents=True, exist_ok=False)
     start = time.monotonic()
+    # These tests run large native chain fixtures. Overlapping them can exceed
+    # the memory limit on hosted runners and terminate the fixtures with SIGKILL.
+    condition = threading.Condition()
+    active = 0
+    waiting_large = 0
+    large_chain_tests = {
+        "tools/test_chain_segmented_range.py",
+        "tools/test_chain_segmented_fork_paths.py",
+    }
+
+    @contextmanager
+    def reserve(large):
+        nonlocal active, waiting_large
+        with condition:
+            if large:
+                waiting_large += 1
+                condition.wait_for(lambda: active == 0)
+                waiting_large -= 1
+            else:
+                condition.wait_for(lambda: waiting_large == 0 and active < jobs)
+                # A large test holds the entire worker capacity.
+            active += jobs if large else 1
+        try:
+            yield
+        finally:
+            with condition:
+                active -= jobs if large else 1
+                condition.notify_all()
 
     def run(item):
         index, command = item
@@ -52,7 +82,8 @@ def run_proof(repo, output, jobs):
         began = time.monotonic()
         with log.open("wb") as stream:
             try:
-                result = subprocess.run(command, cwd=repo, stdout=stream, stderr=subprocess.STDOUT)
+                with reserve(command[1] in large_chain_tests):
+                    result = subprocess.run(command, cwd=repo, stdout=stream, stderr=subprocess.STDOUT)
                 code = result.returncode
             except OSError as error:
                 stream.write(f"Could not start command: {error}\n".encode())
@@ -69,7 +100,7 @@ def run_proof(repo, output, jobs):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--jobs", type=int, choices=(1, 2, 3), required=True)
+    parser.add_argument("--jobs", type=int, choices=(1, 2, 3, 4), required=True)
     parser.add_argument("--out", type=Path, required=True, help="new directory for logs and report")
     args = parser.parse_args()
     repo = Path(__file__).resolve().parents[1]

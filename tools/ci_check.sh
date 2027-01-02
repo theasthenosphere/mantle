@@ -11,6 +11,7 @@ case "${1:-}" in
     python3 -m unittest tools.test_anvil_check
     python3 -m unittest tools.test_topk_independent_oracle
     python3 tools/test_proof_parallel.py
+    python3 tools/test_benchmark_proof.py
     python3 mantle_primitives/self_compiler/bootstrap/tests/selfhost_corpus/check_inventory.py --require-git-tracked
     python3 tools/check_native_surface_inventory.py
     python3 tools/check_release_contract.py

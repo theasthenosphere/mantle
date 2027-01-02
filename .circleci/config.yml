@@ -14,7 +14,32 @@ jobs:
       - run: bash tools/ci_check.sh inventory
       - run: python3 tools/test_verify_test_release.py
       - run: bash tools/ci_check.sh proof
+  proof-benchmark:
+    docker:
+      - image: cimg/python:3.11@sha256:e4f32f2fd61277f7f7856dfeb92c9a266cfba10acdc7e83931b812a3c4a8c454
+    steps:
+      - checkout
+      - run:
+          name: Install Clang for native fixture proofs
+          command: |
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends clang
+      - run: "python3 -m pip install --require-hashes --only-binary=:all: -r tools/ci-requirements.txt"
+      - run:
+          name: Compare full proof runs
+          command: python3 tools/benchmark_proof.py --out /tmp/mantle-proof-benchmark
+          no_output_timeout: 60m
+      - store_artifacts:
+          path: /tmp/mantle-proof-benchmark/summary.json
+          destination: proof-benchmark/summary.json
+      - store_artifacts:
+          path: /tmp/mantle-proof-benchmark/failures
+          destination: proof-benchmark/failures
 workflows:
   verify:
     jobs:
       - checks
+      - proof-benchmark:
+          filters:
+            branches:
+              only: codex/proof-benchmark-workflow
