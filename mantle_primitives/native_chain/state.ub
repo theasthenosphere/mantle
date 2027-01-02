@@ -1712,7 +1712,7 @@ pub fn chain_finality_validator_digest(chain_id: u64, validators: &Vec<u8>) -> O
     let mut key: Vec<u8> = Vec::new();
     let mut k: usize = 0;
     while k < count {
-        key = Vec::new();
+        key.clear();
         let mut j: usize = 0;
         while j < 32 { key.push(validators[k * 32 + j]); j = j + 1; }
         if !native_crypto::ed25519_public_key_prime_order(&key) { return None; }
