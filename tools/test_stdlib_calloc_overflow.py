@@ -35,6 +35,14 @@ def test_native_calloc_rejects_size_overflow(tmp_path):
         + "    let overflow: *mut u8 = checked_calloc(0x8000000000000004usize, 2);\n"
         + "    if (normal as usize) == 0 { return 1; }\n"
         + "    if (overflow as usize) != 0 { return 2; }\n"
+        + "    let mut i: usize = 0;\n"
+        + "    while i < 32 {\n"
+        + "        let q: *const u8 = ((normal as usize) + i) as *const u8;\n"
+        + "        if *q != 0 { return 3; }\n"
+        + "        i = i + 1;\n"
+        + "    }\n"
+        + "    let zero_count: *mut u8 = checked_calloc(0, 8);\n"
+        + "    let zero_size: *mut u8 = checked_calloc(8, 0);\n"
         + "    42\n"
         + "}\n",
         encoding="utf-8",
