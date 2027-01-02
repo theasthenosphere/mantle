@@ -109,6 +109,10 @@ class VecHeap:
 
         return header_addr
 
+    def owns_vec(self, vec_ptr: int) -> bool:
+        """Return whether this VecHeap tracks a live Vec header at the pointer."""
+        return vec_ptr in self._vec_meta
+
     def vec_push(self, vec_ptr: int, element_bytes: bytes) -> None:
         """
         What: Push an element onto the Vec, growing if needed.
