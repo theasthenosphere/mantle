@@ -2443,3 +2443,659 @@ pub fn chain_validator_state_adopt_fork(state: &Vec<u8>, trusted_state: &[u32; 8
         ancestor, ancestor_digest, current, current_digest, chain_id, target, current_records,
         candidate_records, expected_supply, max_timestamp, max_step, max_depth)
 }
+
+// Crash-recoverable authenticated validator state journal.
+// Header: "MANTLE-JOURNAL-v1\0", chain_id (u64 BE), active root_state (112 bytes),
+// root_anchor_len (u64 BE), root_anchor bytes, header_digest (32 bytes BE).
+// Entry: "MANTLE-JENTRY-v1\0", payload_len (u64 BE), payload, entry_digest (32 bytes BE).
+// Bounds: max 64 entries, max 3145826-byte snapshot, max 3400000-byte entry payload,
+// max 16777216-byte journal. Pure/freestanding: no syscalls or storage writes.
+
+fn chain_journal_header_prefix(out: &mut Vec<u8>) {
+    // MANTLE-JOURNAL-v1 followed by a zero byte (18 bytes).
+    out.push(77); out.push(65); out.push(78); out.push(84); out.push(76); out.push(69);
+    out.push(45); out.push(74); out.push(79); out.push(85); out.push(82); out.push(78);
+    out.push(65); out.push(76); out.push(45); out.push(118); out.push(49); out.push(0);
+}
+
+fn chain_journal_entry_prefix(out: &mut Vec<u8>) {
+    // MANTLE-JENTRY-v1 followed by a zero byte (17 bytes).
+    out.push(77); out.push(65); out.push(78); out.push(84); out.push(76); out.push(69);
+    out.push(45); out.push(74); out.push(69); out.push(78); out.push(84); out.push(82);
+    out.push(89); out.push(45); out.push(118); out.push(49); out.push(0);
+}
+
+fn chain_journal_copy_bytes(dst: &mut Vec<u8>, src: &Vec<u8>) {
+    dst.clear();
+    let mut i: usize = 0;
+    while i < src.len() { dst.push(src[i]); i = i + 1; }
+}
+
+fn chain_journal_copy_range(dst: &mut Vec<u8>, src: &Vec<u8>, start: usize, len: usize) {
+    dst.clear();
+    let mut i: usize = 0;
+    while i < len { dst.push(src[start + i]); i = i + 1; }
+}
+
+fn chain_journal_append_bytes(dst: &mut Vec<u8>, src: &Vec<u8>) {
+    let mut i: usize = 0;
+    while i < src.len() { dst.push(src[i]); i = i + 1; }
+}
+
+fn chain_journal_append_range(dst: &mut Vec<u8>, src: &Vec<u8>, start: usize, len: usize) {
+    let mut i: usize = 0;
+    while i < len { dst.push(src[start + i]); i = i + 1; }
+}
+
+fn chain_journal_append_words(dst: &mut Vec<u8>, words: &[u32; 8]) {
+    let mut i: usize = 0;
+    while i < 8 { chain_finality_word(dst, words[i]); i = i + 1; }
+}
+
+fn chain_journal_append_len_bytes(dst: &mut Vec<u8>, src: &Vec<u8>) {
+    chain_u64(dst, src.len() as u64);
+    chain_journal_append_bytes(dst, src);
+}
+
+fn chain_journal_copy_words(dst: &mut [u32; 8], src: &[u32; 8]) {
+    let mut i: usize = 0;
+    while i < 8 { dst[i] = src[i]; i = i + 1; }
+}
+
+fn chain_journal_read_len_bytes(data: &Vec<u8>, cursor: usize, limit: usize,
+    max_len: usize, out: &mut Vec<u8>) -> Option<usize> {
+    if limit < cursor || limit - cursor < 8 { return None; }
+    let len_u64 = chain_read_u64(data, cursor);
+    if len_u64 > max_len as u64 { return None; }
+    let len = len_u64 as usize;
+    let next = cursor + 8;
+    if limit < next || limit - next < len { return None; }
+    chain_journal_copy_range(out, data, next, len);
+    Some(next + len)
+}
+
+fn chain_journal_check_cas(journal: &Vec<u8>, expected_journal_digest: &[u32; 8]) -> bool {
+    if journal.len() < 276 || journal.len() > 16777216 { return false; }
+    let actual = native_ledger::sha256(journal);
+    native_ledger::ledger_equal(&actual, expected_journal_digest)
+}
+
+fn chain_journal_append_frame_checked(journal: &Vec<u8>, payload: &Vec<u8>) -> Option<Vec<u8>> {
+    if payload.len() < 73 || payload.len() > 3400000 { return None; }
+    if journal.len() > 16777216 || 16777216 - journal.len() < 57 { return None; }
+    let frame_len: usize = 25 + payload.len() + 32;
+    if 16777216 - journal.len() < frame_len { return None; }
+    let mut frame: Vec<u8> = Vec::new();
+    chain_journal_entry_prefix(&mut frame);
+    chain_u64(&mut frame, payload.len() as u64);
+    chain_journal_append_bytes(&mut frame, payload);
+    let digest = native_ledger::sha256(&frame);
+    chain_journal_append_words(&mut frame, &digest);
+    let mut out: Vec<u8> = Vec::new();
+    chain_journal_append_bytes(&mut out, journal);
+    chain_journal_append_bytes(&mut out, &frame);
+    Some(out)
+}
+
+pub fn chain_journal_initialize(chain_id: u64, root_state: &Vec<u8>,
+    trusted_root_state: &[u32; 8], root_anchor: &Vec<u8>,
+    expected_supply: u64, max_timestamp: u64) -> Option<Vec<u8>> {
+    if root_state.len() != 112 ||
+       !chain_validator_state_valid(root_state, trusted_root_state, chain_id) {
+        return None;
+    }
+    if root_state[71] != 0 || root_anchor.len() < 98 || root_anchor.len() > 3145826 {
+        return None;
+    }
+    let anchor_height = chain_read_u64(root_state, 72);
+    let anchor_digest = chain_replay_words(root_state, 80);
+    let mut head: [u32; 8] = [0u32; 8];
+    let mut balances: Vec<u64> = Vec::new();
+    let mut nonces: Vec<u64> = Vec::new();
+    let mut registry: Vec<u8> = Vec::new();
+    let meta = match chain_snapshot_load(root_anchor, chain_id, &anchor_digest, &mut head,
+        &mut balances, &mut nonces, &mut registry) {
+        Some(m) => m, None => { return None; },
+    };
+    if meta[0] != anchor_height || meta[1] > max_timestamp ||
+       !chain_supply_matches(&balances, expected_supply) {
+        return None;
+    }
+    let mut out: Vec<u8> = Vec::new();
+    chain_journal_header_prefix(&mut out);
+    chain_u64(&mut out, chain_id);
+    chain_journal_append_bytes(&mut out, root_state);
+    chain_journal_append_len_bytes(&mut out, root_anchor);
+    let digest = native_ledger::sha256(&out);
+    chain_journal_append_words(&mut out, &digest);
+    Some(out)
+}
+
+fn chain_journal_replay_internal(journal: &Vec<u8>, chain_id: u64,
+    trusted_root_state: &[u32; 8], target: &[u32; 8], expected_supply: u64,
+    max_timestamp: u64, max_step: u64, min_sequence: u64, allow_torn_tail: bool,
+    out_state: &mut Vec<u8>, out_anchor: &mut Vec<u8>, out_tip: &mut Vec<u8>,
+    out_clean_journal: &mut Vec<u8>, out_tip_records: &mut Vec<u8>,
+    out_head_digest: &mut [u32; 8]) -> Option<[u64; 2]> {
+    if max_step == 0 || journal.len() < 276 || journal.len() > 16777216 { return None; }
+    if out_state.len() != 0 || out_anchor.len() != 0 || out_tip.len() != 0 ||
+       out_clean_journal.len() != 0 || out_tip_records.len() != 0 {
+        return None;
+    }
+    let mut header_prefix: Vec<u8> = Vec::new();
+    chain_journal_header_prefix(&mut header_prefix);
+    let mut i: usize = 0;
+    while i < 18 {
+        if journal[i] != header_prefix[i] { return None; }
+        i = i + 1;
+    }
+    if chain_read_u64(journal, 18) != chain_id { return None; }
+    let mut state: Vec<u8> = Vec::new();
+    chain_journal_copy_range(&mut state, journal, 26, 112);
+    if state[71] != 0 || !chain_validator_state_valid(&state, trusted_root_state, chain_id) {
+        return None;
+    }
+    let root_anchor_len_u64 = chain_read_u64(journal, 138);
+    if root_anchor_len_u64 < 98 || root_anchor_len_u64 > 3145826 { return None; }
+    let root_anchor_len = root_anchor_len_u64 as usize;
+    let header_body_len: usize = 146 + root_anchor_len;
+    if journal.len() < header_body_len || journal.len() - header_body_len < 32 { return None; }
+    let mut scratch: Vec<u8> = Vec::new();
+    chain_journal_copy_range(&mut scratch, journal, 0, header_body_len);
+    let mut head_digest = native_ledger::sha256(&scratch);
+    let stored_header_digest = chain_replay_words(journal, header_body_len);
+    if !native_ledger::ledger_equal(&head_digest, &stored_header_digest) { return None; }
+
+    let mut anchor: Vec<u8> = Vec::new();
+    chain_journal_copy_range(&mut anchor, journal, 146, root_anchor_len);
+    let anchor_height = chain_read_u64(&state, 72);
+    let anchor_digest = chain_replay_words(&state, 80);
+    let mut tmp_head: [u32; 8] = [0u32; 8];
+    let mut balances: Vec<u64> = Vec::new();
+    let mut nonces: Vec<u64> = Vec::new();
+    let mut registry: Vec<u8> = Vec::new();
+    let base_meta = match chain_snapshot_load(&anchor, chain_id, &anchor_digest, &mut tmp_head,
+        &mut balances, &mut nonces, &mut registry) {
+        Some(m) => m, None => { return None; },
+    };
+    if base_meta[0] != anchor_height || base_meta[1] > max_timestamp ||
+       !chain_supply_matches(&balances, expected_supply) {
+        return None;
+    }
+
+    let mut tip: Vec<u8> = Vec::new();
+    chain_journal_copy_bytes(&mut tip, &anchor);
+    let mut tip_records: Vec<u8> = Vec::new();
+    let mut entry_prefix: Vec<u8> = Vec::new();
+    chain_journal_entry_prefix(&mut entry_prefix);
+    let mut buf_a: Vec<u8> = Vec::new();
+    let mut buf_b: Vec<u8> = Vec::new();
+    let mut buf_c: Vec<u8> = Vec::new();
+    let mut buf_d: Vec<u8> = Vec::new();
+    let mut buf_e: Vec<u8> = Vec::new();
+
+    let mut offset: usize = header_body_len + 32;
+    let mut current_seq: u64 = 0;
+    let mut discarded: u64 = 0;
+    let mut done: bool = false;
+
+    while offset < journal.len() && !done {
+        if current_seq >= 64 { return None; }
+        let rem: usize = journal.len() - offset;
+        let prefix_check: usize = if rem < 17 { rem } else { 17 };
+        i = 0;
+        while i < prefix_check {
+            if journal[offset + i] != entry_prefix[i] { return None; }
+            i = i + 1;
+        }
+        if rem < 25 {
+            if !allow_torn_tail { return None; }
+            discarded = rem as u64;
+            done = true;
+        } else {
+            let payload_len_u64 = chain_read_u64(journal, offset + 17);
+            if payload_len_u64 < 73 || payload_len_u64 > 3400000 { return None; }
+            let payload_len = payload_len_u64 as usize;
+            let frame_len: usize = 25 + payload_len + 32;
+            if rem < frame_len {
+                if !allow_torn_tail { return None; }
+                if rem >= 33 && chain_read_u64(journal, offset + 25) != current_seq + 1 {
+                    return None;
+                }
+                if rem >= 65 {
+                    let partial_prev = chain_replay_words(journal, offset + 33);
+                    if !native_ledger::ledger_equal(&partial_prev, &head_digest) { return None; }
+                }
+                if rem >= 66 {
+                    let partial_kind = journal[offset + 65];
+                    if partial_kind < 1 || partial_kind > 4 { return None; }
+                }
+                discarded = rem as u64;
+                done = true;
+            } else {
+                let entry_body_len: usize = 25 + payload_len;
+                chain_journal_copy_range(&mut scratch, journal, offset, entry_body_len);
+                let entry_hash = native_ledger::sha256(&scratch);
+                let stored_entry_hash = chain_replay_words(journal, offset + entry_body_len);
+                if !native_ledger::ledger_equal(&entry_hash, &stored_entry_hash) { return None; }
+
+                let payload_start: usize = offset + 25;
+                let payload_end: usize = payload_start + payload_len;
+                let seq = chain_read_u64(journal, payload_start);
+                if seq != current_seq + 1 { return None; }
+                let prev_digest = chain_replay_words(journal, payload_start + 8);
+                if !native_ledger::ledger_equal(&prev_digest, &head_digest) { return None; }
+                let kind = journal[payload_start + 40];
+                let mut cursor: usize = payload_start + 41;
+
+                if kind == 1 {
+                    if payload_end < cursor || payload_end - cursor < 8 { return None; }
+                    let max_depth = chain_read_u64(journal, cursor);
+                    cursor = cursor + 8;
+                    cursor = match chain_journal_read_len_bytes(journal, cursor, payload_end, 3145826, &mut buf_a) {
+                        Some(c) => c, None => { return None; },
+                    };
+                    cursor = match chain_journal_read_len_bytes(journal, cursor, payload_end, 55296, &mut buf_b) {
+                        Some(c) => c, None => { return None; },
+                    };
+                    cursor = match chain_journal_read_len_bytes(journal, cursor, payload_end, 55296, &mut buf_c) {
+                        Some(c) => c, None => { return None; },
+                    };
+                    cursor = match chain_journal_read_len_bytes(journal, cursor, payload_end, 55296, &mut buf_d) {
+                        Some(c) => c, None => { return None; },
+                    };
+                    if payload_end < cursor || payload_end - cursor != 32 { return None; }
+                    let expected_tip_digest = chain_replay_words(journal, cursor);
+                    if buf_b.len() > 55296 || 55296 - buf_b.len() < buf_d.len() { return None; }
+                    let state_digest = native_ledger::sha256(&state);
+                    let ancestor_digest = native_ledger::sha256(&buf_a);
+                    let tip_digest = native_ledger::sha256(&tip);
+                    let new_tip = match chain_validator_state_adopt_fork(&state, &state_digest,
+                        chain_id, &anchor, &buf_b, &buf_a, &ancestor_digest, &tip, &tip_digest,
+                        &buf_c, &buf_d, target, expected_supply, max_timestamp, max_step, max_depth) {
+                        Some(t) => t, None => { return None; },
+                    };
+                    let new_tip_digest = native_ledger::sha256(&new_tip);
+                    if !native_ledger::ledger_equal(&new_tip_digest, &expected_tip_digest) {
+                        return None;
+                    }
+                    chain_journal_copy_bytes(&mut tip, &new_tip);
+                    tip_records.clear();
+                    chain_journal_append_bytes(&mut tip_records, &buf_b);
+                    chain_journal_append_bytes(&mut tip_records, &buf_d);
+                } else if kind == 2 {
+                    cursor = match chain_journal_read_len_bytes(journal, cursor, payload_end, 2048, &mut buf_a) {
+                        Some(c) => c, None => { return None; },
+                    };
+                    cursor = match chain_journal_read_len_bytes(journal, cursor, payload_end, 3145826, &mut buf_b) {
+                        Some(c) => c, None => { return None; },
+                    };
+                    cursor = match chain_journal_read_len_bytes(journal, cursor, payload_end, 4160, &mut buf_c) {
+                        Some(c) => c, None => { return None; },
+                    };
+                    cursor = match chain_journal_read_len_bytes(journal, cursor, payload_end, 55296, &mut buf_d) {
+                        Some(c) => c, None => { return None; },
+                    };
+                    cursor = match chain_journal_read_len_bytes(journal, cursor, payload_end, 55296, &mut buf_e) {
+                        Some(c) => c, None => { return None; },
+                    };
+                    if payload_end < cursor || payload_end - cursor != 64 { return None; }
+                    let expected_state_digest = chain_replay_words(journal, cursor);
+                    let expected_tip_digest = chain_replay_words(journal, cursor + 32);
+                    let state_digest = native_ledger::sha256(&state);
+                    let new_anchor_digest = native_ledger::sha256(&buf_b);
+                    let new_state = match chain_validator_state_advance_finality(&state, &state_digest,
+                        chain_id, &buf_a, &anchor, &buf_b, &new_anchor_digest, &buf_c, &buf_d,
+                        target, expected_supply, max_timestamp, max_step) {
+                        Some(s) => s, None => { return None; },
+                    };
+                    let new_state_digest = native_ledger::sha256(&new_state);
+                    if !native_ledger::ledger_equal(&new_state_digest, &expected_state_digest) {
+                        return None;
+                    }
+                    if buf_e.len() == 0 {
+                        if !native_ledger::ledger_equal(&new_anchor_digest, &expected_tip_digest) {
+                            return None;
+                        }
+                        chain_journal_copy_bytes(&mut tip, &buf_b);
+                    } else {
+                        if buf_e.len() < 216 || buf_e.len() > 55296 || buf_e.len() % 216 != 0 {
+                            return None;
+                        }
+                        let new_tip = match chain_snapshot_replay_segmented_supply_policy_ed25519(
+                            &buf_b, &new_anchor_digest, &expected_tip_digest, chain_id, target,
+                            &buf_e, expected_supply, max_timestamp, max_step) {
+                            Some(t) => t, None => { return None; },
+                        };
+                        chain_journal_copy_bytes(&mut tip, &new_tip);
+                    }
+                    chain_journal_copy_bytes(&mut state, &new_state);
+                    chain_journal_copy_bytes(&mut anchor, &buf_b);
+                    chain_journal_copy_bytes(&mut tip_records, &buf_e);
+                } else if kind == 3 {
+                    cursor = match chain_journal_read_len_bytes(journal, cursor, payload_end, 2048, &mut buf_a) {
+                        Some(c) => c, None => { return None; },
+                    };
+                    cursor = match chain_journal_read_len_bytes(journal, cursor, payload_end, 4160, &mut buf_b) {
+                        Some(c) => c, None => { return None; },
+                    };
+                    if payload_end < cursor || payload_end - cursor < 16 { return None; }
+                    let new_epoch = chain_read_u64(journal, cursor);
+                    let new_activation = chain_read_u64(journal, cursor + 8);
+                    cursor = cursor + 16;
+                    cursor = match chain_journal_read_len_bytes(journal, cursor, payload_end, 2048, &mut buf_c) {
+                        Some(c) => c, None => { return None; },
+                    };
+                    cursor = match chain_journal_read_len_bytes(journal, cursor, payload_end, 4160, &mut buf_d) {
+                        Some(c) => c, None => { return None; },
+                    };
+                    if payload_end < cursor || payload_end - cursor != 32 { return None; }
+                    let expected_state_digest = chain_replay_words(journal, cursor);
+                    let state_digest = native_ledger::sha256(&state);
+                    let tip_digest = native_ledger::sha256(&tip);
+                    let scheduled = match chain_validator_state_schedule_epoch_finality(&state,
+                        &state_digest, chain_id, &buf_a, &anchor, &tip, &tip_digest, &tip_records,
+                        target, expected_supply, max_timestamp, max_step, &buf_b, new_epoch,
+                        new_activation, &buf_c, &buf_d) {
+                        Some(s) => s, None => { return None; },
+                    };
+                    let scheduled_digest = native_ledger::sha256(&scheduled);
+                    if !native_ledger::ledger_equal(&scheduled_digest, &expected_state_digest) {
+                        return None;
+                    }
+                    chain_journal_copy_bytes(&mut state, &scheduled);
+                } else if kind == 4 {
+                    cursor = match chain_journal_read_len_bytes(journal, cursor, payload_end, 3145826, &mut buf_a) {
+                        Some(c) => c, None => { return None; },
+                    };
+                    cursor = match chain_journal_read_len_bytes(journal, cursor, payload_end, 2048, &mut buf_b) {
+                        Some(c) => c, None => { return None; },
+                    };
+                    cursor = match chain_journal_read_len_bytes(journal, cursor, payload_end, 4160, &mut buf_c) {
+                        Some(c) => c, None => { return None; },
+                    };
+                    cursor = match chain_journal_read_len_bytes(journal, cursor, payload_end, 55296, &mut buf_d) {
+                        Some(c) => c, None => { return None; },
+                    };
+                    if payload_end < cursor || payload_end - cursor != 64 { return None; }
+                    let expected_state_digest = chain_replay_words(journal, cursor);
+                    let expected_tip_digest = chain_replay_words(journal, cursor + 32);
+                    let state_digest = native_ledger::sha256(&state);
+                    let act_digest = native_ledger::sha256(&buf_a);
+                    let active = match chain_validator_state_activate_epoch_finality(&state,
+                        &state_digest, chain_id, &tip, &buf_a, &act_digest, &buf_b, &buf_c, &buf_d,
+                        target, expected_supply, max_timestamp, max_step) {
+                        Some(s) => s, None => { return None; },
+                    };
+                    let active_digest = native_ledger::sha256(&active);
+                    if !native_ledger::ledger_equal(&active_digest, &expected_state_digest) ||
+                       !native_ledger::ledger_equal(&act_digest, &expected_tip_digest) {
+                        return None;
+                    }
+                    chain_journal_copy_bytes(&mut state, &active);
+                    chain_journal_copy_bytes(&mut anchor, &buf_a);
+                    chain_journal_copy_bytes(&mut tip, &buf_a);
+                    tip_records.clear();
+                } else {
+                    return None;
+                }
+                current_seq = seq;
+                chain_journal_copy_words(&mut head_digest, &entry_hash);
+                offset = offset + frame_len;
+            }
+        }
+    }
+    if current_seq < min_sequence { return None; }
+    chain_journal_copy_bytes(out_state, &state);
+    chain_journal_copy_bytes(out_anchor, &anchor);
+    chain_journal_copy_bytes(out_tip, &tip);
+    chain_journal_copy_range(out_clean_journal, journal, 0, offset);
+    chain_journal_copy_bytes(out_tip_records, &tip_records);
+    chain_journal_copy_words(out_head_digest, &head_digest);
+    Some([current_seq, discarded])
+}
+
+pub fn chain_journal_recover(journal: &Vec<u8>, chain_id: u64,
+    trusted_root_state: &[u32; 8], target: &[u32; 8], expected_supply: u64,
+    max_timestamp: u64, max_step: u64, min_sequence: u64, allow_torn_tail: bool,
+    out_state: &mut Vec<u8>, out_anchor: &mut Vec<u8>, out_tip: &mut Vec<u8>,
+    out_clean_journal: &mut Vec<u8>) -> Option<[u64; 2]> {
+    let mut tip_records: Vec<u8> = Vec::new();
+    let mut head_digest: [u32; 8] = [0u32; 8];
+    chain_journal_replay_internal(journal, chain_id, trusted_root_state, target,
+        expected_supply, max_timestamp, max_step, min_sequence, allow_torn_tail,
+        out_state, out_anchor, out_tip, out_clean_journal, &mut tip_records, &mut head_digest)
+}
+
+pub fn chain_journal_append_tip_adoption(journal: &Vec<u8>,
+    expected_journal_digest: &[u32; 8], chain_id: u64, trusted_root_state: &[u32; 8],
+    target: &[u32; 8], expected_supply: u64, max_timestamp: u64, max_step: u64,
+    max_depth: u64, ancestor: &Vec<u8>, anchor_to_ancestor_records: &Vec<u8>,
+    ancestor_to_current_records: &Vec<u8>,
+    ancestor_to_candidate_records: &Vec<u8>) -> Option<Vec<u8>> {
+    if !chain_journal_check_cas(journal, expected_journal_digest) { return None; }
+    if ancestor.len() > 3145826 || anchor_to_ancestor_records.len() > 55296 ||
+       ancestor_to_current_records.len() > 55296 || ancestor_to_candidate_records.len() > 55296 ||
+       55296 - anchor_to_ancestor_records.len() < ancestor_to_candidate_records.len() {
+        return None;
+    }
+    let mut state: Vec<u8> = Vec::new();
+    let mut anchor: Vec<u8> = Vec::new();
+    let mut tip: Vec<u8> = Vec::new();
+    let mut clean: Vec<u8> = Vec::new();
+    let mut tip_records: Vec<u8> = Vec::new();
+    let mut head_digest: [u32; 8] = [0u32; 8];
+    let meta = match chain_journal_replay_internal(journal, chain_id, trusted_root_state, target,
+        expected_supply, max_timestamp, max_step, 0, false, &mut state, &mut anchor, &mut tip,
+        &mut clean, &mut tip_records, &mut head_digest) {
+        Some(m) => m, None => { return None; },
+    };
+    if meta[0] >= 64 { return None; }
+    let state_digest = native_ledger::sha256(&state);
+    let ancestor_digest = native_ledger::sha256(ancestor);
+    let tip_digest = native_ledger::sha256(&tip);
+    let new_tip = match chain_validator_state_adopt_fork(&state, &state_digest, chain_id,
+        &anchor, anchor_to_ancestor_records, ancestor, &ancestor_digest, &tip, &tip_digest,
+        ancestor_to_current_records, ancestor_to_candidate_records, target, expected_supply,
+        max_timestamp, max_step, max_depth) {
+        Some(t) => t, None => { return None; },
+    };
+    let new_tip_digest = native_ledger::sha256(&new_tip);
+    let mut payload: Vec<u8> = Vec::new();
+    chain_u64(&mut payload, meta[0] + 1);
+    chain_journal_append_words(&mut payload, &head_digest);
+    payload.push(1);
+    chain_u64(&mut payload, max_depth);
+    chain_journal_append_len_bytes(&mut payload, ancestor);
+    chain_journal_append_len_bytes(&mut payload, anchor_to_ancestor_records);
+    chain_journal_append_len_bytes(&mut payload, ancestor_to_current_records);
+    chain_journal_append_len_bytes(&mut payload, ancestor_to_candidate_records);
+    chain_journal_append_words(&mut payload, &new_tip_digest);
+    chain_journal_append_frame_checked(journal, &payload)
+}
+
+pub fn chain_journal_append_finality_advance(journal: &Vec<u8>,
+    expected_journal_digest: &[u32; 8], chain_id: u64, trusted_root_state: &[u32; 8],
+    target: &[u32; 8], expected_supply: u64, max_timestamp: u64, max_step: u64,
+    validators: &Vec<u8>, new_anchor: &Vec<u8>, certificate: &Vec<u8>,
+    anchor_to_new_anchor_records: &Vec<u8>,
+    new_anchor_to_tip_records: &Vec<u8>) -> Option<Vec<u8>> {
+    if !chain_journal_check_cas(journal, expected_journal_digest) { return None; }
+    if validators.len() > 2048 || new_anchor.len() > 3145826 || certificate.len() > 4160 ||
+       anchor_to_new_anchor_records.len() > 55296 || new_anchor_to_tip_records.len() > 55296 {
+        return None;
+    }
+    if new_anchor_to_tip_records.len() != 0 &&
+       (new_anchor_to_tip_records.len() < 216 || new_anchor_to_tip_records.len() % 216 != 0) {
+        return None;
+    }
+    let mut state: Vec<u8> = Vec::new();
+    let mut anchor: Vec<u8> = Vec::new();
+    let mut tip: Vec<u8> = Vec::new();
+    let mut clean: Vec<u8> = Vec::new();
+    let mut tip_records: Vec<u8> = Vec::new();
+    let mut head_digest: [u32; 8] = [0u32; 8];
+    let meta = match chain_journal_replay_internal(journal, chain_id, trusted_root_state, target,
+        expected_supply, max_timestamp, max_step, 0, false, &mut state, &mut anchor, &mut tip,
+        &mut clean, &mut tip_records, &mut head_digest) {
+        Some(m) => m, None => { return None; },
+    };
+    if meta[0] >= 64 { return None; }
+    let state_digest = native_ledger::sha256(&state);
+    let new_anchor_digest = native_ledger::sha256(new_anchor);
+    let new_state = match chain_validator_state_advance_finality(&state, &state_digest, chain_id,
+        validators, &anchor, new_anchor, &new_anchor_digest, certificate,
+        anchor_to_new_anchor_records, target, expected_supply, max_timestamp, max_step) {
+        Some(s) => s, None => { return None; },
+    };
+    let new_state_digest = native_ledger::sha256(&new_state);
+    let mut new_tip_digest: [u32; 8] = [0u32; 8];
+    if new_anchor_to_tip_records.len() == 0 {
+        chain_journal_copy_words(&mut new_tip_digest, &new_anchor_digest);
+    } else {
+        let mut r_head: [u32; 8] = [0u32; 8];
+        let mut r_b: Vec<u64> = Vec::new();
+        let mut r_n: Vec<u64> = Vec::new();
+        let mut r_r: Vec<u8> = Vec::new();
+        let base = match chain_snapshot_load(new_anchor, chain_id, &new_anchor_digest, &mut r_head,
+            &mut r_b, &mut r_n, &mut r_r) {
+            Some(m) => m, None => { return None; },
+        };
+        let end_meta = match chain_replay_segmented_supply_policy_ed25519(&mut r_b, &mut r_n,
+            &mut r_head, chain_id, base[0], base[1], target, &r_r, new_anchor_to_tip_records,
+            expected_supply, max_timestamp, max_step) {
+            Some(m) => m, None => { return None; },
+        };
+        let new_tip = match chain_snapshot_encode(chain_id, end_meta[0], end_meta[1], &r_head,
+            &r_b, &r_n, &r_r) {
+            Some(t) => t, None => { return None; },
+        };
+        let computed = native_ledger::sha256(&new_tip);
+        chain_journal_copy_words(&mut new_tip_digest, &computed);
+    }
+    let mut payload: Vec<u8> = Vec::new();
+    chain_u64(&mut payload, meta[0] + 1);
+    chain_journal_append_words(&mut payload, &head_digest);
+    payload.push(2);
+    chain_journal_append_len_bytes(&mut payload, validators);
+    chain_journal_append_len_bytes(&mut payload, new_anchor);
+    chain_journal_append_len_bytes(&mut payload, certificate);
+    chain_journal_append_len_bytes(&mut payload, anchor_to_new_anchor_records);
+    chain_journal_append_len_bytes(&mut payload, new_anchor_to_tip_records);
+    chain_journal_append_words(&mut payload, &new_state_digest);
+    chain_journal_append_words(&mut payload, &new_tip_digest);
+    chain_journal_append_frame_checked(journal, &payload)
+}
+
+pub fn chain_journal_append_epoch_schedule(journal: &Vec<u8>,
+    expected_journal_digest: &[u32; 8], chain_id: u64, trusted_root_state: &[u32; 8],
+    target: &[u32; 8], expected_supply: u64, max_timestamp: u64, max_step: u64,
+    old_validators: &Vec<u8>, finality_certificate: &Vec<u8>, new_epoch: u64,
+    new_activation: u64, new_validators: &Vec<u8>,
+    rotation_certificate: &Vec<u8>) -> Option<Vec<u8>> {
+    if !chain_journal_check_cas(journal, expected_journal_digest) { return None; }
+    if old_validators.len() > 2048 || finality_certificate.len() > 4160 ||
+       new_validators.len() > 2048 || rotation_certificate.len() > 4160 {
+        return None;
+    }
+    let mut state: Vec<u8> = Vec::new();
+    let mut anchor: Vec<u8> = Vec::new();
+    let mut tip: Vec<u8> = Vec::new();
+    let mut clean: Vec<u8> = Vec::new();
+    let mut tip_records: Vec<u8> = Vec::new();
+    let mut head_digest: [u32; 8] = [0u32; 8];
+    let meta = match chain_journal_replay_internal(journal, chain_id, trusted_root_state, target,
+        expected_supply, max_timestamp, max_step, 0, false, &mut state, &mut anchor, &mut tip,
+        &mut clean, &mut tip_records, &mut head_digest) {
+        Some(m) => m, None => { return None; },
+    };
+    if meta[0] >= 64 { return None; }
+    let state_digest = native_ledger::sha256(&state);
+    let tip_digest = native_ledger::sha256(&tip);
+    let scheduled = match chain_validator_state_schedule_epoch_finality(&state, &state_digest,
+        chain_id, old_validators, &anchor, &tip, &tip_digest, &tip_records, target,
+        expected_supply, max_timestamp, max_step, finality_certificate, new_epoch,
+        new_activation, new_validators, rotation_certificate) {
+        Some(s) => s, None => { return None; },
+    };
+    let scheduled_digest = native_ledger::sha256(&scheduled);
+    let mut payload: Vec<u8> = Vec::new();
+    chain_u64(&mut payload, meta[0] + 1);
+    chain_journal_append_words(&mut payload, &head_digest);
+    payload.push(3);
+    chain_journal_append_len_bytes(&mut payload, old_validators);
+    chain_journal_append_len_bytes(&mut payload, finality_certificate);
+    chain_u64(&mut payload, new_epoch);
+    chain_u64(&mut payload, new_activation);
+    chain_journal_append_len_bytes(&mut payload, new_validators);
+    chain_journal_append_len_bytes(&mut payload, rotation_certificate);
+    chain_journal_append_words(&mut payload, &scheduled_digest);
+    chain_journal_append_frame_checked(journal, &payload)
+}
+
+pub fn chain_journal_append_epoch_activate(journal: &Vec<u8>,
+    expected_journal_digest: &[u32; 8], chain_id: u64, trusted_root_state: &[u32; 8],
+    target: &[u32; 8], expected_supply: u64, max_timestamp: u64, max_step: u64,
+    activation_snapshot: &Vec<u8>, new_validators: &Vec<u8>,
+    finality_certificate: &Vec<u8>,
+    auth_to_activation_records: &Vec<u8>) -> Option<Vec<u8>> {
+    if !chain_journal_check_cas(journal, expected_journal_digest) { return None; }
+    if activation_snapshot.len() > 3145826 || new_validators.len() > 2048 ||
+       finality_certificate.len() > 4160 || auth_to_activation_records.len() > 55296 {
+        return None;
+    }
+    let mut state: Vec<u8> = Vec::new();
+    let mut anchor: Vec<u8> = Vec::new();
+    let mut tip: Vec<u8> = Vec::new();
+    let mut clean: Vec<u8> = Vec::new();
+    let mut tip_records: Vec<u8> = Vec::new();
+    let mut head_digest: [u32; 8] = [0u32; 8];
+    let meta = match chain_journal_replay_internal(journal, chain_id, trusted_root_state, target,
+        expected_supply, max_timestamp, max_step, 0, false, &mut state, &mut anchor, &mut tip,
+        &mut clean, &mut tip_records, &mut head_digest) {
+        Some(m) => m, None => { return None; },
+    };
+    if meta[0] >= 64 { return None; }
+    let state_digest = native_ledger::sha256(&state);
+    let act_digest = native_ledger::sha256(activation_snapshot);
+    let active = match chain_validator_state_activate_epoch_finality(&state, &state_digest,
+        chain_id, &tip, activation_snapshot, &act_digest, new_validators, finality_certificate,
+        auth_to_activation_records, target, expected_supply, max_timestamp, max_step) {
+        Some(s) => s, None => { return None; },
+    };
+    let active_digest = native_ledger::sha256(&active);
+    let mut payload: Vec<u8> = Vec::new();
+    chain_u64(&mut payload, meta[0] + 1);
+    chain_journal_append_words(&mut payload, &head_digest);
+    payload.push(4);
+    chain_journal_append_len_bytes(&mut payload, activation_snapshot);
+    chain_journal_append_len_bytes(&mut payload, new_validators);
+    chain_journal_append_len_bytes(&mut payload, finality_certificate);
+    chain_journal_append_len_bytes(&mut payload, auth_to_activation_records);
+    chain_journal_append_words(&mut payload, &active_digest);
+    chain_journal_append_words(&mut payload, &act_digest);
+    chain_journal_append_frame_checked(journal, &payload)
+}
+
+pub fn chain_journal_compact(journal: &Vec<u8>, expected_journal_digest: &[u32; 8],
+    chain_id: u64, trusted_root_state: &[u32; 8], target: &[u32; 8],
+    expected_supply: u64, max_timestamp: u64, max_step: u64) -> Option<Vec<u8>> {
+    if !chain_journal_check_cas(journal, expected_journal_digest) { return None; }
+    let mut state: Vec<u8> = Vec::new();
+    let mut anchor: Vec<u8> = Vec::new();
+    let mut tip: Vec<u8> = Vec::new();
+    let mut clean: Vec<u8> = Vec::new();
+    let mut tip_records: Vec<u8> = Vec::new();
+    let mut head_digest: [u32; 8] = [0u32; 8];
+    match chain_journal_replay_internal(journal, chain_id, trusted_root_state, target,
+        expected_supply, max_timestamp, max_step, 0, false, &mut state, &mut anchor, &mut tip,
+        &mut clean, &mut tip_records, &mut head_digest) {
+        Some(_) => {}, None => { return None; },
+    };
+    if state.len() != 112 || state[71] != 0 { return None; }
+    let anchor_digest = native_ledger::sha256(&anchor);
+    let tip_digest = native_ledger::sha256(&tip);
+    if !native_ledger::ledger_equal(&anchor_digest, &tip_digest) { return None; }
+    let state_digest = native_ledger::sha256(&state);
+    chain_journal_initialize(chain_id, &state, &state_digest, &anchor, expected_supply, max_timestamp)
+}
