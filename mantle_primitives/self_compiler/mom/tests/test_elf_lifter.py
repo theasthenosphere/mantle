@@ -2545,6 +2545,35 @@ shrd_cl_flags:
     print("shld_shrd_parity: PASS (-O0/-O1/-O2 64/32-bit + flags + fail-closed)")
 
 
+def test_0x90_prefix_contract() -> None:
+    """The single 66 and F3 forms are NOPs; unsupported combinations reject."""
+    from mantle_primitives.self_compiler.mom.microop import MicroopKind
+
+    for label, raw in (
+        ("nop", "90 c3"),
+        ("word_nop", "66 90 c3"),
+        ("pause", "f3 90 c3"),
+    ):
+        fn = lift_function_bytes(label, bytes.fromhex(raw), 0, {}, {}, {})
+        assert [m.kind for m in fn.microops] == [MicroopKind.NOP, MicroopKind.RET], label
+
+    for label, raw in (
+        ("word_pause", "66 f3 90 c3"),
+        ("word_repne", "66 f2 90 c3"),
+        ("word_rex", "66 48 90 c3"),
+        ("word_lock", "66 f0 90 c3"),
+        ("word_cs", "66 2e 90 c3"),
+        ("cs", "2e 90 c3"),
+        ("lock", "f0 90 c3"),
+        ("repne", "f2 90 c3"),
+    ):
+        try:
+            lift_function_bytes(label, bytes.fromhex(raw), 0, {}, {}, {})
+        except ElfLiftError:
+            continue
+        raise AssertionError(f"expected ElfLiftError for {label}")
+
+
 def test_string_ops_rep_parity() -> None:
     """Lift/interpret MOVS/STOS/CMPS/SCAS/LODS (REP/REPNE/non-REP, 1/2/4/8 bytes)."""
     import ctypes
@@ -12959,6 +12988,7 @@ if __name__ == "__main__":
     test_byte_memory_setcc_and_byte_alu_parity()
     test_rip_relative_globals_data_rodata_bss_parity()
     test_0x66_word_prefix_parity()
+    test_0x90_prefix_contract()
     test_runtime_shim_calls_and_unknown_symbol_fail_closed()
     test_rodata_abs64_text_relocation()
     test_compact_load_imm_encodings()
