@@ -40,7 +40,10 @@ def unpack(archive, root, folder):
                 dest.mkdir(parents=True, exist_ok=True)
             elif m.isfile():
                 dest.parent.mkdir(parents=True, exist_ok=True)
-                with tar.extractfile(m) as source, dest.open("xb") as out:
+                source = tar.extractfile(m)
+                if source is None:
+                    raise ValueError(f"Missing regular file content: {name}")
+                with source, dest.open("xb") as out:
                     for chunk in iter(lambda: source.read(1 << 20), b""):
                         out.write(chunk)
                 dest.chmod(m.mode & 0o777)
@@ -78,7 +81,7 @@ def verify(bundle, commit):
                 or manifest.get("status") != "experimental-test-preview"):
             raise ValueError("Release manifest does not match the expected preview")
         result = subprocess.run([sys.executable, "smoke_test.py"], cwd=extracted,
-                                capture_output=True, text=True)
+                                capture_output=True, encoding="utf-8", errors="replace", timeout=120)
         if result.returncode:
             raise ValueError(f"Extracted smoke test failed: {result.stderr or result.stdout}")
     return dict(schema_version=1, source_commit=commit, target="linux-x86_64",
@@ -97,7 +100,7 @@ def main():
             json.dump(receipt, f, indent=2, sort_keys=True)
             f.write("\n")
         print("Verified", receipt["archive"])
-    except (OSError, ValueError, tarfile.TarError, RuntimeError) as exc:
+    except (OSError, ValueError, tarfile.TarError, RuntimeError, subprocess.TimeoutExpired) as exc:
         print(f"Verification failed: {exc}", file=sys.stderr)
         return 1
     return 0

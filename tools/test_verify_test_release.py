@@ -4,9 +4,12 @@ import hashlib
 import io
 import json
 from pathlib import Path
+import subprocess
+import sys
 import tarfile
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from verify_test_release import verify
 
@@ -40,6 +43,41 @@ class VerifyTests(unittest.TestCase):
             result = verify(root, SHA)
             self.assertEqual(result["smoke"], "passed")
             self.assertEqual(result["source_commit"], SHA)
+
+    def test_cli_receipt_is_create_only(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            fixture(root)
+            receipt = root / "VERIFY.json"
+            command = [sys.executable, str(Path(__file__).with_name("verify_test_release.py")),
+                       "--bundle-dir", str(root), "--commit", SHA, "--receipt", str(receipt)]
+            first = subprocess.run(command, capture_output=True, text=True, check=True)
+            self.assertIn("Verified", first.stdout)
+            original = receipt.read_bytes()
+            second = subprocess.run(command, capture_output=True, text=True)
+            self.assertEqual(second.returncode, 1)
+            self.assertIn("Verification failed", second.stderr)
+            self.assertEqual(receipt.read_bytes(), original)
+
+    def test_missing_regular_file_content(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            fixture(root)
+            with patch("tarfile.TarFile.extractfile", return_value=None):
+                with self.assertRaisesRegex(ValueError, "Missing regular file content"):
+                    verify(root, SHA)
+
+    def test_smoke_timeout_and_encoding_options(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            fixture(root)
+            timeout = subprocess.TimeoutExpired("smoke_test.py", 120)
+            with patch("verify_test_release.subprocess.run", side_effect=timeout) as run:
+                with self.assertRaises(subprocess.TimeoutExpired):
+                    verify(root, SHA)
+                self.assertEqual(run.call_args.kwargs["timeout"], 120)
+                self.assertEqual(run.call_args.kwargs["encoding"], "utf-8")
+                self.assertEqual(run.call_args.kwargs["errors"], "replace")
 
     def test_bad_checksum_and_manifest(self):
         with tempfile.TemporaryDirectory() as tmp:
