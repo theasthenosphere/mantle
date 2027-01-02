@@ -116,6 +116,31 @@ class CheckedValueComparisons(unittest.TestCase):
                     run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=10)
                     self.assertEqual((run.stdout, run.returncode), ("X", 42))
 
+    def test_boolean_operands_short_circuit(self):
+        cases = (
+            ("left(false) && right(true)", "L", 7),
+            ("left(true) && right(true)", "LR", 42),
+            ("left(true) || right(false)", "L", 42),
+            ("left(false) || right(true)", "LR", 42),
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            src, exe = root / "boolean.ub", root / "boolean"
+            for expr, stdout, code in cases:
+                with self.subTest(expr=expr):
+                    src.write_text('fn left(v: bool) -> bool { print!("L"); v } '
+                                   'fn right(v: bool) -> bool { print!("R"); v } '
+                                   f'fn main() -> i32 {{ if {expr} {{ 42 }} else {{ 7 }} }}')
+                    exe.unlink(missing_ok=True)
+                    check = subprocess.run([COMPILER, "--check", str(src)],
+                                           capture_output=True, text=True, timeout=30)
+                    self.assertEqual(check.returncode, 0, check.stderr)
+                    build = subprocess.run([COMPILER, str(src), str(exe)],
+                                           capture_output=True, text=True, timeout=30)
+                    self.assertEqual(build.returncode, 0, build.stderr)
+                    run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=10)
+                    self.assertEqual((run.stdout, run.returncode), (stdout, code))
+
     def test_mismatched_scalar_types_rejected(self):
         with tempfile.TemporaryDirectory() as tmp:
             for lhs, rhs in (("1", "true"), ("1", '"x"')):
@@ -158,6 +183,7 @@ class CheckedValueComparisons(unittest.TestCase):
                         self.assertEqual(subprocess.run([str(exe)], timeout=10).returncode, 42)
                     else:
                         self.assertIn("unresolved symbol", check.stderr)
+                        self.assertIn("unresolved symbol", build.stderr)
                         self.assertFalse(exe.exists())
 
     def test_generic_scalar_operator_matrix(self):
