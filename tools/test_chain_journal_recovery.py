@@ -141,6 +141,28 @@ def fixtures():
     j6 = j5 + e6
     jc, _ = oracle_init(state_e4, act)
 
+    bad_low_sig = low_wire[:184] + bytes([low_wire[184] ^ 1]) + low_wire[185:]
+    e3_bad1 = j2 + oracle_entry(
+        3, d2, 2,
+        lp(val_old) + lp(mid) + lp(cert_old_h1) + lp(first) + lp(b"x")
+        + digest(state_h1) + digest(low),
+    )[0]
+    e3_bad217 = j2 + oracle_entry(
+        3, d2, 2,
+        lp(val_old) + lp(mid) + lp(cert_old_h1) + lp(first) + lp(low_wire + b"x")
+        + digest(state_h1) + digest(low),
+    )[0]
+    e3_badsig = j2 + oracle_entry(
+        3, d2, 2,
+        lp(val_old) + lp(mid) + lp(cert_old_h1) + lp(first) + lp(bad_low_sig)
+        + digest(state_h1) + digest(low),
+    )[0]
+    e3_bad_inner_len = j2 + oracle_entry(
+        3, d2, 2,
+        lp(val_old) + lp(mid) + lp(cert_old_h1) + lp(first) + struct.pack(">Q", 55296) + b"x"
+        + digest(state_h1) + digest(low),
+    )[0]
+
     # Second compact linear chain for the filesystem crash-injection CLI harness.
     f1, fd1 = oracle_entry(
         1, d0, 2,
@@ -165,6 +187,8 @@ def fixtures():
         root_state=root_state, state_h1=state_h1, state_h2=state_h2,
         state_sched=state_sched, state_e4=state_e4,
         j0=j0, j1=j1, j2=j2, j3=j3, j4=j4, j5=j5, j6=j6, e6=e6, jc=jc,
+        e3_bad1=e3_bad1, e3_bad217=e3_bad217, e3_badsig=e3_badsig,
+        e3_bad_inner_len=e3_bad_inner_len, bad_low_sig=bad_low_sig,
         fj1=fj1, fj2=fj2, f2=f2,
     )
 
@@ -177,6 +201,7 @@ def generate_matrix(f):
         "cert_old_h1", "cert_old_h2", "rot_cert", "cert_new_h3",
         "root_state", "state_h1", "state_h2", "state_sched", "state_e4",
         "j0", "j1", "j2", "j3", "j4", "j5", "j6", "e6", "jc",
+        "e3_bad1", "e3_bad217", "e3_badsig", "e3_bad_inner_len", "bad_low_sig",
     )
     helpers = "\n".join(declarations(n, f[n]) for n in names)
     hashes = "\n".join(
@@ -429,6 +454,48 @@ fn main() -> i32 {{
        native_chain::chain_journal_initialize({CHAIN_ID}, &root_state, &root_state_hash, &mid, {SUPPLY}, {MAX_TS}).is_some() ||
        native_chain::chain_journal_initialize({CHAIN_ID}, &root_state, &root_state_hash, &start, {SUPPLY}, 99).is_some() {{
         return 29;
+    }}
+
+    // Issue #36: reject min_sequence > 64 up front on both base and populated journals.
+    if !recover_reject(&j0, &root_state_hash, 65, false) ||
+       !recover_reject(&j0, &root_state_hash, 65, true) ||
+       !recover_reject(&j6, &root_state_hash, 65, false) ||
+       !recover_reject(&j6, &root_state_hash, 65, true) ||
+       !recover_reject(&j0, &root_state_hash, 18446744073709551615u64, false) ||
+       !recover_reject(&j6, &root_state_hash, 18446744073709551615u64, true) {{
+        return 30;
+    }}
+
+    // Issue #36: shared kind == 2 tip replay validation parity on append and recover.
+    let mut rec_1: Vec<u8> = Vec::new(); rec_1.push(120u8);
+    let mut rec_217 = make_low_wire(); rec_217.push(120u8);
+    let mut rec_oversize: Vec<u8> = Vec::new();
+    let mut oi: usize = 0;
+    while oi < 216 * 257 {{ rec_oversize.push(0u8); oi = oi + 1; }}
+    let bad_low_sig = make_bad_low_sig();
+    if native_chain::chain_journal_append_finality_advance(&j2, &j2_hash, {CHAIN_ID},
+        &root_state_hash, &target, {SUPPLY}, {MAX_TS}, {MAX_STEP},
+        &val_old, &mid, &cert_old_h1, &first, &rec_1).is_some() ||
+       native_chain::chain_journal_append_finality_advance(&j2, &j2_hash, {CHAIN_ID},
+        &root_state_hash, &target, {SUPPLY}, {MAX_TS}, {MAX_STEP},
+        &val_old, &mid, &cert_old_h1, &first, &rec_217).is_some() ||
+       native_chain::chain_journal_append_finality_advance(&j2, &j2_hash, {CHAIN_ID},
+        &root_state_hash, &target, {SUPPLY}, {MAX_TS}, {MAX_STEP},
+        &val_old, &mid, &cert_old_h1, &first, &rec_oversize).is_some() ||
+       native_chain::chain_journal_append_finality_advance(&j2, &j2_hash, {CHAIN_ID},
+        &root_state_hash, &target, {SUPPLY}, {MAX_TS}, {MAX_STEP},
+        &val_old, &mid, &cert_old_h1, &first, &bad_low_sig).is_some() {{
+        return 31;
+    }}
+    if !recover_reject(&make_e3_bad1(), &root_state_hash, 0, false) ||
+       !recover_reject(&make_e3_bad1(), &root_state_hash, 0, true) ||
+       !recover_reject(&make_e3_bad217(), &root_state_hash, 0, false) ||
+       !recover_reject(&make_e3_bad217(), &root_state_hash, 0, true) ||
+       !recover_reject(&make_e3_badsig(), &root_state_hash, 0, false) ||
+       !recover_reject(&make_e3_badsig(), &root_state_hash, 0, true) ||
+       !recover_reject(&make_e3_bad_inner_len(), &root_state_hash, 0, false) ||
+       !recover_reject(&make_e3_bad_inner_len(), &root_state_hash, 0, true) {{
+        return 32;
     }}
     0
 }}
