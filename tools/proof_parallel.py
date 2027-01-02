@@ -63,8 +63,11 @@ def run_proof(repo, output, jobs):
         with condition:
             if large:
                 waiting_large += 1
-                condition.wait_for(lambda: active == 0)
-                waiting_large -= 1
+                try:
+                    condition.wait_for(lambda: active == 0)
+                finally:
+                    waiting_large -= 1
+                    condition.notify_all()
             else:
                 condition.wait_for(lambda: waiting_large == 0 and active < jobs)
                 # A large test holds the entire worker capacity.

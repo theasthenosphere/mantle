@@ -49,8 +49,13 @@ def benchmark(repo, output, jobs=(1, 2, 3, 4)):
                 name = f"jobs-{count}-{index:03d}.log"
                 shutil.copyfile(log, directory / name)
                 failure["log"] = "failures/" + name
+                # Bound the diagnostic preview; preserve the unmodified full log on disk.
+                with Path(log).open("rb") as stream:
+                    stream.seek(0, os.SEEK_END)
+                    stream.seek(max(0, stream.tell() - 4000))
+                    tail = stream.read(4000).decode("utf-8", errors="replace")
                 print(f"Failed {result['command']} (exit {result['exit']}):\n"
-                      + Path(log).read_text(errors="replace")[-4000:], flush=True)
+                      + tail, flush=True)
             failures.append(failure)
         runs.append(dict(jobs=count, seconds=report["seconds"], commands=len(actual),
                          passed=passed, unchanged=unchanged, failures=failures))
