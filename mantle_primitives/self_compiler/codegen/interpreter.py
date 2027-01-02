@@ -765,22 +765,21 @@ class Interpreter:
         # What: Heap pointer -- could be a Vec or a String.
         # Why:  String heap pointers are used for source text. When the MIR
         #       compiles `str[idx]` or `str.as_bytes()[idx]`, the codegen emits
-        #       VEC_GET on the string pointer. We check if it's a string first
-        #       and return the byte value at the given index.
+        #       VEC_GET on the string pointer. Prefer known Vec provenance;
+        #       otherwise try string byte indexing.
         vec_ptr = _to_int(vec_val)
         if vec_ptr > 0:
             # Vec and String pointers share the same heap address space. Check
             # Vec provenance first; otherwise a Vec header can be decoded as a
             # string length prefix, producing bogus elements or huge reads.
-            if vec_ptr in self.vec_heap._vec_meta:
+            if self.vec_heap.owns_vec(vec_ptr):
                 try:
                     val = self.vec_heap.vec_get_word(vec_ptr, idx)
                     frame.write_reg(dest_reg, val)
                     return None
-                except (ValueError, IndexError):
-                    frame.write_reg(dest_reg, 0)
-                    return None
-            # What: Try string heap first -- string byte indexing.
+                except (ValueError, IndexError) as exc:
+                    raise RuntimeError(f"VEC_GET failed at index {idx}: {exc}") from exc
+            # What: Try string heap -- string byte indexing.
             try:
                 text = self.string_heap.read(vec_ptr)
                 text_bytes = text.encode("utf-8")

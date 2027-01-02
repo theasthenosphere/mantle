@@ -10,6 +10,7 @@ Why:  The interpreter is the correctness oracle for the codegen. These
 import sys
 import os
 import pytest
+from unittest.mock import patch
 
 _THIS_DIR = os.path.dirname(os.path.abspath(__file__))
 _CODEGEN_DIR = os.path.dirname(_THIS_DIR)
@@ -227,3 +228,45 @@ class TestMissingEntry:
 # file: ubeloer_primitives/self_compiler/codegen/tests/test_interpreter.py
 # test_count: 10
 # version: 0.1.0
+
+
+class TestVecGet:
+    @staticmethod
+    def _crate(value, index, *, as_string=False):
+        mod = BytecodeModule(name="test")
+        value_id = mod.add_const(ConstEntry(ConstKind.INT, value, "i32"))
+        index_id = mod.add_const(ConstEntry(ConstKind.INT, index, "i32"))
+        capacity_id = mod.add_const(ConstEntry(ConstKind.INT, 4, "i32"))
+        fn = BytecodeFn(name="main", locals_count=5, regs_count=8)
+        fn.emit(Instruction.load_const(1, value_id))
+        if not as_string:
+            fn.emit(Instruction.load_const(2, capacity_id))
+            fn.emit(Instruction.vec_new(3, 2))
+            fn.emit(Instruction.vec_push(3, 1))
+        fn.emit(Instruction.load_const(4, index_id))
+        fn.emit(Instruction.vec_get(0, 1 if as_string else 3, 4))
+        fn.emit(Instruction.ret(0))
+        mod.add_function(fn)
+        return BytecodeCrate(name="test", modules=[mod])
+
+    @pytest.mark.parametrize("value", [0, 42])
+    def test_known_vec_get_does_not_try_string_read(self, value):
+        interp = Interpreter()
+        with patch.object(interp.string_heap, "read", side_effect=AssertionError("not a string")):
+            assert interp.run(self._crate(value, 0), "main") == value
+
+    def test_string_byte_get_unchanged(self):
+        interp = Interpreter()
+        ptr = interp.string_heap.intern("abc")
+        assert interp.run(self._crate(ptr, 1, as_string=True), "main") == ord("b")
+
+    def test_vec_provenance_lifetime(self):
+        interp = Interpreter()
+        ptr = interp.vec_heap.new_vec()
+        assert interp.vec_heap.owns_vec(ptr)
+        interp.vec_heap.vec_free(ptr)
+        assert not interp.vec_heap.owns_vec(ptr)
+
+    def test_vec_get_reports_bounds_error(self):
+        with pytest.raises(InterpRuntimeError, match="VEC_GET failed at index 1"):
+            Interpreter().run(self._crate(42, 1), "main")
