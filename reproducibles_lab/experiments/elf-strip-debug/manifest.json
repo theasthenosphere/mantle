@@ -27,6 +27,6 @@
   },
   "implementation": {
     "path": "tools/elf_strip.py",
-    "sha256": "29034252858b3027f044f060ec156ab8ed7f193ad49ead86d223df1f3f131b8c"
+    "sha256": "b2ffd28c8ce63daf56a289a6ff900161dd20110408e826aa80a80a4a9eb6c538"
   }
 }

@@ -9,7 +9,12 @@ jobs:
           name: Install Clang for native fixture proofs
           command: |
             sudo apt-get update
-            sudo apt-get install -y --no-install-recommends clang
+            # Native fixture proofs use Clang; the separate GNU elf-strip-debug
+            # lab intentionally builds its published fixture with GCC.
+            # The base image is digest-pinned; record the distro package version.
+            sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends clang
+            clang --version
+            dpkg-query -W clang
       - run: "python3 -m pip install --require-hashes --only-binary=:all: -r tools/ci-requirements.txt"
       - run: bash tools/ci_check.sh inventory
       - run: python3 tools/test_verify_test_release.py
