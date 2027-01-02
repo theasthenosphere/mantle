@@ -1323,9 +1323,25 @@ Exit codes: 5 = no input file argument (argc < 2), 10 = argv[1] null, 11 = canno
       @check_mom :: usize : __pipeline_mom_crate
       {flow: stmt}
         !kind : if
+        !cond : (eq check_mom 0)
+        {then}
+          !do : (mac eprintln "ubeloer: error: micro-op lowering failed")
+          !return : 80
+        {/then}
+      {/flow: stmt}
+      {flow: stmt}
+        !kind : if
         !cond : (ne check_mom 0)
         {then}
           @check_entry :: usize : (fcall alloc::alloc 8 4)
+          {flow: stmt}
+            !kind : if
+            !cond : (eq check_entry 0)
+            {then}
+              !do : (mac eprintln "ubeloer: error: ELF emission failed (entry allocation failed)")
+              !return : 91
+            {/then}
+          {/flow: stmt}
           !do : (fcall store_u32 check_entry 4)
           !do : (fcall store_byte (add check_entry 4) 109)
           !do : (fcall store_byte (add check_entry 5) 97)
